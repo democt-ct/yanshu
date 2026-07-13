@@ -69,6 +69,10 @@ celerybeat.pid
 cookie.txt
 *.cookie
 
+# Database exports
+backup.sql
+*.sql.gz
+
 # Local tooling state & caches
 .claude/
 .reasonix/
