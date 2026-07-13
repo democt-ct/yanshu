@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block title %}资料库 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('资料库') }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import empty_state, icon %}
+
+{% if resources %}
+<div class="row">
+    {% for res in resources %}
+    <div class="col-md-6 mb-4">
+        <div class="card h-100 border-0 shadow-sm hover-card">
+            <div class="card-body">
+                <div class="d-flex align-items-center mb-3">
+                    <div class="bg-primary bg-opacity-10 text-primary rounded p-2 me-3">
+                        {{ icon('file-earmark', size=4) }}
+                    </div>
+                    <h5 class="card-title mb-0 fw-bold">{{ res.title }}</h5>
+                </div>
+                <p class="card-text text-muted small">{{ res.description or '无描述' }}</p>
+                <div class="mb-2">
+                    <span class="badge bg-secondary">{{ res.file_type or 'unknown' }}</span>
+                </div>
+                <a href="/resources/{{ res.id }}" class="btn btn-sm btn-primary">
+                    {{ icon('eye', size=6) }}
+                    查看详情
+                </a>
+            </div>
+            <div class="card-footer bg-transparent text-muted small border-top-0">
+                {{ icon('clock', size=6) }}
+                上传于 {{ res.created_at.strftime('%Y-%m-%d') }}
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+{{ empty_state('folder-x', '暂无可用资料', '教师上传的资料将显示在这里') }}
+{% endif %}
+{% endblock %}

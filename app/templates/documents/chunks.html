@@ -1,0 +1,39 @@
+{% if not chunks %}
+<div class="text-center text-muted py-3">暂无分块数据</div>
+{% else %}
+<div class="table-responsive">
+    <table class="table table-sm table-hover">
+        <thead class="table-light">
+            <tr>
+                <th style="width:60px">#</th>
+                <th>内容预览</th>
+                <th style="width:100px">向量维度</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for chunk in chunks %}
+            <tr>
+                <td class="text-muted">{{ chunk.chunk_index }}</td>
+                <td>
+                    {% set heading = chunk.chunk_metadata.get('heading') if chunk.chunk_metadata else None %}
+                    {% if heading %}
+                    <span class="badge bg-secondary me-1">{{ heading[:40] }}{% if heading|length > 40 %}...{% endif %}</span>
+                    {% endif %}
+                    <div class="text-truncate" style="max-width: 600px;" title="{{ chunk.content | e }}">
+                        {{ chunk.content[:200] | e }}{% if chunk.content | length > 200 %}...{% endif %}
+                    </div>
+                    {% set page = chunk.chunk_metadata.get('page') if chunk.chunk_metadata %}
+                    {% set token_count = chunk.chunk_metadata.get('token_count') if chunk.chunk_metadata %}
+                    <small class="text-muted">
+                        {% if page %}第 {{ page }} 页{% endif %}
+                        {% if token_count %}&middot; {{ token_count }} tokens{% endif %}
+                    </small>
+                </td>
+                <td><span class="badge bg-light text-dark">{{ chunk.embedding | length }}</span></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+<small class="text-muted">共 {{ chunks | length }} 个分块，每个向量 {{ chunks[0].embedding | length if chunks else 0 }} 维</small>
+{% endif %}

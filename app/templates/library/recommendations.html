@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block title %}论文推荐 - 文献库洞察 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('论文推荐', [('文献库洞察', '/library'), ('论文推荐', '/library/recommendations')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+<div class="d-flex align-items-center justify-content-between mb-4">
+    <div>
+        <h5 class="mb-1 fw-bold">为你推荐</h5>
+        <p class="text-muted small mb-0">
+            基于你的研究方向
+            {% if user.research_direction %}
+            <span class="badge bg-light text-dark border">{{ direction_label(user.research_direction) }}</span>
+            {% endif %}
+            与上传文献主题实时生成
+            {% if prefer_recent %}
+            <span class="badge bg-info text-dark ms-1">最新优先</span>
+            {% endif %}
+        </p>
+    </div>
+    <div class="d-flex gap-2">
+        {% if prefer_recent %}
+        <a class="btn btn-outline-secondary btn-sm"
+           href="/library/recommendations"
+           hx-get="/library/recommendations"
+           hx-target="body"
+           hx-push-url="true"
+           title="切换到综合推荐">
+            {{ icon('star', size=6) }}
+            综合推荐
+        </a>
+        {% else %}
+        <a class="btn btn-outline-info btn-sm"
+           href="/library/recommendations?prefer_recent=1"
+           hx-get="/library/recommendations?prefer_recent=1"
+           hx-target="body"
+           hx-push-url="true"
+           title="优先展示近 3 年顶刊顶会论文">
+            {{ icon('lightning', size=6) }}
+            最新优先
+        </a>
+        {% endif %}
+        <button class="btn btn-primary btn-sm"
+                hx-get="/library/recommendations/htmx{% if prefer_recent %}?prefer_recent=1{% endif %}"
+                hx-target="#recommendations-list"
+                hx-indicator="#rec-loading">
+            {{ icon('arrow-clockwise', size=6) }}
+            刷新推荐
+        </button>
+    </div>
+</div>
+
+<div id="rec-loading" class="htmx-indicator">
+    <div class="d-flex justify-content-center py-5">
+        <div class="spinner-border text-primary" role="status">
+            <span class="visually-hidden">加载中...</span>
+        </div>
+    </div>
+</div>
+
+<div id="recommendations-list">
+    {% include "library/recommendations_list.html" %}
+</div>
+
+<a href="/library" class="btn btn-outline-secondary btn-sm mt-4">
+    {{ icon('arrow-left', size=6) }}
+    返回文献库洞察
+</a>
+{% endblock %}

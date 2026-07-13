@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+
+{% block title %}我的收藏 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('我的收藏', action='<a href="/search" class="btn btn-primary"><i class="bi bi-search me-2"></i>去搜索</a>') }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/badges.html" import bookmark_read_badge %}
+{% from "macros/ui.html" import empty_state, icon %}
+
+{% if bookmarks %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <span class="text-muted">共 <strong class="text-dark">{{ bookmarks|length }}</strong> 篇收藏</span>
+    <div class="btn-group btn-group-sm" role="group">
+        <button type="button" class="btn btn-outline-secondary active" id="filter-all">全部</button>
+        <button type="button" class="btn btn-outline-secondary" id="filter-unread">未读</button>
+        <button type="button" class="btn btn-outline-secondary" id="filter-read">已读</button>
+    </div>
+</div>
+
+<div class="list-group" id="bookmarks-list">
+    {% for bm in bookmarks %}
+    <div class="list-group-item bookmark-item" data-read="{{ 'true' if bm.is_read else 'false' }}" id="bookmark-{{ bm.id }}">
+        <div class="d-flex w-100 justify-content-between align-items-start">
+            <div class="flex-grow-1">
+                <h5 class="mb-2 fw-bold">
+                    <a href="{{ bm.url }}" target="_blank" class="text-decoration-none">
+                        {{ bm.title }}
+                    </a>
+                    <span class="badge bg-secondary ms-1">{{ bm.source }}</span>
+                    {{ bookmark_read_badge(bm.is_read) }}
+                </h5>
+                <p class="mb-2 text-muted small">
+                    {% if bm.authors %}
+                    <strong>作者：</strong>{{ bm.authors }}
+                    {% endif %}
+                    {% if bm.published_date %}
+                    <span class="ms-2"><i class="bi bi-calendar me-1"></i>{{ bm.published_date }}</span>
+                    {% endif %}
+                </p>
+                <p class="mb-0 small text-secondary">
+                    {{ bm.abstract[:200] }}{% if bm.abstract|length > 200 %}...{% endif %}
+                </p>
+            </div>
+            <div class="ms-3 text-nowrap">
+                <button
+                    class="btn btn-outline-success btn-sm me-1"
+                    hx-post="/bookmarks/{{ bm.id }}/toggle-read"
+                    hx-target="#bookmark-{{ bm.id }}"
+                    hx-swap="outerHTML"
+                    title="{% if bm.is_read %}标记为未读{% else %}标记为已读{% endif %}"
+                >
+                    <i class="bi bi-check{% if not bm.is_read %}-circle{% endif %}"></i>
+                </button>
+                <button
+                    class="btn btn-outline-danger btn-sm"
+                    hx-delete="/bookmarks/{{ bm.id }}"
+                    hx-target="#bookmark-{{ bm.id }}"
+                    hx-swap="outerHTML"
+                    hx-confirm="确定取消收藏？"
+                >
+                    {{ icon('trash', size=6) }}
+                </button>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+{{ empty_state('star', '暂无收藏论文', '从学术搜索中收藏感兴趣的论文，方便后续查阅', '/search', '去搜索论文') }}
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+    // 收藏筛选功能
+    const filterAll = document.getElementById('filter-all');
+    const filterUnread = document.getElementById('filter-unread');
+    const filterRead = document.getElementById('filter-read');
+    const items = document.querySelectorAll('.bookmark-item');
+    
+    function setActive(btn) {
+        [filterAll, filterUnread, filterRead].forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+    }
+    
+    function filterItems(readStatus) {
+        items.forEach(item => {
+            const isRead = item.getAttribute('data-read') === 'true';
+            if (readStatus === 'all') {
+                item.style.display = '';
+            } else if (readStatus === 'unread') {
+                item.style.display = isRead ? 'none' : '';
+            } else if (readStatus === 'read') {
+                item.style.display = isRead ? '' : 'none';
+            }
+            if (item.style.display !== 'none') {
+                item.classList.add('fade-in');
+                setTimeout(() => item.classList.remove('fade-in'), 400);
+            }
+        });
+    }
+    
+    if (filterAll) {
+        filterAll.addEventListener('click', function() { setActive(this); filterItems('all'); });
+    }
+    if (filterUnread) {
+        filterUnread.addEventListener('click', function() { setActive(this); filterItems('unread'); });
+    }
+    if (filterRead) {
+        filterRead.addEventListener('click', function() { setActive(this); filterItems('read'); });
+    }
+})();
+</script>
+{% endblock %}

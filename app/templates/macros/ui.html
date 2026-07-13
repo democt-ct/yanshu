@@ -1,0 +1,157 @@
+{# 通用 UI 组件宏 #}
+
+{# Bootstrap Icons 统一封装 #}
+{% macro icon(name, size=5) %}
+<i class="bi bi-{{ name }} fs-{{ size }}"></i>
+{% endmacro %}
+
+{# 章节标题：左侧圆形图标 + 标题 + 可选右侧操作 #}
+{% macro section_header(title, icon_name, action=None) %}
+<div class="section-header d-flex align-items-center justify-content-between mb-3">
+    <div class="d-flex align-items-center">
+        <div class="bg-primary text-white rounded-circle d-flex align-items-center justify-content-center me-3 shadow-sm" style="width: 40px; height: 40px;">
+            {{ icon(icon_name, size=5) }}
+        </div>
+        <h3 class="mb-0 fw-bold">{{ title }}</h3>
+    </div>
+    {% if action %}
+    <div>
+        {{ action | safe }}
+    </div>
+    {% endif %}
+</div>
+{% endmacro %}
+
+{# 空状态组件 #}
+{% macro empty_state(icon_name, title, description, action_url=None, action_text=None) %}
+<div class="empty-state">
+    <div class="empty-icon">{{ icon(icon_name, size=1) }}</div>
+    <div class="empty-title">{{ title }}</div>
+    <div class="empty-desc">{{ description }}</div>
+    {% if action_url and action_text %}
+    <a href="{{ action_url }}" class="btn btn-primary">{{ action_text }}</a>
+    {% endif %}
+</div>
+{% endmacro %}
+
+{# 返回按钮 #}
+{% macro back_button(url) %}
+<a href="{{ url }}" class="btn btn-outline-secondary btn-sm mb-3">
+    {{ icon('arrow-left', size=6) }}
+    返回
+</a>
+{% endmacro %}
+
+{# 面包屑导航 #}
+{% macro breadcrumb(items) %}
+<nav aria-label="breadcrumb" class="mb-3">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="/" class="text-decoration-none">{{ icon('house-door', size=6) }}</a></li>
+        {% for label, url in items %}
+            {% if loop.last or not url %}
+            <li class="breadcrumb-item active" aria-current="page">{{ label }}</li>
+            {% else %}
+            <li class="breadcrumb-item"><a href="{{ url }}" class="text-decoration-none">{{ label }}</a></li>
+            {% endif %}
+        {% endfor %}
+    </ol>
+</nav>
+{% endmacro %}
+
+{# 页面标题区：面包屑 + 标题 + 可选操作 #}
+{% macro page_header(title, breadcrumb_items=None, action=None) %}
+<div class="page-header mb-4">
+    {% if breadcrumb_items %}
+    {{ breadcrumb(breadcrumb_items) }}
+    {% endif %}
+    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+        <h1 class="fw-bold mb-0">{{ title }}</h1>
+        {% if action %}
+        <div>{{ action | safe }}</div>
+        {% endif %}
+    </div>
+</div>
+{% endmacro %}
+
+{# 加载骨架屏 - 卡片列表 #}
+{% macro skeleton_cards(count=3) %}
+<div class="skeleton-cards">
+    {% for i in range(count) %}
+    <div class="skeleton skeleton-card"></div>
+    {% endfor %}
+</div>
+{% endmacro %}
+
+{# 加载骨架屏 - 文本列表 #}
+{% macro skeleton_list(count=5) %}
+<div class="skeleton-list">
+    {% for i in range(count) %}
+    <div class="d-flex align-items-center mb-3">
+        <div class="skeleton skeleton-avatar me-3"></div>
+        <div class="flex-grow-1">
+            <div class="skeleton skeleton-title" style="width: 70%;"></div>
+            <div class="skeleton skeleton-text" style="width: 40%;"></div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endmacro %}
+
+{# 分页组件 #}
+{% macro pagination(current_page, total_pages, base_url, query_params=None) %}
+{% if total_pages > 1 %}
+<nav aria-label="Page navigation" class="mt-4">
+    <ul class="pagination justify-content-center">
+        {% if current_page > 1 %}
+        <li class="page-item">
+            <a class="page-link" href="{{ base_url }}?page={{ current_page - 1 }}{% if query_params %}&{{ query_params }}{% endif %}">上一页</a>
+        </li>
+        {% else %}
+        <li class="page-item disabled"><span class="page-link">上一页</span></li>
+        {% endif %}
+
+        {% for p in range(1, total_pages + 1) %}
+            {% if p == 1 or p == total_pages or (p >= current_page - 2 and p <= current_page + 2) %}
+                {% if p == current_page %}
+                <li class="page-item active"><span class="page-link">{{ p }}</span></li>
+                {% else %}
+                <li class="page-item"><a class="page-link" href="{{ base_url }}?page={{ p }}{% if query_params %}&{{ query_params }}{% endif %}">{{ p }}</a></li>
+                {% endif %}
+            {% elif p == current_page - 3 or p == current_page + 3 %}
+                <li class="page-item disabled"><span class="page-link">...</span></li>
+            {% endif %}
+        {% endfor %}
+
+        {% if current_page < total_pages %}
+        <li class="page-item">
+            <a class="page-link" href="{{ base_url }}?page={{ current_page + 1 }}{% if query_params %}&{{ query_params }}{% endif %}">下一页</a>
+        </li>
+        {% else %}
+        <li class="page-item disabled"><span class="page-link">下一页</span></li>
+        {% endif %}
+    </ul>
+</nav>
+{% endif %}
+{% endmacro %}
+
+{# 标签云 #}
+{% macro tag_cloud(tags, base_url, active_tag=None) %}
+{% if tags %}
+<div class="d-flex flex-wrap gap-1">
+    {% for tag in tags %}
+    <a href="{{ base_url }}?tag={{ tag }}" class="badge {% if active_tag == tag %}bg-primary{% else %}bg-secondary{% endif %} text-decoration-none">{{ tag }}</a>
+    {% endfor %}
+</div>
+{% else %}
+<span class="text-muted small">暂无标签</span>
+{% endif %}
+{% endmacro %}
+
+{# 统计趋势指示 #}
+{% macro trend_indicator(value, is_positive=True) %}
+{% if is_positive %}
+<span class="text-success"><i class="bi bi-arrow-up-short"></i>{{ value }}%</span>
+{% else %}
+<span class="text-danger"><i class="bi bi-arrow-down-short"></i>{{ value }}%</span>
+{% endif %}
+{% endmacro %}

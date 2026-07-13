@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block title %}{% if note %}编辑笔记{% else %}新建笔记{% endif %} - {{ app_name }}{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.css">
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon, page_header %}
+
+{% if note %}
+{{ page_header('编辑笔记', [('我的笔记', '/notes'), (note.title, '/notes/' ~ note.id)]) }}
+{% else %}
+{{ page_header('新建笔记', [('我的笔记', '/notes')]) }}
+{% endif %}
+
+<div class="row">
+    <div class="col-lg-8 mx-auto">
+        <div class="card border-0 shadow">
+            <div class="card-body p-4 p-md-5">
+                <div class="text-center mb-4">
+                    <div class="d-inline-flex align-items-center justify-content-center rounded-circle mb-3" style="width: 56px; height: 56px; background: linear-gradient(135deg, #198754 0%, #146c43 100%);">
+                        {{ icon('pencil-square', size=2) }}
+                    </div>
+                    <h2 class="fw-bold">{% if note %}编辑笔记{% else %}新建笔记{% endif %}</h2>
+                </div>
+
+                <form method="post" action="{% if note %}/notes/{{ note.id }}{% else %}/notes{% endif %}" id="note-form">
+                    <div class="mb-3">
+                        <label for="title" class="form-label">标题</label>
+                        <input type="text" class="form-control" id="title" name="title" required
+                               value="{{ note.title if note else '' }}" placeholder="输入笔记标题">
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="tags" class="form-label">标签（用逗号分隔）</label>
+                        <input type="text" class="form-control" id="tags" name="tags"
+                               value="{{ note.tags | join(', ') if note and note.tags else '' }}" placeholder="如: 深度学习, 目标检测, 文献总结">
+                    </div>
+
+                    <div class="mb-4">
+                        <label for="content" class="form-label">内容</label>
+                        <textarea class="form-control" id="content" name="content" rows="15">{{ note.content if note else '' }}</textarea>
+                    </div>
+
+                    <div class="d-flex justify-content-between">
+                        <a href="/notes" class="btn btn-outline-secondary">取消</a>
+                        <div>
+                            {% if note %}
+                            <button type="button" class="btn btn-outline-danger me-2"
+                                    hx-delete="/notes/{{ note.id }}"
+                                    hx-confirm="确定删除此笔记？"
+                                    hx-redirect="/notes">
+                                {{ icon('trash', size=6) }}
+                                删除
+                            </button>
+                            {% endif %}
+                            <button type="submit" class="btn btn-primary" id="save-btn">
+                                {{ icon('check-lg', size=6) }}
+                                保存
+                            </button>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.js"></script>
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const easyMDE = new EasyMDE({
+            element: document.getElementById("content"),
+            spellChecker: false,
+            placeholder: "在此输入 Markdown 内容...",
+            toolbar: [
+                "bold", "italic", "heading", "|",
+                "quote", "unordered-list", "ordered-list", "|",
+                "link", "image", "|",
+                "preview", "side-by-side", "fullscreen", "|",
+                "guide"
+            ]
+        });
+
+        const form = document.getElementById('note-form');
+        const saveBtn = document.getElementById('save-btn');
+        form.addEventListener('submit', function() {
+            saveBtn.disabled = true;
+            saveBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>保存中...';
+        });
+    });
+</script>
+{% endblock %}

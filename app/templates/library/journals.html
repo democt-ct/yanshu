@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+
+{% block title %}期刊浏览器 - 文献库洞察 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('期刊浏览器', [('文献库洞察', '/library'), ('期刊浏览器', '/library/journals')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <form class="row g-3 align-items-end"
+              hx-get="/library/journals/htmx"
+              hx-target="#journals-list"
+              hx-trigger="submit, change"
+              hx-indicator="#journals-indicator"
+              hx-push-url="false">
+            <div class="col-md-4">
+                <label class="form-label small text-muted">搜索期刊/会议</label>
+                <input type="text" name="q" class="form-control" placeholder="输入期刊名称..."
+                       value="{{ current_q or '' }}">
+            </div>
+
+            <div class="col-md-3">
+                <label class="form-label small text-muted">研究方向</label>
+                <select name="direction" class="form-select">
+                    <option value="">全部方向</option>
+                    {% for value, label in directions %}
+                    <option value="{{ value }}" {% if current_direction == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="col-md-3">
+                <label class="form-label small text-muted">等级</label>
+                <select name="tier" class="form-select">
+                    <option value="">全部等级</option>
+                    {% for t in tiers %}
+                    <option value="{{ t }}" {% if current_tier == t %}selected{% endif %}>{{ t }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="col-md-2">
+                <button type="submit" class="btn btn-primary w-100">
+                    {{ icon('search', size=6) }}
+                    筛选
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div id="journals-indicator" class="htmx-indicator text-center py-4">
+    <div class="spinner-border text-primary" role="status">
+        <span class="visually-hidden">加载中...</span>
+    </div>
+</div>
+
+<div id="journals-list">
+    {% include "library/journals_list.html" %}
+</div>
+
+<div class="mt-4">
+    <form hx-post="/library/seed-journals" hx-target="#seed-result" hx-swap="outerHTML" class="d-inline">
+        <button type="submit" class="btn btn-outline-secondary btn-sm">
+            {{ icon('arrow-clockwise', size=6) }}
+            同步期刊数据
+        </button>
+    </form>
+    <span id="seed-result"></span>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    // 页面加载时自动触发筛选
+    document.addEventListener('DOMContentLoaded', function () {
+        htmx.trigger('#journals-list', 'load');
+    });
+</script>
+{% endblock %}

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}{{ resource.title }} - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header(resource.title, [('资料库', '/resources')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/badges.html" import resource_visibility_badge %}
+{% from "macros/ui.html" import icon %}
+
+<div class="row">
+    <div class="col-lg-8 mx-auto">
+        <div class="card border-0 shadow">
+            <div class="card-body p-4 p-md-5">
+                <div class="text-center mb-4">
+                    <div class="d-inline-flex align-items-center justify-content-center rounded-circle mb-3" style="width: 64px; height: 64px; background: linear-gradient(135deg, #e07b3c 0%, #d3692a 100%);">
+                        {{ icon('file-earmark', size=1) }}
+                    </div>
+                    <h2 class="fw-bold">{{ resource.title }}</h2>
+                </div>
+
+                <p class="text-muted text-center mb-4">{{ resource.description or '无描述' }}</p>
+
+                <div class="d-flex justify-content-center gap-2 mb-4">
+                    <span class="badge bg-secondary">{{ resource.file_type or 'unknown' }}</span>
+                    {{ resource_visibility_badge(resource.target_students) }}
+                </div>
+
+                <div class="d-flex justify-content-center gap-2">
+                    <a href="/resources/{{ resource.id }}/download" class="btn btn-primary btn-lg">
+                        {{ icon('download', size=6) }}
+                        下载文件
+                    </a>
+                    <a href="/resources" class="btn btn-outline-secondary btn-lg">返回</a>
+                </div>
+            </div>
+            <div class="card-footer bg-transparent text-center text-muted small border-top-0">
+                上传于 {{ resource.created_at.strftime('%Y-%m-%d') }}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

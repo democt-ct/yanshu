@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block title %}学生列表 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('学生列表') }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import empty_state, icon %}
+
+{% if students %}
+<div class="card border-0 shadow-sm">
+    <div class="table-responsive">
+        <table class="table table-hover mb-0">
+            <thead>
+                <tr>
+                    <th>用户名</th>
+                    <th>邮箱</th>
+                    <th>研究方向</th>
+                    <th>注册时间</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for student in students %}
+                <tr>
+                    <td class="fw-medium">{{ student.username }}</td>
+                    <td>{{ student.email }}</td>
+                    <td>{{ direction_label(student.research_direction) if student.research_direction else '-' }}</td>
+                    <td class="small text-muted">{{ student.created_at.strftime('%Y-%m-%d') }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% else %}
+{{ empty_state('people', '暂无学生用户', '学生注册后将显示在这里') }}
+{% endif %}
+{% endblock %}

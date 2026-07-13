@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+
+{% block title %}注册 - {{ app_name }}{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+<div class="row justify-content-center fade-in">
+    <div class="col-md-6 col-lg-5">
+        <div class="card border-0 shadow">
+            <div class="card-body p-4 p-md-5">
+                <div class="text-center mb-4">
+                    <div class="d-inline-flex align-items-center justify-content-center rounded-circle mb-3" style="width: 64px; height: 64px; background: linear-gradient(135deg, #c65d2a 0%, #e07b3c 100%);">
+                        {{ icon('person-plus', size=1) }}
+                    </div>
+                    <h2 class="fw-bold">注册</h2>
+                    <p class="text-muted small">创建 {{ app_name }} 账号</p>
+                </div>
+
+                <div id="register-error"></div>
+
+                <form hx-post="/auth/register" hx-target="#register-error" hx-swap="innerHTML" id="register-form">
+                    <div class="mb-3">
+                        <label for="email" class="form-label">邮箱</label>
+                        <div class="input-group">
+                            <span class="input-group-text bg-light border-end-0">
+                                {{ icon('envelope', size=6) }}
+                            </span>
+                            <input type="email" class="form-control border-start-0" id="email" name="email" required autofocus placeholder="your@email.com">
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label for="username" class="form-label">用户名</label>
+                        <div class="input-group">
+                            <span class="input-group-text bg-light border-end-0">
+                                {{ icon('person', size=6) }}
+                            </span>
+                            <input type="text" class="form-control border-start-0" id="username" name="username" required minlength="2" placeholder="输入用户名">
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label for="password" class="form-label">密码</label>
+                        <div class="input-group">
+                            <span class="input-group-text bg-light border-end-0">
+                                {{ icon('lock', size=6) }}
+                            </span>
+                            <input type="password" class="form-control border-start-0" id="password" name="password" required minlength="6" placeholder="至少6位字符">
+                            <button class="btn btn-outline-secondary" type="button" id="toggle-password" tabindex="-1">
+                                <i class="bi bi-eye"></i>
+                            </button>
+                        </div>
+                        <div class="form-text" id="password-hint">
+                            <span class="text-muted">密码至少6位字符</span>
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label for="role" class="form-label">角色</label>
+                        <select class="form-select" id="role" name="role">
+                            <option value="student" selected>学生</option>
+                            <option value="teacher">教师</option>
+                        </select>
+                    </div>
+                    <div class="mb-4">
+                        <label for="research_direction" class="form-label">研究方向（学生必选）</label>
+                        <select class="form-select" id="research_direction" name="research_direction" required>
+                            <option value="" selected disabled>请选择研究方向</option>
+                            {% for value, label in direction_labels.items() %}
+                            <option value="{{ value }}">{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="form-text">选择后，智能问答将基于该方向的文献进行回答。</div>
+                    </div>
+                    <div class="d-grid">
+                        <button type="submit" class="btn btn-primary btn-lg" id="register-btn">
+                            {{ icon('person-plus', size=6) }}
+                            注册
+                        </button>
+                    </div>
+                </form>
+                <div class="mt-4 text-center">
+                    <small class="text-muted">已有账号？<a href="/auth/login" class="text-decoration-none fw-semibold">立即登录</a></small>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+    const form = document.getElementById('register-form');
+    const btn = document.getElementById('register-btn');
+    const passwordInput = document.getElementById('password');
+    const toggleBtn = document.getElementById('toggle-password');
+    const passwordHint = document.getElementById('password-hint');
+
+    // 密码可见性切换
+    toggleBtn.addEventListener('click', function() {
+        const type = passwordInput.getAttribute('type') === 'password' ? 'text' : 'password';
+        passwordInput.setAttribute('type', type);
+        toggleBtn.innerHTML = type === 'password' ? '<i class="bi bi-eye"></i>' : '<i class="bi bi-eye-slash"></i>';
+    });
+
+    // 密码强度实时提示
+    passwordInput.addEventListener('input', function() {
+        const len = this.value.length;
+        if (len === 0) {
+            passwordHint.innerHTML = '<span class="text-muted">密码至少6位字符</span>';
+        } else if (len < 6) {
+            passwordHint.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle me-1"></i>密码太短（至少6位）</span>';
+        } else {
+            passwordHint.innerHTML = '<span class="text-success"><i class="bi bi-check-circle me-1"></i>密码长度符合要求</span>';
+        }
+    });
+
+    // 表单提交加载状态
+    form.addEventListener('submit', function() {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>注册中...';
+    });
+
+    // HTMX 请求完成后恢复按钮（成功或失败都恢复）
+    document.body.addEventListener('htmx:afterRequest', function(e) {
+        if (e.detail.target.id === 'register-error') {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="bi bi-person-plus fs-6"></i> 注册';
+        }
+    });
+})();
+</script>
+{% endblock %}

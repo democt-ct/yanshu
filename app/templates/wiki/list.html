@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block title %}Wiki 页面 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('Wiki 页面', [('知识库 Wiki', '/wiki')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import empty_state, icon %}
+
+<form method="get" class="row g-2 mb-4 align-items-center">
+    <div class="col-auto">
+        <label for="list-direction" class="form-label mb-0 fw-bold">研究方向：</label>
+    </div>
+    <div class="col-auto">
+        <select id="list-direction" name="direction" class="form-select">
+            {% for value, label in directions.items() %}
+            <option value="{{ value }}" {% if direction == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-auto">
+        <select name="page_type" class="form-select">
+            <option value="">全部类型</option>
+            <option value="source" {% if page_type == 'source' %}selected{% endif %}>素材摘要</option>
+            <option value="entity" {% if page_type == 'entity' %}selected{% endif %}>实体</option>
+            <option value="topic" {% if page_type == 'topic' %}selected{% endif %}>主题</option>
+            <option value="index" {% if page_type == 'index' %}selected{% endif %}>索引</option>
+            <option value="log" {% if page_type == 'log' %}selected{% endif %}>日志</option>
+        </select>
+    </div>
+    <div class="col-auto">
+        <input type="text" name="q" class="form-control" placeholder="搜索..." value="{{ q or '' }}">
+    </div>
+    <div class="col-auto">
+        <button type="submit" class="btn btn-primary">
+            {{ icon('funnel', size=6) }}
+            筛选
+        </button>
+    </div>
+</form>
+
+{% if pages %}
+<div class="list-group">
+    {% for page in pages %}
+    <a href="/wiki/pages/{{ page.slug }}" class="list-group-item list-group-item-action">
+        <div class="d-flex w-100 justify-content-between align-items-start">
+            <div class="flex-grow-1">
+                <h5 class="mb-1 fw-bold">{{ page.title }}</h5>
+                <small class="text-muted">更新于 {{ page.updated_at.strftime("%Y-%m-%d %H:%M") }}</small>
+            </div>
+            <div class="d-flex gap-2">
+                <span class="badge bg-info">{{ directions.get(page.research_direction, page.research_direction) }}</span>
+                <span class="badge bg-primary">{{ page.page_type }}</span>
+            </div>
+        </div>
+    </a>
+    {% endfor %}
+</div>
+{% else %}
+{{ empty_state('bookshelf', '暂无 Wiki 页面', '上传文献后，系统将自动生成 Wiki 页面') }}
+{% endif %}
+{% endblock %}

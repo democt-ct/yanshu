@@ -1,0 +1,173 @@
+"""文档处理异步任务。
+
+Celery worker 中 asyncpg 连接池与 prefork 不兼容的解决方案：
+- 使用 NullPool（禁用连接池），每次任务独立连接
+- 使用 asyncio.new_event_loop() 确保每个任务有独立的事件循环
+- 任务结束后显式关闭引擎和 loop
+"""
+
+import asyncio
+import logging
+from pathlib import Path
+
+from pgvector.asyncpg import register_vector
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.config import get_settings
+from app.services import document_service, wiki_service
+from app.services.document_parser import parse_document
+from app.tasks.celery_app import celery_app
+
+logger = logging.getLogger(__name__)
+settings = get_settings()
+
+
+def _create_task_engine():
+    """为每个 Celery 任务创建独立引擎（NullPool，无连接复用）。"""
+    engine = create_async_engine(
+        settings.database_url,
+        echo=settings.debug,
+        future=True,
+        poolclass=NullPool,
+    )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _register_vector(dbapi_conn, connection_record) -> None:
+        """注册 pgvector 向量类型适配器。"""
+        dbapi_conn.run_async(register_vector)
+
+    return engine
+
+
+async def _mark_document_failed(
+    document_id: str,
+    error_message: str,
+    engine,
+    async_session_local,
+) -> None:
+    """将文献标记为失败，用于任务最终失败或状态更新异常时的兜底。"""
+    try:
+        async with async_session_local() as db:
+            document = await document_service.get_document_by_id(
+                db, __import__("uuid").UUID(document_id)
+            )
+            if document is None:
+                return
+            if document.status in {"completed", "failed"}:
+                return
+            document.status = "failed"
+            document.processing_step = "failed"
+            document.processing_progress = 0
+            document.error_message = error_message
+            await db.commit()
+    except Exception:
+        logger.exception("兜底标记文献失败状态失败: %s", document_id)
+
+
+async def _process_document_async(document_id: str) -> dict:
+    """异步执行文档处理（含 Wiki 生成）。"""
+    engine = _create_task_engine()
+    async_session_local = async_sessionmaker(
+        bind=engine,
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+        class_=AsyncSession,
+    )
+    try:
+        async with async_session_local() as db:
+            document = await document_service.get_document_by_id(
+                db, __import__("uuid").UUID(document_id)
+            )
+            if document is None:
+                raise ValueError(f"文献不存在: {document_id}")
+
+            # 开始处理，重置状态与错误信息
+            document.status = "processing"
+            document.error_message = None
+            await db.commit()
+
+            try:
+                await document_service.process_and_store_document(db, document)
+
+                # 生成 wiki 页面（同一 session，避免 asyncpg 连接池跨 loop 问题）
+                try:
+                    parsed = parse_document(Path(document.file_path), document.file_type)
+                    await wiki_service.ingest_document(db, document, parsed.text)
+                except Exception:
+                    logger.exception("Wiki 消化失败: %s", document_id)
+                    # wiki 失败不影响主流程
+
+                return {
+                    "document_id": document_id,
+                    "status": "completed",
+                    "chunk_count": document.chunk_count,
+                }
+            except Exception as exc:
+                # 处理失败：立即更新状态，便于前端看到失败原因
+                error_message = str(exc)
+                document.status = "failed"
+                document.processing_step = "failed"
+                document.error_message = error_message
+                await db.commit()
+                raise
+    except Exception:
+        logger.exception("处理文献失败: %s", document_id)
+        raise
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(bind=True, max_retries=3, default_retry_delay=10)
+def process_document(self, document_id: str) -> dict:
+    """处理文献：解析、分块、嵌入、存储。
+
+    Args:
+        document_id: 文献 ID
+
+    Returns:
+        处理结果
+    """
+    try:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            result = loop.run_until_complete(_process_document_async(document_id))
+            return result
+        finally:
+            loop.close()
+    except Exception as exc:
+        is_final_retry = self.request.retries >= self.max_retries
+        if is_final_retry:
+            logger.error("文献处理达到最大重试次数，最终标记为失败: %s", document_id)
+            try:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                engine = _create_task_engine()
+                async_session_local = async_sessionmaker(
+                    bind=engine,
+                    autocommit=False,
+                    autoflush=False,
+                    expire_on_commit=False,
+                    class_=AsyncSession,
+                )
+                try:
+                    loop.run_until_complete(
+                        _mark_document_failed(document_id, str(exc), engine, async_session_local)
+                    )
+                finally:
+                    loop.run_until_complete(engine.dispose())
+                    loop.close()
+            except Exception:
+                logger.exception("最终失败兜底处理异常: %s", document_id)
+        else:
+            logger.warning(
+                "Celery 任务处理文献失败，将在 %ss 后重试 (第 %s/%s 次): %s",
+                self.default_retry_delay,
+                self.request.retries + 1,
+                self.max_retries,
+                document_id,
+            )
+        raise self.retry(exc=exc) from exc

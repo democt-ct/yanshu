@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+
+{% block title %}教师仪表盘 - {{ app_name }}{% endblock %}
+
+{% block content %}
+{% from "macros/badges.html" import role_badge %}
+{% from "macros/ui.html" import icon, section_header %}
+
+<!-- 欢迎卡片 -->
+<div class="card mb-4 border-0 shadow" style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);">
+    <div class="card-body text-white p-4">
+        <div class="row align-items-center">
+            <div class="col-md-8">
+                <h2 class="mb-2 fw-bold"><i class="bi bi-hand-waving me-2"></i>欢迎，{{ user.username }}</h2>
+                <p class="mb-0 opacity-90">
+                    {{ role_badge(user.role) }}
+                    <span class="small ms-2">管理学生、上传资料、共享文献</span>
+                </p>
+            </div>
+            <div class="col-md-4 text-md-end mt-3 mt-md-0">
+                <a href="/teacher/resources/upload" class="btn btn-light btn-lg fw-semibold">
+                    {{ icon('cloud-upload', size=5) }}
+                    上传资料
+                </a>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 数据统计 -->
+<div class="row mb-4 fade-in-up">
+    <div class="col-md-4">
+        <div class="card stat-card border-0 shadow-sm h-100">
+            <div class="stat-icon bg-primary bg-opacity-10 text-primary">
+                {{ icon('folder', size=3) }}
+            </div>
+            <div class="stat-value text-primary">{{ resource_count }}</div>
+            <div class="stat-label">上传资料</div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card stat-card border-0 shadow-sm h-100">
+            <div class="stat-icon bg-success bg-opacity-10 text-success">
+                {{ icon('people', size=3) }}
+            </div>
+            <div class="stat-value text-success">{{ student_count }}</div>
+            <div class="stat-label">学生</div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card stat-card border-0 shadow-sm h-100">
+            <div class="stat-icon bg-info bg-opacity-10 text-info">
+                {{ icon('journal-text', size=3) }}
+            </div>
+            <div class="stat-value text-info">{{ doc_count }}</div>
+            <div class="stat-label">文献</div>
+        </div>
+    </div>
+</div>
+
+<!-- 快速入口 -->
+<div class="row">
+    <div class="col-12 mb-4">
+        {{ section_header('教学管理', 'folder-check') }}
+        <div class="dashboard-quick-links">
+            <a href="/teacher/resources" class="dashboard-quick-link">
+                <div class="quick-icon bg-primary bg-opacity-10 text-primary">{{ icon('folder', size=4) }}</div>
+                <div>
+                    <div class="quick-title">资料管理</div>
+                    <p class="quick-desc">上传课件、论文或其他资料，并分享给学生</p>
+                </div>
+            </a>
+            <a href="/teacher/students" class="dashboard-quick-link">
+                <div class="quick-icon bg-success bg-opacity-10 text-success">{{ icon('people', size=4) }}</div>
+                <div>
+                    <div class="quick-title">学生列表</div>
+                    <p class="quick-desc">查看学生信息，定向推送学习资料</p>
+                </div>
+            </a>
+        </div>
+    </div>
+</div>
+
+{% if recent_resources %}
+<div class="card border-0 shadow-sm mt-4">
+    <div class="card-header bg-white">
+        <h5 class="mb-0 fw-bold">{{ icon('folder', size=6) }} 最近上传资料</h5>
+    </div>
+    <div class="list-group list-group-flush">
+        {% for res in recent_resources %}
+        <a href="/resources/{{ res.id }}" class="list-group-item list-group-item-action">
+            <div class="d-flex w-100 justify-content-between">
+                <span class="fw-medium">{{ res.title }}</span>
+                <small class="text-muted">{{ res.created_at.strftime('%Y-%m-%d') }}</small>
+            </div>
+        </a>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
+
+<div class="alert alert-info mt-4 d-flex align-items-center">
+    {{ icon('info-circle', size=5) }}
+    <span class="ms-2">教师角色同时包含学生所有权限，可访问文献、问答、搜索、笔记等功能。</span>
+</div>
+{% endblock %}

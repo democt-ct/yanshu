@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+
+{% block title %}创新点问答 - 文献库洞察 - {{ app_name }}{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css">
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.5/dist/purify.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/lib/highlight.min.js"></script>
+<style>
+.insights-container {
+    max-width: 900px;
+    margin: 0 auto;
+}
+.insights-messages {
+    min-height: 300px;
+    max-height: 60vh;
+    overflow-y: auto;
+    padding: 1rem;
+    background: #fafafa;
+    border-radius: 0.75rem;
+    border: 1px solid #e5e5e5;
+}
+.insights-input-area {
+    position: sticky;
+    bottom: 0;
+    background: #fff;
+    padding-top: 1rem;
+}
+.insights-welcome {
+    text-align: center;
+    padding: 3rem 1rem;
+}
+.insights-message {
+    margin-bottom: 1.25rem;
+}
+.insights-message.user {
+    text-align: right;
+}
+.insights-message.user .msg-bubble {
+    display: inline-block;
+    background: #f3f4f6;
+    padding: 0.75rem 1rem;
+    border-radius: 1.25rem;
+    max-width: 80%;
+    text-align: left;
+}
+.insights-message.assistant .msg-bubble {
+    background: #fff;
+    border: 1px solid #e5e5e5;
+    padding: 0.75rem 1rem;
+    border-radius: 0.75rem;
+}
+.insights-message .msg-role {
+    font-size: 0.75rem;
+    color: #9ca3af;
+    margin-bottom: 0.25rem;
+    text-transform: uppercase;
+}
+.insights-message.assistant .msg-content {
+    line-height: 1.7;
+}
+.insights-message .msg-content .streaming-pending { opacity: 0.85; }
+.insights-message .msg-content .streaming-pending::after {
+    content: '';
+    display: inline-block;
+    width: 0.5em;
+    height: 1em;
+    margin-left: 1px;
+    background: #6c5ce7;
+    animation: pending-cursor-blink 0.8s step-end infinite;
+    vertical-align: text-bottom;
+}
+@keyframes pending-cursor-blink {
+    50% { opacity: 0; }
+}
+</style>
+{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('创新点问答', [('文献库洞察', '/library'), ('创新点问答', '/library/insights')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+<div class="insights-container">
+    <div class="card border-0 shadow-sm">
+        <div class="card-body">
+            <div class="insights-messages" id="insights-messages">
+                <div class="insights-welcome" id="insights-welcome">
+                    <div class="mb-3">
+                        <i class="bi bi-lightbulb fs-1 text-primary"></i>
+                    </div>
+                    <h5 class="fw-bold">基于你的文献库进行创新点问答</h5>
+                    <p class="text-muted mb-4">
+                        系统将检索你上传的 {{ document_count }} 篇文献，回答关于创新点、方法对比、研究思路等问题。
+                    </p>
+                    <div class="row g-2 justify-content-center">
+                        <div class="col-md-6">
+                            <button class="btn btn-outline-primary btn-sm w-100 mb-2"
+                                    onclick="sendInsightQuestion('这些文献有哪些共同的研究思路？')">
+                                这些文献有哪些共同的研究思路？
+                            </button>
+                        </div>
+                        <div class="col-md-6">
+                            <button class="btn btn-outline-primary btn-sm w-100 mb-2"
+                                    onclick="sendInsightQuestion('总结一下文献中的主要创新点')">
+                                总结一下文献中的主要创新点
+                            </button>
+                        </div>
+                        <div class="col-md-6">
+                            <button class="btn btn-outline-primary btn-sm w-100 mb-2"
+                                    onclick="sendInsightQuestion('不同方法之间的优缺点对比是什么？')">
+                                不同方法之间的优缺点对比是什么？
+                            </button>
+                        </div>
+                        <div class="col-md-6">
+                            <button class="btn btn-outline-primary btn-sm w-100 mb-2"
+                                    onclick="sendInsightQuestion('未来可能的研究方向有哪些？')">
+                                未来可能的研究方向有哪些？
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="insights-input-area">
+                <form id="insights-form" class="input-group">
+                    <input type="text" id="insights-query" class="form-control"
+                           placeholder="输入关于你文献库的问题..." required maxlength="2000">
+                    <button type="submit" class="btn btn-primary" id="insights-send-btn">
+                        <i class="bi bi-send"></i> 发送
+                    </button>
+                </form>
+                <p class="text-muted small mt-2 mb-0">
+                    <i class="bi bi-info-circle me-1"></i>
+                    回答基于你的本地文献库，不涉及联网搜索。
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <a href="/library" class="btn btn-outline-secondary btn-sm mt-4">
+        {{ icon('arrow-left', size=6) }}
+        返回文献库洞察
+    </a>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', path='js/library_insights.js') }}?v=6"></script>
+{% endblock %}

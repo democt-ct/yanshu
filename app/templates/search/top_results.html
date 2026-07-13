@@ -1,0 +1,137 @@
+{% if error %}
+<div class="alert alert-warning">
+    <i class="bi bi-exclamation-triangle-fill me-2"></i>{{ error }}
+</div>
+{% endif %}
+
+{% if warnings %}
+<div class="alert alert-info">
+    <i class="bi bi-info-circle-fill me-2"></i>
+    以下数据源暂时不可用：{% for w in warnings %}{{ w }}{% if not loop.last %}；{% endif %}{% endfor %}
+</div>
+{% endif %}
+
+{% if papers %}
+<div class="mb-3 d-flex align-items-center justify-content-between">
+    <span class="text-muted">
+        找到 <strong class="text-dark">{{ total }}</strong> 篇相关论文
+        {% if filtered_count > 0 %}
+        <span class="badge bg-success ms-1">{{ filtered_count }} 篇顶刊顶会</span>
+        {% endif %}
+    </span>
+    <span class="text-muted small">
+        方向：{{ direction_label }}
+    </span>
+</div>
+
+<div class="list-group">
+    {% for paper in papers %}
+    <div class="list-group-item list-group-item-action">
+        <div class="d-flex w-100 justify-content-between align-items-start">
+            <div class="flex-grow-1">
+                <h5 class="mb-2 fw-bold">
+                    <a href="{{ paper.url }}" target="_blank" class="text-decoration-none">
+                        {{ paper.title }}
+                    </a>
+                    <span class="badge bg-secondary ms-1">{{ paper.source }}</span>
+                    {% if paper.journal_tier %}
+                    <span class="badge 
+                        {% if paper.journal_tier == '顶刊/顶会' %}
+                            bg-success
+                        {% else %}
+                            bg-info
+                        {% endif %}
+                        ms-1">
+                        {{ paper.journal_tier }}
+                    </span>
+                    {% endif %}
+                </h5>
+                <p class="mb-2 text-muted small">
+                    {% if paper.authors %}
+                    <strong>作者：</strong>{{ paper.authors }}
+                    {% endif %}
+                    {% if paper.published_date %}
+                    <span class="ms-2"><i class="bi bi-calendar me-1"></i>{{ paper.published_date }}</span>
+                    {% endif %}
+                    {% if paper.cited_by_count %}
+                    <span class="ms-2"><i class="bi bi-quote me-1"></i>被引 {{ paper.cited_by_count }} 次</span>
+                    {% endif %}
+                </p>
+                {% if paper.venue %}
+                <p class="mb-2 small">
+                    <span class="badge bg-light text-dark border">
+                        <i class="bi bi-journal-text me-1"></i>{{ paper.venue }}
+                    </span>
+                </p>
+                {% endif %}
+                {% if paper.insight %}
+                <div class="alert alert-light border small py-2 mb-2">
+                    <strong><i class="bi bi-lightbulb me-1"></i>摘要要点：</strong>
+                    {{ paper.insight }}
+                </div>
+                {% endif %}
+                <p class="mb-0 small text-secondary">
+                    {% if paper.abstract %}
+                        {{ paper.abstract[:300] }}{% if paper.abstract|length > 300 %}...{% endif %}
+                    {% else %}
+                        <span class="text-muted">摘要缺失</span>
+                    {% endif %}
+                </p>
+            </div>
+            <div class="ms-3 text-nowrap d-flex flex-column gap-2">
+                <form action="/library/quality" method="post" class="d-inline">
+                    <input type="hidden" name="source" value="{{ paper.source }}">
+                    <input type="hidden" name="paper_id" value="{{ paper.paper_id }}">
+                    <input type="hidden" name="title" value="{{ paper.title }}">
+                    <input type="hidden" name="authors" value="{{ paper.authors or '' }}">
+                    <input type="hidden" name="abstract" value="{{ paper.abstract or '' }}">
+                    <input type="hidden" name="url" value="{{ paper.url }}">
+                    <input type="hidden" name="published_date" value="{{ paper.published_date or '' }}">
+                    <input type="hidden" name="venue" value="{{ paper.venue or '' }}">
+                    <input type="hidden" name="cited_by_count" value="{{ paper.cited_by_count or 0 }}">
+                    <input type="hidden" name="journal_tier" value="{{ paper.journal_tier or '' }}">
+                    <button type="submit" class="btn btn-outline-info btn-sm">
+                        <i class="bi bi-graph-up me-1"></i>质量分析
+                    </button>
+                </form>
+                {% if paper.paper_id in bookmarked_ids %}
+                <span class="badge bg-success">
+                    <i class="bi bi-check-lg me-1"></i>已收藏
+                </span>
+                {% else %}
+                <form
+                    hx-post="/search/bookmark"
+                    hx-target="#bookmark-btn-{{ paper.paper_id }}"
+                    hx-swap="outerHTML"
+                    class="d-inline"
+                >
+                    <input type="hidden" name="paper_id" value="{{ paper.paper_id }}">
+                    <input type="hidden" name="source" value="{{ paper.source }}">
+                    <input type="hidden" name="title" value="{{ paper.title }}">
+                    <input type="hidden" name="authors" value="{{ paper.authors }}">
+                    <input type="hidden" name="abstract" value="{{ paper.abstract }}">
+                    <input type="hidden" name="url" value="{{ paper.url }}">
+                    <input type="hidden" name="published_date" value="{{ paper.published_date }}">
+                    <button type="submit" class="btn btn-outline-primary btn-sm w-100">
+                        <i class="bi bi-star me-1"></i>收藏
+                    </button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">
+    <div class="empty-icon"><i class="bi bi-search fs-1"></i></div>
+    <div class="empty-title">未找到相关论文</div>
+    <div class="empty-desc">
+        {% if error %}
+            {{ error }}
+        {% else %}
+            请尝试其他关键词，或检查当前方向的白名单是否覆盖该领域
+        {% endif %}
+    </div>
+</div>
+{% endif %}

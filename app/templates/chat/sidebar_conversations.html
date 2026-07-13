@@ -1,0 +1,11 @@
+{% if conversations %}
+  {% for conv in conversations %}
+  <a class="sidebar-conv-item" href="/chat?conversation_id={{ conv.id }}"
+     title="{{ conv.title or '新对话' }}">
+    <i class="bi bi-chat-left-text"></i>
+    <span class="sidebar-conv-title">{{ conv.title or '新对话' }}</span>
+  </a>
+  {% endfor %}
+{% else %}
+  <div class="sidebar-conv-empty">暂无历史对话</div>
+{% endif %}

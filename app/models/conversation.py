@@ -1,0 +1,34 @@
+"""会话模型。"""
+
+from sqlalchemy import Column, ForeignKey, String
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.orm import relationship
+
+from app.models.base import BaseModel
+
+
+class Conversation(BaseModel):
+    """对话表，保存用户与 AI 的会话元数据。"""
+
+    __tablename__ = "conversations"
+
+    user_id = Column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    title = Column(String(500), nullable=False, default="新对话")
+    document_ids = Column(
+        ARRAY(UUID(as_uuid=True)),
+        nullable=False,
+        default=list,
+    )
+
+    user = relationship("User", backref="conversations")
+    messages = relationship(
+        "Message",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="Message.created_at",
+    )

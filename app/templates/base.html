@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{{ app_name }}{% endblock %}</title>
+
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
+    <!-- HTMX -->
+    <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+    <!-- Alpine.js -->
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.0/dist/cdn.min.js"></script>
+
+    <link rel="stylesheet" href="{{ url_for('static', path='css/style.css') }}?v=3">
+    {% block extra_head %}{% endblock %}
+</head>
+<body>
+    <!-- Toast 容器 -->
+    <div class="toast-container" id="toast-container"></div>
+    <!-- 全局加载遮罩 -->
+    <div class="loading-overlay" id="loading-overlay">
+        <div class="spinner"></div>
+    </div>
+
+    <!-- 顶部导航栏 -->
+    <header class="top-navbar">
+        <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="切换侧边栏" title="切换侧边栏 (Ctrl+B)">
+            <i class="bi bi-list fs-5"></i>
+        </button>
+        <a class="navbar-brand" href="/">
+            <i class="bi bi-cpu me-2 fs-5"></i>
+            {{ app_name }}
+        </a>
+
+        <!-- 全局搜索框（桌面端显示） -->
+        {% if user is defined and user %}
+        <div class="d-none d-md-flex mx-auto" style="max-width: 400px; width: 100%;">
+            <form action="/search" method="get" class="w-100">
+                <div class="input-group input-group-sm">
+                    <span class="input-group-text bg-white border-end-0" style="border-radius: 2rem 0 0 2rem; background: #fff; border-color: #e8ddd0;">
+                        <i class="bi bi-search text-muted"></i>
+                    </span>
+                    <input type="text" name="q" class="form-control border-start-0" placeholder="搜索论文... (Ctrl+K)"
+                           style="border-radius: 0 2rem 2rem 0; font-size: 0.875rem; border-color: #e8ddd0;"
+                           value="{{ request.query_params.get('q', '') }}">
+                </div>
+            </form>
+        </div>
+        {% endif %}
+
+        <div class="nav-user">
+            {% if user is defined and user %}
+            <div class="dropdown">
+                <a href="#" class="dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
+                    {% from "macros/badges.html" import role_badge %}
+                    {{ role_badge(user.role) }}
+                    <span class="d-none d-sm-inline">{{ user.username }}</span>
+                    {% if user.research_direction %}
+                    {% from "macros/badges.html" import direction_badge %}
+                    <span class="d-none d-md-inline">
+                        {{ direction_badge(user.research_direction) }}
+                    </span>
+                    {% endif %}
+                </a>
+                <ul class="dropdown-menu dropdown-menu-end">
+                    <li><a class="dropdown-item" href="/dashboard"><i class="bi bi-speedometer2 me-2"></i>仪表盘</a></li>
+                    <li><a class="dropdown-item" href="/auth/profile"><i class="bi bi-person me-2"></i>个人资料</a></li>
+                    <li><hr class="dropdown-divider"></li>
+                    <li>
+                        <form action="/auth/logout" method="post">
+                            <button type="submit" class="dropdown-item text-danger"><i class="bi bi-box-arrow-right me-2"></i>退出登录</button>
+                        </form>
+                    </li>
+                </ul>
+            </div>
+            {% else %}
+            <a href="/auth/login" class="btn btn-outline-secondary btn-sm">登录</a>
+            <a href="/auth/register" class="btn btn-primary btn-sm ms-2">注册</a>
+            {% endif %}
+        </div>
+    </header>
+
+    <!-- 侧边栏 -->
+    {% if user is defined and user and request.url.path != '/' %}
+    <aside class="sidebar" id="sidebar">
+        <!-- 智能问答 -->
+        <div class="sidebar-section">
+            <div class="sidebar-section-title">智能问答</div>
+            <a href="/chat" class="sidebar-link {% if request.url.path.startswith('/chat') %}active{% endif %}" data-title="AI 智能问答">
+                <span class="sidebar-icon"><i class="bi bi-chat-dots"></i></span>
+                <span class="sidebar-text">AI 智能问答</span>
+            </a>
+
+            <a href="/search" class="sidebar-link {% if request.url.path == '/search' or request.url.path.startswith('/search/') and not request.url.path.startswith('/search/top') %}active{% endif %}" data-title="联网学术搜索">
+                <span class="sidebar-icon"><i class="bi bi-search"></i></span>
+                <span class="sidebar-text">联网学术搜索</span>
+            </a>
+            <a href="/search/top" class="sidebar-link {% if request.url.path.startswith('/search/top') %}active{% endif %}" data-title="顶刊顶会搜索">
+                <span class="sidebar-icon"><i class="bi bi-award"></i></span>
+                <span class="sidebar-text">顶刊顶会搜索</span>
+            </a>
+            <a href="/wiki" class="sidebar-link {% if request.url.path.startswith('/wiki') %}active{% endif %}" data-title="知识库 Wiki">
+                <span class="sidebar-icon"><i class="bi bi-book"></i></span>
+                <span class="sidebar-text">知识库 Wiki</span>
+            </a>
+            <a href="/library" class="sidebar-link {% if request.url.path.startswith('/library') %}active{% endif %}" data-title="文献库洞察">
+                <span class="sidebar-icon"><i class="bi bi-lightbulb"></i></span>
+                <span class="sidebar-text">文献库洞察</span>
+            </a>
+        </div>
+
+        <!-- 文献管理 -->
+        <div class="sidebar-section">
+            <div class="sidebar-section-title">文献管理</div>
+            <a href="/documents" class="sidebar-link {% if request.url.path.startswith('/documents') %}active{% endif %}" data-title="文献列表">
+                <span class="sidebar-icon"><i class="bi bi-journal-text"></i></span>
+                <span class="sidebar-text">文献列表</span>
+            </a>
+            <a href="/documents/upload" class="sidebar-link {% if request.url.path == '/documents/upload' %}active{% endif %}" data-title="上传文献">
+                <span class="sidebar-icon"><i class="bi bi-cloud-upload"></i></span>
+                <span class="sidebar-text">上传文献</span>
+            </a>
+            <a href="/bookmarks" class="sidebar-link {% if request.url.path.startswith('/bookmarks') %}active{% endif %}" data-title="收藏论文">
+                <span class="sidebar-icon"><i class="bi bi-star"></i></span>
+                <span class="sidebar-text">收藏论文</span>
+            </a>
+            <a href="/notes" class="sidebar-link {% if request.url.path.startswith('/notes') %}active{% endif %}" data-title="我的笔记">
+                <span class="sidebar-icon"><i class="bi bi-pencil-square"></i></span>
+                <span class="sidebar-text">我的笔记</span>
+            </a>
+            <a href="/resources" class="sidebar-link {% if request.url.path.startswith('/resources') and not request.url.path.startswith('/resources/') %}active{% endif %}" data-title="教师资料">
+                <span class="sidebar-icon"><i class="bi bi-folder"></i></span>
+                <span class="sidebar-text">教师资料</span>
+            </a>
+        </div>
+
+        <!-- 教师专区 -->
+        {% if user.role == "teacher" or user.role == "admin" %}
+        <div class="sidebar-section">
+            <div class="sidebar-section-title">教师专区</div>
+            <a href="/teacher/resources" class="sidebar-link {% if request.url.path.startswith('/teacher/resources') %}active{% endif %}" data-title="资料管理">
+                <span class="sidebar-icon"><i class="bi bi-folder-check"></i></span>
+                <span class="sidebar-text">资料管理</span>
+            </a>
+            <a href="/teacher/students" class="sidebar-link {% if request.url.path.startswith('/teacher/students') %}active{% endif %}" data-title="学生列表">
+                <span class="sidebar-icon"><i class="bi bi-people"></i></span>
+                <span class="sidebar-text">学生列表</span>
+            </a>
+        </div>
+        {% endif %}
+
+        <!-- 个人 -->
+        <div class="sidebar-section">
+            <div class="sidebar-section-title">个人</div>
+            <a href="/auth/profile" class="sidebar-link {% if request.url.path.startswith('/auth/profile') %}active{% endif %}" data-title="个人资料">
+                <span class="sidebar-icon"><i class="bi bi-person"></i></span>
+                <span class="sidebar-text">个人资料</span>
+            </a>
+        </div>
+
+        <!-- 概览 -->
+        <div class="sidebar-section">
+            <div class="sidebar-section-title">概览</div>
+            <a href="/dashboard" class="sidebar-link {% if request.url.path.startswith('/dashboard') %}active{% endif %}" data-title="仪表盘">
+                <span class="sidebar-icon"><i class="bi bi-speedometer2"></i></span>
+                <span class="sidebar-text">仪表盘</span>
+            </a>
+        </div>
+
+        <!-- 快捷键提示 -->
+        <div class="sidebar-section mt-auto">
+            <div class="sidebar-section-title">帮助</div>
+            <a href="#" class="sidebar-link" onclick="toggleShortcutsPanel(); return false;" data-title="快捷键">
+                <span class="sidebar-icon"><i class="bi bi-keyboard"></i></span>
+                <span class="sidebar-text">快捷键 <kbd class="ms-1" style="font-size:0.65rem;">?</kbd></span>
+            </a>
+        </div>
+    </aside>
+    <div class="sidebar-overlay" id="sidebar-overlay"></div>
+    {% endif %}
+
+    <!-- 主内容区域 -->
+    <div class="main-wrapper {% if not (user is defined and user) %}sidebar-collapsed{% endif %} {% if request.url.path == '/' %}home-no-sidebar{% endif %}" id="main-wrapper">
+        <main class="fade-in">
+            {% block page_header %}{% endblock %}
+            {% block content %}{% endblock %}
+        </main>
+
+        <footer>
+            <small>© 2026 {{ app_name }}. All rights reserved.</small>
+        </footer>
+    </div>
+
+    <!-- Bootstrap 5 JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="{{ url_for('static', path='js/app.js') }}?v=3"></script>
+    {% block extra_js %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block title %}个人资料 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('个人资料') }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/badges.html" import direction_badge, role_badge %}
+{% from "macros/ui.html" import icon %}
+
+<div class="row justify-content-center fade-in">
+    <div class="col-md-8 col-lg-6">
+        <div class="card border-0 shadow">
+            <div class="card-body p-4 p-md-5">
+                <div class="text-center mb-4">
+                    <div class="d-inline-flex align-items-center justify-content-center rounded-circle mb-3" style="width: 64px; height: 64px; background: linear-gradient(135deg, #c65d2a 0%, #e07b3c 100%);">
+                        {{ icon('person', size=1) }}
+                    </div>
+                    <h2 class="fw-bold">个人资料</h2>
+                </div>
+
+                <div class="card bg-light border-0 mb-4">
+                    <div class="card-body">
+                        <div class="row g-3">
+                            <div class="col-sm-4 text-muted small">用户名</div>
+                            <div class="col-sm-8 fw-semibold">{{ user.username }}</div>
+                            <div class="col-12"><hr class="my-1"></div>
+                            <div class="col-sm-4 text-muted small">邮箱</div>
+                            <div class="col-sm-8">{{ user.email }}</div>
+                            <div class="col-12"><hr class="my-1"></div>
+                            <div class="col-sm-4 text-muted small">角色</div>
+                            <div class="col-sm-8">{{ role_badge(user.role) }}</div>
+                            {% if user.research_direction %}
+                            <div class="col-12"><hr class="my-1"></div>
+                            <div class="col-sm-4 text-muted small">研究方向</div>
+                            <div class="col-sm-8">{{ direction_badge(user.research_direction, show_icon=True) }}</div>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+
+                <h5 class="mb-3 fw-bold">设置研究方向</h5>
+                <form action="/auth/profile" method="post">
+                    <div class="mb-3">
+                        <label for="research_direction" class="form-label">研究方向</label>
+                        <select class="form-select" id="research_direction" name="research_direction" required>
+                            {% for value, label in directions %}
+                            <option value="{{ value }}" {% if user.research_direction == value %}selected{% endif %}>
+                                {{ label }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                        <div class="form-text">
+                            设置后，智能问答将优先基于您选择方向的文献资料进行回答。
+                        </div>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button type="submit" class="btn btn-primary">
+                            {{ icon('check-lg', size=6) }}
+                            保存设置
+                        </button>
+                        <a href="/chat" class="btn btn-outline-secondary">返回问答</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+
+{% block title %}论文质量分析 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('论文质量分析', [('文献库洞察', '/library'), ('论文质量分析', '')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+{% set paper = report.paper %}
+{% set scores = report.scores %}
+
+<div class="row g-4">
+    <div class="col-lg-8">
+        <div class="card border-0 shadow-sm">
+            <div class="card-body">
+                <h4 class="fw-bold mb-3">
+                    <a href="{{ paper.url }}" target="_blank" class="text-decoration-none">{{ paper.title }}</a>
+                </h4>
+
+                <p class="text-muted small mb-2">
+                    {% if paper.authors %}
+                    <strong>作者：</strong>{{ paper.authors }}
+                    {% endif %}
+                    {% if paper.published_date %}
+                    <span class="ms-2"><i class="bi bi-calendar me-1"></i>{{ paper.published_date }}</span>
+                    {% endif %}
+                    {% if paper.cited_by_count %}
+                    <span class="ms-2"><i class="bi bi-quote me-1"></i>被引 {{ paper.cited_by_count }} 次</span>
+                    {% endif %}
+                </p>
+
+                {% if paper.venue %}
+                <p class="mb-3">
+                    <span class="badge bg-light text-dark border">
+                        <i class="bi bi-journal-text me-1"></i>{{ paper.venue }}
+                    </span>
+                    {% if scores.tier %}
+                    <span class="badge bg-success ms-1">{{ scores.tier }}</span>
+                    {% endif %}
+                </p>
+                {% endif %}
+
+                <p class="text-secondary small">
+                    {{ paper.abstract[:400] }}{% if paper.abstract|length > 400 %}...{% endif %}
+                </p>
+            </div>
+        </div>
+
+        <div class="card border-0 shadow-sm mt-4">
+            <div class="card-body">
+                <h5 class="fw-bold mb-3">分析说明</h5>
+                <ul class="list-group list-group-flush">
+                    {% for explanation in report.explanations %}
+                    <li class="list-group-item px-0">
+                        <i class="bi bi-check-circle-fill text-success me-2"></i>{{ explanation }}
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-4">
+        <div class="card border-0 shadow-sm">
+            <div class="card-body text-center">
+                <p class="text-muted small mb-1">综合质量评分</p>
+                <div class="display-4 fw-bold text-primary mb-2">{{ "%.2f"|format(scores.overall_score) }}</div>
+                <span class="badge bg-{{ 'success' if scores.overall_score >= 0.8 else ('info' if scores.overall_score >= 0.6 else 'secondary') }}">
+                    {{ report.level }}
+                </span>
+            </div>
+        </div>
+
+        <div class="card border-0 shadow-sm mt-4">
+            <div class="card-body">
+                <h6 class="fw-bold mb-3">分项得分</h6>
+
+                {% set items = [
+                    ('venue_score', 'Venue 质量', 'bi-journal-richtext'),
+                    ('impact_score', '影响力', 'bi-graph-up-arrow'),
+                    ('novelty_score', '新颖度', 'bi-lightning-charge'),
+                    ('relevance_score', '相关性', 'bi-link-45deg')
+                ] %}
+
+                {% for key, label, icon_class in items %}
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span><i class="bi {{ icon_class }} me-1"></i>{{ label }}</span>
+                        <span class="fw-bold">{{ "%.2f"|format(scores[key]) }}</span>
+                    </div>
+                    <div class="progress" style="height: 8px;">
+                        <div class="progress-bar bg-primary" role="progressbar"
+                             style="width: {{ (scores[key] * 100)|int }}%"
+                             aria-valuenow="{{ (scores[key] * 100)|int }}" aria-valuemin="0" aria-valuemax="100"></div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<a href="/library/recommendations" class="btn btn-outline-secondary btn-sm mt-4">
+    {{ icon('arrow-left', size=6) }}
+    返回推荐列表
+</a>
+{% endblock %}

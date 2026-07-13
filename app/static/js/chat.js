@@ -1,0 +1,845 @@
+// 聊天页面专用脚本
+// 依赖：全局的 copyToClipboard、showToast、escapeHtml（由 app/static/js/app.js 提供）
+// 以及 marked、DOMPurify、highlight.js（由 chat.html extra_head 提供）
+
+document.addEventListener('DOMContentLoaded', function () {
+    const form = document.getElementById('chat-form');
+    const queryInput = document.getElementById('query');
+    const messages = document.getElementById('messages');
+    const sendBtn = document.getElementById('send-btn');
+    const chatContainer = document.getElementById('chat-container');
+    const typingIndicator = document.getElementById('typing-indicator');
+    const chatTheme = document.getElementById('chat-theme');
+    const convList = document.getElementById('conv-list');
+    const messagesArea = document.getElementById('chat-messages-area');
+    const includeWebSwitch = document.getElementById('include-web-switch');
+    const retrievingHint = document.getElementById('retrieving-hint');
+    const rightbar = document.getElementById('chat-rightbar');
+    const rightbarToggle = document.getElementById('chat-rightbar-toggle');
+    const rightbarExpandBtn = document.getElementById('rightbar-expand-btn');
+    const rightbarList = document.getElementById('rightbar-list');
+    const rightbarEmpty = document.getElementById('rightbar-empty');
+    const stageStatus = document.getElementById('chat-stage-status');
+    const stageText = document.getElementById('stage-text');
+    let autoScrollEnabled = true;
+
+    // 连接超时：仅用于保护"建立连接后长时间没有任何数据"的情况。
+    const CONNECTION_TIMEOUT_MS = 300000;   // 5分钟
+    const FIRST_BYTE_TIMEOUT_MS = 360000;   // 6分钟
+
+    // 对话历史面板收起/展开
+    const chatConvPanel = document.getElementById('chat-conversations');
+    const convCollapseBtn = document.getElementById('conv-collapse-btn');
+    const convExpandBtn = document.getElementById('conv-expand-btn');
+    // chatTheme 已在上方声明
+
+    function collapseConvPanel() {
+        if (chatConvPanel) chatConvPanel.classList.add('collapsed');
+    }
+    function expandConvPanel() {
+        if (chatConvPanel) chatConvPanel.classList.remove('collapsed');
+    }
+    if (convCollapseBtn) convCollapseBtn.addEventListener('click', collapseConvPanel);
+    if (convExpandBtn) convExpandBtn.addEventListener('click', expandConvPanel);
+
+    // 右侧参考资料栏展开/收起
+    if (rightbar && rightbarToggle) {
+        rightbarToggle.addEventListener('click', function () {
+            rightbar.classList.remove('expanded');
+            rightbarExpandBtn.classList.remove('visible');
+        });
+    }
+
+    // 右侧栏展开按钮
+    if (rightbarExpandBtn) {
+        rightbarExpandBtn.addEventListener('click', function () {
+            rightbar.classList.add('expanded');
+            rightbarExpandBtn.classList.remove('visible');
+        });
+    }
+
+    // 有引用时显示展开按钮
+    window.showRightbarExpand = function() {
+        if (rightbarExpandBtn && rightbarList && rightbarList.children.length > 0) {
+            rightbarExpandBtn.classList.add('visible');
+        }
+    };
+
+    function isSafeUrl(url) {
+        if (!url) return false;
+        url = String(url).trim();
+        if (url.charAt(0) === '/' && url.charAt(1) !== '/') return true;
+        var lower = url.toLowerCase();
+        return lower.indexOf('http://') === 0 || lower.indexOf('https://') === 0;
+    }
+
+    function appendCitations(msgDiv, citations) {
+        if (!citations || citations.length === 0) return;
+
+        var bubble = msgDiv.querySelector('.msg-bubble');
+        if (!bubble) return;
+
+        var block = document.createElement('div');
+        block.className = 'citation-block';
+        block.style.display = 'block';
+        var label = document.createElement('strong');
+        label.textContent = '本次检索资料：';
+        block.appendChild(label);
+
+        var ul = document.createElement('ul');
+        ul.className = 'citation-list';
+        citations.forEach(function (c) {
+            if (!c) return;
+            var li = document.createElement('li');
+            var displayText = '[' + (c.number || '') + '] ' + (c.title || '');
+            var url = c.url;
+            if (url && isSafeUrl(url)) {
+                var a = document.createElement('a');
+                a.href = url;
+                a.target = '_blank';
+                a.rel = 'noopener';
+                a.className = 'citation-link';
+                a.textContent = displayText;
+                li.appendChild(a);
+            } else {
+                var span = document.createElement('span');
+                span.textContent = displayText;
+                li.appendChild(span);
+            }
+            ul.appendChild(li);
+        });
+        block.appendChild(ul);
+        bubble.parentNode.insertBefore(block, bubble.nextSibling);
+
+        // 同步更新右侧参考资料栏
+        renderRightbar(citations);
+    }
+
+    function renderRightbar(citations) {
+        if (!rightbarList || !rightbarEmpty) return;
+        if (!citations || citations.length === 0) {
+            rightbarList.innerHTML = '';
+            rightbarEmpty.style.display = 'flex';
+            return;
+        }
+        rightbarEmpty.style.display = 'none';
+        rightbarList.innerHTML = '';
+        citations.forEach(function (c) {
+            if (!c) return;
+            var url = c.url;
+            var displayText = '[' + (c.number || '') + '] ' + (c.title || '');
+            var container = document.createElement('div');
+            container.className = 'rightbar-item';
+
+            var titleDiv = document.createElement('div');
+            titleDiv.className = 'rightbar-item-title';
+            titleDiv.textContent = displayText;
+
+            var metaDiv = document.createElement('div');
+            metaDiv.className = 'rightbar-item-meta';
+            var meta = c.type === 'local' ? '本地文献' : (c.type === 'wiki' ? '知识库' : '联网论文');
+            metaDiv.textContent = meta + (url && isSafeUrl(url) ? ' · 点击查看原文' : '');
+
+            if (url && isSafeUrl(url)) {
+                var a = document.createElement('a');
+                a.href = url;
+                a.target = '_blank';
+                a.rel = 'noopener';
+                a.className = 'rightbar-item';
+                a.appendChild(titleDiv);
+                a.appendChild(metaDiv);
+                rightbarList.appendChild(a);
+            } else {
+                container.appendChild(titleDiv);
+                container.appendChild(metaDiv);
+                rightbarList.appendChild(container);
+            }
+        });
+        // 有引用时显示展开按钮
+        if (window.showRightbarExpand) window.showRightbarExpand();
+    }
+
+    function parseCitationsFromMsg(msgDiv) {
+        var citations = [];
+        msgDiv.querySelectorAll('.citation-list li').forEach(function (li) {
+            var link = li.querySelector('a');
+            var text = li.textContent.trim();
+            var match = text.match(/^\[(\d+)\]\s*(.*)$/);
+            var number = match ? match[1] : '';
+            var title = match ? match[2] : text;
+            var url = link ? link.getAttribute('href') : null;
+            var type = 'local';
+            if (url) {
+                if (url.indexOf('/wiki/') === 0) type = 'wiki';
+                else if (url.indexOf('/documents/') === 0) type = 'local';
+                else type = 'web';
+            }
+            citations.push({ number: number, title: title, url: url, type: type });
+        });
+        return citations;
+    }
+
+    function isNearBottom() {
+        return messagesArea.scrollHeight - messagesArea.scrollTop - messagesArea.clientHeight <= 50;
+    }
+
+    messagesArea.addEventListener('scroll', function () {
+        autoScrollEnabled = isNearBottom();
+    });
+
+    queryInput.addEventListener('input', function () {
+        this.style.height = 'auto';
+        this.style.height = Math.min(this.scrollHeight, 140) + 'px';
+    });
+
+    queryInput.addEventListener('keydown', function (e) {
+        if (e.isComposing) return;
+        if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            form.dispatchEvent(new Event('submit'));
+        }
+    });
+
+    function scrollToBottom() {
+        messagesArea.scrollTop = messagesArea.scrollHeight;
+    }
+
+    function getConversationId() {
+        return chatTheme.getAttribute('data-conversation-id') ||
+               new URLSearchParams(window.location.search).get('conversation_id');
+    }
+
+    function setConversationId(id) {
+        if (!id) return;
+        chatTheme.setAttribute('data-conversation-id', id);
+        var url = new URL(window.location.href);
+        url.searchParams.set('conversation_id', id);
+        window.history.replaceState({}, '', url.toString());
+    }
+
+    function updateActiveConversation(id) {
+        if (!convList) return;
+        convList.querySelectorAll('.conv-item').forEach(function (item) {
+            var href = item.getAttribute('href') || '';
+            item.classList.toggle('active', href.indexOf('conversation_id=' + id) !== -1);
+        });
+    }
+
+    function updateWelcomeState() {
+        if (messages.children.length > 0) {
+            chatTheme.classList.add('has-messages');
+        }
+    }
+
+    function wireCopyButton(msgDiv) {
+        var copyBtn = msgDiv.querySelector('.copy-btn');
+        if (copyBtn) {
+            copyBtn.addEventListener('click', function () {
+                var contentEl = msgDiv.querySelector('.msg-content');
+                copyToClipboard(getMessageCopyText(contentEl), '已复制');
+            });
+        }
+    }
+
+    /**
+     * 提取消息文本用于复制：将 HTML 块级结构产生的换行/空行压缩为单个空格，
+     * 避免粘贴到输入框后出现上下行或大量空白。
+     */
+    function getMessageCopyText(contentEl) {
+        if (!contentEl) return '';
+        var text = contentEl.innerText || contentEl.textContent || '';
+        return text.replace(/\s+/g, ' ').trim();
+    }
+
+    function renderHistory() {
+        messages.querySelectorAll('.chat-message').forEach(function (msg) {
+            if (msg.dataset.rendered === 'true') return;
+            msg.dataset.rendered = 'true';
+            var contentEl = msg.querySelector('.msg-content');
+            if (!contentEl) return;
+            var role = contentEl.getAttribute('data-role');
+            var rawText = contentEl.textContent;
+            if (role === 'assistant') {
+                contentEl.innerHTML = renderMarkdown(rawText);
+                highlightCode(msg);
+            }
+            wireCopyButton(msg);
+        });
+        updateWelcomeState();
+
+        // 历史会话加载后，把最后一条 AI 回答的引用同步到右侧资料栏
+        var assistantMsgs = messages.querySelectorAll('.chat-message.assistant-msg');
+        if (assistantMsgs.length > 0) {
+            var lastAssistant = assistantMsgs[assistantMsgs.length - 1];
+            renderRightbar(parseCitationsFromMsg(lastAssistant));
+        }
+    }
+
+    function appendUserMessage(text) {
+        var msgId = 'user-msg-' + Date.now();
+        var div = document.createElement('div');
+        div.className = 'chat-message';
+        div.id = msgId;
+        div.innerHTML =
+            '<div class="chat-message-row user">' +
+                '<div class="chat-message-inner">' +
+                    '<div class="msg-bubble">' +
+                        '<div class="msg-content" data-role="user">' + escapeHtml(text) + '</div>' +
+                    '</div>' +
+                    '<div class="msg-actions">' +
+                        '<button type="button" class="copy-btn">复制</button>' +
+                    '</div>' +
+                '</div>' +
+            '</div>';
+        messages.appendChild(div);
+
+        wireCopyButton(div);
+
+        scrollToBottom();
+    }
+
+    function appendAssistantMessage() {
+        var div = document.createElement('div');
+        div.className = 'chat-message assistant-msg';
+        // 不使用 .content 包装层，直接用 .msg-content 作为渲染目标，
+        // 与 renderHistory 保持完全一致的 DOM 结构
+        div.innerHTML =
+            '<div class="chat-message-row assistant">' +
+                '<div class="chat-message-inner">' +
+                    '<div class="msg-role">AI</div>' +
+                    '<div class="msg-bubble">' +
+                        '<div class="msg-content" data-role="assistant"></div>' +
+                    '</div>' +
+                    '<div class="msg-actions">' +
+                        '<button type="button" class="copy-answer-btn">复制</button>' +
+                        '<button type="button" class="regenerate-btn">重新生成</button>' +
+                    '</div>' +
+                '</div>' +
+            '</div>';
+        messages.appendChild(div);
+
+        var contentEl = div.querySelector('.msg-content');
+
+        div.querySelector('.copy-answer-btn').addEventListener('click', function () {
+            if (contentEl) copyToClipboard(getMessageCopyText(contentEl), '回答已复制');
+        });
+
+        div.querySelector('.regenerate-btn').addEventListener('click', function () {
+            var userMsgs = messages.querySelectorAll('.chat-message-row.user .msg-content');
+            if (userMsgs.length > 0) {
+                var last = userMsgs[userMsgs.length - 1];
+                queryInput.value = last.textContent.trim();
+                queryInput.style.height = 'auto';
+                queryInput.style.height = Math.min(queryInput.scrollHeight, 140) + 'px';
+                form.dispatchEvent(new Event('submit'));
+            }
+        });
+
+        scrollToBottom();
+        return { content: contentEl, msgDiv: div };
+    }
+
+    function showTyping() {
+        typingIndicator.style.display = 'block';
+        if (retrievingHint) retrievingHint.style.display = 'block';
+        setStageStatus('正在检索资料...', true);
+        scrollToBottom();
+    }
+
+    function hideTyping() {
+        typingIndicator.style.display = 'none';
+        if (retrievingHint) retrievingHint.style.display = 'none';
+    }
+
+    function setStageStatus(text, active) {
+        if (!stageStatus || !stageText) return;
+        stageText.textContent = text;
+        stageStatus.classList.toggle('active', !!active);
+    }
+
+    function wrapCodeBlocks(html) {
+        var temp = document.createElement('div');
+        temp.innerHTML = html;
+        temp.querySelectorAll('pre code').forEach(function (block) {
+            var pre = block.parentElement;
+            // 避免重复包装已经处理过的代码块
+            if (pre && pre.parentElement && pre.parentElement.classList.contains('code-block-wrapper')) {
+                return;
+            }
+            var wrapper = document.createElement('div');
+            wrapper.className = 'code-block-wrapper';
+            var copyBtn = document.createElement('button');
+            copyBtn.className = 'copy-code-btn';
+            copyBtn.textContent = '复制';
+            copyBtn.addEventListener('click', function () {
+                navigator.clipboard.writeText(block.textContent).then(function () {
+                    copyBtn.textContent = '已复制';
+                    setTimeout(function () { copyBtn.textContent = '复制'; }, 2000);
+                });
+            });
+            pre.parentNode.insertBefore(wrapper, pre);
+            wrapper.appendChild(copyBtn);
+            wrapper.appendChild(pre);
+        });
+        return temp.innerHTML;
+    }
+
+    function highlightCode(el) {
+        el.querySelectorAll('pre code:not(.hljs)').forEach(function (b) { hljs.highlightElement(b); });
+    }
+
+    // ================================================================
+    // 流式 Markdown 渲染器（Block 级增量 + 代码块感知）
+    //
+    // 核心策略：
+    //   1. 检测未闭合的代码块（```）→ 尾部内容按代码处理
+    //   2. 按最后一个 \n\n 拆分文本 → 已完成块 + 当前编辑块
+    //   3. 已完成块 → 标题修正 + 完整 Markdown 解析（marked.js）
+    //   4. 当前编辑块 → 仅内联预览（加粗、斜体、行内代码），不触发块级元素
+    //
+    // 这样可以彻底避免：
+    //   - "## 标题" 在空行到达前被渲染成 <h2>
+    //   - 列表标记 "- item" 在未完成时被解析为 <li>
+    //   - 代码块未闭合导致后续内容全部变为 <code>
+    //   - 表格、引用等块级元素在流式输出中的错乱
+    // ================================================================
+
+    /**
+     * 检测文本中是否有未闭合的代码块（``` 出现奇数次）。
+     */
+    function hasUnclosedFence(text) {
+        var count = 0;
+        var lines = text.split('\n');
+        for (var i = 0; i < lines.length; i++) {
+            if (lines[i].trim().startsWith('```')) count++;
+        }
+        return count % 2 === 1;
+    }
+
+    /**
+     * 找到最后一个未闭合 ``` 所在的行号，无则返回 -1。
+     */
+    function findFenceStart(text) {
+        var lines = text.split('\n');
+        var start = -1;
+        for (var i = 0; i < lines.length; i++) {
+            if (lines[i].trim().startsWith('```')) {
+                start = (start === -1) ? i : -1;
+            }
+        }
+        return start;
+    }
+
+    /**
+     * 内联预览渲染器 — 仅转换加粗、斜体、行内代码，其余全部 HTML 转义。
+     * 用于「当前编辑块」，避免 # - > | 等块级标记被误解析。
+     */
+    function renderInlinePreview(text) {
+        var html = escapeHtml(text);
+        html = html.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+        html = html.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>');
+        html = html.replace(/`([^`\n]+?)`/g, '<code>$1</code>');
+        return html;
+    }
+
+    /**
+     * 修正已完成块中的「标题+正文」粘连问题。
+     * "## 标题。正文" → "## 标题。\n\n正文"
+     */
+    function fixHeadingBodySplit(text) {
+        // 0. 确保 ## 标记在行首 —— 处理 LLM 把 ## 嵌在段落中间的情况
+        //    "方法。## 架构" → "方法。\n## 架构"
+        //    [^\n#] 避免匹配行首已有的 ## 和 "###" 等三级以上标题
+        text = text.replace(/([^\n#])(#{1,6}\s)/g, '$1\n$2');
+
+        // 1. 无空格格式 + 句末标点：##标题。正文
+        text = text.replace(/^(#{1,6})([^#\s][^。！？.!?]*[。！？.!?])(.+)$/gm, '$1 $2\n\n$3');
+        // 2. 有空格格式 + 句末标点：## 标题。正文（LLM 最常见输出）
+        text = text.replace(/^(#{1,6}\s)([^。！？.!?\n]+[。！？.!?])([^\n]+)$/gm, '$1$2\n\n$3');
+
+        // 3. 有空格格式 + 句中停顿标点（，、；：）：## 核心结论，正文...
+        //    {4,30}? 保证标题至少 4 字，且优先在第一个停顿标点处拆分
+        text = text.replace(/^(#{1,6}\s)([^\n]{4,30}?)([，、；：])([^\n]+)$/gm, '$1$2$3\n\n$4');
+        // 4. 无空格格式 + 句中停顿标点
+        text = text.replace(/^(#{1,6})([^#\s][^\n]{3,29}?)([，、；：])([^\n]+)$/gm, '$1 $2$3\n\n$4');
+
+        return text;
+    }
+
+    /**
+     * 渲染已完成块 + 当前编辑块的组合。
+     * @param {string} text - 完整文本（已排除未闭合代码块的情况）
+     * @returns {string} HTML
+     */
+    function renderBlocks(text) {
+        var lastSplit = text.lastIndexOf('\n\n');
+
+        if (lastSplit === -1) {
+            // 无已完成块：全部内容作为当前编辑块，仅内联预览
+            return '<p class="streaming-pending">' + renderInlinePreview(text) + '</p>';
+        }
+
+        var completePart = text.substring(0, lastSplit);
+        var pendingPart = text.substring(lastSplit + 2);
+        var result = '';
+
+        // 已完成块 → 完整 Markdown 解析
+        if (completePart.trim()) {
+            completePart = fixHeadingBodySplit(completePart);
+            var html = marked.parse(completePart, { breaks: true, gfm: true });
+            html = DOMPurify.sanitize(html);
+            result += html;
+        }
+
+        // 当前编辑块 → 仅内联预览
+        if (pendingPart.trim()) {
+            result += '<p class="streaming-pending">' + renderInlinePreview(pendingPart) + '</p>';
+        }
+
+        return wrapCodeBlocks(result);
+    }
+
+    /**
+     * 流式安全的 Markdown → HTML 渲染入口。
+     *
+     * 与旧版的关键差异：
+     *   - 不再每 token 全文走 marked.parse（避免块级误解析）。
+     *   - 未闭合代码块检测，防止后续内容被吞进 <code>。
+     *   - 最后一个 \n\n 之后的内容只做内联预览，不作为块级 Markdown。
+     */
+    function renderMarkdown(text) {
+        // 清理模型输出的 "AI" 前缀
+        text = text.replace(/^AI\s*\n?/, '');
+
+        if (!text.trim()) return '';
+
+        // ---- 代码块感知：未闭合时，尾部按纯代码渲染 ----
+        if (hasUnclosedFence(text)) {
+            var fenceIdx = findFenceStart(text);
+            if (fenceIdx >= 0) {
+                var lines = text.split('\n');
+                var beforeFence = lines.slice(0, fenceIdx).join('\n');
+                var codeLines = lines.slice(fenceIdx).join('\n');
+
+                var result = '';
+                if (beforeFence.trim()) {
+                    result += renderBlocks(beforeFence);
+                }
+                result += '<pre><code>' + escapeHtml(codeLines) + '</code></pre>';
+                return wrapCodeBlocks(result);
+            }
+        }
+
+        // ---- 正常流程：已完成块（Markdown） + 当前编辑块（内联预览） ----
+        return renderBlocks(text);
+    }
+
+    async function ensureConversation(query) {
+        var conversationId = getConversationId();
+        if (conversationId) return conversationId;
+
+        sendBtn.disabled = true;
+        sendBtn.textContent = '...';
+        try {
+            var response = await fetch('/chat/conversations', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'title=' + encodeURIComponent(query.substring(0, 500))
+            });
+            if (!response.ok) throw new Error('创建会话失败');
+            var finalUrl = response.url;
+            var url = new URL(finalUrl, window.location.origin);
+            conversationId = url.searchParams.get('conversation_id');
+            if (!conversationId) throw new Error('未获取到会话 ID');
+            setConversationId(conversationId);
+            return conversationId;
+        } catch (err) {
+            sendBtn.disabled = false;
+            sendBtn.textContent = '↑';
+            showToast('创建会话失败，请重试', 'error');
+            throw err;
+        }
+    }
+
+    function closeActiveEventSource() {
+        if (window.activeEventSource) {
+            try { window.activeEventSource.close(); } catch (e) { /* ignore */ }
+            window.activeEventSource = null;
+        }
+    }
+
+    // 使用 pagehide 替代 beforeunload，避免 Permissions Policy violation
+    window.addEventListener('pagehide', closeActiveEventSource);
+
+    form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+
+        var timeoutId = null;
+
+        // 若当前正在流式生成，点击发送按钮视为停止生成
+        if (window.activeEventSource) {
+            window.stopRequested = true;
+            var activeRequestId = window.activeRequestId;
+            var activeConversationId = getConversationId();
+            // 先通知服务端，再关闭 SSE。这样服务端能区分用户主动停止和
+            // 网络断线/自动重试，并按主动停止的语义保存已生成部分。
+            if (activeRequestId && activeConversationId) {
+                sendBtn.disabled = true;
+                setStageStatus('正在停止生成...', true);
+                fetch('/chat/conversations/' + activeConversationId + '/stop?request_id=' + encodeURIComponent(activeRequestId), {
+                    method: 'POST'
+                }).catch(function (err) {
+                    console.warn('停止请求失败:', err);
+                }).finally(function () {
+                    closeActiveEventSource();
+                    finishStream();
+                });
+            } else {
+                closeActiveEventSource();
+                finishStream();
+            }
+            return;
+        }
+
+        var query = queryInput.value.trim();
+        if (!query) return;
+
+        var conversationId;
+        try {
+            conversationId = await ensureConversation(query);
+        } catch (err) {
+            return;
+        }
+
+        closeActiveEventSource();
+
+        chatTheme.classList.add('has-messages');
+        appendUserMessage(query);
+        queryInput.value = '';
+        queryInput.style.height = 'auto';
+        sendBtn.disabled = true;
+        sendBtn.textContent = '...';
+        showTyping();
+
+        var assistant = null;
+        var answerText = '';
+        var pendingCitations = [];
+        var hasReceivedData = false;
+        var errorHandled = false;
+        var retryCount = 0;
+        var MAX_RETRIES = 2;
+
+        function resetTimeout(isFirstByte) {
+            if (timeoutId) clearTimeout(timeoutId);
+            // 只要收到过数据，就不再因为耗时久而断开；
+            // 首次字节等待时间可以更长，避免 RAG 检索 + LLM 首 token 慢导致误超时。
+            var threshold = (isFirstByte && !hasReceivedData) ? FIRST_BYTE_TIMEOUT_MS : CONNECTION_TIMEOUT_MS;
+            timeoutId = setTimeout(function () {
+                if (!window.activeEventSource) return;
+                // 已经收到过数据时不主动断开，仅更新提示
+                if (hasReceivedData) {
+                    setStageStatus('生成时间较长，仍在继续...', true);
+                    // 继续等待，每 120s 刷新一次提示
+                    resetTimeout(false);
+                    return;
+                }
+                window.activeEventSource.close();
+                finishStream();
+                if (!assistant) assistant = appendAssistantMessage();
+                assistant.content.innerHTML = '<span class="chat-error">响应时间较长，请检查网络或稍后重试。复杂问题需要检索文献，可能需要更长时间。</span>';
+                scrollToBottom();
+            }, threshold);
+        }
+
+        function clearConnectionTimeout() {
+            if (timeoutId) {
+                clearTimeout(timeoutId);
+                timeoutId = null;
+            }
+        }
+
+        function finishStream() {
+            clearConnectionTimeout();
+            sendBtn.disabled = false;
+            sendBtn.textContent = '↑';
+            sendBtn.title = '发送';
+            sendBtn.setAttribute('aria-label', '发送');
+            sendBtn.classList.remove('chat-stop-btn');
+            hideTyping();
+            setStageStatus('准备就绪', false);
+            window.activeEventSource = null;
+            window.activeRequestId = null;
+            window.stopRequested = false;
+        }
+
+        var includeWeb = includeWebSwitch && includeWebSwitch.checked ? 'true' : 'false';
+        // 生成唯一请求 ID，用于服务端停止生成
+        var requestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+
+        function createEventSource(url, currentRequestId) {
+            var evtSource = new EventSource(url);
+            window.activeEventSource = evtSource;
+            window.activeRequestId = currentRequestId;
+            // 发送按钮切换为停止按钮，允许用户中断生成
+            sendBtn.disabled = false;
+            sendBtn.textContent = '■';
+            sendBtn.title = '停止生成';
+            sendBtn.setAttribute('aria-label', '停止生成');
+            sendBtn.classList.add('chat-stop-btn');
+            resetTimeout(true);
+
+            evtSource.onmessage = function (event) {
+                hasReceivedData = true;
+                resetTimeout(false);
+                if (event.data === '[DONE]') {
+                    // 流结束后再完整渲染一次，确保最终格式正确
+                    if (assistant) {
+                        assistant.content.innerHTML = renderMarkdown(answerText + '\n\n');
+                        highlightCode(assistant.msgDiv);
+                        if (pendingCitations.length > 0) {
+                            appendCitations(assistant.msgDiv, pendingCitations);
+                        }
+                    }
+                    finishStream();
+                    evtSource.close();
+                    return;
+                }
+                if (event.data.startsWith('[ERROR]')) {
+                    finishStream();
+                    evtSource.close();
+                    if (!assistant) assistant = appendAssistantMessage();
+                    assistant.content.innerHTML = '<span class="chat-error">' + escapeHtml(event.data.substring(7)) + '</span>';
+                    scrollToBottom();
+                    return;
+                }
+                if (event.data.startsWith('[CITATIONS]')) {
+                    hasReceivedData = true;
+                    try {
+                        pendingCitations = JSON.parse(event.data.substring(11));
+                    } catch (e) {
+                        console.error('解析引用失败:', e);
+                        pendingCitations = [];
+                    }
+                    return;
+                }
+                if (event.data.startsWith('[START]')) {
+                    // 服务端保活/开始事件，无需额外处理
+                    return;
+                }
+                if (event.data.startsWith('[STATUS]')) {
+                    // 分阶段状态更新，让用户了解当前进度
+                    var statusText = event.data.substring(8);
+                    setStageStatus(statusText, true);
+                    return;
+                }
+                setStageStatus('AI 正在生成回答...', true);
+                hideTyping();
+                if (!assistant) assistant = appendAssistantMessage();
+                // 服务端用 JSON.stringify 编码 token，此处解码以还原换行符等特殊字符
+                var token;
+                try {
+                    token = JSON.parse(event.data);
+                } catch (_) {
+                    token = event.data; // 兜底：解码失败则按原文使用
+                }
+                answerText += token;
+                // 实时渲染 Markdown，保持格式跟随输出
+                assistant.content.innerHTML = renderMarkdown(answerText);
+                highlightCode(assistant.msgDiv);
+                if (autoScrollEnabled) scrollToBottom();
+            };
+
+            evtSource.onerror = function (err) {
+                if (errorHandled) return;
+                errorHandled = true;
+                console.error('SSE error:', err);
+                var wasStopped = window.stopRequested;
+                if (!wasStopped && retryCount < MAX_RETRIES) {
+                    retryCount++;
+                    closeActiveEventSource();
+                    clearConnectionTimeout();
+                    // 移除可能不完整的助手消息，重试时重新生成
+                    if (assistant && assistant.msgDiv) {
+                        assistant.msgDiv.remove();
+                        assistant = null;
+                    }
+                    answerText = '';
+                    pendingCitations = [];
+                    hasReceivedData = false;
+                    errorHandled = false;
+                    window.stopRequested = false;
+                    setStageStatus('连接中断，正在重试...', true);
+                    setTimeout(function () {
+                        var retryRequestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+                        var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true';
+                        createEventSource(retryUrl, retryRequestId);
+                    }, Math.min(2000 * retryCount, 6000));
+                    return;
+                }
+                finishStream();
+                evtSource.close();
+                if (wasStopped) return; // 用户主动停止，不显示错误提示
+                if (!hasReceivedData) {
+                    if (!assistant) assistant = appendAssistantMessage();
+                    assistant.content.innerHTML = '<span class="chat-error">连接出错，请稍后重试。</span>';
+                } else {
+                    if (assistant) assistant.content.innerHTML += '<div class="chat-warning mt-2">连接中断，回答可能不完整</div>';
+                }
+                scrollToBottom();
+            };
+        }
+
+        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId);
+        createEventSource(initialUrl, requestId);
+    });
+
+    window.sendQuickQuestion = function (question) {
+        queryInput.value = question;
+        queryInput.style.height = 'auto';
+        queryInput.style.height = Math.min(queryInput.scrollHeight, 140) + 'px';
+        form.dispatchEvent(new Event('submit'));
+    };
+
+    // 初始化渲染服务端下发的历史消息
+    renderHistory();
+
+    // 删除会话按钮（事件委托，兼容 HTMX 动态刷新）
+    if (convList) {
+        convList.addEventListener('click', function (e) {
+            var deleteBtn = e.target.closest('.conv-delete-btn');
+            if (!deleteBtn) return;
+            e.preventDefault();
+            e.stopPropagation();
+
+            var convId = deleteBtn.getAttribute('data-conversation-id');
+            if (!convId) return;
+
+            showConfirm('确定要删除这条对话吗？', function () {
+                fetch('/chat/conversations/' + convId, { method: 'DELETE', redirect: 'manual' })
+                    .then(function (response) {
+                        // redirect: 'manual' 下浏览器返回 opaqueredirect，状态码不可读
+                        if (response.type === 'opaqueredirect' || response.ok || response.status === 204) {
+                            window.location.href = '/chat';
+                        } else {
+                            showToast('删除失败，请重试', 'error');
+                        }
+                    })
+                    .catch(function () {
+                        showToast('删除失败，请检查网络', 'error');
+                    });
+            });
+        });
+    }
+
+    // HTMX 加载会话消息后重新渲染并同步状态
+    document.body.addEventListener('htmx:afterSwap', function (e) {
+        if (e.detail.target.id === 'messages') {
+            renderHistory();
+            var id = new URLSearchParams(window.location.search).get('conversation_id');
+            if (id) {
+                chatTheme.setAttribute('data-conversation-id', id);
+                updateActiveConversation(id);
+            }
+        }
+    });
+});

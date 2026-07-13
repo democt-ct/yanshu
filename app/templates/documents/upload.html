@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+
+{% block title %}上传文献 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('上传文献', [('文献管理', '/documents')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+<div class="row justify-content-center fade-in">
+    <div class="col-md-8 col-lg-6">
+        <div class="card border-0 shadow">
+            <div class="card-body p-4 p-md-5">
+                <div class="text-center mb-4">
+                    <div class="d-inline-flex align-items-center justify-content-center rounded-circle mb-3" style="width: 64px; height: 64px; background: linear-gradient(135deg, #e07b3c 0%, #c65d2a 100%);">
+                        {{ icon('cloud-upload', size=1) }}
+                    </div>
+                    <h2 class="fw-bold">上传文献</h2>
+                    <p class="text-muted small">支持 PDF、DOCX、TXT 格式</p>
+                </div>
+
+                <form action="/documents/upload" method="post" enctype="multipart/form-data" id="upload-form">
+                    <div class="mb-3">
+                        <label for="description" class="form-label">描述（可选）</label>
+                        <textarea class="form-control" id="description" name="description" rows="3" maxlength="2000" placeholder="简要描述文献内容..."></textarea>
+                    </div>
+                    <div class="mb-3">
+                        <label for="research_direction" class="form-label">研究方向</label>
+                        <select class="form-select" id="research_direction" name="research_direction" required>
+                            {% for value, label in directions %}
+                            <option value="{{ value }}"{% if value == default_direction %} selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                        {% if user.role == "student" %}
+                        <div class="form-text">已默认选中您的研究方向，教师上传的文献将共享给同方向学生。</div>
+                        {% else %}
+                        <div class="form-text">请选择该文献所属的研究方向，将共享给该方向的学生。</div>
+                        {% endif %}
+                    </div>
+                    <div class="mb-4">
+                        <label for="file" class="form-label">文献文件</label>
+                        <div class="border border-2 border-dashed rounded-3 p-4 text-center" id="drop-zone" style="border-style: dashed !important; border-color: #dee2e6; transition: all 0.25s;">
+                            {{ icon('cloud-arrow-up', size=1) }}
+                            <p class="text-muted mb-1">点击或拖拽文件到此处上传</p>
+                            <p class="text-muted small">支持 PDF、DOCX、TXT，单文件不超过 50MB</p>
+                            <input type="file" class="form-control d-none" id="file" name="file" accept=".pdf,.docx,.txt" required>
+                            <button type="button" class="btn btn-outline-primary btn-sm" onclick="document.getElementById('file').click()">选择文件</button>
+                        </div>
+                        <div class="form-text mt-2">系统将自动从文献中提取期刊名称和文章标题作为显示名称。</div>
+                        <div id="file-info" class="mt-2" style="display: none;">
+                            <div class="d-flex align-items-center p-2 rounded-2" style="background: rgba(25, 135, 84, 0.05);">
+                                <i class="bi bi-file-earmark-text text-success me-2"></i>
+                                <span id="file-name" class="text-success small fw-medium flex-grow-1"></span>
+                                <span id="file-size" class="text-muted small me-2"></span>
+                                <button type="button" class="btn btn-sm btn-outline-danger" onclick="clearFile()">
+                                    <i class="bi bi-x-lg"></i>
+                                </button>
+                            </div>
+                        </div>
+                        <!-- 上传进度条 -->
+                        <div id="upload-progress" class="mt-2" style="display: none;">
+                            <div class="d-flex justify-content-between small mb-1">
+                                <span class="text-muted">上传中...</span>
+                                <span id="progress-text" class="text-primary fw-medium">0%</span>
+                            </div>
+                            <div class="progress" style="height: 6px;">
+                                <div id="progress-bar" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button type="submit" class="btn btn-primary btn-lg flex-fill" id="submit-btn">
+                            {{ icon('cloud-upload', size=6) }}
+                            上传并处理
+                        </button>
+                        <a href="/documents" class="btn btn-outline-secondary btn-lg">返回列表</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+    const dropZone = document.getElementById('drop-zone');
+    const fileInput = document.getElementById('file');
+    const fileInfo = document.getElementById('file-info');
+    const fileName = document.getElementById('file-name');
+    const fileSize = document.getElementById('file-size');
+    const submitBtn = document.getElementById('submit-btn');
+    const uploadForm = document.getElementById('upload-form');
+    const uploadProgress = document.getElementById('upload-progress');
+    const progressBar = document.getElementById('progress-bar');
+    const progressText = document.getElementById('progress-text');
+
+    // 拖拽效果
+    dropZone.addEventListener('dragover', function(e) {
+        e.preventDefault();
+        this.style.borderColor = '#e07b3c';
+        this.style.backgroundColor = 'rgba(13, 110, 253, 0.05)';
+    });
+
+    dropZone.addEventListener('dragleave', function(e) {
+        e.preventDefault();
+        this.style.borderColor = '#dee2e6';
+        this.style.backgroundColor = '';
+    });
+
+    dropZone.addEventListener('drop', function(e) {
+        e.preventDefault();
+        this.style.borderColor = '#dee2e6';
+        this.style.backgroundColor = '';
+        if (e.dataTransfer.files.length) {
+            fileInput.files = e.dataTransfer.files;
+            showFileInfo(e.dataTransfer.files[0]);
+        }
+    });
+
+    fileInput.addEventListener('change', function() {
+        if (this.files.length) {
+            showFileInfo(this.files[0]);
+        }
+    });
+
+    function formatFileSize(bytes) {
+        if (bytes === 0) return '0 Bytes';
+        const k = 1024;
+        const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    }
+
+    function showFileInfo(file) {
+        fileName.textContent = file.name;
+        fileSize.textContent = formatFileSize(file.size);
+        fileInfo.style.display = 'block';
+        dropZone.style.display = 'none';
+    }
+
+    window.clearFile = function() {
+        fileInput.value = '';
+        fileInfo.style.display = 'none';
+        dropZone.style.display = 'block';
+        uploadProgress.style.display = 'none';
+        progressBar.style.width = '0%';
+        progressText.textContent = '0%';
+    };
+
+    uploadForm.addEventListener('submit', function(e) {
+        if (!fileInput.files.length) {
+            e.preventDefault();
+            showToast('请选择要上传的文件', 'warning');
+            return;
+        }
+        
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>上传中...';
+        uploadProgress.style.display = 'block';
+        
+        // 模拟进度（实际进度需要 XMLHttpRequest 实现）
+        let progress = 0;
+        const progressInterval = setInterval(function() {
+            progress += Math.random() * 15;
+            if (progress > 90) progress = 90;
+            progressBar.style.width = progress + '%';
+            progressText.textContent = Math.round(progress) + '%';
+        }, 300);
+        
+        // 表单提交后清除进度动画
+        uploadForm.addEventListener('load', function() {
+            clearInterval(progressInterval);
+            progressBar.style.width = '100%';
+            progressText.textContent = '100%';
+        }, { once: true });
+    });
+})();
+</script>
+{% endblock %}

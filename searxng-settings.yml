@@ -1,0 +1,11 @@
+use_default_settings: true
+
+search:
+  formats:
+    - html
+    - json
+
+server:
+  secret_key: "BMkfJ3p5vClRzNQ2Hmq8j7yfY2LYnC4JQh4wXLbDoSoEs"
+  image_proxy: true
+  limiter: false

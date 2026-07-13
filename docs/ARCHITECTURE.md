@@ -1,0 +1,783 @@
+# 实验室管理系统 — 项目架构文档
+
+> **版本：** v0.2
+> **技术栈：** FastAPI + Jinja2 + HTMX · Bootstrap 5 + Alpine.js + EasyMDE · PostgreSQL + pgvector · Redis + Celery · Docker
+> **最后更新：** 2026-07-01
+
+---
+
+## 目录
+
+1. [项目概述](#1-项目概述)
+2. [系统架构图](#2-系统架构图)
+3. [项目目录结构](#3-项目目录结构)
+4. [数据库设计](#4-数据库设计)
+5. [API 路由设计](#5-api-路由设计)
+6. [核心服务说明](#6-核心服务说明)
+7. [部署架构](#7-部署架构)
+8. [关键设计决策](#8-关键设计决策)
+9. [错误处理与日志](#9-错误处理与日志)
+
+---
+
+## 1. 项目概述
+
+### 1.1 目标
+
+构建一个面向高校实验室的综合管理系统，提供以下核心能力：
+
+- **文献 RAG 问答：** 学生上传英文论文 PDF/DOCX，系统自动解析元数据（标题/作者）、向量化，支持基于文献内容的智能问答
+- **联网文献搜索与推荐：** 对接 arXiv、Semantic Scholar 等学术 API，支持网页自动化、关键词搜索与智能推荐
+- **个人知识管理：** 笔记系统、文献收藏、标签分类
+- **教师资料管理：** 资料收集、分类、向学生推送分享
+
+### 1.2 用户角色
+
+| 角色              | 权限范围                                                     |
+| ----------------- | ------------------------------------------------------------ |
+| **student** | 文献上传/RAG问答/联网搜索/笔记管理/收藏管理/查看教师分享资料 |
+| **teacher** | 资料上传与管理/学生列表查看/向学生推送资料（含所有学生权限） |
+| **admin**   | 系统管理（预留，v1 不实现）                                  |
+
+---
+
+## 2. 系统架构图
+
+```
+                         ┌──────────────────────┐
+                         │      用户浏览器        │
+                         └──────────┬───────────┘
+                                    │ HTTP
+                         ┌──────────▼───────────┐
+                         │   Nginx (反向代理)    │
+                         │   - 静态文件          │
+                         │   - / → FastAPI       │
+                         │   - SSE 流式代理      │
+                         └──┬───────┬───────┬───┘
+                            │       │       │
+              ┌─────────────▼──┐ ┌──▼─────┐ ┌▼─────────────┐
+              │    FastAPI     │ │ Celery │ │    LLM API    │
+              │  (Web + API)   │ │ Worker │ │ (OpenAI/兼容)  │
+              │                │ │        │ │               │
+              │ - 页面渲染      │ │- 文档   │ │- embedding   │
+              │ - JWT 认证     │ │  解析  │ │- chat/complet │
+              │ - 业务逻辑      │ │- 分块   │ │               │
+              │ - SSE 流式     │ │- 向量化 │ └───────────────┘
+              └──┬──────┬──────┘ └──┬─────┘
+                 │      │          │
+        ┌────────▼──┐ ┌─▼─────┐ ┌──▼──────┐
+        │ PostgreSQL│ │ Redis │ │ 本地文件  │
+        │ +pgvector │ │       │ │ 存储     │
+        │           │ │- 会话  │ │ (uploads)│
+        │- 业务数据  │ │- 缓存  │ │         │
+        │- 向量存储  │ │- 队列  │ │         │
+        └───────────┘ └───────┘ └─────────┘
+```
+
+### 2.1 数据流
+
+```
+文档上传流程:
+  User → POST /documents/upload → 文件保存 → Celery Task
+    → PyMuPDF/python-docx 解析文本 + 提取PDF元数据（标题/作者）
+    → 文本分块 (512 tokens, 128 overlap)
+    → 调用 embedding API 生成向量
+    → 存入 document_chunks (pgvector)
+    → 更新 documents.status = 'ready'
+
+RAG 问答流程:
+  User → GET /chat/conversations/{id}/stream?query=...&request_id=... (SSE)
+    → 调用 embedding API 对 query 生成向量
+    → pgvector 余弦相似度检索 top_k=5 相关 chunks
+    → 拼接 system prompt + chunks + query
+    → 调用 LLM chat/completions API (stream=True)
+    → SSE 逐 token 推送 + 引用来源
+    → POST /chat/conversations/{id}/stop?request_id=... 可主动停止生成
+
+联网搜索流程:
+  User → GET /search → 输入关键词
+    → GET /search/api?q=keyword
+    → 并发请求 arXiv API + Semantic Scholar API
+    → 合并去重 → 返回统一格式论文列表
+    → 用户可一键收藏
+```
+
+---
+
+## 3. 项目目录结构
+
+```
+lab-management/
+│
+├── docker-compose.yml              # 多服务编排
+├── Dockerfile                      # FastAPI 应用镜像
+├── .env.example                    # 环境变量模板
+├── .gitignore
+├── requirements.txt                # Python 依赖
+├── alembic.ini                     # Alembic 配置
+│
+├── scripts/
+│   └── backup.sh                   # 数据库备份脚本
+│
+├── nginx/
+│   └── nginx.conf                  # 反向代理配置
+│
+├── alembic/
+│   ├── env.py
+│   └── versions/                   # 迁移版本文件
+│
+├── uploads/                        # 上传文件存储（Docker volume）
+│
+├── docs/
+│   └── ARCHITECTURE.md             # 本文档
+│
+└── app/
+    ├── __init__.py
+    ├── main.py                     # FastAPI 应用入口 + 生命周期
+    ├── config.py                   # 配置（pydantic-settings）
+    ├── database.py                 # AsyncEngine + session 工厂
+    ├── dependencies.py             # 依赖注入（认证、角色检查）
+    │
+    ├── models/
+    │   ├── __init__.py
+    │   ├── base.py                 # SQLAlchemy declarative base
+    │   ├── user.py                 # User
+    │   ├── document.py             # Document + DocumentChunk
+    │   ├── conversation.py         # Conversation + Message
+    │   ├── note.py                 # Note
+    │   ├── bookmark.py             # PaperBookmark
+    │   └── resource.py             # Resource（教师资料）
+    │
+    ├── schemas/
+    │   ├── __init__.py
+    │   ├── auth.py                 # 认证请求/响应 schema
+    │   ├── document.py
+    │   ├── chat.py
+    │   ├── note.py
+    │   └── search.py
+    │
+    ├── routers/
+    │   ├── __init__.py
+    │   ├── auth.py                 # /auth/*
+    │   ├── dashboard.py            # /dashboard
+    │   ├── documents.py            # /documents/*
+    │   ├── chat.py                 # /chat/*
+    │   ├── search.py               # /search/*
+    │   ├── notes.py                # /notes/*
+    │   ├── bookmarks.py            # /bookmarks/*
+    │   └── teacher.py              # /teacher/*
+    │
+    ├── services/
+    │   ├── __init__.py
+    │   ├── auth_service.py         # 密码哈希、JWT
+    │   ├── document_service.py     # 文档解析与分块
+    │   ├── embedding_service.py    # embedding API 调用
+    │   ├── rag_service.py          # RAG 检索 + LLM 问答
+    │   ├── search_service.py       # arXiv + Semantic Scholar
+    │   └── recommendation_service.py
+    │
+    ├── tasks/
+    │   ├── __init__.py
+    │   ├── celery_app.py           # Celery 实例
+    │   └── document_tasks.py       # 文档处理异步任务
+    │
+    ├── templates/
+    │   ├── base.html               # 基础布局
+    │   ├── auth/
+    │   │   ├── login.html
+    │   │   └── register.html
+    │   ├── dashboard/
+    │   │   ├── student.html
+    │   │   └── teacher.html
+    │   ├── documents/
+    │   │   ├── list.html
+    │   │   └── upload.html
+    │   ├── chat/
+    │   │   └── index.html
+    │   ├── search/
+    │   │   └── index.html
+    │   ├── notes/
+    │   │   ├── list.html
+    │   │   └── edit.html
+    │   └── teacher/
+    │       ├── resources.html
+    │       └── students.html
+    │
+    └── static/
+        ├── css/
+        │   └── style.css
+        └── js/
+            └── app.js
+```
+
+---
+
+## 4. 数据库设计
+
+### 4.1 ER 概览
+
+```
+users ──1:N── documents ──1:N── document_chunks
+  │
+  ├──1:N── conversations ──1:N── messages
+  ├──1:N── notes
+  ├──1:N── paper_bookmarks
+  └──1:N── resources (teacher_id)
+```
+
+### 4.2 表结构
+
+#### users
+
+| 列名            | 类型         | 约束                                             | 说明     |
+| --------------- | ------------ | ------------------------------------------------ | -------- |
+| id              | UUID         | PK, DEFAULT gen_random_uuid()                    |          |
+| email           | VARCHAR(255) | UNIQUE, NOT NULL                                 | 登录邮箱 |
+| username        | VARCHAR(100) | UNIQUE, NOT NULL                                 | 显示名   |
+| hashed_password | VARCHAR(255) | NOT NULL                                         | bcrypt   |
+| role            | VARCHAR(20)  | NOT NULL, CHECK IN ('student','teacher','admin') |          |
+| avatar_url      | VARCHAR(500) |                                                  | 头像     |
+| is_active       | BOOLEAN      | DEFAULT TRUE                                     |          |
+| created_at      | TIMESTAMPTZ  | DEFAULT NOW()                                    |          |
+| updated_at      | TIMESTAMPTZ  | DEFAULT NOW()                                    |          |
+
+#### documents
+
+| 列名          | 类型          | 约束                                                                      | 说明                              |
+| ------------- | ------------- | ------------------------------------------------------------------------- | --------------------------------- |
+| id            | UUID          | PK                                                                        |                                   |
+| user_id       | UUID          | FK → users, NOT NULL                                                     | 上传者                            |
+| filename      | VARCHAR(500)  | NOT NULL                                                                  | 原始文件名                        |
+| file_path     | VARCHAR(1000) | NOT NULL                                                                  | 存储路径                          |
+| file_type     | VARCHAR(50)   | CHECK IN ('pdf','docx','txt')                                             |                                   |
+| file_size     | INTEGER       |                                                                           | 字节数                            |
+| title         | VARCHAR(500)  |                                                                           | 文献标题（自动从 PDF 元数据提取） |
+| authors       | TEXT          |                                                                           | 作者（自动从 PDF 元数据提取）     |
+| status        | VARCHAR(20)   | DEFAULT 'uploading', CHECK IN ('uploading','processing','ready','failed') |                                   |
+| chunk_count   | INTEGER       | DEFAULT 0                                                                 |                                   |
+| error_message | TEXT          |                                                                           | 处理失败时的错误信息              |
+| created_at    | TIMESTAMPTZ   | DEFAULT NOW()                                                             |                                   |
+
+> **注：** 上传 PDF 时 PyMuPDF 自动从 `doc.metadata` 提取 title/author。如提取失败，用户可手动填写。
+
+#### document_chunks
+
+| 列名        | 类型         | 约束                              | 说明                                          |
+| ----------- | ------------ | --------------------------------- | --------------------------------------------- |
+| id          | UUID         | PK                                |                                               |
+| document_id | UUID         | FK → documents ON DELETE CASCADE |                                               |
+| chunk_index | INTEGER      | NOT NULL                          | 分块序号                                      |
+| content     | TEXT         | NOT NULL                          | 文本内容                                      |
+| embedding   | vector(1536) |                                   | OpenAI text-embedding-3-small，英文文献效果好 |
+| metadata    | JSONB        | DEFAULT '{}'                      | {page, title, ...}                            |
+| created_at  | TIMESTAMPTZ  | DEFAULT NOW()                     |                                               |
+
+> **索引：** document_chunks 上创建 IVFFlat 向量索引用于余弦相似度检索，建议 lists=100（数据量增长后可调整）：
+>
+> ```sql
+> CREATE INDEX ON document_chunks USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+> -- 查询时需先 SET ivfflat.probes = 10; 以平衡精度与速度
+> ```
+
+#### conversations
+
+| 列名         | 类型         | 约束             | 说明               |
+| ------------ | ------------ | ---------------- | ------------------ |
+| id           | UUID         | PK               |                    |
+| user_id      | UUID         | FK → users      |                    |
+| title        | VARCHAR(500) | DEFAULT '新对话' |                    |
+| document_ids | UUID[]       | DEFAULT '{}'     | 限定检索的文献范围 |
+| created_at   | TIMESTAMPTZ  | DEFAULT NOW()    |                    |
+| updated_at   | TIMESTAMPTZ  | DEFAULT NOW()    |                    |
+
+#### messages
+
+| 列名            | 类型        | 约束                                  | 说明                                           |
+| --------------- | ----------- | ------------------------------------- | ---------------------------------------------- |
+| id              | UUID        | PK                                    |                                                |
+| conversation_id | UUID        | FK → conversations ON DELETE CASCADE |                                                |
+| role            | VARCHAR(20) | CHECK IN ('user','assistant')         |                                                |
+| content         | TEXT        | NOT NULL                              |                                                |
+| citations       | JSONB       | DEFAULT '[]'                          | [{chunk_id, doc_title, page, content_snippet}] |
+| created_at      | TIMESTAMPTZ | DEFAULT NOW()                         |                                                |
+
+#### notes
+
+| 列名       | 类型          | 约束          | 说明     |
+| ---------- | ------------- | ------------- | -------- |
+| id         | UUID          | PK            |          |
+| user_id    | UUID          | FK → users   |          |
+| title      | VARCHAR(500)  | NOT NULL      |          |
+| content    | TEXT          |               | Markdown |
+| tags       | VARCHAR(50)[] | DEFAULT '{}'  |          |
+| created_at | TIMESTAMPTZ   | DEFAULT NOW() |          |
+| updated_at | TIMESTAMPTZ   | DEFAULT NOW() |          |
+
+#### paper_bookmarks
+
+| 列名           | 类型          | 约束                                  | 说明                            |
+| -------------- | ------------- | ------------------------------------- | ------------------------------- |
+| id             | UUID          | PK                                    |                                 |
+| user_id        | UUID          | FK → users                           |                                 |
+| paper_id       | VARCHAR(200)  | NOT NULL                              | arXiv ID 或 Semantic Scholar ID |
+| source         | VARCHAR(50)   | CHECK IN ('arxiv','semantic_scholar') |                                 |
+| title          | VARCHAR(1000) | NOT NULL                              |                                 |
+| authors        | TEXT          |                                       |                                 |
+| abstract       | TEXT          |                                       |                                 |
+| url            | VARCHAR(2000) |                                       |                                 |
+| published_date | DATE          |                                       |                                 |
+| user_notes     | TEXT          |                                       | 用户备注                        |
+| is_read        | BOOLEAN       | DEFAULT FALSE                         |                                 |
+| created_at     | TIMESTAMPTZ   | DEFAULT NOW()                         |                                 |
+
+#### resources（教师资料）
+
+| 列名            | 类型          | 约束          | 说明                  |
+| --------------- | ------------- | ------------- | --------------------- |
+| id              | UUID          | PK            |                       |
+| teacher_id      | UUID          | FK → users   | 上传教师              |
+| title           | VARCHAR(500)  | NOT NULL      |                       |
+| description     | TEXT          |               |                       |
+| file_path       | VARCHAR(1000) | NOT NULL      |                       |
+| file_type       | VARCHAR(50)   |               |                       |
+| target_students | UUID[]        | DEFAULT '{}'  | 空数组 = 全部学生可见 |
+| created_at      | TIMESTAMPTZ   | DEFAULT NOW() |                       |
+
+---
+
+## 5. API 路由设计
+
+### 5.1 认证 `/auth`
+
+| 方法 | 路径               | 响应     | 说明                  |
+| ---- | ------------------ | -------- | --------------------- |
+| GET  | `/auth/login`    | HTML     | 登录页面              |
+| POST | `/auth/login`    | Redirect | 登录，设置 JWT Cookie |
+| GET  | `/auth/register` | HTML     | 注册页面              |
+| POST | `/auth/register` | Redirect | 注册，自动登录        |
+| GET  | `/auth/logout`   | Redirect | 清除 Cookie           |
+
+> **Token 过期处理：** JWT 存储于 HttpOnly Cookie，过期时间由 `JWT_EXPIRE_MINUTES` 控制（默认 1440 分钟 = 24 小时）。Token 过期后所有受保护路由通过 `dependencies.py` 的 `get_current_user` 依赖返回 302 重定向至 `/auth/login`，前端无需额外处理。v1 不实现 Refresh Token，过期即重新登录。
+
+### 5.2 首页 `/dashboard`
+
+| 方法 | 路径                   | 响应     | 说明                                                         |
+| ---- | ---------------------- | -------- | ------------------------------------------------------------ |
+| GET  | `/dashboard`         | Redirect | student → /dashboard/student, teacher → /dashboard/teacher |
+| GET  | `/dashboard/student` | HTML     | 学生首页：近期笔记/文献/推荐                                 |
+| GET  | `/dashboard/teacher` | HTML     | 教师首页：资料概览/学生概览                                  |
+
+### 5.3 文献管理 `/documents`
+
+| 方法   | 路径                       | 响应             | 说明                             |
+| ------ | -------------------------- | ---------------- | -------------------------------- |
+| GET    | `/documents`             | HTML             | 文献列表                         |
+| GET    | `/documents/upload`      | HTML             | 上传页面                         |
+| POST   | `/documents/upload`      | HTML (HTMX)      | 上传文件，触发异步处理，显示状态 |
+| GET    | `/documents/{id}`        | HTML             | 文献详情 + 分块预览              |
+| DELETE | `/documents/{id}`        | HTML (HTMX)      | 删除文献及相关分块               |
+| GET    | `/documents/{id}/status` | HTML (HTMX 片段) | HTMX 轮询处理状态                |
+
+### 5.4 RAG 问答 `/chat`
+
+| 方法   | 路径                                | 响应                    | 说明                          |
+| ------ | ----------------------------------- | ----------------------- | ----------------------------- |
+| GET    | `/chat`                           | HTML                    | 问答页面（对话列表 + 对话区） |
+| POST   | `/chat/conversations`             | HTML (HTMX)             | 新建对话                                      |
+| GET    | `/chat/conversations/{id}`        | HTML (HTMX)             | 加载历史消息                                  |
+| GET    | `/chat/conversations/{id}/stream` | SSE (text/event-stream) | 发送问题，流式返回回答 + 引用（?query & request_id） |
+| POST   | `/chat/conversations/{id}/stop`   | 204 No Content          | 按 request_id 停止正在进行的生成              |
+| DELETE | `/chat/conversations/{id}`        | HTML (HTMX)             | 删除对话                                      |
+
+### 5.5 联网文献搜索 `/search`
+
+| 方法 | 路径                  | 响应        | 说明                    |
+| ---- | --------------------- | ----------- | ----------------------- |
+| GET  | `/search`           | HTML        | 搜索页面                |
+| GET  | `/search/api`       | HTML (HTMX) | `?q=keyword` 搜索论文 |
+| POST | `/search/bookmark`  | HTML (HTMX) | 收藏论文                |
+| GET  | `/search/recommend` | HTML (HTMX) | 基于上传文献的智能推荐  |
+
+### 5.6 文献收藏 `/bookmarks`
+
+| 方法   | 路径                | 响应        | 说明     |
+| ------ | ------------------- | ----------- | -------- |
+| GET    | `/bookmarks`      | HTML        | 收藏列表 |
+| DELETE | `/bookmarks/{id}` | HTML (HTMX) | 取消收藏 |
+
+### 5.7 个人笔记 `/notes`
+
+| 方法   | 路径            | 响应        | 说明                        |
+| ------ | --------------- | ----------- | --------------------------- |
+| GET    | `/notes`      | HTML        | 笔记列表（标签筛选 + 搜索） |
+| GET    | `/notes/new`  | HTML        | 新建笔记页面                |
+| POST   | `/notes`      | Redirect    | 创建笔记                    |
+| GET    | `/notes/{id}` | HTML        | 编辑页面                    |
+| PUT    | `/notes/{id}` | Redirect    | 更新笔记                    |
+| DELETE | `/notes/{id}` | HTML (HTMX) | 删除笔记                    |
+
+### 5.8 学生查看教师资料 `/resources`
+
+> 学生角色专用，仅能查看分配给自己或全员公开的资料。
+
+| 方法 | 路径                         | 响应         | 说明                                                  |
+| ---- | ---------------------------- | ------------ | ----------------------------------------------------- |
+| GET  | `/resources`               | HTML         | 资料列表（展示 target_students 包含自己或为空的资料） |
+| GET  | `/resources/{id}`          | HTML         | 资料详情 + 文件下载链接                               |
+| GET  | `/resources/{id}/download` | FileResponse | 文件下载（校验权限后返回文件流）                      |
+
+### 5.9 教师功能 `/teacher`
+
+| 方法   | 路径                              | 响应        | 说明           |
+| ------ | --------------------------------- | ----------- | -------------- |
+| GET    | `/teacher/resources`            | HTML        | 资料列表       |
+| GET    | `/teacher/resources/upload`     | HTML        | 上传页面       |
+| POST   | `/teacher/resources/upload`     | Redirect    | 上传资料       |
+| DELETE | `/teacher/resources/{id}`       | HTML (HTMX) | 删除资料       |
+| GET    | `/teacher/students`             | HTML        | 学生列表       |
+| POST   | `/teacher/resources/{id}/share` | HTML (HTMX) | 分享资料给学生 |
+
+---
+
+## 6. 核心服务说明
+
+### 6.1 document_service — 文档解析与分块
+
+```
+输入: file_path, file_type
+流程:
+  1. 根据 file_type 选择解析器:
+     - PDF  → PyMuPDF (fitz)
+         → 提取纯文本 + 页码信息
+         → 读取 doc.metadata 获取 title / author
+     - DOCX → python-docx → 提取段落文本
+     - TXT  → 直接读取 UTF-8
+  2. 按段落 + token 数分块:
+     - chunk_size = 512 tokens (~1200 英文字符)
+     - overlap = 128 tokens
+     - 每个 chunk 记录来源页码
+  3. 批量调用 embedding_service 生成 1536 维向量
+  4. 批量 INSERT INTO document_chunks
+  5. 更新 documents.title, documents.authors（从 PDF 元数据提取）
+  6. 开启 pgvector IVFFlat 索引（首次创建时）
+输出: documents.status = 'ready', documents.chunk_count 更新
+
+校验策略（在 router 层拒绝，不进入 Celery）:
+  - 文件格式: 只允许 .pdf / .docx / .txt（检查 Content-Type + 后缀名双重校验）
+  - 文件大小: > MAX_UPLOAD_SIZE_MB 时立即返回 HTTP 413
+  - 文件名: 使用 uuid4 重命名后存储，原始文件名仅记录在 documents.filename
+```
+
+### 6.2 embedding_service — 向量生成
+
+```
+输入: List[str] (文本块列表)
+调用: POST {LLM_BASE_URL}/embeddings
+  - model: text-embedding-3-small (OpenAI, 英文最优)
+  - 返回 1536 维向量
+输出: List[List[float]]
+```
+
+### 6.3 rag_service — RAG 检索与问答
+
+```
+输入: query (str), document_ids (List[UUID] | None), conversation_id
+流程:
+  1. 对 query 调用 embedding_service 生成向量
+  2. pgvector 相似度检索:
+     SELECT chunk_id, content, metadata, document_id,
+            1 - (embedding <=> query_embedding) AS similarity
+     FROM document_chunks
+     WHERE document_id = ANY($1)  -- 限定文献范围
+     ORDER BY embedding <=> query_embedding
+     LIMIT 5
+  3. 构建 messages:
+     system: "You are an academic research assistant. Answer the user's question
+              based on the provided literature excerpts. Cite sources when possible."
+     context: [chunk1.content, chunk2.content, ...]
+     user: query
+  4. 调用 LLM chat/completions (stream=True)
+  5. SSE 逐 token 推送至浏览器
+  6. 流结束后保存 user message + assistant message（含 citations 引用信息）
+输出: SSE stream (text/event-stream)
+```
+
+### 6.4 search_service — 学术搜索
+
+```
+输入: keyword (str), page (int, default 1), source (str | None)
+流程:
+  1. 并发请求:
+     - arXiv API:
+       GET http://export.arxiv.org/api/query?search_query=all:{keyword}&start={offset}&max_results=10
+       返回 ATOM/XML → 解析 title / authors / summary / id / published
+     - Semantic Scholar:
+       GET https://api.semanticscholar.org/graph/v1/paper/search?query={keyword}&limit=10&fields=title,authors,abstract,url,year,externalIds
+       返回 JSON → 解析为统一格式
+  2. 按 published_date 降序合并去重
+  3. 结果缓存至 Redis (TTL=24h)
+输出: {
+  papers: [
+    {source, paper_id, title, authors, abstract, url, published_date, ...}
+  ],
+  total: int
+}
+```
+
+### 6.5 recommendation_service — 文献推荐
+
+```
+输入: user_id
+流程:
+  1. 查询用户已上传文献的 title 字段
+  2. 提取高频关键词（简单词频 + 停用词过滤）
+  3. 取 top-3 关键词依次调用 search_service
+  4. 汇总结果，过滤已收藏论文
+输出: { recommendations: [{paper_id, title, ...}, ...] }
+```
+
+---
+
+## 7. 部署架构
+
+### 7.1 整体结构
+
+```
+┌──────────────────────────────────────────────┐
+│              宿主机 (开发机/服务器)              │
+│                                              │
+│  ┌────────────────────────────────────────┐  │
+│  │          Docker Compose 网络            │  │
+│  │                                        │  │
+│  │  ┌──────────┐  ┌──────────┐           │  │
+│  │  │  Nginx   │  │  Celery  │           │  │
+│  │  │  :80     │  │  Worker  │           │  │
+│  │  └────┬─────┘  └──────────┘           │  │
+│  │       │                                │  │
+│  │  ┌────▼─────┐  ┌──────────┐           │  │
+│  │  │ FastAPI  │  │  Redis   │           │  │
+│  │  │  :8000   │  │  :6379   │           │  │
+│  │  └──────────┘  └──────────┘           │  │
+│  │                                        │  │
+│  │  ┌──────────────┐  ┌──────────────┐   │  │
+│  │  │ PostgreSQL   │  │   uploads/    │   │  │
+│  │  │ +pgvector    │  │  (volume)     │   │  │
+│  │  │ :5432        │  │               │   │  │
+│  │  └──────────────┘  └──────────────┘   │  │
+│  └────────────────────────────────────────┘  │
+│                                              │
+│  ┌────────────────────────────────────────┐  │
+│  │  Docker Volumes (数据持久化)            │  │
+│  │  - pgdata/  : PostgreSQL 数据文件      │  │
+│  │  - redisdata/: Redis 持久化文件        │  │
+│  │  - uploads/  : 用户上传文献文件         │  │
+│  └────────────────────────────────────────┘  │
+└──────────────────────────────────────────────┘
+```
+
+### 7.2 Docker Compose 配置
+
+```yaml
+# docker-compose.yml
+services:
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./app/static:/static:ro
+    depends_on:
+      - app
+
+  app:
+    build: .
+    env_file:
+      - .env
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  celery-worker:
+    build: .
+    command: celery -A app.tasks.celery_app worker --loglevel=info --concurrency=2
+    env_file:
+      - .env
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: lab_management
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lab -d lab_management"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redisdata:/data
+
+volumes:
+  pgdata:       # PostgreSQL 数据持久化
+  redisdata:    # Redis 持久化
+  uploads:      # 用户上传文献文件持久化
+```
+
+### 7.3 环境变量
+
+```bash
+# .env.example — 复制为 .env 后填写
+
+# ---------- 应用 ----------
+APP_NAME=LabManagement
+SECRET_KEY=change-me-to-a-random-string-64-chars
+DEBUG=true
+
+# ---------- 数据库 ----------
+DB_PASSWORD=change-me
+DATABASE_URL=postgresql+asyncpg://lab:${DB_PASSWORD}@postgres:5432/lab_management
+
+# ---------- Redis ----------
+REDIS_URL=redis://redis:6379/0
+
+# ---------- LLM (OpenAI 或兼容 API) ----------
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_API_KEY=sk-xxx
+LLM_MODEL=gpt-4o-mini
+EMBEDDING_MODEL=text-embedding-3-small
+
+# ---------- JWT ----------
+JWT_SECRET=change-me
+JWT_ALGORITHM=HS256
+JWT_EXPIRE_MINUTES=1440
+
+# ---------- 上传 ----------
+UPLOAD_DIR=./uploads
+MAX_UPLOAD_SIZE_MB=50
+```
+
+### 7.4 启动步骤
+
+```bash
+# 1. 克隆项目
+git clone <repo-url> lab-management
+cd lab-management
+
+# 2. 配置环境变量
+cp .env.example .env
+# 编辑 .env，必填项：DB_PASSWORD、LLM_API_KEY、JWT_SECRET、SECRET_KEY
+
+# 3. 启动所有服务
+docker compose up -d
+
+# 4. 执行数据库迁移（首次）
+docker compose exec app alembic upgrade head
+
+# 5. 浏览器访问
+# http://localhost
+```
+
+### 7.5 数据库备份
+
+提供手动备份脚本，定时任务按需配置：
+
+```bash
+# scripts/backup.sh
+#!/bin/bash
+BACKUP_DIR="./backups"
+TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+DB_PASSWORD=$(grep DB_PASSWORD .env | cut -d '=' -f2)
+
+mkdir -p "$BACKUP_DIR"
+
+docker compose exec -T postgres pg_dump -U lab lab_management > "$BACKUP_DIR/lab_backup_$TIMESTAMP.sql"
+
+# 保留最近 7 天的备份
+find "$BACKUP_DIR" -name "lab_backup_*.sql" -mtime +7 -delete
+
+echo "Backup saved: $BACKUP_DIR/lab_backup_$TIMESTAMP.sql"
+```
+
+```bash
+# 手动备份
+bash scripts/backup.sh
+
+# 恢复备份
+docker compose exec -T postgres psql -U lab lab_management < backups/lab_backup_20260120_120000.sql
+```
+
+---
+
+## 9. 错误处理与日志
+
+### 9.1 全局异常处理
+
+在 `app/main.py` 通过 FastAPI 的 `exception_handler` 统一处理：
+
+| 异常类型                   | HTTP 状态码 | 处理方式                                          |
+| -------------------------- | ----------- | ------------------------------------------------- |
+| `AuthenticationError`    | 401         | 重定向至`/auth/login`                           |
+| `PermissionError`        | 403         | 返回 403 页面                                     |
+| `HTTPException(404)`     | 404         | 返回 404 页面                                     |
+| `RequestValidationError` | 422         | HTMX 请求返回错误片段 HTML，普通请求返回 JSON     |
+| 未捕获异常 (`Exception`) | 500         | 记录完整堆栈日志，返回通用 500 页面（不暴露细节） |
+
+### 9.2 日志配置
+
+```python
+# app/main.py 生命周期中配置
+import logging
+
+logging.basicConfig(
+    level=logging.INFO,          # 生产改为 WARNING
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+# Celery Worker 单独在 celery_app.py 中配置相同格式
+```
+
+关键日志点：
+
+- 文档处理任务开始/完成/失败（含 `document_id`）
+- LLM API 调用耗时与 Token 用量
+- arXiv / Semantic Scholar 请求异常（不中断主流程，记录 WARNING）
+- 用户登录失败（记录 IP，防暴力破解排查）
+
+---
+
+## 8. 关键设计决策
+
+| 决策项      | 选择                     | 理由                                                            |
+| ----------- | ------------------------ | --------------------------------------------------------------- |
+| Web 框架    | FastAPI                  | 原生 async、自动 OpenAPI 文档、SSE 支持好                       |
+| 模板引擎    | Jinja2                   | FastAPI 内置，性能好，服务端渲染                                |
+| 前端交互    | HTMX + Alpine.js         | 无需 SPA 框架，HTMX 做局部刷新/轮询，Alpine.js 处理少量 JS 交互 |
+| CSS 框架    | Bootstrap 5              | 组件完善、文档丰富、上手快，CDN 直接引入                        |
+| 流式回答    | SSE (Server-Sent Events) | 原生浏览器支持，比 WebSocket 轻量，适合单向流式输出             |
+| 向量存储    | pgvector (IVFFlat)       | 和业务数据同库，零额外运维；数据量 < 100 万时 IVFFlat 足够      |
+| 向量维度    | 1536                     | text-embedding-3-small 维度，英文文献效果最优                   |
+| 文档分块    | 512 tokens + 128 overlap | RAG 标准实践，英文论文语境下检索精度和上下文完整度均衡          |
+| PDF 解析    | PyMuPDF (fitz)           | 纯 Python、速度快，同时支持文本提取和元数据读取（标题/作者）    |
+| 异步任务    | Celery + Redis           | 文档解析可能耗时数十秒，不可阻塞 HTTP 请求                      |
+| 文献搜索    | arXiv + Semantic Scholar | 免费、无需 API Key、覆盖主流英文学术文献                        |
+| 富文本编辑  | EasyMDE (Markdown)       | 轻量、Markdown 友好、便于后续检索                               |
+| Python 版本 | 3.12                     | 稳定最新版，asyncio 完善                                        |
+| 文件存储    | 本地存储                 | Docker volume 挂载，后期可迁移至 S3/MinIO                       |
+| 数据库      | PostgreSQL 16 + pgvector | Docker 容器运行，命名 volume 持久化，pg_dump 备份               |
+| 部署        | Docker Compose           | 一键启动所有服务，本地开发与后期服务器部署命令一致              |

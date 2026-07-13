@@ -1,0 +1,173 @@
+"""FastAPI 应用入口。"""
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from jose import JWTError, jwt
+
+from app.config import get_settings
+from app.routers import (
+    auth,
+    bookmarks,
+    chat,
+    dashboard,
+    documents,
+    library,
+    notes,
+    resources,
+    search,
+    teacher,
+    wiki,
+)
+from app.services.cache_service import get_search_cache
+from app.services.http_client import close_async_client
+from app.services.auth_service import get_user_by_id
+from app.templating import templates
+
+settings = get_settings()
+
+# 配置日志
+logging.basicConfig(
+    level=getattr(logging, settings.log_level.upper(), logging.INFO),
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期上下文：启动时预热全局 HTTP client，关闭时释放资源。"""
+    logger.info("%s 启动完成", settings.app_name)
+    yield
+    logger.info("%s 关闭中...", settings.app_name)
+    try:
+        await get_search_cache().close()
+    except Exception as exc:
+        logger.warning("关闭搜索缓存连接失败: %s", exc)
+    await close_async_client()
+
+
+# 创建 FastAPI 应用
+app = FastAPI(
+    title=settings.app_name,
+    description="面向高校实验室的综合管理系统",
+    version="0.1.0",
+    debug=settings.debug,
+    lifespan=lifespan,
+)
+
+# 挂载静态文件
+app.mount("/static", StaticFiles(directory="app/static"), name="static")
+
+
+@app.middleware("http")
+async def no_cache_middleware(request: Request, call_next):
+    """开发模式：禁用 HTML 页面缓存，刷新浏览器即可看到最新修改。"""
+    response = await call_next(request)
+    content_type = response.headers.get("content-type", "")
+    if "text/html" in content_type:
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
+@app.get("/favicon.ico")
+async def favicon() -> Response:
+    """返回空响应，避免浏览器 favicon 请求产生 404 日志。"""
+    return Response(status_code=204)
+
+
+@app.get("/", response_class=HTMLResponse)
+async def root(request: Request) -> HTMLResponse:
+    """首页，显示系统欢迎信息。"""
+    user = await _get_current_user_or_none(request)
+    return templates.TemplateResponse(request, "index.html", {"user": user})
+
+
+async def _get_current_user_or_none(request: Request):
+    """尝试从 JWT 获取当前用户，未登录或失败时返回 None（用于首页等匿名场景）。"""
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from app.database import AsyncSessionLocal
+
+    token_str = request.cookies.get("access_token")
+    if not token_str:
+        auth_header = request.headers.get("authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            token_str = auth_header[7:]
+    if not token_str:
+        return None
+
+    try:
+        payload = jwt.decode(token_str, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+        user_id = payload.get("sub")
+        if not user_id:
+            return None
+    except JWTError:
+        return None
+
+    async with AsyncSessionLocal() as db:
+        user = await get_user_by_id(db, user_id)
+        if user is None or not user.is_active:
+            return None
+        return user
+
+
+@app.get("/health")
+async def health_check() -> dict:
+    """健康检查端点。"""
+    return {"status": "ok", "app": settings.app_name}
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> Response:
+    """对未认证的 HTML 请求重定向到登录页。"""
+    if exc.status_code == status.HTTP_401_UNAUTHORIZED and "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse(url="/auth/login", status_code=status.HTTP_303_SEE_OTHER)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+    )
+
+
+# ---------- 全局异常处理 ----------
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    """处理请求参数校验错误。"""
+    logger.warning("请求校验失败: %s", exc.errors())
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"detail": exc.errors()},
+    )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """捕获未处理异常，避免泄露敏感信息。"""
+    logger.exception("未捕获异常: %s", exc)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "服务器内部错误，请稍后重试"},
+    )
+
+
+# 注册路由
+app.include_router(auth.router)
+app.include_router(dashboard.router)
+app.include_router(documents.router)
+app.include_router(library.router)
+app.include_router(chat.router)
+app.include_router(wiki.router)
+app.include_router(search.router)
+app.include_router(bookmarks.router)
+app.include_router(notes.router)
+app.include_router(teacher.router)
+app.include_router(resources.router)

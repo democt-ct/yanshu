@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+
+{% block title %}联网学术搜索 - {{ app_name }}{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import empty_state, icon %}
+
+<div class="row">
+    <div class="col-lg-8 mx-auto">
+        <div class="text-center mb-5">
+            <div class="d-inline-flex align-items-center justify-content-center rounded-circle mb-3" style="width: 72px; height: 72px; background: linear-gradient(135deg, #e07b3c 0%, #c65d2a 100%);">
+                {{ icon('search', size=1) }}
+            </div>
+            <h2 class="fw-bold mb-2">{{ icon('search', size=5) }} 联网学术搜索</h2>
+            <p class="text-muted">对接 arXiv 和 Semantic Scholar，搜索英文学术论文</p>
+        </div>
+
+        <!-- 搜索表单 -->
+        <form
+            hx-get="/search/htmx"
+            hx-target="#search-results"
+            hx-indicator="#search-indicator"
+            class="mb-4 position-relative"
+            id="search-form"
+        >
+            <div class="input-group input-group-lg shadow-sm rounded-3 overflow-hidden">
+                <input
+                    type="text"
+                    name="q"
+                    id="search-input"
+                    class="form-control border-0"
+                    placeholder="输入关键词，如：machine learning, deep learning..."
+                    required
+                    minlength="1"
+                    maxlength="200"
+                    style="padding-left: 1.5rem;"
+                    autocomplete="off"
+                >
+                <button class="btn btn-primary px-4" type="submit">
+                    <span class="htmx-indicator spinner-border spinner-border-sm me-2" id="search-indicator"></span>
+                    {{ icon('search', size=6) }}
+                    搜索
+                </button>
+            </div>
+            
+            <!-- 搜索历史 -->
+            <div id="search-history" class="mt-2 d-none">
+                <small class="text-muted">最近搜索：</small>
+                <span id="history-tags"></span>
+            </div>
+        </form>
+
+        <!-- 热门搜索 -->
+        <div class="mb-4">
+            <small class="text-muted">热门搜索：</small>
+            <div class="d-inline-flex flex-wrap gap-1 mt-1">
+                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('object detection')">object detection</button>
+                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('YOLO')">YOLO</button>
+                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('DETR transformer')">DETR</button>
+                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('instance segmentation')">instance segmentation</button>
+                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('feature pyramid network')">FPN</button>
+                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('knowledge distillation detection')">知识蒸馏检测</button>
+            </div>
+        </div>
+
+        <div id="search-results">
+            {{ empty_state('search', '输入关键词开始搜索', '支持搜索论文标题、作者、摘要等，按 Ctrl+K 快速聚焦搜索') }}
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+    const searchInput = document.getElementById('search-input');
+    const searchForm = document.getElementById('search-form');
+    
+    // 搜索历史管理
+    const HISTORY_KEY = 'search_history';
+    const MAX_HISTORY = 5;
+    
+    function getSearchHistory() {
+        try {
+            return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+        } catch (e) {
+            return [];
+        }
+    }
+    
+    function saveSearchHistory(query) {
+        if (!query || query.trim().length < 2) return;
+        let history = getSearchHistory();
+        history = history.filter(item => item !== query);
+        history.unshift(query);
+        if (history.length > MAX_HISTORY) history = history.slice(0, MAX_HISTORY);
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+        renderSearchHistory();
+    }
+    
+    function renderSearchHistory() {
+        const history = getSearchHistory();
+        const container = document.getElementById('search-history');
+        const tagsContainer = document.getElementById('history-tags');
+        if (history.length === 0) {
+            container.classList.add('d-none');
+            return;
+        }
+        container.classList.remove('d-none');
+        tagsContainer.innerHTML = history.map(item => 
+            `<button class="btn btn-sm btn-outline-primary rounded-pill me-1 mb-1" onclick="quickSearch('${item.replace(/'/g, "\\'")}')">${item}</button>`
+        ).join('');
+    }
+    
+    // 表单提交时保存历史
+    searchForm.addEventListener('submit', function() {
+        saveSearchHistory(searchInput.value.trim());
+    });
+    
+    // 初始化渲染历史
+    renderSearchHistory();
+    
+    // 键盘导航
+    let selectedIndex = -1;
+    searchInput.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter') {
+            selectedIndex = -1;
+        }
+    });
+})();
+
+// 全局快速搜索函数
+window.quickSearch = function(query) {
+    const input = document.getElementById('search-input');
+    if (input) {
+        input.value = query;
+        input.focus();
+        // 触发搜索
+        const form = document.getElementById('search-form');
+        if (form) {
+            form.dispatchEvent(new Event('submit'));
+        }
+    }
+};
+</script>
+{% endblock %}

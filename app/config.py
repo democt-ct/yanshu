@@ -1,0 +1,153 @@
+"""应用配置管理，统一通过 pydantic-settings 读取环境变量。"""
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """应用配置类。"""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # 应用
+    app_name: str = Field(default="LabManagement", alias="APP_NAME")
+    secret_key: str = Field(default="change-me", alias="SECRET_KEY")
+    debug: bool = Field(default=False, alias="DEBUG")
+    log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+
+    # 数据库
+    database_url: str = Field(
+        default="postgresql+asyncpg://lab:lab_password@127.0.0.1:5432/lab_management",
+        alias="DATABASE_URL",
+    )
+
+    # Redis
+    redis_url: str = Field(default="redis://127.0.0.1:6379/0", alias="REDIS_URL")
+
+    # LLM
+    llm_base_url: str = Field(default="https://api.deepseek.com/v1", alias="LLM_BASE_URL")
+    llm_api_key: str = Field(default="", alias="LLM_API_KEY")
+    llm_model: str = Field(default="deepseek-chat", alias="LLM_MODEL")
+    embedding_model: str = Field(default="text-embedding-3-small", alias="EMBEDDING_MODEL")
+    embedding_dimension: int = Field(
+        default=1024, alias="EMBEDDING_DIMENSION"
+    )
+    embedding_base_url: str | None = Field(default=None, alias="EMBEDDING_BASE_URL")
+    embedding_api_key: str | None = Field(default=None, alias="EMBEDDING_API_KEY")
+    # dashscope = 阿里百炼原生 TextEmbedding API，openai = OpenAI 兼容接口
+    embedding_provider: str = Field(default="auto", alias="EMBEDDING_PROVIDER")
+    embedding_batch_size: int = Field(default=50, alias="EMBEDDING_BATCH_SIZE")
+    # DashScope 单次最多 25 条文本
+    embedding_dashscope_batch_max: int = Field(default=25, alias="EMBEDDING_DASHSCOPE_BATCH_MAX")
+
+    # 学术搜索外部 API（建议配置 Key，可显著降低 429 限流）
+    openalex_api_key: str | None = Field(default=None, alias="OPENALEX_API_KEY")
+    semantic_scholar_api_key: str | None = Field(default=None, alias="SEMANTIC_SCHOLAR_API_KEY")
+
+    # 搜索缓存
+    search_cache_enabled: bool = Field(default=True, alias="SEARCH_CACHE_ENABLED")
+    search_cache_ttl_seconds: int = Field(default=3600, alias="SEARCH_CACHE_TTL_SECONDS")
+
+    # 搜索请求/重试参数
+    search_timeout_seconds: float = Field(default=30.0, alias="SEARCH_TIMEOUT_SECONDS")
+    search_max_retries: int = Field(default=2, alias="SEARCH_MAX_RETRIES")
+    search_retry_base_wait: float = Field(default=2.0, alias="SEARCH_RETRY_BASE_WAIT")
+    search_retry_max_wait: float = Field(default=15.0, alias="SEARCH_RETRY_MAX_WAIT")
+
+    # HTTP 客户端连接池
+    http_http2_enabled: bool = Field(default=False, alias="HTTP_HTTP2_ENABLED")
+    http_max_connections: int = Field(default=100, alias="HTTP_MAX_CONNECTIONS")
+    http_max_keepalive_connections: int = Field(default=20, alias="HTTP_MAX_KEEPALIVE_CONNECTIONS")
+    http_connect_timeout: float = Field(default=10.0, alias="HTTP_CONNECT_TIMEOUT")
+    http_read_timeout: float = Field(default=300.0, alias="HTTP_READ_TIMEOUT")
+    http_write_timeout: float = Field(default=60.0, alias="HTTP_WRITE_TIMEOUT")
+    http_pool_timeout: float = Field(default=10.0, alias="HTTP_POOL_TIMEOUT")
+
+    # RAG
+    chunk_size: int = Field(default=300, alias="CHUNK_SIZE")
+    chunk_overlap: int = Field(default=60, alias="CHUNK_OVERLAP")
+    top_k: int = Field(default=5, alias="TOP_K")
+    max_chunks_per_doc: int = Field(default=200, alias="MAX_CHUNKS_PER_DOC")
+    rag_query_rewrite_enabled: bool = Field(default=False, alias="RAG_QUERY_REWRITE_ENABLED")
+    rag_rewrite_variants: int = Field(default=3, alias="RAG_REWRITE_VARIANTS")
+    rag_rewrite_temperature: float = Field(default=0.3, alias="RAG_REWRITE_TEMPERATURE")
+    rag_max_tokens: int = Field(default=2048, alias="RAG_MAX_TOKENS")
+    rag_wiki_similarity_threshold: float = Field(
+        default=0.35, alias="RAG_WIKI_SIMILARITY_THRESHOLD"
+    )
+    rag_context_max_items: int = Field(default=6, alias="RAG_CONTEXT_MAX_ITEMS")
+    rag_context_max_chars: int = Field(default=12000, alias="RAG_CONTEXT_MAX_CHARS")
+    rag_context_chunk_max_chars: int = Field(
+        default=1600, alias="RAG_CONTEXT_CHUNK_MAX_CHARS"
+    )
+
+    # Wiki
+    wiki_generation_enabled: bool = Field(default=True, alias="WIKI_GENERATION_ENABLED")
+    wiki_max_entities_per_doc: int = Field(default=5, alias="WIKI_MAX_ENTITIES_PER_DOC")
+    wiki_max_topics_per_doc: int = Field(default=3, alias="WIKI_MAX_TOPICS_PER_DOC")
+    wiki_min_text_length: int = Field(default=100, alias="WIKI_MIN_TEXT_LENGTH")
+
+    # 推荐
+    recommendation_recent_years: int = Field(default=3, alias="RECOMMENDATION_RECENT_YEARS")
+    recommendation_recent_years_strict: int = Field(
+        default=2, alias="RECOMMENDATION_RECENT_YEARS_STRICT"
+    )
+    recommendation_recent_min_ratio: float = Field(
+        default=0.6, alias="RECOMMENDATION_RECENT_MIN_RATIO"
+    )
+    recommendation_novelty_weight: float = Field(
+        default=0.35, alias="RECOMMENDATION_NOVELTY_WEIGHT"
+    )
+    recommendation_venue_weight: float = Field(default=0.30, alias="RECOMMENDATION_VENUE_WEIGHT")
+    recommendation_impact_weight: float = Field(default=0.20, alias="RECOMMENDATION_IMPACT_WEIGHT")
+    recommendation_relevance_weight: float = Field(
+        default=0.15, alias="RECOMMENDATION_RELEVANCE_WEIGHT"
+    )
+    recommendation_prefer_recent_novelty_boost: float = Field(
+        default=0.25, alias="RECOMMENDATION_PREFER_RECENT_NOVELTY_BOOST"
+    )
+    recommendation_search_from_years: int = Field(
+        default=5, alias="RECOMMENDATION_SEARCH_FROM_YEARS"
+    )
+    recommendation_pool_multiplier: int = Field(default=3, alias="RECOMMENDATION_POOL_MULTIPLIER")
+
+    # 推荐链路 LLM 功能开关：仅保留聊天入口的意图分类（可选 1 次 LLM 调用）
+    recommendation_llm_intent_detection_enabled: bool = Field(
+        default=False, alias="RECOMMENDATION_LLM_INTENT_DETECTION_ENABLED"
+    )
+    recommendation_llm_timeout_seconds: float = Field(
+        default=5.0, alias="RECOMMENDATION_LLM_TIMEOUT_SECONDS"
+    )
+    # 离线 LLM 富化开关：用于后台生成方向核心词/venue 别名，不影响在线延迟
+    recommendation_offline_enrichment_enabled: bool = Field(
+        default=False, alias="RECOMMENDATION_OFFLINE_ENRICHMENT_ENABLED"
+    )
+    recommendation_enrichment_timeout_seconds: float = Field(
+        default=30.0, alias="RECOMMENDATION_ENRICHMENT_TIMEOUT_SECONDS"
+    )
+
+    # JWT
+    jwt_secret: str = Field(default="change-me", alias="JWT_SECRET")
+    jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
+    jwt_expire_minutes: int = Field(default=1440, alias="JWT_EXPIRE_MINUTES")
+
+    # 上传
+    upload_dir: str = Field(default="./uploads", alias="UPLOAD_DIR")
+    max_upload_size_mb: int = Field(default=50, alias="MAX_UPLOAD_SIZE_MB")
+
+    @property
+    def max_upload_size_bytes(self) -> int:
+        """返回最大上传文件大小（字节）。"""
+        return self.max_upload_size_mb * 1024 * 1024
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """获取配置单例。"""
+    return Settings()

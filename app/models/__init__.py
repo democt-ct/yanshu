@@ -1,0 +1,31 @@
+"""模型包。"""
+
+from app.models.bookmark import PaperBookmark
+from app.models.conversation import Conversation
+from app.models.document import Document
+from app.models.document_chunk import DocumentChunk
+from app.models.journal import JournalProfile
+from app.models.message import Message
+from app.models.note import Note
+from app.models.recommendation import DirectionProfile, RecommendedPaper, VenueAlias
+from app.models.resource import Resource
+from app.models.user import User
+from app.models.wiki_link import WikiLink
+from app.models.wiki_page import WikiPage
+
+__all__ = [
+    "Conversation",
+    "DirectionProfile",
+    "Document",
+    "DocumentChunk",
+    "JournalProfile",
+    "Message",
+    "Note",
+    "PaperBookmark",
+    "RecommendedPaper",
+    "Resource",
+    "User",
+    "VenueAlias",
+    "WikiLink",
+    "WikiPage",
+]

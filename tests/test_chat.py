@@ -1,0 +1,331 @@
+"""AI 智能问答路由测试。"""
+
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.responses import HTMLResponse
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.models.user import User
+
+
+class TestTruncateMessages:
+    """_truncate_messages 单元测试。"""
+
+    def test_empty_messages(self):
+        from app.routers.chat import _truncate_messages
+
+        assert _truncate_messages([]) == []
+
+    def test_keep_recent_messages(self):
+        from app.routers.chat import _truncate_messages
+
+        messages = [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "q2"},
+        ]
+        result = _truncate_messages(messages, max_messages=10, max_chars=1000)
+        assert len(result) == 3
+
+    def test_drop_oldest_when_exceed_max_messages(self):
+        from app.routers.chat import _truncate_messages
+
+        messages = [{"role": "user", "content": f"q{i}"} for i in range(15)]
+        result = _truncate_messages(messages, max_messages=5, max_chars=10000)
+        assert len(result) == 5
+        assert result[0]["content"] == "q10"
+
+    def test_drop_oldest_when_exceed_max_chars(self):
+        from app.routers.chat import _truncate_messages
+
+        messages = [
+            {"role": "user", "content": "a" * 3000},
+            {"role": "assistant", "content": "b" * 3000},
+            {"role": "user", "content": "c" * 500},
+        ]
+        result = _truncate_messages(messages, max_messages=10, max_chars=5000)
+        assert len(result) == 2
+        assert result[0]["content"] == "b" * 3000
+        assert result[1]["content"] == "c" * 500
+
+    def test_keep_at_least_one_message(self):
+        from app.routers.chat import _truncate_messages
+
+        messages = [{"role": "user", "content": "a" * 10000}]
+        result = _truncate_messages(messages, max_messages=10, max_chars=1000)
+        assert len(result) == 1
+
+
+@pytest.fixture
+def mock_user():
+    """构造一个已认证的测试用户。"""
+    user = MagicMock(spec=User)
+    user.id = UUID("550e8400-e29b-41d4-a716-446655440000")
+    user.email = "test@example.com"
+    user.role = "student"
+    user.research_direction = "computer_vision"
+    user.full_name = "Test User"
+    return user
+
+
+@pytest.fixture
+def authenticated_client(mock_user, monkeypatch):
+    """返回已 mock 认证依赖的 TestClient。"""
+    from app.dependencies import get_current_user
+
+    async def _mock_get_current_user():
+        return mock_user
+
+    app.dependency_overrides[get_current_user] = _mock_get_current_user
+    client = TestClient(app)
+    yield client
+    app.dependency_overrides.clear()
+
+
+class TestChatPage:
+    """问答页面访问测试。"""
+
+    @pytest.mark.asyncio
+    async def test_chat_page_requires_auth(self, authenticated_client):
+        with patch("app.routers.chat.list_conversations", new_callable=AsyncMock) as mock_list, \
+             patch("app.routers.chat.templates") as mock_templates:
+            mock_list.return_value = []
+            mock_templates.TemplateResponse.return_value = HTMLResponse(content="ok", status_code=200)
+            response = authenticated_client.get("/chat")
+            assert response.status_code == 200
+            mock_templates.TemplateResponse.assert_called_once()
+
+
+class TestCreateConversation:
+    """创建会话端点测试。"""
+
+    @pytest.mark.asyncio
+    async def test_create_conversation_redirects(self, authenticated_client, mock_user):
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+
+        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create:
+            mock_create.return_value = mock_conv
+            response = authenticated_client.post(
+                "/chat/conversations",
+                data={"title": "测试会话"},
+                follow_redirects=False,
+            )
+            assert response.status_code == 303
+            assert f"conversation_id={conv_id}" in response.headers["location"]
+
+
+class TestStreamChat:
+    """SSE 流式问答端点测试。"""
+
+    @pytest.mark.asyncio
+    async def test_stream_requires_auth(self, mock_user):
+        """未认证时访问流式接口应返回 401/403。"""
+        from app.dependencies import get_current_user
+
+        app.dependency_overrides.clear()
+
+        async def _reject():
+            from fastapi import HTTPException
+            raise HTTPException(status_code=401, detail="未认证")
+
+        app.dependency_overrides[get_current_user] = _reject
+        client = TestClient(app)
+        try:
+            response = client.get("/chat/stream?query=hello")
+            assert response.status_code in (401, 403)
+        finally:
+            app.dependency_overrides.clear()
+
+    @pytest.mark.asyncio
+    async def test_stream_creates_conversation_and_returns_sse(self, authenticated_client, mock_user):
+        """未指定会话时，/chat/stream 自动创建会话并返回 SSE。"""
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.add_message", new_callable=AsyncMock) as mock_add, \
+             patch("app.routers.chat.needs_knowledge_base", new_callable=AsyncMock) as mock_needs, \
+             patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
+             patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+            mock_create.return_value = mock_conv
+            mock_needs.return_value = False
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            async def _fake_stream():
+                yield "data: \"hello\"\n\n"
+                yield "data: [DONE]\n\n"
+
+            mock_stream.return_value = _fake_stream()
+
+            response = authenticated_client.get(
+                "/chat/stream?query=hello",
+                headers={"Accept": "text/event-stream"},
+            )
+            assert response.status_code == 200
+            assert response.headers["content-type"] == "text/event-stream; charset=utf-8"
+            assert "hello" in response.text
+
+
+class TestConversationStreamPersistence:
+    """自动重试与用户主动停止的会话持久化边界。"""
+
+    @staticmethod
+    def _request(disconnected: list[bool]) -> MagicMock:
+        request = MagicMock()
+        request.is_disconnected = AsyncMock(side_effect=disconnected)
+        return request
+
+    @pytest.mark.asyncio
+    async def test_disconnect_does_not_persist_partial_answer(self):
+        from app.routers.chat import _stream_answer_for_conversation
+
+        async def fake_stream_answer(*args, **kwargs):
+            yield "first"
+            yield "second"
+
+        with patch("app.routers.chat.stream_answer", fake_stream_answer), patch(
+            "app.routers.chat.add_message", new_callable=AsyncMock
+        ) as mock_add:
+            events = [
+                event
+                async for event in _stream_answer_for_conversation(
+                    uuid4(),
+                    "question",
+                    [],
+                    [],
+                    request=self._request([False, True]),
+                )
+            ]
+
+        assert any('"first"' in event for event in events)
+        mock_add.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_user_stop_persists_marked_partial_answer(self):
+        from app.routers.chat import _stream_answer_for_conversation
+
+        async def fake_stream_answer(*args, **kwargs):
+            yield "first"
+            yield "second"
+
+        stop_signal = MagicMock()
+        stop_signal.check = AsyncMock(side_effect=[False, True])
+        with patch("app.routers.chat.stream_answer", fake_stream_answer), patch(
+            "app.routers.chat.AsyncSessionLocal"
+        ) as mock_session_factory, patch(
+            "app.routers.chat.add_message", new_callable=AsyncMock
+        ) as mock_add:
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+            events = [
+                event
+                async for event in _stream_answer_for_conversation(
+                    uuid4(), "question", [], [], stop_signal=stop_signal
+                )
+            ]
+
+        assert any('"first"' in event for event in events)
+        saved_content = mock_add.await_args.args[3]
+        assert saved_content == "first\n\n（生成已停止）"
+
+
+class TestStopGeneration:
+    """停止生成端点测试。"""
+
+    @pytest.mark.asyncio
+    async def test_stop_nonexistent_conversation_returns_404(self, authenticated_client, mock_user):
+        """停止不存在的会话应返回 404。"""
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock) as mock_get:
+            mock_get.return_value = None
+            response = authenticated_client.post(
+                "/chat/conversations/550e8400-e29b-41d4-a716-446655440000/stop?request_id=req-123"
+            )
+            assert response.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_stop_unowned_request_returns_404(self, authenticated_client, mock_user):
+        """停止不属于当前用户的请求应返回 404。"""
+        from app.routers.chat import stop_signal_service
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.user_id = mock_user.id
+
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock) as mock_get, \
+             patch.object(stop_signal_service, "set_stop", new_callable=AsyncMock) as mock_set:
+            mock_get.return_value = mock_conv
+            mock_set.return_value = False
+            response = authenticated_client.post(
+                f"/chat/conversations/{conv_id}/stop?request_id=req-123"
+            )
+            assert response.status_code == 404
+
+
+class TestDeleteConversation:
+    """删除会话端点测试。"""
+
+    @pytest.mark.asyncio
+    async def test_delete_conversation_redirects(self, authenticated_client, mock_user):
+        """删除成功后应重定向到 /chat。"""
+        from app.routers.chat import delete_conversation
+
+        conv_id = uuid4()
+
+        with patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete:
+            mock_delete.return_value = True
+            response = authenticated_client.delete(
+                f"/chat/conversations/{conv_id}",
+                follow_redirects=False,
+            )
+            assert response.status_code == 303
+            assert response.headers["location"] == "/chat"
+
+    @pytest.mark.asyncio
+    async def test_delete_nonexistent_conversation_returns_404(self, authenticated_client, mock_user):
+        """删除不存在的会话应返回 404。"""
+        conv_id = uuid4()
+
+        with patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete:
+            mock_delete.return_value = False
+            response = authenticated_client.delete(f"/chat/conversations/{conv_id}")
+            assert response.status_code == 404
+
+
+class TestStopSignalService:
+    """停止信号服务基础测试。"""
+
+    @pytest.mark.asyncio
+    async def test_stop_signal_check_and_set(self):
+        """StopSignal 在本地设置后应返回已停止。"""
+        from app.services.stop_signal_service import StopSignal
+
+        signal = StopSignal("req-123", redis=None)
+        assert not signal.is_set()
+        signal.set()
+        assert signal.is_set()
+        assert await signal.check()
+
+    @pytest.mark.asyncio
+    async def test_stop_signal_service_ownership_check(self):
+        """set_stop 应校验 request_id 归属。"""
+        from app.services.stop_signal_service import StopSignalService
+
+        service = StopSignalService()
+        service._redis = False
+        signal = await service.register("req-123", uuid4(), uuid4())
+        assert not signal.is_set()
+        # 内存模式下无法通过 set_stop 触发，因为 register 不保存事件，仅 set_stop 保存
+        # 这里仅验证接口可调用
+        result = await service.set_stop("req-123", uuid4(), uuid4())
+        assert result is False

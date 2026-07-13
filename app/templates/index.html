@@ -1,0 +1,471 @@
+{% extends "base.html" %}
+
+{% block title %}{{ app_name }}{% endblock %}
+
+{% block extra_head %}
+<style>
+/* 智能体系统首页 */
+.agent-home {
+    --home-bg: #0f0f12;
+    --home-surface: rgba(255, 255, 255, 0.04);
+    --home-text: #f5f5f7;
+    --home-muted: #a0a0ab;
+    --home-accent: #e07b3c;
+    --home-accent-glow: rgba(224, 123, 60, 0.35);
+}
+
+.agent-page {
+    position: relative;
+    min-height: calc(100vh - 56px);
+    background: var(--home-bg);
+    overflow: hidden;
+}
+
+.agent-page::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background:
+        radial-gradient(circle at 20% 30%, rgba(224, 123, 60, 0.12) 0%, transparent 35%),
+        radial-gradient(circle at 80% 70%, rgba(195, 74, 34, 0.08) 0%, transparent 35%),
+        radial-gradient(circle at 50% 90%, rgba(224, 123, 60, 0.05) 0%, transparent 40%);
+    pointer-events: none;
+    z-index: 0;
+}
+
+.agent-page::after {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-image:
+        linear-gradient(rgba(255,255,255,0.015) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.015) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+    z-index: 0;
+    mask-image: radial-gradient(circle at center, black 0%, transparent 70%);
+    -webkit-mask-image: radial-gradient(circle at center, black 0%, transparent 70%);
+}
+
+.agent-content {
+    position: relative;
+    z-index: 1;
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 2rem;
+}
+
+/* Hero */
+.agent-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: calc(100vh - 120px);
+    text-align: center;
+    animation: fadeInUp 0.8s ease;
+}
+
+.agent-core {
+    position: relative;
+    width: 96px;
+    height: 96px;
+    margin-bottom: 2rem;
+}
+
+.agent-core .core-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 1px solid rgba(224, 123, 60, 0.35);
+    animation: pulseRing 2.5s ease-in-out infinite;
+}
+
+.agent-core .core-ring:nth-child(2) {
+    inset: 12px;
+    border-color: rgba(224, 123, 60, 0.25);
+    animation-delay: 0.5s;
+}
+
+.agent-core .core-center {
+    position: absolute;
+    inset: 24px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #e07b3c 0%, #c65d2a 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-size: 1.75rem;
+    font-weight: 700;
+    box-shadow: 0 0 40px var(--home-accent-glow);
+    animation: pulseGlow 2s ease-in-out infinite;
+}
+
+.agent-core .core-dot {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--home-accent);
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    animation: orbit 4s linear infinite;
+}
+
+@keyframes pulseRing {
+    0%, 100% { transform: scale(1); opacity: 0.6; }
+    50% { transform: scale(1.12); opacity: 0.2; }
+}
+
+@keyframes pulseGlow {
+    0%, 100% { box-shadow: 0 0 30px rgba(224, 123, 60, 0.35); }
+    50% { box-shadow: 0 0 60px rgba(224, 123, 60, 0.55); }
+}
+
+@keyframes orbit {
+    0% { transform: translateX(-50%) rotate(0deg) translateX(48px) rotate(0deg); }
+    100% { transform: translateX(-50%) rotate(360deg) translateX(48px) rotate(-360deg); }
+}
+
+.agent-hero h1 {
+    font-size: 3.5rem;
+    font-weight: 700;
+    color: var(--home-text);
+    letter-spacing: -0.02em;
+    margin-bottom: 1rem;
+}
+
+.agent-hero h1 span {
+    color: var(--home-accent);
+    font-weight: 800;
+}
+
+.agent-hero .hero-desc {
+    font-size: 1.15rem;
+    color: var(--home-muted);
+    max-width: 560px;
+    line-height: 1.7;
+    margin-bottom: 2.5rem;
+}
+
+.agent-hero .hero-actions {
+    display: flex;
+    gap: 1rem;
+    flex-wrap: wrap;
+    justify-content: center;
+    margin-bottom: 3rem;
+}
+
+.agent-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.9rem 1.75rem;
+    border-radius: 2rem;
+    font-weight: 500;
+    text-decoration: none;
+    transition: all 0.25s;
+    border: none;
+    cursor: pointer;
+}
+
+.agent-btn-primary {
+    background: linear-gradient(135deg, #e07b3c 0%, #c65d2a 100%);
+    color: white;
+    box-shadow: 0 4px 20px rgba(224, 123, 60, 0.4);
+}
+
+.agent-btn-primary:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 30px rgba(224, 123, 60, 0.55);
+    color: white;
+}
+
+.agent-btn-ghost {
+    background: var(--home-surface);
+    color: var(--home-text);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(8px);
+}
+
+.agent-btn-ghost:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: white;
+}
+
+/* 功能网格 */
+.agent-features {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1.25rem;
+    max-width: 1000px;
+    margin: 0 auto;
+}
+
+.agent-feature {
+    background: var(--home-surface);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 1rem;
+    padding: 1.5rem;
+    text-decoration: none;
+    color: var(--home-text);
+    transition: all 0.3s;
+    backdrop-filter: blur(8px);
+    position: relative;
+    overflow: hidden;
+}
+
+.agent-feature::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--home-accent), transparent);
+    opacity: 0;
+    transition: opacity 0.3s;
+}
+
+.agent-feature:hover {
+    transform: translateY(-4px);
+    border-color: rgba(224, 123, 60, 0.3);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+}
+
+.agent-feature:hover::before {
+    opacity: 1;
+}
+
+.agent-feature .feature-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.1rem;
+    margin-bottom: 1rem;
+    background: rgba(224, 123, 60, 0.12);
+    color: var(--home-accent);
+}
+
+.agent-feature .feature-title {
+    font-size: 1rem;
+    font-weight: 600;
+    margin-bottom: 0.35rem;
+}
+
+.agent-feature .feature-desc {
+    font-size: 0.85rem;
+    color: var(--home-muted);
+    line-height: 1.5;
+    margin-bottom: 0;
+}
+
+.agent-feature .feature-arrow {
+    position: absolute;
+    top: 1.5rem;
+    right: 1.25rem;
+    font-size: 0.85rem;
+    color: var(--home-muted);
+    opacity: 0;
+    transform: translateX(-4px);
+    transition: all 0.25s;
+}
+
+.agent-feature:hover .feature-arrow {
+    opacity: 1;
+    transform: translateX(0);
+    color: var(--home-accent);
+}
+
+/* 底部状态条 */
+.agent-status {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 44px;
+    background: rgba(15, 15, 18, 0.8);
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(12px);
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1.5rem;
+    font-size: 0.78rem;
+    color: var(--home-muted);
+}
+
+.agent-status .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 8px #22c55e;
+    animation: statusPulse 2s infinite;
+}
+
+@keyframes statusPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
+.agent-status a {
+    color: var(--home-muted);
+    text-decoration: none;
+}
+
+.agent-status a:hover {
+    color: var(--home-accent);
+}
+
+/* 响应式 */
+@media (max-width: 992px) {
+    .agent-features { grid-template-columns: repeat(2, 1fr); }
+}
+
+@media (max-width: 768px) {
+    .agent-content { padding: 1.25rem; }
+    .agent-hero h1 { font-size: 2.25rem; }
+    .agent-hero .hero-desc { font-size: 1rem; }
+    .agent-features { grid-template-columns: 1fr; }
+    .agent-core { width: 76px; height: 76px; }
+    .agent-core .core-center { inset: 18px; font-size: 1.35rem; }
+    .agent-status { gap: 0.75rem; font-size: 0.72rem; }
+}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="agent-page">
+    <div class="agent-content">
+
+        <!-- Hero -->
+        <div class="agent-hero">
+            <div class="agent-core">
+                <div class="core-ring"></div>
+                <div class="core-ring"></div>
+                <div class="core-center">AI</div>
+                <div class="core-dot"></div>
+            </div>
+
+            <h1>{{ app_name }}</h1>
+            <p class="hero-desc">
+                智能学术助手驱动的实验室管理系统。文献问答、联网搜索、笔记管理、教师资源推送，全链路一体化。
+            </p>
+
+            <div class="hero-actions">
+                {% if user is defined and user %}
+                <a href="/chat" class="agent-btn agent-btn-primary">
+                    开始对话
+                </a>
+                {% else %}
+                <a href="/auth/login" class="agent-btn agent-btn-primary">
+                    登录后开始对话
+                </a>
+                <a href="/auth/register" class="agent-btn agent-btn-ghost">
+                    注册账号
+                </a>
+                {% endif %}
+            </div>
+
+            <!-- 功能网格 -->
+            <div class="agent-features">
+                <a href="/chat" class="agent-feature">
+                    <div class="feature-arrow">→</div>
+                    <div class="feature-icon">
+                        <span class="bi bi-chat-square-dots"></span>
+                    </div>
+                    <div class="feature-title">AI 文献问答</div>
+                    <p class="feature-desc">基于本地文献与学术数据库，提供专业学术问答</p>
+                </a>
+
+                <a href="/search" class="agent-feature">
+                    <div class="feature-arrow">→</div>
+                    <div class="feature-icon">
+                        <span class="bi bi-search"></span>
+                    </div>
+                    <div class="feature-title">联网学术搜索</div>
+                    <p class="feature-desc">对接 arXiv、Semantic Scholar 等学术源</p>
+                </a>
+
+                <a href="/documents" class="agent-feature">
+                    <div class="feature-arrow">→</div>
+                    <div class="feature-icon">
+                        <span class="bi bi-journal-text"></span>
+                    </div>
+                    <div class="feature-title">文献管理</div>
+                    <p class="feature-desc">上传 PDF/DOCX，自动解析、分块、向量入库</p>
+                </a>
+
+                <a href="/notes" class="agent-feature">
+                    <div class="feature-arrow">→</div>
+                    <div class="feature-icon">
+                        <span class="bi bi-pencil-square"></span>
+                    </div>
+                    <div class="feature-title">笔记系统</div>
+                    <p class="feature-desc">Markdown 笔记，支持标签分类与全文检索</p>
+                </a>
+
+                <a href="/wiki" class="agent-feature">
+                    <div class="feature-arrow">→</div>
+                    <div class="feature-icon">
+                        <span class="bi bi-book"></span>
+                    </div>
+                    <div class="feature-title">知识库</div>
+                    <p class="feature-desc">Wiki 形式共享知识，团队沉淀科研成果</p>
+                </a>
+
+                <a href="/teacher" class="agent-feature">
+                    <div class="feature-arrow">→</div>
+                    <div class="feature-icon">
+                        <span class="bi bi-people"></span>
+                    </div>
+                    <div class="feature-title">教师资源</div>
+                    <p class="feature-desc">定向资料推送，学生按需下载学习</p>
+                </a>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- 底部状态 -->
+    <div class="agent-status">
+        <span class="d-flex align-items-center gap-2">
+            <span class="status-dot"></span>
+            系统运行中
+        </span>
+        <a href="/health" target="_blank">API 健康 /health</a>
+        <span>按 ? 查看快捷键</span>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function(){
+    // 快捷键提示面板绑定
+    document.addEventListener('keydown', function(e) {
+        if (e.key === '?' && !['INPUT','TEXTAREA'].includes(e.target.tagName)) {
+            var panel = document.getElementById('shortcuts-panel');
+            if (panel) panel.classList.add('show');
+        }
+        if (e.key === 'Escape') {
+            var panel = document.getElementById('shortcuts-panel');
+            if (panel) panel.classList.remove('show');
+        }
+    });
+})();
+</script>
+{% endblock %}

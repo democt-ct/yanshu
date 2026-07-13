@@ -1,0 +1,95 @@
+{% if recommendations %}
+<div class="mb-3 d-flex align-items-center">
+    <span class="text-muted">
+        为你找到 <strong class="text-dark">{{ recommendations|length }}</strong> 篇高质量推荐
+        {% if prefer_recent %}
+        <span class="badge bg-info text-dark ms-1">已按最新优先排序</span>
+        {% endif %}
+    </span>
+</div>
+
+<div class="list-group">
+    {% for paper in recommendations %}
+    <div class="list-group-item list-group-item-action">
+        <div class="d-flex w-100 justify-content-between align-items-start">
+            <div class="flex-grow-1">
+                <h5 class="mb-2 fw-bold">
+                    <a href="{{ paper.url }}" target="_blank" class="text-decoration-none">
+                        {{ paper.title }}
+                    </a>
+                    <span class="badge bg-secondary ms-1">{{ paper.source }}</span>
+                    {% if paper.journal_tier %}
+                    <span class="badge bg-success ms-1">{{ paper.journal_tier }}</span>
+                    {% endif %}
+                    {% if paper.published_date %}
+                        {% set paper_year = paper.published_date[:4] | int(default=0) %}
+                        {% if paper_year >= now().year - 3 %}
+                        <span class="badge bg-info text-dark ms-1">🆕 {{ paper_year }}</span>
+                        {% else %}
+                        <span class="badge bg-light text-dark border ms-1">{{ paper_year }}</span>
+                        {% endif %}
+                    {% endif %}
+                    {% if paper.venue %}
+                    <span class="badge bg-light text-dark border ms-1">{{ paper.venue }}</span>
+                    {% endif %}
+                </h5>
+                <p class="mb-2 text-muted small">
+                    {% if paper.authors %}
+                    <strong>作者：</strong>{{ paper.authors }}
+                    {% endif %}
+                    {% if paper.published_date %}
+                    <span class="ms-2"><i class="bi bi-calendar me-1"></i>{{ paper.published_date }}</span>
+                    {% endif %}
+                    {% if paper.cited_by_count %}
+                    <span class="ms-2"><i class="bi bi-quote me-1"></i>被引 {{ paper.cited_by_count }} 次</span>
+                    {% endif %}
+                </p>
+                <p class="mb-2 small text-secondary">
+                    {{ paper.abstract[:280] }}{% if paper.abstract|length > 280 %}...{% endif %}
+                </p>
+                <div class="d-flex align-items-center gap-2 mt-2">
+                    <span class="badge bg-primary bg-opacity-10 text-primary">
+                        综合评分 {{ "%.2f"|format(paper.overall_score) }}
+                    </span>
+                    <span class="badge bg-light text-dark border">venue {{ "%.2f"|format(paper.venue_score) }}</span>
+                    <span class="badge bg-light text-dark border">影响力 {{ "%.2f"|format(paper.impact_score) }}</span>
+                    <span class="badge bg-light text-dark border">新颖度 {{ "%.2f"|format(paper.novelty_score) }}</span>
+                    <span class="badge bg-light text-dark border">相关性 {{ "%.2f"|format(paper.relevance_score) }}</span>
+                </div>
+            </div>
+            <div class="ms-3 text-nowrap d-flex flex-column gap-2">
+                <a href="/library/papers/{{ paper.paper_id }}/quality" class="btn btn-outline-info btn-sm">
+                    <i class="bi bi-graph-up me-1"></i>质量分析
+                </a>
+                <form
+                    hx-post="/search/bookmark"
+                    hx-target="#rec-bookmark-btn-{{ paper.paper_id }}"
+                    hx-swap="outerHTML"
+                    class="d-inline"
+                >
+                    <input type="hidden" name="paper_id" value="{{ paper.paper_id }}">
+                    <input type="hidden" name="source" value="{{ paper.source }}">
+                    <input type="hidden" name="title" value="{{ paper.title }}">
+                    <input type="hidden" name="authors" value="{{ paper.authors or '' }}">
+                    <input type="hidden" name="abstract" value="{{ paper.abstract or '' }}">
+                    <input type="hidden" name="url" value="{{ paper.url }}">
+                    <input type="hidden" name="published_date" value="{{ paper.published_date or '' }}">
+                    <button type="submit" class="btn btn-outline-primary btn-sm w-100">
+                        <i class="bi bi-star me-1"></i>收藏
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">
+    <div class="empty-icon"><i class="bi bi-stars fs-1"></i></div>
+    <div class="empty-title">暂无推荐</div>
+    <div class="empty-desc">
+        请确保已设置研究方向或上传文献，系统将据此生成推荐。
+        <br>点击右上角“刷新推荐”按钮重试。
+    </div>
+</div>
+{% endif %}

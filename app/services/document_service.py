@@ -1,0 +1,239 @@
+"""文献数据库操作服务。"""
+
+import logging
+from pathlib import Path
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.models.document import Document
+from app.models.document_chunk import DocumentChunk
+from app.services.document_parser import DocumentParseError, parse_document
+from app.services.embedding_service import embed_texts
+
+logger = logging.getLogger(__name__)
+settings = get_settings()
+
+
+async def create_document_record(
+    db: AsyncSession,
+    *,
+    user_id: UUID,
+    title: str | None,
+    journal: str | None,
+    description: str | None,
+    file_path: Path,
+    file_name: str,
+    file_size: int,
+    file_type: str,
+    research_direction: str = "object_detection",
+) -> Document:
+    """创建文献数据库记录。"""
+    document = Document(
+        user_id=user_id,
+        title=title,
+        journal=journal,
+        description=description,
+        file_path=str(file_path),
+        file_name=file_name,
+        file_size=file_size,
+        file_type=file_type,
+        status="pending",
+        chunk_count=0,
+        research_direction=research_direction,
+    )
+    db.add(document)
+    await db.commit()
+    await db.refresh(document)
+    return document
+
+
+async def get_document_by_id(
+    db: AsyncSession,
+    document_id: UUID,
+    user_id: UUID | None = None,
+    role: str | None = None,
+) -> Document | None:
+    """通过 ID 查询文献。
+
+    当提供 user_id 和 role 时，仅允许文档所有者或教师/管理员访问。
+    """
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if document is None:
+        return None
+    if (
+        user_id is not None
+        and role is not None
+        and document.user_id != user_id
+        and role not in {"teacher", "admin"}
+    ):
+        return None
+    return document
+
+
+async def list_documents(
+    db: AsyncSession,
+    limit: int = 100,
+    offset: int = 0,
+    research_direction: str | None = None,
+    user_id: UUID | None = None,
+) -> list[Document]:
+    """查询文献列表，按创建时间倒序。"""
+    stmt = select(Document).order_by(Document.created_at.desc())
+    if research_direction:
+        stmt = stmt.where(Document.research_direction == research_direction)
+    if user_id:
+        stmt = stmt.where(Document.user_id == user_id)
+    stmt = stmt.limit(limit).offset(offset)
+    result = await db.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def update_document_status(
+    db: AsyncSession,
+    document: Document,
+    status: str,
+    error_message: str | None = None,
+) -> None:
+    """更新文献处理状态。"""
+    document.status = status
+    document.error_message = error_message
+    await db.commit()
+
+
+async def _update_progress(
+    db: AsyncSession,
+    document: Document,
+    step: str,
+    progress: int,
+) -> None:
+    """更新处理步骤与进度并立即提交，使其他 session 可见。"""
+    document.processing_step = step
+    document.processing_progress = max(0, min(100, progress))
+    await db.commit()
+
+
+async def delete_document_chunks(db: AsyncSession, document_id: UUID) -> None:
+    """删除某文献的所有分块。"""
+    await db.execute(
+        DocumentChunk.__table__.delete().where(DocumentChunk.document_id == document_id)
+    )
+    await db.commit()
+
+
+async def delete_document(
+    db: AsyncSession,
+    document: Document,
+) -> None:
+    """删除文献记录、关联分块及本地文件。"""
+    await delete_document_chunks(db, document.id)
+    await db.delete(document)
+    await db.commit()
+
+    # 删除本地文件（如存在且未被其他记录引用）
+    file_path = Path(document.file_path)
+    try:
+        if file_path.exists():
+            file_path.unlink()
+    except OSError as exc:
+        logger.warning("删除文献文件失败 %s: %s", file_path, exc)
+
+
+async def process_and_store_document(
+    db: AsyncSession,
+    document: Document,
+) -> Document:
+    """解析、分块、嵌入并存储文献分块。
+
+    该函数在 Celery worker 中调用。
+    """
+    from app.services.document_chunker import split_text_semantic
+
+    file_path = Path(document.file_path)
+    if not file_path.exists():
+        raise DocumentParseError(f"文件不存在: {file_path}")
+
+    await _update_progress(db, document, "parsing", 10)
+
+    # 解析文档（获取结构化结果）
+    parsed = parse_document(file_path, document.file_type)
+    if not parsed.text.strip():
+        raise DocumentParseError("文档内容为空")
+
+    # 更新文献元数据（从 PDF 提取的标题/作者/期刊）
+    if parsed.metadata.get("title") and not document.title:
+        document.title = parsed.metadata["title"]
+    if parsed.metadata.get("author") and not document.description:
+        document.description = parsed.metadata["author"]
+    if parsed.metadata.get("journal") and not document.journal:
+        document.journal = parsed.metadata["journal"]
+
+    await _update_progress(db, document, "chunking", 30)
+
+    # 语义分块（传入标题层级和文档标题以注入上下文前缀）
+    chunks = split_text_semantic(
+        parsed.text,
+        sections=parsed.sections,
+        doc_title=parsed.metadata.get("title") or "",
+    )
+    if not chunks:
+        raise DocumentParseError("未能生成有效文本块")
+
+    chunks = chunks[: settings.max_chunks_per_doc]
+
+    # 删除旧分块（重试时）
+    await delete_document_chunks(db, document.id)
+
+    # 批量 embedding
+    chunk_texts = [c.content for c in chunks]
+    batch_size = settings.embedding_batch_size
+    total_batches = max(1, (len(chunk_texts) + batch_size - 1) // batch_size)
+    embeddings: list[list[float]] = []
+    for batch_index in range(total_batches):
+        start = batch_index * batch_size
+        end = start + batch_size
+        batch_texts = chunk_texts[start:end]
+        batch_embeddings = await embed_texts(batch_texts)
+        embeddings.extend(batch_embeddings)
+        progress = 30 + int(60 * batch_index / total_batches)
+        await _update_progress(db, document, "embedding", progress)
+
+    await _update_progress(db, document, "storing", 90)
+
+    # 写入分块（携带元数据）
+    for index, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True)):
+        # 合并分块元数据和解析元数据
+        chunk_meta = dict(chunk.metadata)
+        chunk_meta["source_type"] = document.file_type
+        if parsed.metadata.get("title"):
+            chunk_meta["doc_title"] = parsed.metadata["title"]
+        if parsed.metadata.get("author"):
+            chunk_meta["doc_author"] = parsed.metadata["author"]
+
+        # 尝试从 sections 补充页码信息
+        if parsed.sections and "paragraph_index" in chunk_meta:
+            para_idx = chunk_meta["paragraph_index"]
+            if para_idx < len(parsed.sections):
+                section = parsed.sections[para_idx]
+                if "page" in section:
+                    chunk_meta["page"] = section["page"]
+
+        db_chunk = DocumentChunk(
+            document_id=document.id,
+            chunk_index=index,
+            content=chunk.content,
+            embedding=embedding,
+            chunk_metadata=chunk_meta,
+        )
+        db.add(db_chunk)
+
+    document.status = "completed"
+    document.chunk_count = len(chunks)
+    document.error_message = None
+    await _update_progress(db, document, "completed", 100)
+    await db.refresh(document)
+
+    return document

@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+
+{% block title %}我的笔记 - {{ app_name }}{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.css">
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import empty_state, icon, tag_cloud %}
+
+<div class="row">
+    <div class="col-lg-3">
+        <div class="card border-0 shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title fw-bold mb-3">
+                    {{ icon('tags', size=6) }}
+                    标签
+                </h5>
+                {{ tag_cloud(all_tags, '/notes', active_tag) }}
+            </div>
+        </div>
+        <a href="/notes/new" class="btn btn-primary w-100">
+            {{ icon('plus-lg', size=6) }}
+            新建笔记
+        </a>
+    </div>
+
+    <div class="col-lg-9">
+        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+            <h2 class="fw-bold mb-0">{{ icon('pencil-square', size=5) }} 我的笔记</h2>
+            <form class="d-flex" method="get" action="/notes" id="note-search-form">
+                <input type="text" name="q" id="note-search-input" class="form-control form-control-sm me-2" placeholder="搜索笔记..." value="{{ query or '' }}" autocomplete="off">
+                <button type="submit" class="btn btn-sm btn-outline-secondary">
+                    {{ icon('search', size=6) }}
+                </button>
+            </form>
+        </div>
+
+        {% if notes %}
+        <div class="list-group" id="notes-list">
+            {% for note in notes %}
+            <a href="/notes/{{ note.id }}" class="list-group-item list-group-item-action">
+                <div class="d-flex w-100 justify-content-between align-items-start">
+                    <div class="flex-grow-1">
+                        <h5 class="mb-1 fw-bold">{{ note.title }}</h5>
+                        <p class="mb-1 text-secondary small">
+                            {{ note.content[:120] }}{% if note.content|length > 120 %}...{% endif %}
+                        </p>
+                        {% if note.tags %}
+                        <div class="mt-2">
+                            {% for tag in note.tags %}
+                            <span class="badge bg-secondary">{{ tag }}</span>
+                            {% endfor %}
+                        </div>
+                        {% endif %}
+                    </div>
+                    <small class="text-muted ms-3 flex-shrink-0">{{ note.updated_at.strftime('%Y-%m-%d') }}</small>
+                </div>
+            </a>
+            {% endfor %}
+        </div>
+        {% else %}
+        {{ empty_state('pencil-square', '暂无笔记', '记录您的学习心得、文献总结或研究思路', '/notes/new', '创建第一篇笔记') }}
+        {% endif %}
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.js"></script>
+<script>
+(function() {
+    // 笔记实时搜索过滤（仅客户端过滤）
+    const searchInput = document.getElementById('note-search-input');
+    const notesList = document.getElementById('notes-list');
+    
+    if (searchInput && notesList) {
+        let originalItems = [];
+        
+        searchInput.addEventListener('focus', function() {
+            if (originalItems.length === 0) {
+                originalItems = Array.from(notesList.querySelectorAll('.list-group-item'));
+            }
+        });
+        
+        searchInput.addEventListener('input', function() {
+            const query = this.value.toLowerCase().trim();
+            
+            if (!query) {
+                originalItems.forEach(item => item.style.display = '');
+                return;
+            }
+            
+            originalItems.forEach(item => {
+                const text = item.textContent.toLowerCase();
+                if (text.includes(query)) {
+                    item.style.display = '';
+                    item.classList.add('fade-in');
+                    setTimeout(() => item.classList.remove('fade-in'), 400);
+                } else {
+                    item.style.display = 'none';
+                }
+            });
+        });
+    }
+})();
+</script>
+{% endblock %}

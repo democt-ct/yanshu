@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block title %}知识库 Wiki - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('知识库 Wiki') }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+<div class="row mb-4">
+    <div class="col-md-8">
+        <form method="get" action="/wiki/pages" class="row g-2 align-items-center">
+            <div class="col-auto">
+                <label for="wiki-direction" class="col-form-label fw-bold">研究方向：</label>
+            </div>
+            <div class="col-auto">
+                <select id="wiki-direction" name="direction" class="form-select">
+                    {% for value, label in directions.items() %}
+                    <option value="{{ value }}" {% if value == user.research_direction %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-primary">
+                    {{ icon('arrow-right', size=6) }}
+                    进入该方向 Wiki
+                </button>
+            </div>
+        </form>
+    </div>
+    <div class="col-md-4 text-md-end">
+        <a href="/wiki/pages" class="btn btn-outline-primary">
+            <i class="bi bi-grid me-2"></i>浏览全部页面
+        </a>
+    </div>
+</div>
+
+<div class="row">
+    <div class="col-md-4 mb-4">
+        <div class="card h-100 border-0 shadow-sm hover-card">
+            <div class="card-body text-center p-4">
+                <div class="feature-icon text-primary">{{ icon('file-earmark-text', size=1) }}</div>
+                <h5 class="card-title fw-bold">素材摘要</h5>
+                <p class="card-text text-muted">每篇上传的文献都会自动生成摘要页，记录核心观点与关键概念。</p>
+                <a href="/wiki/pages?page_type=source" class="btn btn-outline-primary btn-sm">查看</a>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4 mb-4">
+        <div class="card h-100 border-0 shadow-sm hover-card">
+            <div class="card-body text-center p-4">
+                <div class="feature-icon text-success">{{ icon('tag', size=1) }}</div>
+                <h5 class="card-title fw-bold">实体</h5>
+                <p class="card-text text-muted">从文献中提取的人物、组织、概念、工具等关键实体。</p>
+                <a href="/wiki/pages?page_type=entity" class="btn btn-outline-success btn-sm">查看</a>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4 mb-4">
+        <div class="card h-100 border-0 shadow-sm hover-card">
+            <div class="card-body text-center p-4">
+                <div class="feature-icon text-info">{{ icon('bookshelf', size=1) }}</div>
+                <h5 class="card-title fw-bold">主题</h5>
+                <p class="card-text text-muted">文献涉及的研究主题与知识领域，聚合多篇素材的认知。</p>
+                <a href="/wiki/pages?page_type=topic" class="btn btn-outline-info btn-sm">查看</a>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="alert alert-info d-flex align-items-center">
+    {{ icon('info-circle', size=5) }}
+    <span class="ms-2">Wiki 页面由系统自动生成：上传文献后，后台会提取实体、主题并维护索引。教师可在文献详情页点击"重新生成 Wiki"。</span>
+</div>
+{% endblock %}

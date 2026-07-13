@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block title %}文献库洞察 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('文献库洞察', [('文献库洞察', '/library')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon, section_header %}
+
+<div class="row g-4 fade-in-up">
+    <div class="col-md-4">
+        <div class="card border-0 shadow-sm hover-card h-100">
+            <div class="card-body text-center p-4">
+                <div class="bg-primary bg-opacity-10 text-primary rounded-circle d-flex align-items-center justify-content-center mx-auto mb-3" style="width:64px;height:64px;">
+                    {{ icon('lightbulb', size=2) }}
+                </div>
+                <h5 class="card-title fw-bold">创新点总结</h5>
+                <p class="card-text text-muted small">
+                    基于你的整个文献库，回答「创新点是什么」「有哪些研究思路」等问题。
+                </p>
+                <a href="/library/insights" class="btn btn-outline-primary btn-sm">开始问答</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-4">
+        <div class="card border-0 shadow-sm hover-card h-100">
+            <div class="card-body text-center p-4">
+                <div class="bg-success bg-opacity-10 text-success rounded-circle d-flex align-items-center justify-content-center mx-auto mb-3" style="width:64px;height:64px;">
+                    {{ icon('stars', size=2) }}
+                </div>
+                <h5 class="card-title fw-bold">论文推荐</h5>
+                <p class="card-text text-muted small">
+                    根据你的研究方向和文献库主题，实时推荐相关高质量论文。
+                </p>
+                <a href="/library/recommendations" class="btn btn-outline-success btn-sm">查看推荐</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-4">
+        <div class="card border-0 shadow-sm hover-card h-100">
+            <div class="card-body text-center p-4">
+                <div class="bg-info bg-opacity-10 text-info rounded-circle d-flex align-items-center justify-content-center mx-auto mb-3" style="width:64px;height:64px;">
+                    {{ icon('journal-richtext', size=2) }}
+                </div>
+                <h5 class="card-title fw-bold">期刊浏览器</h5>
+                <p class="card-text text-muted small">
+                    按方向、等级、影响因子筛选顶刊顶会，点击直达期刊官网。
+                </p>
+                <a href="/library/journals" class="btn btn-outline-info btn-sm">浏览期刊</a>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

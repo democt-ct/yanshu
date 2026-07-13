@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block title %}{{ page.title }} - Wiki - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header(page.title, [('知识库 Wiki', '/wiki'), ('Wiki 页面', '/wiki/pages')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+<div class="card border-0 shadow">
+    <div class="card-body p-4 p-md-5">
+        <div class="d-flex justify-content-between align-items-start mb-3">
+            <h1 class="card-title fw-bold">{{ page.title }}</h1>
+            <div class="d-flex gap-2">
+                <span class="badge bg-info">{{ directions.get(page.research_direction, page.research_direction) }}</span>
+                <span class="badge bg-primary">{{ page.page_type }}</span>
+            </div>
+        </div>
+        <div class="text-muted small mb-4">
+            {{ icon('clock', size=6) }}
+            更新于 {{ page.updated_at.strftime("%Y-%m-%d %H:%M") }}
+        </div>
+        <div class="wiki-content">
+            {{ html_content | safe }}
+        </div>
+    </div>
+</div>
+{% endblock %}

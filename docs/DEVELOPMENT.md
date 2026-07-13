@@ -1,0 +1,416 @@
+# 实验室管理系统 — 开发文档
+
+> **版本：** v0.1
+> **最后更新：** 2026-07-01
+> **配套文档：** [ARCHITECTURE.md](./ARCHITECTURE.md)
+
+---
+
+## 目录
+
+1. [开发环境要求](#1-开发环境要求)
+2. [快速启动](#2-快速启动)
+3. [项目结构约定](#3-项目结构约定)
+4. [开发工作流](#4-开发工作流)
+5. [数据库与迁移](#5-数据库与迁移)
+6. [配置说明](#6-配置说明)
+7. [常用命令](#7-常用命令)
+8. [调试与排错](#8-调试与排错)
+9. [代码规范](#9-代码规范)
+10. [提交规范](#10-提交规范)
+
+---
+
+## 1. 开发环境要求
+
+| 依赖 | 版本 | 说明 |
+| --- | --- | --- |
+| Python | 3.12+ | 项目使用 Python 3.12 特性 |
+| Docker | 24.x+ | 用于运行 PostgreSQL、Redis、Nginx |
+| Docker Compose | 2.x+ | 多服务编排 |
+| Git | 任意 | 版本控制 |
+| Make（可选） | 任意 | 简化常用命令 |
+
+> **Windows 用户注意**：本项目的 Shell 命令基于 bash。Windows 下建议使用 Git Bash、WSL2 或 VS Code 远程开发。
+
+---
+
+## 2. 快速启动
+
+### 2.1 首次启动（推荐：Docker Compose 全栈）
+
+```bash
+# 1. 进入项目目录
+cd lab-management
+
+# 2. 复制环境变量模板
+cp .env.example .env
+
+# 3. 编辑 .env 填写必填项
+#    DB_PASSWORD、LLM_API_KEY、JWT_SECRET、SECRET_KEY
+
+# 4. 启动所有服务
+docker compose up -d
+
+# 5. 首次执行数据库迁移
+docker compose exec app alembic upgrade head
+
+# 6. 访问 http://localhost
+```
+
+### 2.2 本地开发（仅依赖数据库服务）
+
+如果你希望在宿主机直接运行 FastAPI 以方便调试：
+
+```bash
+# 1. 启动数据库和 Redis
+docker compose up -d postgres redis
+
+# 2. 创建 Python 虚拟环境
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+
+# 3. 安装依赖
+pip install -r requirements-dev.txt
+
+# 4. 配置环境变量
+#    将 .env 中的 DATABASE_URL、REDIS_URL 改为 localhost 地址
+#    DATABASE_URL=postgresql+asyncpg://lab:<密码>@localhost:5432/lab_management
+#    REDIS_URL=redis://localhost:6379/0
+
+# 5. 执行迁移
+alembic upgrade head
+
+# 6. 启动开发服务器
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+---
+
+## 3. 项目结构约定
+
+```
+lab-management/
+├── alembic/                  # 数据库迁移脚本
+│   ├── env.py
+│   └── versions/
+├── app/                      # 应用主代码
+│   ├── main.py               # FastAPI 入口与生命周期
+│   ├── config.py             # Pydantic Settings 配置
+│   ├── database.py           # 异步数据库连接
+│   ├── dependencies.py       # 依赖注入（认证/权限）
+│   ├── models/               # SQLAlchemy ORM 模型
+│   ├── routers/              # FastAPI 路由（按模块组织）
+│   ├── schemas/              # Pydantic 请求/响应模型
+│   ├── services/             # 业务逻辑层
+│   ├── tasks/                # Celery 异步任务
+│   ├── templates/            # Jinja2 模板
+│   └── static/               # 静态资源（CSS/JS/图片）
+├── docs/                     # 项目文档
+│   ├── ARCHITECTURE.md
+│   └── DEVELOPMENT.md
+├── nginx/                    # Nginx 配置
+├── scripts/                  # 工具脚本
+├── tests/                    # 测试代码
+├── uploads/                  # 上传文件存储（Docker volume 挂载）
+├── .env.example              # 环境变量模板
+├── alembic.ini               # Alembic 配置
+├── docker-compose.yml
+├── Dockerfile
+├── pyproject.toml            # 项目元数据与工具配置
+├── requirements.txt          # 生产依赖
+└── requirements-dev.txt      # 开发依赖（含测试工具）
+```
+
+### 目录职责说明
+
+- `app/routers/`：每个模块一个文件，只负责 HTTP 层，业务逻辑委托给 `services/`。
+- `app/services/`：可独立调用的业务函数，避免在 router 中写复杂逻辑。
+- `app/models/`：SQLAlchemy 模型，一个文件对应一个业务实体。
+- `app/schemas/`：Pydantic 模型，按模块划分，避免所有 schema 堆在一个文件。
+- `app/templates/`：按路由模块分子目录，模板名与路由动作对应。
+
+---
+
+## 4. 开发工作流
+
+### 4.1 新增一个功能模块的标准步骤
+
+以“新增 `/reports` 模块”为例：
+
+1. **定义模型**：在 `app/models/report.py` 创建表结构，并在 `app/models/__init__.py` 导出。
+2. **创建 schema**：在 `app/schemas/report.py` 定义请求/响应模型。
+3. **实现服务**：在 `app/services/report_service.py` 编写业务逻辑。
+4. **添加路由**：在 `app/routers/reports.py` 注册 FastAPI 路由。
+5. **注册应用**：在 `app/main.py` 中 `app.include_router(reports.router, prefix="/reports")`。
+6. **创建模板**：在 `app/templates/reports/` 下创建 HTML 模板。
+7. **生成迁移**：`alembic revision --autogenerate -m "add reports table"`。
+8. **执行迁移**：`alembic upgrade head`。
+9. **编写测试**：在 `tests/` 下补充单元/集成测试。
+10. **更新文档**：如修改 API 或配置，同步更新 `ARCHITECTURE.md` / `DEVELOPMENT.md`。
+
+### 4.2 代码修改后如何验证
+
+```bash
+# 1. 格式化
+ruff format app tests
+
+# 2. 静态检查
+ruff check app tests
+
+# 3. 类型检查（如启用 mypy）
+mypy app
+
+# 4. 运行测试
+pytest
+
+# 5. 本地启动验证
+uvicorn app.main:app --reload
+```
+
+---
+
+## 5. 数据库与迁移
+
+### 5.1 使用 Alembic 管理迁移
+
+```bash
+# 自动生成迁移脚本（模型变更后执行）
+alembic revision --autogenerate -m "描述变更"
+
+# 升级到最新版本
+alembic upgrade head
+
+# 回滚一次迁移
+alembic downgrade -1
+
+# 查看当前版本
+alembic current
+```
+
+### 5.2 数据库连接说明
+
+- 使用 `asyncpg` + SQLAlchemy 2.0 异步 ORM。
+- 数据库连接池在 `app/database.py` 中统一创建，通过依赖注入 `get_db()` 提供给路由。
+- **禁止**在 ORM 模型中写业务逻辑，模型只负责表结构定义。
+
+### 5.3 pgvector 向量索引
+
+首次创建 `document_chunks` 表后，建议手动创建 IVFFlat 索引：
+
+```sql
+CREATE INDEX ON document_chunks USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+```
+
+查询前设置 probes 数量：
+
+```python
+await session.execute(text("SET ivfflat.probes = 10"))
+```
+
+---
+
+## 6. 配置说明
+
+配置统一通过 `pydantic-settings` 在 `app/config.py` 管理，支持环境变量覆盖。
+
+### 6.1 环境变量分类
+
+| 类别 | 关键变量 | 说明 |
+| --- | --- | --- |
+| 应用 | `APP_NAME`、`SECRET_KEY`、`DEBUG` | 基础配置 |
+| 数据库 | `DATABASE_URL` | 异步 PostgreSQL 连接串 |
+| 缓存/队列 | `REDIS_URL` | Redis 连接串，供 Celery 与缓存使用 |
+| LLM | `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`、`EMBEDDING_MODEL` | 大模型与向量模型 |
+| 安全 | `JWT_SECRET`、`JWT_ALGORITHM`、`JWT_EXPIRE_MINUTES` | JWT 认证 |
+| 上传 | `UPLOAD_DIR`、`MAX_UPLOAD_SIZE_MB` | 文件存储 |
+
+### 6.2 本地开发与生产差异
+
+| 场景 | DATABASE_URL | REDIS_URL | DEBUG |
+| --- | --- | --- | --- |
+| Docker Compose | `postgresql+asyncpg://lab:xxx@postgres:5432/lab_management` | `redis://redis:6379/0` | `false` |
+| 本地开发 | `postgresql+asyncpg://lab:xxx@localhost:5432/lab_management` | `redis://localhost:6379/0` | `true` |
+
+---
+
+## 7. 常用命令
+
+### 7.1 Docker Compose
+
+```bash
+# 启动所有服务（后台）
+docker compose up -d
+
+# 查看日志
+docker compose logs -f app
+docker compose logs -f celery-worker
+
+# 重启服务
+docker compose restart app
+
+# 停止并删除容器
+docker compose down
+
+# 重新构建镜像
+docker compose build
+```
+
+### 7.2 Celery 任务
+
+```bash
+# 启动 Worker（宿主机开发）
+celery -A app.tasks.celery_app worker --loglevel=info --concurrency=2
+
+#  Flower 监控（可选）
+celery -A app.tasks.celery_app flower
+```
+
+### 7.3 数据库备份
+
+```bash
+bash scripts/backup.sh
+```
+
+### 7.4 测试
+
+```bash
+# 运行全部测试
+pytest
+
+# 运行指定测试文件
+pytest tests/test_documents.py
+
+# 生成覆盖率报告
+pytest --cov=app --cov-report=html
+```
+
+---
+
+## 8. 调试与排错
+
+### 8.1 服务启动失败
+
+| 现象 | 可能原因 | 排查方法 |
+| --- | --- | --- |
+| `postgres` 健康检查失败 | 数据库未就绪 | `docker compose logs postgres` |
+| `app` 无法连接数据库 | `DATABASE_URL` 错误 | 检查 `.env` 中的主机名与密码 |
+| Celery 任务未执行 | Redis 连接失败 / Worker 未启动 | 查看 `celery-worker` 日志 |
+| 上传文件 413 | 超过 `MAX_UPLOAD_SIZE_MB` | 检查 Nginx 与 FastAPI 双向限制 |
+
+### 8.2 文档处理任务卡住
+
+1. 检查 Celery Worker 是否运行：
+   ```bash
+   docker compose ps
+   ```
+2. 查看任务日志：
+   ```bash
+   docker compose logs -f celery-worker
+   ```
+3. 确认 LLM Embedding API 可达：
+   ```bash
+   curl $LLM_BASE_URL/embeddings -H "Authorization: Bearer $LLM_API_KEY"
+   ```
+
+### 8.3 开启 DEBUG 日志
+
+临时提升日志级别排查问题：
+
+```bash
+# 在 .env 中设置
+DEBUG=true
+LOG_LEVEL=DEBUG
+```
+
+---
+
+## 9. 代码规范
+
+### 9.1 Python
+
+- 使用 **Black / Ruff** 进行代码格式化。
+- 异步函数统一使用 `async/await`。
+- 数据库操作使用 SQLAlchemy 2.0 风格（`select()`、`session.execute()`）。
+- HTTP 异常统一抛 `fastapi.HTTPException`，业务异常在 `services/` 中自定义。
+- 函数/变量使用 `snake_case`，类使用 `PascalCase`，常量使用 `UPPER_SNAKE_CASE`。
+
+### 9.2 路由编写规范
+
+```python
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.dependencies import get_current_user
+from app.models.user import User
+from app.schemas.document import DocumentUploadResponse
+from app.services import document_service
+
+router = APIRouter(prefix="/documents", tags=["documents"])
+
+
+@router.post("/upload", response_model=DocumentUploadResponse)
+async def upload_document(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """处理文献上传，保存文件并触发异步解析任务。"""
+    ...
+```
+
+### 9.3 模板与前端
+
+- 模板继承 `base.html`，模块页面放对应子目录。
+- HTMX 属性尽量放在外层容器，局部刷新通过 `hx-target` 控制。
+- JS 交互优先使用 Alpine.js，避免引入大型前端框架。
+- 静态资源使用 `url_for('static', path='...')` 引用。
+
+---
+
+## 10. 提交规范
+
+提交信息格式：
+
+```
+<type>(<scope>): <subject>
+
+<body>
+
+<footer>
+```
+
+常用 `type`：
+
+| 类型 | 说明 |
+| --- | --- |
+| `feat` | 新功能 |
+| `fix` | Bug 修复 |
+| `docs` | 文档更新 |
+| `style` | 代码格式调整（不影响功能） |
+| `refactor` | 重构 |
+| `test` | 测试相关 |
+| `chore` | 构建/工具链调整 |
+
+示例：
+
+```
+feat(documents): 支持 DOCX 文件上传与解析
+
+- 新增 python-docx 依赖
+- document_service 增加 docx 解析分支
+- 更新文件类型校验逻辑
+
+Closes #12
+```
+
+---
+
+## 附录：推荐阅读
+
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — 系统架构与数据库设计
+- [FastAPI 官方文档](https://fastapi.tiangolo.com/)
+- [SQLAlchemy 2.0 文档](https://docs.sqlalchemy.org/en/20/)
+- [HTMX 文档](https://htmx.org/docs/)
+- [Bootstrap 5 文档](https://getbootstrap.com/docs/5.3/getting-started/introduction/)

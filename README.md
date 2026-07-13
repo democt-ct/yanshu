@@ -1,0 +1,103 @@
+# 实验室管理系统
+
+> 面向高校实验室的综合管理系统：文献 RAG 问答、联网学术搜索、个人笔记、教师资料推送。
+
+---
+
+## 技术栈
+
+- **后端**：FastAPI + SQLAlchemy 2.0 + asyncpg + Pydantic
+- **前端**：Jinja2 + HTMX + Alpine.js + Bootstrap 5
+- **数据库**：PostgreSQL 16 + pgvector
+- **队列**：Redis + Celery
+- **部署**：Docker Compose + Nginx
+
+---
+
+## 快速开始
+
+### 1. 环境准备
+
+确保已安装：
+
+- Docker 24.x+
+- Docker Compose 2.x+
+
+### 2. 启动服务
+
+```bash
+# 复制环境变量模板
+cp .env.example .env
+
+# 编辑 .env 填写必填项（DB_PASSWORD、LLM_API_KEY、JWT_SECRET、SECRET_KEY）
+
+# 启动所有服务
+docker compose up -d
+
+# 首次执行数据库迁移
+docker compose exec app alembic upgrade head
+
+# 访问 http://localhost
+```
+
+### 3. 停止服务
+
+```bash
+docker compose down
+```
+
+---
+
+## 开发模式
+
+```bash
+# 1. 启动数据库和 Redis
+docker compose up -d postgres redis
+
+# 2. 创建虚拟环境并安装依赖
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+
+# 3. 复制并编辑 .env（使用 localhost 地址）
+cp .env.example .env
+
+# 4. 执行迁移
+alembic upgrade head
+
+# 5. 启动开发服务器
+uvicorn app.main:app --reload
+```
+
+---
+
+## 文档
+
+- [ARCHITECTURE.md](./docs/ARCHITECTURE.md) - 系统架构与数据库设计
+- [DEVELOPMENT.md](./docs/DEVELOPMENT.md) - 开发规范与流程
+- [IMPLEMENTATION.md](./docs/IMPLEMENTATION.md) - 分阶段实现计划
+
+---
+
+## 项目结构
+
+```
+.
+├── app/                  # FastAPI 应用代码
+├── alembic/              # 数据库迁移
+├── nginx/                # Nginx 配置
+├── scripts/              # 工具脚本
+├── tests/                # 测试代码
+├── docs/                 # 项目文档
+├── uploads/              # 上传文件存储
+├── docker-compose.yml
+├── Dockerfile
+├── requirements.txt
+└── requirements-dev.txt
+```
+
+---
+
+## 许可证
+
+MIT

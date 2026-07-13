@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block title %}{{ document.title }} - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header(document.title, [('文献管理', '/documents')]) }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/badges.html" import direction_badge, doc_status_badge %}
+{% from "macros/ui.html" import icon %}
+
+<div class="mb-3">
+    {{ doc_status_badge(document.status) }}
+    <span class="badge bg-info text-dark">{{ document.chunk_count }} 分块</span>
+    {% if document.research_direction %}
+    {{ direction_badge(document.research_direction, show_icon=True) }}
+    {% endif %}
+</div>
+
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <div class="row g-3">
+            <div class="col-sm-6 col-lg-3">
+                <div class="text-muted small mb-1">原始文件名</div>
+                <div class="fw-medium">{{ document.file_name }}</div>
+            </div>
+            <div class="col-sm-6 col-lg-3">
+                <div class="text-muted small mb-1">文件大小</div>
+                <div class="fw-medium">{{ (document.file_size / 1024) | round(1) }} KB</div>
+            </div>
+            <div class="col-sm-6 col-lg-3">
+                <div class="text-muted small mb-1">文件类型</div>
+                <div class="fw-medium">{{ document.file_type.upper() }}</div>
+            </div>
+            <div class="col-sm-6 col-lg-3">
+                <div class="text-muted small mb-1">上传时间</div>
+                <div class="fw-medium">{{ document.created_at.strftime("%Y-%m-%d %H:%M") }}</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{% if document.description %}
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <h5 class="card-title fw-bold mb-3">描述</h5>
+        <p class="card-text text-muted mb-0">{{ document.description }}</p>
+    </div>
+</div>
+{% endif %}
+
+{% if document.status == "failed" and document.error_message %}
+<div class="alert alert-danger d-flex align-items-center">
+    {{ icon('exclamation-triangle-fill', size=5) }}
+    <span class="ms-2"><strong>处理失败：</strong> {{ document.error_message }}</span>
+</div>
+{% endif %}
+
+{% if document.status == "processing" %}
+<div class="alert alert-info d-flex align-items-center">
+    {{ icon('info-circle', size=5) }}
+    <span class="ms-2">文献正在后台处理中，请稍后刷新页面查看结果。</span>
+</div>
+{% endif %}
+
+{% if document.status != "processing" %}
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <h5 class="card-title fw-bold mb-3">
+            分块详情（{{ document.chunk_count }} 块）
+        </h5>
+        <div id="chunks-container"
+             hx-get="/documents/{{ document.id }}/chunks"
+             hx-trigger="load"
+             hx-swap="innerHTML">
+            <div class="text-center text-muted py-3">
+                <div class="spinner-border spinner-border-sm" role="status"></div>
+                加载中...
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<a href="/chat" class="btn btn-primary">
+    {{ icon('chat-dots', size=6) }}
+    去提问
+</a>
+<button class="btn btn-outline-danger ms-2"
+        hx-delete="/documents/{{ document.id }}"
+        hx-confirm="确定要删除该文献吗？"
+        hx-on::after-request="window.location.href = '/documents'">
+    {{ icon('trash', size=6) }}
+    删除
+</button>
+{% endblock %}

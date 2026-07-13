@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block title %}我的资料 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('我的资料', action='<a href="/teacher/resources/upload" class="btn btn-primary"><i class="bi bi-plus-lg me-2"></i>上传资料</a>') }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/badges.html" import resource_visibility_badge %}
+{% from "macros/ui.html" import empty_state, icon %}
+
+{% if resources %}
+<div class="card border-0 shadow-sm">
+    <div class="table-responsive">
+        <table class="table table-hover mb-0">
+            <thead>
+                <tr>
+                    <th>标题</th>
+                    <th>描述</th>
+                    <th>类型</th>
+                    <th>分享范围</th>
+                    <th>上传时间</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for res in resources %}
+                <tr id="resource-row-{{ res.id }}">
+                    <td class="fw-medium">{{ res.title }}</td>
+                    <td class="text-muted small">{{ res.description or '-' }}</td>
+                    <td><span class="badge bg-secondary">{{ res.file_type or 'unknown' }}</span></td>
+                    <td>{{ resource_visibility_badge(res.target_students) }}</td>
+                    <td class="small text-muted">{{ res.created_at.strftime('%Y-%m-%d') }}</td>
+                    <td>
+                        <a href="/resources/{{ res.id }}" class="btn btn-sm btn-outline-primary me-1">
+                            {{ icon('eye', size=6) }}
+                        </a>
+                        <button
+                            class="btn btn-sm btn-outline-danger"
+                            hx-delete="/teacher/resources/{{ res.id }}"
+                            hx-target="#resource-row-{{ res.id }}"
+                            hx-swap="outerHTML"
+                            hx-confirm="确定删除此资料？"
+                        >
+                            {{ icon('trash', size=6) }}
+                        </button>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% else %}
+{{ empty_state('folder-x', '暂无资料', '上传课件、论文等资料分享给学生', '/teacher/resources/upload', '上传第一份资料') }}
+{% endif %}
+{% endblock %}

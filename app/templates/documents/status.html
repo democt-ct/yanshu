@@ -1,0 +1,42 @@
+{% from "macros/badges.html" import doc_status_badge %}
+
+{% set step_labels = {
+    'parsing': '解析文档',
+    'chunking': '语义分块',
+    'embedding': '生成向量',
+    'indexing': '构建索引',
+    'storing': '写入数据库',
+    'completed': '处理完成',
+    'failed': '处理失败',
+} %}
+
+<div class="card-text mb-3"
+     {% if document.status == 'processing' %}
+     hx-get="/documents/{{ document.id }}/status"
+     hx-target="this"
+     hx-trigger="every 2s"
+     hx-swap="outerHTML"
+     {% endif %}>
+    <div class="d-flex justify-content-between align-items-center mb-1">
+        <div class="d-flex align-items-center gap-2">
+            {{ doc_status_badge(document.status) }}
+            {% if document.processing_step %}
+            <span class="small text-muted">{{ step_labels.get(document.processing_step, document.processing_step) }}</span>
+            {% endif %}
+        </div>
+        {% if document.status == 'processing' %}
+        <span class="small text-muted">{{ document.processing_progress }}%</span>
+        {% endif %}
+    </div>
+    {% if document.status == 'processing' %}
+    <div class="progress mb-2" style="height: 6px;">
+        <div class="progress-bar progress-bar-striped progress-bar-animated"
+             role="progressbar"
+             style="width: {{ document.processing_progress }}%"
+             aria-valuenow="{{ document.processing_progress }}"
+             aria-valuemin="0"
+             aria-valuemax="100"></div>
+    </div>
+    {% endif %}
+    <span class="badge bg-info text-dark">{{ document.chunk_count }} 分块</span>
+</div>

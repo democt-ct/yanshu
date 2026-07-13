@@ -1,0 +1,59 @@
+{# 业务徽章宏 #}
+
+{# 研究方向徽章 #}
+{% macro direction_badge(direction, show_icon=False, class='') %}
+{% if direction %}
+{% set label = direction_label(direction) %}
+{% set icon_name = direction_icons.get(direction, 'bi-tag') if show_icon else '' %}
+<span class="badge bg-dark {{ class }}">
+    {% if show_icon and icon_name %}
+    <i class="bi {{ icon_name }} me-1"></i>
+    {% endif %}
+    {{ label }}
+</span>
+{% endif %}
+{% endmacro %}
+
+{# 文献处理状态徽章 #}
+{% macro doc_status_badge(status) %}
+{% if status == 'completed' %}
+<span class="badge bg-success">已完成</span>
+{% elif status == 'processing' %}
+<span class="badge bg-warning text-dark">处理中</span>
+{% elif status == 'failed' %}
+<span class="badge bg-danger">失败</span>
+{% else %}
+<span class="badge bg-secondary">待处理</span>
+{% endif %}
+{% endmacro %}
+
+{# 资源可见性徽章 #}
+{% macro resource_visibility_badge(target_students) %}
+{% if target_students %}
+<span class="badge bg-info">指定学生</span>
+{% else %}
+<span class="badge bg-success">全部可见</span>
+{% endif %}
+{% endmacro %}
+
+{# 用户角色徽章 #}
+{% macro role_badge(role) %}
+{% if role == 'student' %}
+<span class="badge bg-light text-dark border">学生</span>
+{% elif role == 'teacher' %}
+<span class="badge bg-light text-dark border">教师</span>
+{% elif role == 'admin' %}
+<span class="badge bg-light text-dark border">管理员</span>
+{% else %}
+<span class="badge bg-light text-dark border">{{ role }}</span>
+{% endif %}
+{% endmacro %}
+
+{# 收藏已读/未读徽章 #}
+{% macro bookmark_read_badge(is_read) %}
+{% if is_read %}
+<span class="badge bg-secondary">已读</span>
+{% else %}
+<span class="badge bg-success">未读</span>
+{% endif %}
+{% endmacro %}

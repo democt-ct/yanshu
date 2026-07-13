@@ -1,0 +1,42 @@
+{% for message in messages %}
+<div class="chat-message {% if message.role == 'assistant' %}assistant-msg{% endif %}">
+    <div class="chat-message-row {{ message.role }}">
+        <div class="chat-message-inner">
+            {% if message.role == 'assistant' %}
+            <div class="msg-role">AI</div>
+            {% endif %}
+            <div class="msg-bubble">
+                <div class="msg-content" data-role="{{ message.role }}">
+                    {{ message.content | e }}
+                </div>
+            </div>
+            {% if message.role == 'assistant' and message.citations %}
+            <div class="citation-block">
+                <strong>本次检索资料：</strong>
+                <ul class="citation-list">
+                    {% for citation in message.citations %}
+                    <li>
+                        {% if citation is mapping %}
+                            {% if citation.url %}
+                            <a href="{{ citation.url }}" target="_blank" class="citation-link" rel="noopener">
+                                [{{ citation.number }}] {{ citation.title }}
+                            </a>
+                            {% else %}
+                            <span>[{{ citation.number }}] {{ citation.title }}</span>
+                            {% endif %}
+                        {% else %}
+                            {# 兼容旧版字符串引用 #}
+                            {{ citation }}
+                        {% endif %}
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+            <div class="msg-actions">
+                <button type="button" class="copy-btn">复制</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endfor %}

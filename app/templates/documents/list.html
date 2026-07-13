@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+
+{% block title %}文献管理 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('文献管理', [('文献管理', '/documents')], '<a href="/documents/upload" class="btn btn-primary"><i class="bi bi-cloud-upload me-2"></i>上传文献</a>') }}
+{% endblock %}
+
+{% block content %}
+{% from "macros/badges.html" import direction_badge, doc_status_badge %}
+{% from "macros/ui.html" import empty_state, icon %}
+
+<div class="mb-4 d-flex flex-wrap gap-2 align-items-center">
+    <div class="btn-group" role="group" aria-label="研究方向筛选">
+        <a href="/documents" class="btn btn-outline-primary {% if not current_direction %}active{% endif %}">全部</a>
+        {% for value, label in directions %}
+        <a href="/documents?direction={{ value }}" class="btn btn-outline-primary {% if current_direction == value %}active{% endif %}">{{ label }}</a>
+        {% endfor %}
+    </div>
+    {% if user.research_direction %}
+    <span class="text-muted small">
+        {% if user.role == "student" and current_direction == user.research_direction %}
+        <span class="badge bg-info">当前显示您方向的文献</span>
+        {% elif current_direction %}
+        <span class="badge bg-secondary">筛选: {{ direction_label(current_direction) }}</span>
+        {% endif %}
+    </span>
+    {% endif %}
+</div>
+
+{% if documents %}
+<div class="row" id="documents-grid">
+    {% for doc in documents %}
+    <div class="col-md-6 col-lg-4 mb-4 document-card-wrapper">
+        <div class="card document-card h-100 border-0 shadow-sm hover-card">
+            <div class="card-body">
+                <h5 class="card-title fw-bold mb-2">{{ doc.title }}</h5>
+                <p class="card-text text-muted small mb-2">
+                    {{ icon('file-earmark', size=6) }}
+                    {{ doc.file_name }} · {{ (doc.file_size / 1024) | round(1) }} KB
+                </p>
+                <p class="card-text mb-2">
+                    {{ direction_badge(doc.research_direction, show_icon=True) }}
+                </p>
+                <p class="card-text mb-3"
+                   {% if doc.status == 'processing' %}
+                   hx-get="/documents/{{ doc.id }}/status"
+                   hx-target="this"
+                   hx-trigger="every 2s"
+                   hx-swap="outerHTML"
+                   {% endif %}>
+                    {{ doc_status_badge(doc.status) }}
+                    <span class="badge bg-info text-dark">{{ doc.chunk_count }} 分块</span>
+                </p>
+                <div class="d-flex gap-2">
+                    <a href="/documents/{{ doc.id }}" class="btn btn-outline-primary btn-sm">
+                        {{ icon('eye', size=6) }}
+                        查看详情
+                    </a>
+                    <button class="btn btn-outline-danger btn-sm"
+                            hx-delete="/documents/{{ doc.id }}"
+                            hx-target="closest .document-card-wrapper"
+                            hx-swap="outerHTML"
+                            hx-confirm="确定要删除该文献吗？">
+                        {{ icon('trash', size=6) }}
+                        删除
+                    </button>
+                </div>
+            </div>
+            <div class="card-footer bg-transparent text-muted small border-top-0">
+                {{ icon('clock', size=6) }}
+                {{ doc.created_at.strftime("%Y-%m-%d %H:%M") }}
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+{{ empty_state('file-earmark-x', '暂无文献资料', '上传您的第一篇英文论文，开始构建个人文献库', '/documents/upload', '上传第一篇文献') }}
+{% endif %}
+{% endblock %}

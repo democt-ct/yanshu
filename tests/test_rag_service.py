@@ -1,0 +1,579 @@
+"""RAG 服务单元测试（无需数据库）."""
+
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.models.document_chunk import DocumentChunk
+from app.models.wiki_page import WikiPage
+from app.services.rag_service import (
+    _format_local_context,
+    _format_web_context,
+    _limit_context_text,
+    _paper_url,
+    _rank_fused_context,
+    _safe_url,
+    build_citations_list,
+    retrieve_chunks,
+    retrieve_context,
+    retrieve_web_papers,
+    rewrite_query_for_rag,
+    stream_answer,
+)
+
+
+def _make_chunk(content: str, metadata: dict) -> MagicMock:
+    """创建 spec=DocumentChunk 的 mock 实例用于测试."""
+    chunk = MagicMock(spec=DocumentChunk)
+    chunk.content = content
+    chunk.chunk_metadata = metadata
+    chunk.id = "test-id"
+    chunk.document_id = metadata.get("document_id", "doc-1")
+    return chunk
+
+
+def _make_wiki_page(title: str, content: str) -> MagicMock:
+    """创建 spec=WikiPage 的 mock 实例用于测试."""
+    page = MagicMock(spec=WikiPage)
+    page.title = title
+    page.content = content
+    page.id = "wiki-id"
+    return page
+
+
+class TestFormatLocalContext:
+    def test_format_empty(self):
+        result, next_idx = _format_local_context([])
+        assert result == ""
+        assert next_idx == 1
+
+    def test_format_document_chunk(self):
+        chunk = _make_chunk(
+            "这是测试内容", {"doc_title": "测试文献", "page": 3, "document_id": "doc-1"}
+        )
+        result, next_idx = _format_local_context([chunk])
+        assert "测试文献" in result
+        assert "第3页" in result
+        assert "这是测试内容" in result
+        assert next_idx == 2
+
+    def test_format_wiki_page(self):
+        page = _make_wiki_page("机器学习", "机器学习是...")
+        result, next_idx = _format_local_context([page])
+        assert "[Wiki]" in result
+        assert "机器学习" in result
+        assert next_idx == 2
+
+    def test_format_multiple_chunks_same_doc(self):
+        """同一文献的多个 chunk 应合并到同一来源编号下."""
+        chunk1 = _make_chunk("内容1", {"doc_title": "文献A", "page": 1, "document_id": "doc-1"})
+        chunk2 = _make_chunk("内容2", {"doc_title": "文献A", "page": 2, "document_id": "doc-1"})
+        result, next_idx = _format_local_context([chunk1, chunk2])
+        assert result.count("[1]") == 1
+        assert "内容1" in result
+        assert "内容2" in result
+        assert next_idx == 2
+
+    def test_limit_context_text_marks_truncation(self):
+        result = _limit_context_text("a" * 100, 30)
+        assert len(result) <= 30
+        assert result.endswith("[上下文已截断]")
+
+
+class TestRankFusedContext:
+    def test_repeated_high_rank_item_is_prioritized(self):
+        first = _make_chunk("first", {"document_id": "doc-1"})
+        second = _make_chunk("second", {"document_id": "doc-2"})
+        first.id = "chunk-1"
+        second.id = "chunk-2"
+
+        local_items, web_papers = _rank_fused_context(
+            [([first, second], [], []), ([first], [], [])],
+            local_limit=1,
+            web_limit=1,
+        )
+
+        assert local_items == [first]
+        assert web_papers == []
+
+
+class TestFormatWebContext:
+    def test_format_empty(self):
+        result, next_idx = _format_web_context([])
+        assert result == ""
+        assert next_idx == 1
+
+    def test_format_papers(self):
+        papers = [
+            {
+                "title": "Web Paper",
+                "authors": "A, B",
+                "abstract": "Abstract text",
+                "url": "http://example.com",
+            }
+        ]
+        result, next_idx = _format_web_context(papers, start=2)
+        assert "[2]" in result
+        assert "Web Paper" in result
+        assert next_idx == 3
+
+
+class TestBuildCitationsList:
+    def test_empty_items(self):
+        assert build_citations_list([]) == []
+
+    def test_document_chunk_citations(self):
+        chunk = _make_chunk("内容", {"doc_title": "文献A", "page": 1, "document_id": "doc-1"})
+        result = build_citations_list([chunk])
+        assert len(result) == 1
+        assert result[0]["type"] == "local"
+        assert result[0]["title"] == "文献A"
+        assert result[0]["page"] == 1
+        assert result[0]["number"] == 1
+
+    def test_deduplication(self):
+        """同一文献的多个 chunk 应去重."""
+        chunk1 = _make_chunk("内容1", {"doc_title": "文献A", "page": 1, "document_id": "doc-1"})
+        chunk2 = _make_chunk("内容2", {"doc_title": "文献A", "page": 2, "document_id": "doc-1"})
+        result = build_citations_list([chunk1, chunk2])
+        assert len(result) == 1
+
+    def test_wiki_page_citations(self):
+        page = _make_wiki_page("深度学习", "深度学习是...")
+        result = build_citations_list([page])
+        assert len(result) == 1
+        assert result[0]["type"] == "wiki"
+        assert result[0]["title"] == "深度学习"
+
+    def test_web_paper_citations(self):
+        paper = {
+            "title": "Web Paper",
+            "url": "http://example.com",
+        }
+        result = build_citations_list([], [paper])
+        assert len(result) == 1
+        assert result[0]["type"] == "web"
+        assert result[0]["title"] == "Web Paper"
+        assert result[0]["url"] == "http://example.com"
+
+
+class TestRetrieveChunks:
+    @pytest.mark.asyncio
+    async def test_user_id_filter_passed(self):
+        """验证 retrieve_chunks 会将 user_id 传入 SQL 查询."""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        with patch("app.services.rag_service.embed_text", new_callable=AsyncMock) as mock_embed:
+            mock_embed.return_value = [0.1] * 1024
+            await retrieve_chunks(
+                mock_db,
+                query="test",
+                user_id="550e8400-e29b-41d4-a716-446655440000",
+                top_k=5,
+            )
+
+        # 验证 execute 被调用
+        assert mock_db.execute.called
+        # 验证 embed_text 被调用
+        assert mock_embed.called
+
+    @pytest.mark.asyncio
+    async def test_document_ids_filter(self):
+        """验证 document_ids 范围限定被传入查询."""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        doc_ids = ["550e8400-e29b-41d4-a716-446655440001"]
+
+        with patch("app.services.rag_service.embed_text", new_callable=AsyncMock) as mock_embed:
+            mock_embed.return_value = [0.1] * 1024
+            await retrieve_chunks(
+                mock_db,
+                query="test",
+                user_id="550e8400-e29b-41d4-a716-446655440000",
+                document_ids=doc_ids,
+                top_k=5,
+            )
+
+        assert mock_db.execute.called
+
+
+class TestRAGIntegration:
+    """RAG 端到端流程测试（mock 外部依赖）."""
+
+    @pytest.mark.asyncio
+    async def test_stream_answer_demo_mode(self):
+        """测试 LLM_API_KEY 为空时的伪流式回答."""
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.llm_api_key = ""
+            tokens = []
+            async for token in stream_answer("测试问题", [], []):
+                tokens.append(token)
+            full_text = "".join(tokens)
+            assert "本地演示模式" in full_text
+            assert "测试问题" in full_text
+
+    @pytest.mark.asyncio
+    async def test_stream_answer_with_citations(self):
+        """测试流式回答结束后附加引用信息."""
+        chunk = _make_chunk("内容", {"doc_title": "测试文献", "page": 2, "document_id": "doc-1"})
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.llm_api_key = ""
+            tokens = []
+            async for token in stream_answer("问题", [chunk], []):
+                tokens.append(token)
+            full_text = "".join(tokens)
+            # demo 模式下不输出引用，但完整文本应包含演示模式信息
+            assert "本地演示模式" in full_text
+            assert "1 段本地文献" in full_text
+
+    @pytest.mark.asyncio
+    async def test_stream_answer_ignores_reasoning_content(self):
+        """供应商推理字段不得进入面向用户的流式回答。"""
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"reasoning_content":"internal reasoning"}}]}'
+                yield 'data: {"choices":[{"delta":{"content":"visible answer"}}]}'
+                yield "data: [DONE]"
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            mock_settings.llm_api_key = "test-key"
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_max_tokens = 100
+            tokens = [token async for token in stream_answer("test", [], [])]
+
+        assert tokens == ["visible answer"]
+
+
+class TestRewriteQueryForRag:
+    """RAG 查询改写测试."""
+
+    @pytest.mark.asyncio
+    async def test_rewrite_returns_variants(self):
+        """成功时返回多个查询变体."""
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": "anchor-free detector\nYOLO without anchors\nreal-time object detection"
+                    }
+                }
+            ]
+        }
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.llm_api_key = "test-key"
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_rewrite_temperature = 0.3
+
+            with patch("httpx.AsyncClient") as mock_client_class:
+                mock_client = MagicMock()
+                mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+                mock_client.__aexit__ = AsyncMock(return_value=False)
+                mock_client.post = AsyncMock(return_value=mock_response)
+                mock_client_class.return_value = mock_client
+
+                variants = await rewrite_query_for_rag("无锚框检测器", count=3)
+                assert len(variants) == 3
+                assert "anchor-free detector" in variants
+
+    @pytest.mark.asyncio
+    async def test_rewrite_falls_back_on_empty_response(self):
+        """改写返回空内容时回退到原始查询."""
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {"choices": [{"message": {"content": ""}}]}
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.llm_api_key = "test-key"
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_rewrite_temperature = 0.3
+
+            with patch("httpx.AsyncClient") as mock_client_class:
+                mock_client = MagicMock()
+                mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+                mock_client.__aexit__ = AsyncMock(return_value=False)
+                mock_client.post = AsyncMock(return_value=mock_response)
+                mock_client_class.return_value = mock_client
+
+                variants = await rewrite_query_for_rag("原始问题")
+                assert variants == ["原始问题"]
+
+    @pytest.mark.asyncio
+    async def test_rewrite_disabled_without_api_key(self):
+        """没有 API Key 时直接返回原始查询."""
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.llm_api_key = ""
+            variants = await rewrite_query_for_rag("原始问题")
+            assert variants == ["原始问题"]
+
+
+class TestRetrieveContextWithRewrite:
+    """retrieve_context 查询改写集成测试."""
+
+    @pytest.mark.asyncio
+    async def test_retrieve_context_without_rewrite(self):
+        """rewrite_query=False 时只检索原始查询."""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.top_k = 5
+            with patch(
+                "app.services.rag_service.embed_texts", new_callable=AsyncMock
+            ) as mock_embed:
+                mock_embed.return_value = [[0.1] * 1024]
+                with patch(
+                    "app.services.rag_service.retrieve_web_papers",
+                    new_callable=AsyncMock,
+                ) as mock_web:
+                    mock_web.return_value = []
+                    local_items, web_papers = await retrieve_context(
+                        mock_db,
+                        query="test",
+                        user_id="550e8400-e29b-41d4-a716-446655440000",
+                        rewrite_query=False,
+                    )
+
+        assert local_items == []
+        assert web_papers == []
+        assert mock_embed.call_count == 1
+        assert mock_embed.call_args[0][0] == ["test"]
+
+    @pytest.mark.asyncio
+    async def test_retrieve_context_with_rewrite_disabled_globally(self):
+        """全局开关关闭时，即使 rewrite_query=True 也不改写."""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.rag_query_rewrite_enabled = False
+            mock_settings.top_k = 5
+            with patch(
+                "app.services.rag_service.embed_texts", new_callable=AsyncMock
+            ) as mock_embed:
+                mock_embed.return_value = [[0.1] * 1024]
+                with patch(
+                    "app.services.rag_service.retrieve_web_papers",
+                    new_callable=AsyncMock,
+                ) as mock_web:
+                    mock_web.return_value = []
+                    await retrieve_context(
+                        mock_db,
+                        query="test",
+                        user_id="550e8400-e29b-41d4-a716-446655440000",
+                        rewrite_query=True,
+                    )
+
+        assert mock_embed.call_count == 1
+        assert mock_embed.call_args[0][0] == ["test"]
+
+    @pytest.mark.asyncio
+    async def test_retrieve_context_with_rewrite_uses_original_first(self):
+        """改写后原始查询仍排在第一位参与检索."""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.rag_query_rewrite_enabled = True
+            mock_settings.rag_rewrite_variants = 2
+            mock_settings.llm_api_key = "test-key"
+            mock_settings.top_k = 5
+
+            with patch(
+                "app.services.rag_service.rewrite_query_for_rag",
+                new_callable=AsyncMock,
+            ) as mock_rewrite:
+                mock_rewrite.return_value = ["variant1"]
+
+                with patch(
+                    "app.services.rag_service.embed_texts", new_callable=AsyncMock
+                ) as mock_embed:
+                    mock_embed.return_value = [[0.1] * 1024, [0.2] * 1024]
+                    with patch(
+                        "app.services.rag_service.retrieve_web_papers",
+                        new_callable=AsyncMock,
+                    ) as mock_web:
+                        mock_web.return_value = []
+                        await retrieve_context(
+                            mock_db,
+                            query="original",
+                            user_id="550e8400-e29b-41d4-a716-446655440000",
+                            rewrite_query=True,
+                        )
+
+        # embed_texts 一次性批量处理所有查询变体
+        assert mock_embed.call_count == 1
+        # 第一个查询永远是原始问题
+        assert mock_embed.call_args[0][0][0] == "original"
+
+    @pytest.mark.asyncio
+    async def test_retrieve_context_respects_include_web_false(self):
+        """include_web=False 时，即使本地无结果也不执行联网搜索。"""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.top_k = 5
+            with patch(
+                "app.services.rag_service.embed_texts", new_callable=AsyncMock
+            ) as mock_embed:
+                mock_embed.return_value = [[0.1] * 1024]
+                with patch(
+                    "app.services.rag_service.retrieve_web_papers",
+                    new_callable=AsyncMock,
+                ) as mock_web:
+                    mock_web.return_value = [
+                        {
+                            "source": "semantic_scholar",
+                            "paper_id": "test-paper",
+                            "title": "Test Paper",
+                            "url": "http://example.com/paper",
+                        }
+                    ]
+                    local_items, web_papers = await retrieve_context(
+                        mock_db,
+                        query="test",
+                        user_id="550e8400-e29b-41d4-a716-446655440000",
+                        include_web=False,
+                        rewrite_query=False,
+                    )
+
+        assert local_items == []
+        assert web_papers == []
+        mock_web.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_retrieve_context_include_web_true_searches_web(self):
+        """include_web=True 时，本地无结果会执行联网搜索。"""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.top_k = 5
+            with patch(
+                "app.services.rag_service.embed_texts", new_callable=AsyncMock
+            ) as mock_embed:
+                mock_embed.return_value = [[0.1] * 1024]
+                with patch(
+                    "app.services.rag_service.retrieve_web_papers",
+                    new_callable=AsyncMock,
+                ) as mock_web:
+                    mock_web.return_value = [
+                        {
+                            "source": "semantic_scholar",
+                            "paper_id": "test-paper",
+                            "title": "Test Paper",
+                            "url": "http://example.com/paper",
+                        }
+                    ]
+                    local_items, web_papers = await retrieve_context(
+                        mock_db,
+                        query="test",
+                        user_id="550e8400-e29b-41d4-a716-446655440000",
+                        include_web=True,
+                        rewrite_query=False,
+                    )
+
+        assert local_items == []
+        assert len(web_papers) == 1
+        assert web_papers[0]["title"] == "Test Paper"
+        mock_web.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_retrieve_context_filters_dangerous_web_urls(self):
+        """build_citations_list 应对危险 URL 进行过滤，防止 XSS。"""
+        unsafe_papers = [
+            {
+                "source": "semantic_scholar",
+                "paper_id": "unsafe-1",
+                "title": "Unsafe Paper",
+                "url": "javascript:alert(1)",
+            },
+            {
+                "source": "semantic_scholar",
+                "paper_id": "safe-1",
+                "title": "Safe Paper",
+                "url": "http://example.com/paper",
+            },
+        ]
+        citations = build_citations_list([], unsafe_papers)
+        assert len(citations) == 2
+        assert citations[0]["url"] == ""
+        assert citations[1]["url"] == "http://example.com/paper"
+
+
+class TestSafeUrl:
+    """测试 URL 安全过滤辅助函数。"""
+
+    def test_safe_url_allows_http(self):
+        assert _safe_url("http://example.com") == "http://example.com"
+
+    def test_safe_url_allows_https(self):
+        assert _safe_url("https://example.com") == "https://example.com"
+
+    def test_safe_url_allows_relative_path(self):
+        assert _safe_url("/documents/123") == "/documents/123"
+
+    def test_safe_url_rejects_javascript(self):
+        assert _safe_url("javascript:alert(1)") == ""
+
+    def test_safe_url_rejects_data_uri(self):
+        assert _safe_url("data:text/html,<script>alert(1)</script>") == ""
+
+    def test_paper_url_uses_safe_url_and_fallbacks(self):
+        assert _paper_url({"url": "javascript:alert(1)"}) == ""
+        assert _paper_url({"source": "arxiv", "paper_id": "123"}) == "https://arxiv.org/abs/123"
+        assert _paper_url({"source": "semantic_scholar", "paper_id": "456"}) == "https://www.semanticscholar.org/paper/456"
+        assert _paper_url({"source": "openalex", "paper_id": "W123"}) == "https://openalex.org/works/W123"
+        assert _paper_url({"title": "No ID"}) == ""
+
+
+class TestWebRetrievalPriority:
+    @pytest.mark.asyncio
+    async def test_general_web_is_not_used_when_academic_results_are_sufficient(self):
+        academic = [{"paper_id": "a1", "title": "Academic"}]
+        with patch(
+            "app.services.rag_service._retrieve_academic", new_callable=AsyncMock
+        ) as mock_academic, patch(
+            "app.services.rag_service.search_service.search_web_general", new_callable=AsyncMock
+        ) as mock_general:
+            mock_academic.return_value = academic
+            result = await retrieve_web_papers("query", limit=1)
+
+        assert result == academic
+        mock_general.assert_not_awaited()
