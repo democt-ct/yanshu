@@ -631,3 +631,28 @@ pytest --ignore=tests/test_document_parser.py -q  # 152 passed, 1 skipped
 - 维度保持 1024，无需数据库迁移。
 - 已有文档的向量是伪嵌入生成的，切到真实 embedding 后建议重新上传或重建向量（通过"重新生成 Wiki"触发）。
 - `ruff format` / `ruff check` 请在 Docker 环境中执行。
+# 2026-07-13 推荐主题对齐与可解释性改进
+
+- 将联网学术搜索与顶刊顶会搜索合并为统一学术搜索；新增公开网页来源（Google Scholar 导航、科研废物导航、X-MOL）的最佳努力检索与继续检索链接。
+- 新增 `requirements-dev.txt` 并在 Docker 开发镜像中安装 pytest、pytest-asyncio 和 ruff；重建 app 与 Celery 服务后验证可用。
+- 聊天推荐输出改为直接显示主题匹配和发表渠道/分级等质量依据，不再只展示内部综合分。
+- 修复聊天推荐缓存未按用户当次问题隔离的问题：含具体主题的请求不再复用或覆盖默认推荐缓存。
+- 用户输入经过去除“推荐论文”等套话后，作为首要学术检索词，并参与候选的相关性过滤与打分。
+- 默认推荐取消随机抽样，稳定返回已排序的高相关候选。
+- 推荐列表直接呈现主题匹配、收录渠道/分级、引用量或近年研究等判断依据，减少进入详情页前的信息不对称。
+## 2026-07-13 Recommendation intent retrieval correction
+
+- Recommendation intent in AI chat now reuses unified academic search and requests three papers, instead of relying on the former local recommendation / top-venue path.
+- A non-ASCII Semantic Scholar API key now falls back to anonymous access; source throttling remains isolated by unified search.
+## 2026-07-13 导航驱动学术搜索
+
+- 学术来源改为导航下游站点注册表：OpenAlex、arXiv、PubMed、X-MOL 与受限跳转来源（Google Scholar、CNKI、万方、Web of Science、ScienceDirect）。
+- 统一搜索返回来源状态、匹配词与受限来源直达检索链接；OpenAlex 保持基础元数据来源，Semantic Scholar 不在业务链路中调用。
+- AI 推荐没有严格匹配时改为给出下一轮检索建议，不再显示上传文献或切换模式的空提示。
+
+## 2026-07-13 AI 问答推荐检索修正
+
+- 推荐意图新增领域查询扩展：金属表面缺陷/表面缺陷/工业缺陷会扩展为 metal surface defect detection、industrial surface defect detection、steel surface defect detection 等英文检索词。
+- 当次主题相关性过滤改为“足够多主题信号命中”，避免中文长短语把英文精确论文全部过滤掉。
+- 推荐分支支持多轮上下文：用户说“继续、这个方向、类似”等追问时，会合并最近用户问题生成检索提示。
+- 修复统一学术搜索排序中 `published_date=None` 与字符串比较导致的异常；真实烟测“金属表面缺陷检测”可召回 3 篇论文题名。

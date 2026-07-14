@@ -47,14 +47,25 @@
                 <p class="mb-2 small text-secondary">
                     {{ paper.abstract[:280] }}{% if paper.abstract|length > 280 %}...{% endif %}
                 </p>
-                <div class="d-flex align-items-center gap-2 mt-2">
-                    <span class="badge bg-primary bg-opacity-10 text-primary">
-                        综合评分 {{ "%.2f"|format(paper.overall_score) }}
-                    </span>
-                    <span class="badge bg-light text-dark border">venue {{ "%.2f"|format(paper.venue_score) }}</span>
-                    <span class="badge bg-light text-dark border">影响力 {{ "%.2f"|format(paper.impact_score) }}</span>
-                    <span class="badge bg-light text-dark border">新颖度 {{ "%.2f"|format(paper.novelty_score) }}</span>
-                    <span class="badge bg-light text-dark border">相关性 {{ "%.2f"|format(paper.relevance_score) }}</span>
+                <div class="d-flex align-items-center flex-wrap gap-2 mt-2 small">
+                    {% if paper.relevance_score >= 0.85 %}
+                    <span class="badge bg-primary">高度贴合你的主题</span>
+                    {% elif paper.relevance_score >= 0.7 %}
+                    <span class="badge bg-primary bg-opacity-10 text-primary">与主题相关</span>
+                    {% else %}
+                    <span class="badge bg-light text-dark border">主题匹配度有限</span>
+                    {% endif %}
+                    {% if paper.journal_tier %}
+                    <span class="badge bg-success bg-opacity-10 text-success">{{ paper.journal_tier }} 收录</span>
+                    {% elif paper.venue_score >= 0.7 %}
+                    <span class="badge bg-success bg-opacity-10 text-success">可信出版渠道</span>
+                    {% endif %}
+                    {% if paper.cited_by_count >= 100 %}
+                    <span class="badge bg-light text-dark border">已获 {{ paper.cited_by_count }} 次引用</span>
+                    {% elif paper.published_date and paper.novelty_score >= 0.8 %}
+                    <span class="badge bg-info text-dark">近年研究</span>
+                    {% endif %}
+                    <span class="text-muted">推荐分 {{ "%.2f"|format(paper.overall_score) }}</span>
                 </div>
             </div>
             <div class="ms-3 text-nowrap d-flex flex-column gap-2">

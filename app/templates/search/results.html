@@ -1,4 +1,20 @@
 {% if papers %}
+{% if external_links %}
+<div class="alert alert-light border small py-2">
+    <i class="bi bi-box-arrow-up-right me-1"></i>可在以下公开门户继续检索：
+    {% for link in external_links %}
+    <a href="{{ link.url }}" target="_blank" rel="noopener" class="ms-2">{{ link.label }}</a>
+    {% endfor %}
+</div>
+{% endif %}
+{% if source_statuses %}
+<div class="small text-muted mb-3">
+    来源状态：
+    {% for source in source_statuses %}
+    <span class="badge bg-light text-dark border me-1">{{ source.label }}：{{ source.status }}{% if source.result_count %} {{ source.result_count }}{% endif %}</span>
+    {% endfor %}
+</div>
+{% endif %}
 <div class="mb-3 d-flex align-items-center">
     <span class="text-muted">找到 <strong class="text-dark">{{ total }}</strong> 篇相关论文</span>
 </div>
@@ -13,6 +29,9 @@
                         {{ paper.title }}
                     </a>
                     <span class="badge bg-secondary ms-1">{{ paper.source }}</span>
+                    {% if paper.sources and paper.sources|length > 1 %}
+                    <span class="badge bg-light text-dark border ms-1">{{ paper.sources|length }} 个来源</span>
+                    {% endif %}
                     {% if paper.journal_tier %}
                     <span class="badge
                         {% if paper.journal_tier == '顶刊/顶会' %}
@@ -42,6 +61,9 @@
                         <span class="text-muted">摘要缺失</span>
                     {% endif %}
                 </p>
+                {% if paper.match_reasons %}
+                <p class="mb-0 mt-2 small text-success">主题匹配：{{ paper.match_reasons|join('、') }}</p>
+                {% endif %}
             </div>
             <div class="ms-3 text-nowrap d-flex flex-column gap-2">
                 <form action="/library/quality" method="post" class="d-inline">
@@ -88,6 +110,14 @@
     {% endfor %}
 </div>
 {% else %}
+{% if external_links %}
+<div class="alert alert-light border small py-2">
+    <i class="bi bi-box-arrow-up-right me-1"></i>没有精确结果时，可在以下来源继续检索：
+    {% for link in external_links %}
+    <a href="{{ link.url }}" target="_blank" rel="noopener" class="ms-2">{{ link.label }}</a>
+    {% endfor %}
+</div>
+{% endif %}
 <div class="empty-state">
     <div class="empty-icon"><i class="bi bi-search fs-1"></i></div>
     <div class="empty-title">未找到相关论文</div>

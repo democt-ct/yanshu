@@ -25,6 +25,73 @@ settings = get_settings()
 # 通用停用词，用于从标题提取关键词
 _STOP_WORDS = get_common_stop_words()
 
+_RECOMMENDATION_REQUEST_WORDS = {
+    "recommend",
+    "recommendation",
+    "paper",
+    "papers",
+    "article",
+    "articles",
+    "论文",
+    "文献",
+    "文章",
+    "推荐",
+    "几篇",
+    "一些",
+    "最新",
+    "相关",
+}
+
+_DOMAIN_QUERY_EXPANSIONS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
+    (
+        ("金属表面缺陷", "金属缺陷", "metal surface defect", "metal defect"),
+        (
+            "metal surface defect detection",
+            "industrial surface defect detection",
+            "steel surface defect detection",
+            "surface defect inspection",
+        ),
+    ),
+    (
+        ("表面缺陷", "surface defect"),
+        (
+            "surface defect detection",
+            "surface anomaly detection",
+            "industrial defect detection",
+            "surface defect inspection",
+        ),
+    ),
+    (
+        ("工业缺陷", "industrial defect"),
+        (
+            "industrial defect detection",
+            "industrial anomaly detection",
+            "visual defect detection",
+        ),
+    ),
+    (
+        ("缺陷检测", "defect detection"),
+        (
+            "defect detection",
+            "industrial defect detection",
+            "visual defect detection",
+        ),
+    ),
+]
+
+_CHINESE_TOPIC_TERMS = (
+    "金属表面缺陷",
+    "工业缺陷",
+    "表面缺陷",
+    "钢材缺陷",
+    "缺陷检测",
+    "异常检测",
+    "目标检测",
+    "小目标检测",
+    "医学图像分割",
+    "图像分割",
+)
+
 
 def _extract_keywords(text: str, max_keywords: int = 5) -> list[str]:
     """从文本中提取有意义的关键词（中英文兼顾）。"""
@@ -49,6 +116,77 @@ def _extract_keywords(text: str, max_keywords: int = 5) -> list[str]:
     return [token for token, _ in sorted_tokens[:max_keywords]]
 
 
+def _expand_topic_queries(topic: str) -> list[str]:
+    """Return academic query variants for common user topic phrases."""
+    normalized = (topic or "").lower()
+    expansions: list[str] = []
+    for triggers, queries in _DOMAIN_QUERY_EXPANSIONS:
+        if any(trigger.lower() in normalized for trigger in triggers):
+            expansions.extend(queries)
+    if topic:
+        expansions.append(topic)
+    return list(dict.fromkeys(query for query in expansions if query))
+
+
+def _has_domain_expansion(topic: str) -> bool:
+    normalized = (topic or "").lower()
+    return any(
+        any(trigger.lower() in normalized for trigger in triggers)
+        for triggers, _queries in _DOMAIN_QUERY_EXPANSIONS
+    )
+
+
+def _split_chinese_topic_terms(topic: str) -> list[str]:
+    """Extract concrete Chinese topic phrases instead of one oversized token."""
+    terms: list[str] = []
+    for term in _CHINESE_TOPIC_TERMS:
+        if term in topic:
+            terms.append(term)
+    if terms:
+        return terms
+    return re.findall(r"[一-鿿]{2,4}", topic)
+
+
+def _extract_user_topic(user_hint: str) -> str:
+    """移除推荐请求的套话，保留可直接交给学术搜索的主题。"""
+    topic = (user_hint or "").strip().lower()
+    if not topic:
+        return ""
+
+    topic = re.sub(
+        r"(?:请|帮我|给我|麻烦|想要|帮忙|推荐|找|看看|来|一下|当前|几篇|一些|相关|最新|近年|经典|论文|文献|文章)+",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(
+        r"\b(?:please|recommend(?:ation)?|find|show|me|some|about|papers?|articles?)\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"\s+", " ", topic).strip(" ，。,.!?？！的")
+
+
+def _extract_topic_keywords(user_hint: str, max_keywords: int = 5) -> list[str]:
+    """提取当次请求的主题词，排除“推荐论文”等通用表达。"""
+    topic = _extract_user_topic(user_hint)
+    keywords: list[str] = []
+    expanded_queries = _expand_topic_queries(topic)
+    if expanded_queries and expanded_queries != [topic]:
+        for query in expanded_queries:
+            for token in re.findall(r"[a-zA-Z]{3,}", query.lower()):
+                if token not in _STOP_WORDS and token not in keywords:
+                    keywords.append(token)
+    for term in _split_chinese_topic_terms(topic):
+        if term not in keywords:
+            keywords.append(term)
+    for keyword in _extract_keywords(topic, max_keywords=max_keywords):
+        if keyword not in _RECOMMENDATION_REQUEST_WORDS and keyword not in keywords:
+            keywords.append(keyword)
+    return keywords[:max_keywords]
+
+
 def _build_search_queries(
     research_direction: str | None,
     document_titles: list[str],
@@ -66,9 +204,24 @@ def _build_search_queries(
     queries: list[str] = []
     seen: set[str] = set()
 
-    base = _DIRECTION_BASE_QUERY.get(research_direction, "machine learning")
-    queries.append(base)
-    seen.add(base.lower())
+    base = _DIRECTION_BASE_QUERY.get(research_direction, "")
+    topic = _extract_user_topic(user_hint)
+    if topic:
+        domain_expanded = _has_domain_expansion(topic)
+        for topic_query in _expand_topic_queries(topic):
+            topic_query_lower = topic_query.lower()
+            if topic_query_lower not in seen:
+                queries.append(topic_query)
+                seen.add(topic_query_lower)
+            if base and not domain_expanded and topic_query_lower != base.lower():
+                primary_query = f"{base} {topic_query}".strip()
+                if primary_query.lower() not in seen:
+                    queries.append(primary_query)
+                    seen.add(primary_query.lower())
+
+    if base and base.lower() not in seen:
+        queries.append(base)
+        seen.add(base.lower())
 
     base_words = set(base.lower().split())
 
@@ -97,13 +250,12 @@ def _build_search_queries(
             queries.append(combined)
 
     # 可选注入用户原始请求（如“小目标检测”“实时检测”）
-    hint = (user_hint or "").strip()
-    if hint and hint.lower() not in seen:
-        queries.append(hint)
+    if topic and topic.lower() not in seen:
+        queries.append(topic)
 
     # 兜底：确保至少有一个查询
     if not queries:
-        queries.append("machine learning")
+        queries.append(topic or "machine learning")
 
     return queries[: max_keywords + 2]
 
@@ -282,6 +434,7 @@ async def classify_paper_relevance(
     user_query: str,
     research_direction: str | None,
     keywords: list[str],
+    topic_keywords: list[str] | None = None,
     *,
     min_confidence: float = 0.7,
 ) -> list[dict[str, Any]]:
@@ -297,10 +450,29 @@ async def classify_paper_relevance(
     Returns:
         通过相关性判断的论文子集
     """
+    topic_keywords = topic_keywords or []
+    # 当次用户已经给出细分主题时，需要命中足够多的主题信号；
+    # 对短英文主题保持严格，对中英混合扩展主题允许同义表达命中，避免中文原词把英文论文误过滤掉。
+    if len(topic_keywords) <= 3:
+        required_topic_matches = len(topic_keywords)
+    else:
+        required_topic_matches = max(2, (len(topic_keywords) + 1) // 2)
+
     return [
-        p
-        for p in papers
-        if _paper_matches_direction(p, research_direction, keywords, min_keyword_matches=2)
+        paper
+        for paper in papers
+        if _paper_matches_direction(paper, research_direction, keywords, min_keyword_matches=2)
+        and (
+            not topic_keywords
+            or sum(
+                1
+                for keyword in topic_keywords
+                if _term_matches(
+                    f"{paper.get('title') or ''} {paper.get('abstract') or ''}", keyword
+                )
+            )
+            >= required_topic_matches
+        )
     ]
 
 
@@ -610,7 +782,10 @@ async def get_recommended_papers(
         推荐论文列表
     """
     # prefer_recent 模式需要独立缓存语义；若缓存以旧论文为主则强制刷新
-    if not refresh:
+    # 当次对话主题不同于默认推荐时，通用缓存不能作为候选来源或写入目标。
+    # 否则下一次不同主题的提问会复用这批候选，或覆盖默认推荐页的缓存。
+    use_default_cache = not _extract_user_topic(user_hint or "")
+    if not refresh and use_default_cache:
         cached = await _load_cached_recommendations(db, user_id, limit=limit)
         if cached:
             if not prefer_recent:
@@ -645,36 +820,26 @@ async def get_recommended_papers(
         user_hint=user_hint or "",
     )
 
-    # 提取关键词用于相关性打分
+    # 上传文献提供长期兴趣；当次输入提供本次推荐的硬约束。
     keywords: list[str] = []
     for title in document_titles:
         keywords.extend(_extract_keywords(title, max_keywords=5))
-    keywords = list(dict.fromkeys(keywords))[:10]
+    topic_keywords = _extract_topic_keywords(user_hint or "")
+    keywords = list(dict.fromkeys([*topic_keywords, *keywords]))[:10]
 
     # 并发搜索，控制并发量避免触发外部 API 限流
     search_results: list[dict[str, Any]] = []
     semaphore = asyncio.Semaphore(2)
-    # 年份下限：只搜近 N 年，从根源避免老论文进入候选池
-    from_year = datetime.utcnow().year - settings.recommendation_search_from_years
-
     async def _search_one(query: str) -> list[dict[str, Any]]:
         async with semaphore:
             try:
-                if research_direction and research_direction in TOP_VENUES:
-                    result = await search_service.search_top_papers(
-                        query,
-                        research_direction,
-                        limit=limit,
-                        prefer_recent=prefer_recent,
-                        from_publication_year=from_year,
-                    )
-                else:
-                    result = await search_service.search_papers(
-                        query,
-                        limit=limit,
-                        prefer_recent=prefer_recent,
-                        from_publication_year=from_year,
-                    )
+                # 对话中的推荐也必须复用统一学术搜索，避免只走
+                # OpenAlex/顶刊旧链路而错过其他已接入来源。
+                result = await search_service.search_academic(
+                    query,
+                    limit=max(limit * 2, 10),
+                    direction=research_direction,
+                )
                 return result.get("papers", [])
             except Exception as exc:
                 logger.warning("推荐搜索失败 query=%s: %s", query, exc)
@@ -721,6 +886,7 @@ async def get_recommended_papers(
         user_query=", ".join(queries),
         research_direction=research_direction,
         keywords=keywords,
+        topic_keywords=topic_keywords,
     )
     if relevant_papers:
         unique_papers = relevant_papers
@@ -826,11 +992,12 @@ async def get_recommended_papers(
         logger.info("用户 %s 推荐结果为空，不写入缓存", user_id)
         return []
 
-    # 写入缓存（先清空旧记录，保存完整候选池）
-    await db.execute(delete(RecommendedPaper).where(RecommendedPaper.user_id == user_id))
-    for record in pool_records:
-        db.add(record)
-    await db.commit()
+    if use_default_cache:
+        # 默认推荐页缓存完整候选池；带用户主题的对话推荐保持一次一主题的隔离。
+        await db.execute(delete(RecommendedPaper).where(RecommendedPaper.user_id == user_id))
+        for record in pool_records:
+            db.add(record)
+        await db.commit()
 
     logger.info(
         "为用户 %s 生成 %d 条推荐 pool，本次返回 %d 条 (direction=%s, prefer_recent=%s)",
@@ -840,8 +1007,8 @@ async def get_recommended_papers(
         research_direction,
         prefer_recent,
     )
-    # 本次从候选池随机取 limit 篇返回
-    return _random_sample_from_pool(pool_records, limit, prefer_recent=prefer_recent)
+    # 返回排序最高的论文，避免同一主题的推荐每次顺序和内容都随机变化。
+    return pool_records[:limit]
 
 
 async def _load_cached_recommendations(
@@ -866,9 +1033,7 @@ async def _load_cached_recommendations(
         .limit(pool_limit)
     )
     pool = list(result.scalars().all())
-    if not pool:
-        return []
-    return _random_sample_from_pool(pool, limit)
+    return pool[:limit]
 
 
 def _random_sample_from_pool(

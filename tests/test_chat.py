@@ -59,6 +59,32 @@ class TestTruncateMessages:
         assert len(result) == 1
 
 
+class TestContextualRecommendationHint:
+    def test_uses_recent_user_context_for_follow_up_recommendation(self):
+        from app.routers.chat import _build_contextual_recommendation_hint
+
+        hint = _build_contextual_recommendation_hint(
+            "继续推荐这个方向的论文",
+            [
+                {"role": "user", "content": "我在研究金属表面缺陷检测"},
+                {"role": "assistant", "content": "可以从工业视觉检测入手。"},
+            ],
+        )
+
+        assert "金属表面缺陷检测" in hint
+        assert "继续推荐这个方向的论文" in hint
+
+    def test_does_not_mix_history_for_new_explicit_topic(self):
+        from app.routers.chat import _build_contextual_recommendation_hint
+
+        hint = _build_contextual_recommendation_hint(
+            "推荐医学图像分割论文",
+            [{"role": "user", "content": "我在研究金属表面缺陷检测"}],
+        )
+
+        assert hint == "推荐医学图像分割论文"
+
+
 @pytest.fixture
 def mock_user():
     """构造一个已认证的测试用户。"""
@@ -150,7 +176,7 @@ class TestStreamChat:
         mock_conv.document_ids = []
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
-             patch("app.routers.chat.add_message", new_callable=AsyncMock) as mock_add, \
+             patch("app.routers.chat.add_message", new_callable=AsyncMock), \
              patch("app.routers.chat.needs_knowledge_base", new_callable=AsyncMock) as mock_needs, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
@@ -218,7 +244,7 @@ class TestConversationStreamPersistence:
             yield "second"
 
         stop_signal = MagicMock()
-        stop_signal.check = AsyncMock(side_effect=[False, True])
+        stop_signal.check = AsyncMock(side_effect=[False, True, True])
         with patch("app.routers.chat.stream_answer", fake_stream_answer), patch(
             "app.routers.chat.AsyncSessionLocal"
         ) as mock_session_factory, patch(
@@ -278,8 +304,6 @@ class TestDeleteConversation:
     @pytest.mark.asyncio
     async def test_delete_conversation_redirects(self, authenticated_client, mock_user):
         """删除成功后应重定向到 /chat。"""
-        from app.routers.chat import delete_conversation
-
         conv_id = uuid4()
 
         with patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete:

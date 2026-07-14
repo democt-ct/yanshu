@@ -13,7 +13,6 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.constants import TOP_VENUES
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
 from app.services import search_service
@@ -517,33 +516,22 @@ async def retrieve_wiki_pages(
 async def retrieve_web_papers(
     query: str, limit: int = 3, research_direction: str | None = None
 ) -> list[dict[str, Any]]:
-    """联网搜索：学术搜索 + 通用搜索（SearXNG/DuckDuckGo）。"""
+    """为 AI 问答检索最多三篇可核验的学术论文。"""
     try:
         try:
             academic_papers = await _retrieve_academic(query, limit, research_direction)
         except Exception as exc:
             logger.warning("学术搜索异常: %s", exc)
             academic_papers = []
-
-        # 学术结果足够时不混入通用网页；仅在学术来源不足时用网页搜索补位。
-        general_papers: list[dict[str, Any]] = []
-        if len(academic_papers) < limit:
-            try:
-                general_papers = await search_service.search_web_general(
-                    query, limit=limit - len(academic_papers)
-                )
-            except Exception as exc:
-                logger.warning("通用搜索异常: %s", exc)
-
-        all_papers: list[dict[str, Any]] = []
-        seen = set()
-        for paper in academic_papers + general_papers:
+        papers: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for paper in academic_papers:
             pid = paper.get("paper_id", "") or paper.get("url", "")
             if pid and pid in seen:
                 continue
             seen.add(pid)
-            all_papers.append(paper)
-        return all_papers[:limit]
+            papers.append(paper)
+        return papers[:limit]
     except Exception:
         logger.exception("联网搜索失败")
         return []
@@ -552,29 +540,12 @@ async def retrieve_web_papers(
 async def _retrieve_academic(
     query: str, limit: int = 3, research_direction: str | None = None
 ) -> list[dict[str, Any]]:
-    """学术搜索部分。"""
-    if research_direction and research_direction in TOP_VENUES:
-        top_results = await search_service.search_top_papers(
-            query, research_direction, limit=limit
-        )
-        all_papers = []
-        seen_ids: set[str] = set()
-        for paper in top_results.get("papers", []):
-            pid = paper.get("paper_id", "")
-            if pid and pid not in seen_ids:
-                seen_ids.add(pid)
-                all_papers.append(paper)
-        if len(all_papers) < limit:
-            general_results = await search_service.search_papers(
-                query, limit=limit - len(all_papers)
-            )
-            for paper in general_results.get("papers", []):
-                pid = paper.get("paper_id", "")
-                if pid and pid not in seen_ids:
-                    seen_ids.add(pid)
-                    all_papers.append(paper)
-        return all_papers[:limit]
-    results = await search_service.search_papers(query, limit=limit)
+    """从统一学术搜索中取最相关的少量论文作为问答证据。"""
+    results = await search_service.search_academic(
+        query,
+        limit=limit,
+        direction=research_direction,
+    )
     return results.get("papers", [])
 
 async def retrieve_context(
@@ -747,6 +718,10 @@ async def stream_answer(
         parts.append(f"【本地文献资料】\n{local_context}")
     if web_context:
         parts.append(f"【联网搜索结果】\n{web_context}")
+        parts.append(
+            "【文献叙述要求】仅使用上述最多三篇论文作为证据。回答时先概括结论，"
+            "再说明每篇论文的研究对象、方法或贡献如何支持该结论；不要把论文列表原样复述。"
+        )
     context_section = "\n\n".join(parts) if parts else ""
 
     if not settings.llm_api_key:

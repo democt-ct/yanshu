@@ -427,3 +427,36 @@ OpenAlex 默认 `search=keyword` + `cited_by_count:desc` 是全文模糊匹配�
 
 - 每次新需求涉及新概念或解决方案时，补充到对应分类下。
 - 不写流水账，只记录**有复用价值的知识点**和**可写进简历的问题解决案例**。
+# 推荐系统：将用户当前意图作为排序约束
+
+推荐系统不能只把用户当前提问当成一个“附加搜索词”。若缓存键只有用户 ID，或后续过滤/排序只依赖长期画像（研究方向、历史文献），不同细分主题会相互污染，表现为推荐跑题且结果不稳定。
+
+本项目的处理原则：
+
+- 带具体当次主题的请求应与默认推荐缓存隔离；没有可区分的缓存键时，不读写该通用缓存。
+- 当前主题应同时进入候选检索、相关性过滤和排序；研究方向只用于召回补充，不能绕开当前主题约束。
+- 对“推荐几篇论文”等意图套话先清理，再构造检索词，避免它们污染学术搜索。
+- 结果列表应直接给出可验证的质量信号（主题匹配、发表渠道/等级、引用、年份），不要只显示难以理解的内部综合分。
+
+# 混合学术检索的来源隔离
+
+学术搜索应将“稳定元数据源”和“公开网页来源”分层：OpenAlex、Semantic Scholar 等 API 用于标题、摘要、年份和引用量等可核验字段；导航站、镜像站和需要登录的学术平台只能作为最佳努力召回与继续检索入口。每个来源必须独立超时、失败隔离，并在日志中保留诊断信息，不能因为一个站点的登录页、验证码或超时阻断整次搜索。
+
+网页来源返回的候选在进入结果页前需要和 API 结果按 DOI、题名、首作者和年份合并。排序仍应以用户主题贴合度为第一优先级，再比较顶刊顶会、年份和引用量，避免来源数量掩盖相关性。
+## 2026-07-13 Academic retrieval source boundaries
+
+- Navigation portals are not paper metadata sources: `ac.ruanmao.net` and `yanweb.top` remain public continuation links, not stable title/abstract feeds.
+- X-MOL public detail pages can verify or enrich a known paper's metadata and abstract, but anonymous advanced search redirects to login.
+- Semantic Scholar may return 429 for anonymous traffic. Ignore a non-ASCII configured key so it cannot cause HTTP header encoding failures; production should use a valid key and retain OpenAlex fallback.
+## 2026-07-13 导航站与学术检索
+
+- 导航站只解决“从哪里搜”，不能作为论文元数据源。系统应把下游站点按自动检索、详情核验、受限跳转分层处理。
+- 对登录、验证码、付费或反爬页面，生成带检索词的来源直达链接，不保存账号、不绕过限制；对公开来源失败采用独立日志和降级。
+- 主题匹配必须落在题名或摘要。期刊会议、年份与引用量只用于通过主题门槛后的排序，不能替代细分主题相关性。
+
+## 2026-07-13 中文推荐意图与检索扩展
+
+- 中文推荐问题不能直接把整句或长中文片段当作唯一主题词。像“当前的金属表面缺陷检测”应先剥离请求套话，再扩展为可被英文论文库理解的核心词和同义检索短语。
+- 推荐链路的主题过滤要区分“用户原词”和“同义扩展词”：短英文主题可以要求全部命中，中英混合主题应要求足够多信号命中，否则会把精确英文论文误判为不相关。
+- 对话式推荐需要读取历史，但只应在“继续、这个方向、类似”等依赖前文的追问中合并最近用户问题；新主题请求不能被旧历史污染。
+- 排序字段来自外部源时必须归一化空值，例如 `published_date` 可能为 `None`，不能直接与字符串一起排序。

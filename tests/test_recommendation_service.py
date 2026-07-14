@@ -12,6 +12,8 @@ from app.services.recommendation_service import (
     _calculate_overall_score,
     _calculate_overall_score_prefer_recent,
     _extract_keywords,
+    _extract_topic_keywords,
+    _extract_user_topic,
     _filter_recent_papers,
     _paper_matches_direction,
     _parse_year,
@@ -61,6 +63,45 @@ class TestBuildSearchQueries:
     def test_fallback_when_no_data(self):
         queries = _build_search_queries(None, [], max_keywords=2)
         assert queries == ["machine learning"]
+
+    def test_user_topic_is_the_primary_query(self):
+        queries = _build_search_queries(
+            "object_detection",
+            [],
+            user_hint="推荐几篇小目标检测的最新论文",
+        )
+        assert queries[0] == "小目标检测"
+
+    def test_metal_surface_defect_topic_expands_to_academic_queries(self):
+        queries = _build_search_queries(
+            "object_detection",
+            [],
+            user_hint="帮我推荐一下当前的金属表面缺陷检测的文章",
+            max_keywords=5,
+        )
+
+        assert queries[:3] == [
+            "metal surface defect detection",
+            "industrial surface defect detection",
+            "steel surface defect detection",
+        ]
+
+
+class TestUserTopicExtraction:
+    def test_removes_recommendation_filler(self):
+        assert _extract_user_topic("推荐几篇小目标检测的最新论文") == "小目标检测"
+
+    def test_topic_keywords_exclude_request_words(self):
+        keywords = _extract_topic_keywords("recommend papers about medical image segmentation")
+        assert "recommend" not in keywords
+        assert "papers" not in keywords
+        assert "medical" in keywords
+
+    def test_metal_surface_defect_keywords_prefer_searchable_terms(self):
+        keywords = _extract_topic_keywords("帮我推荐一下当前的金属表面缺陷检测的文章")
+
+        assert keywords[:4] == ["metal", "surface", "defect", "detection"]
+        assert "当前" not in keywords
 
 
 class TestScoreImpact:
@@ -357,6 +398,62 @@ class TestPaperMatchesDirection:
         assert _paper_matches_direction(paper, "object_detection", []) is True
 
 
+class TestClassifyPaperRelevance:
+    @pytest.mark.asyncio
+    async def test_user_topic_filters_broad_direction_results(self):
+        from app.services.recommendation_service import classify_paper_relevance
+
+        papers = [
+            {
+                "title": "Small Object Detection with Feature Pyramids",
+                "abstract": "We improve small object detection in aerial images.",
+            },
+            {
+                "title": "Large-Scale Object Detection Benchmark",
+                "abstract": "A benchmark for generic object detection.",
+            },
+        ]
+
+        result = await classify_paper_relevance(
+            papers,
+            user_query="small object detection",
+            research_direction="object_detection",
+            keywords=["small", "object", "detection"],
+            topic_keywords=["small", "object", "detection"],
+        )
+
+        assert [paper["title"] for paper in result] == [
+            "Small Object Detection with Feature Pyramids"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_mixed_chinese_topic_keeps_matching_english_paper(self):
+        from app.services.recommendation_service import classify_paper_relevance
+
+        papers = [
+            {
+                "title": "Metal Surface Defect Detection via Deep Learning",
+                "abstract": "A method for metal surface defect detection in industrial inspection.",
+            },
+            {
+                "title": "Generic Object Detection Benchmark",
+                "abstract": "A broad benchmark for object detection.",
+            },
+        ]
+
+        result = await classify_paper_relevance(
+            papers,
+            user_query="metal surface defect detection",
+            research_direction="object_detection",
+            keywords=["metal", "surface", "defect", "detection"],
+            topic_keywords=_extract_topic_keywords("金属表面缺陷检测"),
+        )
+
+        assert [paper["title"] for paper in result] == [
+            "Metal Surface Defect Detection via Deep Learning"
+        ]
+
+
 class TestGetRecommendedPapers:
     """使用 mock 测试 get_recommended_papers 的过滤与阈值行为。"""
 
@@ -394,7 +491,7 @@ class TestGetRecommendedPapers:
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "app.services.recommendation_service.search_service.search_top_papers",
+            "app.services.recommendation_service.search_service.search_academic",
             new_callable=AsyncMock,
             return_value={
                 "papers": [
@@ -425,7 +522,7 @@ class TestGetRecommendedPapers:
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "app.services.recommendation_service.search_service.search_top_papers",
+            "app.services.recommendation_service.search_service.search_academic",
             new_callable=AsyncMock,
             return_value={
                 "papers": [
@@ -496,7 +593,7 @@ class TestGetRecommendedPapers:
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "app.services.recommendation_service.search_service.search_top_papers",
+            "app.services.recommendation_service.search_service.search_academic",
             new_callable=AsyncMock,
             return_value={
                 "papers": [
@@ -517,6 +614,55 @@ class TestGetRecommendedPapers:
         ):
             result = await get_recommended_papers(
                 db, user_id, research_direction="object_detection", limit=10
+            )
+
+        assert len(result) == 1
+        assert result[0].paper_id == "p1"
+
+    @pytest.mark.asyncio
+    async def test_metal_surface_defect_recommendation_returns_matching_paper(self, mock_db):
+        """中文工业缺陷主题应扩展检索并保留英文精确匹配论文。"""
+        user_id = uuid4()
+
+        with patch(
+            "app.services.recommendation_service._load_cached_recommendations",
+            new_callable=AsyncMock,
+            return_value=[],
+        ), patch(
+            "app.services.recommendation_service.search_service.search_academic",
+            new_callable=AsyncMock,
+            return_value={
+                "papers": [
+                    self._paper(
+                        "p1",
+                        "Metal Surface Defect Detection via Deep Learning",
+                        abstract="We study metal surface defect detection for industrial inspection.",
+                    ),
+                    self._paper("p2", "Generic Object Detection Benchmark"),
+                ]
+            },
+        ), patch(
+            "app.services.recommendation_service.score_paper_quality",
+            new_callable=AsyncMock,
+            return_value={
+                "venue_score": 0.8,
+                "impact_score": 0.7,
+                "novelty_score": 0.9,
+                "relevance_score": 0.9,
+                "overall_score": 0.86,
+                "tier": "CCF-B",
+            },
+        ), patch(
+            "app.services.recommendation_service._filter_recent_papers",
+            side_effect=lambda papers, **kwargs: papers,
+        ):
+            result = await get_recommended_papers(
+                mock_db,
+                user_id,
+                research_direction="object_detection",
+                user_hint="帮我推荐一下当前的金属表面缺陷检测的文章",
+                limit=3,
+                refresh=True,
             )
 
         assert len(result) == 1

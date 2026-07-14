@@ -445,42 +445,13 @@ class TestFetchWithRetry:
 class TestSearchTopPapersFallback:
     """测试 search_top_papers 的 fallback 与缓存行为。"""
 
-    @pytest.mark.asyncio
-    async def test_falls_back_to_semantic_scholar_when_openalex_empty(self, monkeypatch):
-        """OpenAlex 返回空时 fallback 到 Semantic Scholar。"""
-
-        async def fake_openalex_raw(*args, **kwargs):
-            return [], ["OpenAlex 限流"]
-
-        async def fake_semantic_scholar(*args, **kwargs):
-            return [
-                {
-                    "paper_id": "ss-1",
-                    "title": "Semantic Scholar Paper",
-                    "authors": "A, B",
-                    "abstract": "This is about object detection.",
-                    "url": "https://example.com/ss-1",
-                    "published_date": "2024",
-                    "venue": "CVPR",
-                    "cited_by_count": 50,
-                    "source": "semantic_scholar",
-                }
-            ]
-
-        monkeypatch.setattr(
-            "app.services.search_service._search_openalex_multi_strategy_raw",
-            fake_openalex_raw,
-        )
-        monkeypatch.setattr(
-            "app.services.search_service.search_semantic_scholar",
-            fake_semantic_scholar,
-        )
-
-        result = await search_top_papers("object detection", "object_detection", limit=5)
-
-        assert len(result["papers"]) == 1
-        assert result["papers"][0]["paper_id"] == "ss-1"
-        assert result["warnings"] == ["OpenAlex 限流"]
+    @pytest.fixture(autouse=True)
+    def isolate_search_cache(self, monkeypatch):
+        """避免真实 Redis 缓存污染 fallback 行为测试。"""
+        cache = AsyncMock()
+        cache.get_json = AsyncMock(return_value=None)
+        cache.set_json = AsyncMock()
+        monkeypatch.setattr("app.services.search_service.get_search_cache", lambda: cache)
 
     @pytest.mark.asyncio
     async def test_falls_back_to_general_search_when_all_empty(self, monkeypatch):

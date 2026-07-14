@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}联网学术搜索 - {{ app_name }}{% endblock %}
+{% block title %}学术搜索 - {{ app_name }}{% endblock %}
 
 {% block content %}
 {% from "macros/ui.html" import empty_state, icon %}
@@ -11,8 +11,8 @@
             <div class="d-inline-flex align-items-center justify-content-center rounded-circle mb-3" style="width: 72px; height: 72px; background: linear-gradient(135deg, #e07b3c 0%, #c65d2a 100%);">
                 {{ icon('search', size=1) }}
             </div>
-            <h2 class="fw-bold mb-2">{{ icon('search', size=5) }} 联网学术搜索</h2>
-            <p class="text-muted">对接 arXiv 和 Semantic Scholar，搜索英文学术论文</p>
+            <h2 class="fw-bold mb-2">{{ icon('search', size=5) }} 学术搜索</h2>
+            <p class="text-muted">整合学术 API、公开网页来源与顶刊顶会质量筛选</p>
         </div>
 
         <!-- 搜索表单 -->
@@ -41,6 +41,31 @@
                     {{ icon('search', size=6) }}
                     搜索
                 </button>
+            </div>
+
+            <div class="d-flex flex-wrap align-items-center gap-3 mt-3 small">
+                <label class="d-flex align-items-center gap-2 text-muted">
+                    研究方向
+                    <select name="direction" class="form-select form-select-sm" style="width: 180px;">
+                        <option value="">不限</option>
+                        {% for value, label in directions %}
+                        <option value="{{ value }}" {% if value == default_direction %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+                <label class="form-check mb-0">
+                    <input class="form-check-input" type="checkbox" name="only_top_venues" value="true" {% if request.query_params.get('only_top_venues') == 'true' %}checked{% endif %}>
+                    <span class="form-check-label">仅顶刊顶会</span>
+                </label>
+            </div>
+            <div class="d-flex flex-wrap gap-3 mt-2 small text-muted">
+                <span>导航来源：</span>
+                {% for source in source_registry %}
+                <label class="form-check mb-0" title="{{ source.mode }}">
+                    <input class="form-check-input" type="checkbox" name="sources" value="{{ source.id }}" checked>
+                    {{ source.label }}{% if source.mode == 'restricted' %}（跳转）{% endif %}
+                </label>
+                {% endfor %}
             </div>
             
             <!-- 搜索历史 -->

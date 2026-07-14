@@ -1,10 +1,9 @@
-"""搜索与收藏路由。"""
+"""学术搜索与收藏路由。"""
 
 import logging
-from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,8 +18,12 @@ from app.templating import templates
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/search", tags=["search"])
-
 VALID_DIRECTIONS = {value for value, _ in RESEARCH_DIRECTIONS}
+
+
+async def _bookmarked_ids(db: AsyncSession, user_id: object) -> set[str]:
+    result = await db.execute(select(PaperBookmark.paper_id).where(PaperBookmark.user_id == user_id))
+    return {row[0] for row in result.all()}
 
 
 @router.get("", response_class=HTMLResponse)
@@ -28,15 +31,33 @@ async def search_page(
     request: Request,
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """搜索页面。"""
+    """统一学术搜索页面。"""
     return templates.TemplateResponse(
         request,
         "search/index.html",
         {
             "user": current_user,
             "directions": RESEARCH_DIRECTIONS,
+            "default_direction": current_user.research_direction or "",
             "top_venues": TOP_VENUES,
+            "source_registry": search_service.get_navigation_source_registry(),
         },
+    )
+
+
+async def _academic_results(
+    q: str,
+    limit: int,
+    direction: str | None,
+    only_top_venues: bool,
+    sources: list[str] | None,
+) -> dict:
+    return await search_service.search_academic(
+        q,
+        limit,
+        direction=direction if direction in VALID_DIRECTIONS else None,
+        only_top_venues=only_top_venues,
+        sources=sources,
     )
 
 
@@ -44,29 +65,28 @@ async def search_page(
 async def search_api(
     q: str = Query(..., min_length=1, max_length=200),
     limit: int = Query(default=10, ge=1, le=50),
+    direction: str | None = Query(default=None),
+    only_top_venues: bool = Query(default=False),
+    sources: list[str] | None = Query(default=None),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    """搜索 API，返回 JSON 结果。"""
-    results = await search_service.search_papers(q, limit)
-    return results
+    """统一学术搜索 JSON 接口。"""
+    return await _academic_results(q, limit, direction, only_top_venues, sources)
 
 
-@router.get("/htmx")
+@router.get("/htmx", response_class=HTMLResponse)
 async def search_htmx(
     request: Request,
     q: str = Query(..., min_length=1, max_length=200),
     limit: int = Query(default=10, ge=1, le=50),
+    direction: str | None = Query(default=None),
+    only_top_venues: bool = Query(default=False),
+    sources: list[str] | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """HTMX 搜索接口，返回 HTML 片段。"""
-    results = await search_service.search_papers(q, limit)
-
-    # 查询用户已收藏的 paper_id 集合
-    stmt = select(PaperBookmark.paper_id).where(PaperBookmark.user_id == current_user.id)
-    result = await db.execute(stmt)
-    bookmarked_ids = {row[0] for row in result.all()}
-
+    """统一学术搜索 HTMX 片段。"""
+    results = await _academic_results(q, limit, direction, only_top_venues, sources)
     return templates.TemplateResponse(
         request,
         "search/results.html",
@@ -74,31 +94,28 @@ async def search_htmx(
             "papers": results["papers"],
             "total": results["total"],
             "query": q,
-            "bookmarked_ids": bookmarked_ids,
+            "query_used": results.get("query_used", q),
+            "external_links": results.get("external_links", []),
+            "source_statuses": results.get("source_statuses", []),
+            "only_top_venues": only_top_venues,
+            "bookmarked_ids": await _bookmarked_ids(db, current_user.id),
             "user": current_user,
         },
     )
 
 
-# ---------- 顶刊顶会搜索 ----------
+# ---------- 旧顶刊顶会入口兼容 ----------
 
 
 @router.get("/top", response_class=HTMLResponse)
 async def top_search_page(
     request: Request,
     current_user: User = Depends(get_current_user),
-) -> HTMLResponse:
-    """顶刊顶会搜索页面。"""
-    return templates.TemplateResponse(
-        request,
-        "search/top_index.html",
-        {
-            "user": current_user,
-            "directions": RESEARCH_DIRECTIONS,
-            "default_direction": current_user.research_direction or "object_detection",
-            "top_venues": TOP_VENUES,
-        },
-    )
+) -> RedirectResponse:
+    """跳转至统一搜索并预置顶刊筛选。"""
+    direction = current_user.research_direction or ""
+    suffix = f"&direction={direction}" if direction else ""
+    return RedirectResponse(url=f"/search?only_top_venues=true{suffix}", status_code=307)
 
 
 @router.get("/top/api")
@@ -108,17 +125,11 @@ async def top_search_api(
     limit: int = Query(default=10, ge=1, le=50),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    """顶刊顶会搜索 API，返回 JSON 结果。"""
-    if direction not in VALID_DIRECTIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"无效的研究方向: {direction}",
-        )
-    results = await search_service.search_top_papers(q, direction, limit)
-    return results
+    """旧顶刊 JSON 接口兼容层。"""
+    return await _academic_results(q, limit, direction, True, None)
 
 
-@router.get("/top/htmx")
+@router.get("/top/htmx", response_class=HTMLResponse)
 async def top_search_htmx(
     request: Request,
     q: str = Query(..., min_length=1, max_length=200),
@@ -127,58 +138,23 @@ async def top_search_htmx(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """顶刊顶会 HTMX 搜索接口，返回 HTML 片段。"""
-    if direction not in VALID_DIRECTIONS:
-        return templates.TemplateResponse(
-            request,
-            "search/top_results.html",
-            {
-                "papers": [],
-                "total": 0,
-                "query": q,
-                "direction": direction,
-                "error": f"无效的研究方向: {direction}",
-                "bookmarked_ids": set(),
-                "user": current_user,
-            },
-        )
-
-    results = await search_service.search_top_papers(q, direction, limit)
-
-    # 查询用户已收藏的 paper_id 集合
-    stmt = select(PaperBookmark.paper_id).where(PaperBookmark.user_id == current_user.id)
-    result = await db.execute(stmt)
-    bookmarked_ids = {row[0] for row in result.all()}
-
-    response = templates.TemplateResponse(
+    """旧顶刊 HTMX 接口兼容层。"""
+    results = await _academic_results(q, limit, direction, True, None)
+    return templates.TemplateResponse(
         request,
-        "search/top_results.html",
+        "search/results.html",
         {
             "papers": results["papers"],
             "total": results["total"],
-            "filtered_count": results.get("filtered_count", 0),
             "query": q,
-            "direction": direction,
-            "direction_label": dict(RESEARCH_DIRECTIONS).get(direction, direction),
-            "bookmarked_ids": bookmarked_ids,
+            "query_used": results.get("query_used", q),
+            "external_links": results.get("external_links", []),
+            "source_statuses": results.get("source_statuses", []),
+            "only_top_venues": True,
+            "bookmarked_ids": await _bookmarked_ids(db, current_user.id),
             "user": current_user,
-            "error": results.get("error"),
-            "warnings": results.get("warnings", []),
         },
     )
-
-    if results.get("error"):
-        response.headers["X-Toast-Message"] = quote(results["error"])
-        response.headers["X-Toast-Type"] = "error"
-    elif results.get("warnings"):
-        msg = "部分数据源不可用：" + "；".join(results["warnings"])
-        response.headers["X-Toast-Message"] = quote(msg)
-        response.headers["X-Toast-Type"] = "warning"
-
-    return response
-
-
-# ---------- 收藏功能（放在 search 路由下，也可独立为 bookmarks 路由）----------
 
 
 @router.post("/bookmark")
@@ -188,35 +164,23 @@ async def add_bookmark(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """添加收藏（HTMX 表单提交）。"""
-    # 检查是否已收藏
-    stmt = select(PaperBookmark).where(
-        PaperBookmark.user_id == current_user.id,
-        PaperBookmark.paper_id == data.paper_id,
+    """添加收藏（HTMX 表单）。"""
+    result = await db.execute(
+        select(PaperBookmark).where(
+            PaperBookmark.user_id == current_user.id,
+            PaperBookmark.paper_id == data.paper_id,
+        )
     )
-    result = await db.execute(stmt)
-    existing = result.scalar_one_or_none()
-    if existing:
+    if result.scalar_one_or_none():
         return templates.TemplateResponse(
             request,
             "search/bookmark_button.html",
             {"bookmarked": True, "paper_id": data.paper_id, "message": "已收藏"},
         )
 
-    bookmark = PaperBookmark(
-        user_id=current_user.id,
-        paper_id=data.paper_id,
-        source=data.source,
-        title=data.title,
-        authors=data.authors,
-        abstract=data.abstract,
-        url=data.url,
-        published_date=data.published_date,
-    )
+    bookmark = PaperBookmark(user_id=current_user.id, **data.model_dump())
     db.add(bookmark)
     await db.commit()
-    await db.refresh(bookmark)
-
     return templates.TemplateResponse(
         request,
         "search/bookmark_button.html",
@@ -231,11 +195,12 @@ async def remove_bookmark(
     current_user: User = Depends(get_current_user),
 ) -> dict:
     """取消收藏。"""
-    stmt = select(PaperBookmark).where(
-        PaperBookmark.user_id == current_user.id,
-        PaperBookmark.paper_id == paper_id,
+    result = await db.execute(
+        select(PaperBookmark).where(
+            PaperBookmark.user_id == current_user.id,
+            PaperBookmark.paper_id == paper_id,
+        )
     )
-    result = await db.execute(stmt)
     bookmark = result.scalar_one_or_none()
     if bookmark:
         await db.delete(bookmark)

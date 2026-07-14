@@ -28,7 +28,7 @@ from app.services.conversation_service import (
 from app.services.intent_service import (
     classify_recommendation_intent,
     force_web_search,
-    is_classic_request,
+    is_recent_request,
     is_recommendation_request,
     needs_knowledge_base,
 )
@@ -73,6 +73,52 @@ def _truncate_messages(
         removed = truncated.pop(0)
         total_chars -= len(removed.get("content", ""))
     return truncated
+
+
+_CONTEXTUAL_RECOMMENDATION_CUES = (
+    "继续",
+    "再",
+    "这个",
+    "该",
+    "刚才",
+    "上面",
+    "前面",
+    "类似",
+    "相关",
+    "方向",
+    "领域",
+    "same",
+    "this",
+    "that",
+    "these",
+    "previous",
+    "similar",
+    "more",
+)
+
+
+def _build_contextual_recommendation_hint(
+    query: str,
+    previous_messages: list[dict[str, str]] | None,
+) -> str:
+    """Use recent user turns when a recommendation request depends on prior context."""
+    query_clean = query.strip()
+    query_lower = query_clean.lower()
+    if not any(cue in query_lower for cue in _CONTEXTUAL_RECOMMENDATION_CUES):
+        return query_clean
+
+    previous_user_queries = [
+        msg["content"].strip()
+        for msg in (previous_messages or [])
+        if msg.get("role") == "user"
+        and msg.get("content")
+        and msg["content"].strip() != query_clean
+    ]
+    if not previous_user_queries:
+        return query_clean
+
+    context = " ".join(previous_user_queries[-2:])
+    return f"{context} {query_clean}".strip()
 
 
 @router.get("", response_class=HTMLResponse)
@@ -258,13 +304,14 @@ async def _stream_recommendations_for_conversation(
     并在内部新建数据库会话来保存助手消息，避免依赖调用方已关闭的会话。
     """
     if not recommendations:
-        if prefer_recent:
-            text = (
-                "未找到近年的合适推荐论文。请尝试上传更多近期文献、"
-                "设置研究方向，或改用普通推荐模式获取更宽泛的结果。"
-            )
-        else:
-            text = "未找到合适的推荐论文。请尝试上传更多文献、设置研究方向，或稍后再试。"
+        time_hint = "近年" if prefer_recent else "当前"
+        text = (
+            f"我没有找到能严格匹配“{query}”的{time_hint}论文，因此不会用相邻主题论文凑数。\n\n"
+            "你可以继续这样检索：\n"
+            f"- 补充对象、材料或应用场景：`{query} + 数据集/应用对象`\n"
+            f"- 改用英文核心术语：`{query} review` 或 `{query} survey`\n"
+            "- 在“学术搜索”中查看各导航来源的直达检索入口并核验结果。"
+        )
         yield f"data: {json.dumps(text, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
         try:
@@ -281,6 +328,20 @@ async def _stream_recommendations_for_conversation(
         lines = ["## 推荐论文\n\n"]
     rec_papers: list[dict[str, Any]] = []
     for i, rec in enumerate(recommendations, start=1):
+        if rec.relevance_score >= 0.85:
+            relevance_label = "高度贴合本次主题"
+        elif rec.relevance_score >= 0.7:
+            relevance_label = "与本次主题相关"
+        else:
+            relevance_label = "主题匹配度有限"
+
+        if rec.journal_tier:
+            quality_label = f"{rec.journal_tier} 收录"
+        elif rec.venue_score >= 0.7:
+            quality_label = "可信出版渠道"
+        else:
+            quality_label = "发表渠道待进一步核验"
+
         year_label = ""
         if rec.published_date:
             year = _parse_year(rec.published_date)
@@ -291,7 +352,9 @@ async def _stream_recommendations_for_conversation(
             f"   - 会议/期刊：{rec.venue or '未知'}\n"
             f"   - 发表时间：{rec.published_date or '未知'}\n"
             f"   - 被引次数：{rec.cited_by_count or 0}\n"
-            f"   - 综合评分：{rec.overall_score:.2f}\n"
+            f"   - 主题匹配：{relevance_label}\n"
+            f"   - 质量依据：{quality_label}\n"
+            f"   - 推荐分：{rec.overall_score:.2f}\n"
         )
         if rec.abstract:
             abstract_preview = rec.abstract[:200]
@@ -378,7 +441,7 @@ async def chat_stream_with_history(
         prefer_recent = intent_result["intent"] == "recommend_recent"
     else:
         is_recommend = is_recommendation_request(query)
-        prefer_recent = not is_classic_request(query)
+        prefer_recent = is_recent_request(query)
 
     # 推荐类请求走独立路径
     if is_recommend:
@@ -397,14 +460,19 @@ async def chat_stream_with_history(
                         "X-Accel-Buffering": "no",
                     },
                 )
+            history = await get_messages(db, conversation_id, current_user.id)
+            previous_messages = _truncate_messages(
+                [{"role": msg.role, "content": msg.content} for msg in history]
+            )
             if not skip_user_message:
                 await add_message(db, conversation_id, "user", query)
+            recommendation_hint = _build_contextual_recommendation_hint(query, previous_messages)
             recommendations = await get_recommended_papers(
                 db,
                 current_user.id,
                 research_direction=current_user.research_direction,
-                user_hint=query,
-                limit=10,
+                user_hint=recommendation_hint,
+                limit=3,
                 prefer_recent=prefer_recent,
                 refresh=True,
             )
@@ -520,7 +588,7 @@ async def chat_stream(
         prefer_recent = intent_result["intent"] == "recommend_recent"
     else:
         is_recommend = is_recommendation_request(query)
-        prefer_recent = not is_classic_request(query)
+        prefer_recent = is_recent_request(query)
 
     # 推荐类请求走独立路径
     if is_recommend:
@@ -538,7 +606,7 @@ async def chat_stream(
                 current_user.id,
                 research_direction=current_user.research_direction,
                 user_hint=query,
-                limit=10,
+                limit=3,
                 prefer_recent=prefer_recent,
                 refresh=True,
             )

@@ -94,13 +94,9 @@
                 <span class="sidebar-text">AI 智能问答</span>
             </a>
 
-            <a href="/search" class="sidebar-link {% if request.url.path == '/search' or request.url.path.startswith('/search/') and not request.url.path.startswith('/search/top') %}active{% endif %}" data-title="联网学术搜索">
+            <a href="/search" class="sidebar-link {% if request.url.path.startswith('/search') %}active{% endif %}" data-title="学术搜索">
                 <span class="sidebar-icon"><i class="bi bi-search"></i></span>
-                <span class="sidebar-text">联网学术搜索</span>
-            </a>
-            <a href="/search/top" class="sidebar-link {% if request.url.path.startswith('/search/top') %}active{% endif %}" data-title="顶刊顶会搜索">
-                <span class="sidebar-icon"><i class="bi bi-award"></i></span>
-                <span class="sidebar-text">顶刊顶会搜索</span>
+                <span class="sidebar-text">学术搜索</span>
             </a>
             <a href="/wiki" class="sidebar-link {% if request.url.path.startswith('/wiki') %}active{% endif %}" data-title="知识库 Wiki">
                 <span class="sidebar-icon"><i class="bi bi-book"></i></span>
