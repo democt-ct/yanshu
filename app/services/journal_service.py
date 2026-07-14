@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 # 内置的期刊元数据（第一版从 constants.py 初始化，后续可扩展）
 # CCF 等级映射：从 venue 名称推断
 _CCF_TIERS: dict[str, str] = {
+    # CCF-A 计算机视觉
     "CVPR": "CCF-A",
     "ICCV": "CCF-A",
     "ECCV": "CCF-A",
@@ -27,32 +28,44 @@ _CCF_TIERS: dict[str, str] = {
     "AAAI": "CCF-A",
     "IJCAI": "CCF-A",
     "KDD": "CCF-A",
+    # CCF-B
     "ICDM": "CCF-B",
     "SDM": "CCF-B",
     "CIKM": "CCF-B",
     "MICCAI": "CCF-B",
     "IPMI": "CCF-B",
+    # CCF-C
     "ISBI": "CCF-C",
     "MIDL": "CCF-C",
+    # CCF-A 期刊（仅限 CCF 官方认可的 CS 领域期刊）
     "IEEE Transactions on Pattern Analysis and Machine Intelligence": "CCF-A",
     "International Journal of Computer Vision": "CCF-A",
     "IEEE Transactions on Image Processing": "CCF-A",
+    "IEEE Transactions on Knowledge and Data Engineering": "CCF-A",
+    "Journal of Machine Learning Research": "CCF-A",
+    # CCF-B 期刊
     "IEEE Transactions on Neural Networks and Learning Systems": "CCF-B",
     "Pattern Recognition": "CCF-B",
-    "IEEE Transactions on Knowledge and Data Engineering": "CCF-A",
     "ACM Transactions on Knowledge Discovery from Data": "CCF-B",
     "Data Mining and Knowledge Discovery": "CCF-B",
-    "Journal of Machine Learning Research": "CCF-A",
     "Machine Learning": "CCF-B",
     "IEEE Transactions on Cybernetics": "CCF-B",
     "Neural Networks": "CCF-B",
     "IEEE Transactions on Medical Imaging": "CCF-B",
     "Medical Image Analysis": "CCF-B",
-    "Nature Methods": "CCF-A",
-    "Nature Medicine": "CCF-A",
-    "Nature": "CCF-A",
-    "Science": "CCF-A",
-    "Nature Communications": "CCF-A",
+    # 注意：Nature/Science 等综合期刊不在 CCF 体系内，归类为中科院一区（SCI-Q1）
+    "Nature Methods": "SCI-Q1",
+    "Nature Medicine": "SCI-Q1",
+    "Nature Machine Intelligence": "SCI-Q1",
+    "Nature Communications": "SCI-Q1",
+    "Nature": "SCI-Q1",
+    "Science": "SCI-Q1",
+    "Science Advances": "SCI-Q1",
+    "The Lancet Digital Health": "SCI-Q1",
+    # 其他常见 SCI-Q1 / 中科院一区期刊
+    "IEEE Transactions on Biomedical Engineering": "SCI-Q1",
+    "NeuroImage": "SCI-Q1",
+    "Radiology": "SCI-Q1",
 }
 
 # 官方 URL 模板
@@ -216,16 +229,25 @@ async def match_journal(db: AsyncSession, venue_name: str | None) -> JournalProf
             if venue_lower == alias.lower():
                 return j
 
-    # 3. 子串匹配
+    # 3. 子串匹配（要求匹配比例 ≥ 75%，防止 "Nature" 误匹配 "Nature Nanotechnology"，
+    #    "Pattern Recognition" 误匹配 "Pattern Recognition Letters" 等情况）
     result = await db.execute(select(JournalProfile))
     for j in result.scalars().all():
         name_lower = j.name.lower()
-        if name_lower in venue_lower or venue_lower in name_lower:
-            return j
+        if name_lower in venue_lower:
+            if len(name_lower) / len(venue_lower) >= 0.75:
+                return j
+        elif venue_lower in name_lower:
+            if len(venue_lower) / len(name_lower) >= 0.75:
+                return j
         for alias in j.aliases or []:
             alias_lower = alias.lower()
-            if alias_lower in venue_lower or venue_lower in alias_lower:
-                return j
+            if alias_lower in venue_lower:
+                if len(alias_lower) / len(venue_lower) >= 0.75:
+                    return j
+            elif venue_lower in alias_lower:
+                if len(venue_lower) / len(alias_lower) >= 0.75:
+                    return j
 
     return None
 

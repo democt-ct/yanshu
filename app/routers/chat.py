@@ -28,8 +28,11 @@ from app.services.conversation_service import (
 from app.services.intent_service import (
     classify_recommendation_intent,
     force_web_search,
+    is_deep_reading_request,
     is_recent_request,
     is_recommendation_request,
+    is_survey_request,
+    is_writing_request,
     needs_knowledge_base,
 )
 from app.services.rag_service import (
@@ -61,10 +64,7 @@ def _truncate_messages(
     max_messages: int = 10,
     max_chars: int = 6000,
 ) -> list[dict[str, str]]:
-    """截断历史消息，避免超出 LLM 上下文窗口。
-
-    保留最近 max_messages 条消息，并控制总字符数不超过 max_chars。
-    """
+    """简单截断（同步版，保留向后兼容）。"""
     if not messages:
         return []
     truncated = messages[-max_messages:]
@@ -73,6 +73,89 @@ def _truncate_messages(
         removed = truncated.pop(0)
         total_chars -= len(removed.get("content", ""))
     return truncated
+
+
+async def _compress_old_messages(
+    old_messages: list[dict[str, str]],
+) -> dict[str, str] | None:
+    """调用 LLM 将早期对话压缩为一段摘要，以系统消息形式注入后续上下文。
+
+    失败时静默返回 None，调用方退回简单截断。
+    """
+    if not old_messages or not settings.llm_api_key:
+        return None
+
+    from app.services.http_client import get_async_client
+
+    # 将所有早期消息都纳入压缩，而不是只取末尾12条；
+    # 用字符预算保护，避免单次 LLM 调用输入过长
+    lines = [
+        f"{'用户' if m['role'] == 'user' else 'AI'}: {m['content'][:400]}"
+        for m in old_messages
+    ]
+    conversation_text = "\n".join(lines)
+    if len(conversation_text) > 6000:
+        conversation_text = conversation_text[:6000] + "\n[早期对话已截断]"
+    prompt = (
+        "以下是一段学术问答对话的早期内容，请用 2~3 句话总结其中讨论的核心主题、"
+        "关键结论和尚未解决的问题，供后续对话参考。请直接输出摘要，不加任何前缀。\n\n"
+        f"{conversation_text}"
+    )
+    try:
+        client = get_async_client()
+        resp = await client.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+            json={
+                "model": settings.llm_model,
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+                "temperature": 0.3,
+                "max_tokens": 200,
+            },
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        summary = data["choices"][0]["message"]["content"].strip()
+        if summary:
+            return {"role": "system", "content": f"【早期对话摘要】{summary}"}
+    except Exception as exc:
+        logger.warning("对话历史压缩失败，退回简单截断: %s", exc)
+    return None
+
+
+async def _smart_truncate_messages(
+    messages: list[dict[str, str]],
+    max_recent: int = 8,
+    max_chars: int = 8000,
+    compress_threshold: int = 10,
+) -> list[dict[str, str]]:
+    """智能截断：保留最近 max_recent 条消息，超出部分压缩为 LLM 摘要。
+
+    对话轮次少于 compress_threshold 时走原有简单截断，避免不必要的 LLM 调用。
+    LLM 压缩失败时自动退回简单截断，不影响正常问答。
+    """
+    if not messages:
+        return []
+
+    if len(messages) <= compress_threshold:
+        return _truncate_messages(messages, max_messages=max_recent, max_chars=max_chars)
+
+    recent = list(messages[-max_recent:])
+    old = list(messages[:-max_recent])
+
+    # 确保 recent 字符数在预算内，超出部分移入 old 一起压缩
+    total_chars = sum(len(m.get("content", "")) for m in recent)
+    while total_chars > max_chars and len(recent) > 1:
+        moved = recent.pop(0)
+        old.append(moved)
+        total_chars -= len(moved.get("content", ""))
+
+    summary_msg = await _compress_old_messages(old)
+    if summary_msg:
+        return [summary_msg] + recent
+    return recent
 
 
 _CONTEXTUAL_RECOMMENDATION_CUES = (
@@ -95,6 +178,23 @@ _CONTEXTUAL_RECOMMENDATION_CUES = (
     "similar",
     "more",
 )
+
+
+def _select_answer_mode(query: str, use_knowledge_base: bool) -> str:
+    """选择回答模式。
+
+    闲聊/问候等不需要知识库的请求一律走 default，
+    避免精读/综述/写作模式在寒暄场景被误触发导致 prompt 错配。
+    """
+    if not use_knowledge_base:
+        return "default"
+    if is_deep_reading_request(query):
+        return "deep_reading"
+    if is_survey_request(query):
+        return "survey"
+    if is_writing_request(query):
+        return "writing"
+    return "default"
 
 
 def _build_contextual_recommendation_hint(
@@ -228,6 +328,7 @@ async def _stream_answer_for_conversation(
     use_knowledge_base: bool = True,
     request: Request | None = None,
     stop_signal: StopSignal | None = None,
+    mode: str = "default",
 ) -> AsyncGenerator[str, None]:
     """为指定会话流式生成回答并持久化助手消息。
 
@@ -246,6 +347,7 @@ async def _stream_answer_for_conversation(
             previous_messages=previous_messages,
             use_knowledge_base=use_knowledge_base,
             stop_signal=stop_signal,
+            mode=mode,
         ):
             if stop_signal and await stop_signal.check():
                 stopped_by_user = True
@@ -290,6 +392,74 @@ async def _stream_answer_for_conversation(
         yield "data: [DONE]\n\n"
 
 
+async def _stream_recommendation_summary(
+    query: str,
+    recommendations: list[RecommendedPaper],
+) -> AsyncGenerator[str, None]:
+    """调用 LLM 对推荐论文生成流式总结介绍。
+
+    无 API Key 或调用失败时静默降级，不影响论文列表输出。
+    """
+    if not settings.llm_api_key or not recommendations:
+        return
+
+    from app.services.http_client import get_async_client
+
+    papers_brief = "\n".join(
+        f"{i}. 《{rec.title}》（{rec.venue or '来源未知'}，{rec.published_date or '年份未知'}）"
+        for i, rec in enumerate(recommendations, start=1)
+    )
+    user_prompt = (
+        f"用户提问：{query}\n\n"
+        f"以下是为用户推荐的 {len(recommendations)} 篇顶刊顶会论文：\n{papers_brief}\n\n"
+        "请用 2~3 句话对这批推荐做整体介绍，说明它们共同覆盖的研究方向和技术要点，"
+        "帮助用户快速判断是否与自身需求相关。"
+        "语气简洁学术，不超过 150 字，不要逐一列举论文标题。"
+    )
+    payload = {
+        "model": settings.llm_model,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你是专业的学术推荐助手，用简洁的中文为用户介绍推荐的论文集合。"
+                    "直接给出整体介绍，不输出思考过程。"
+                ),
+            },
+            {"role": "user", "content": user_prompt},
+        ],
+        "stream": True,
+        "temperature": 0.3,
+        "max_tokens": 300,
+    }
+    client = get_async_client()
+    try:
+        async with client.stream(
+            "POST",
+            f"{settings.llm_base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+            json=payload,
+            follow_redirects=True,
+        ) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                line = line.strip()
+                if not line or line == "data: [DONE]":
+                    continue
+                if line.startswith("data: "):
+                    line = line[6:]
+                try:
+                    data = json.loads(line)
+                    delta = data.get("choices", [{}])[0].get("delta", {})
+                    token = delta.get("content", "")
+                    if token:
+                        yield token
+                except (json.JSONDecodeError, IndexError, KeyError):
+                    continue
+    except Exception as exc:
+        logger.warning("推荐总结 LLM 调用失败: %s", exc)
+
+
 async def _stream_recommendations_for_conversation(
     conversation_id: UUID,
     query: str,
@@ -322,6 +492,20 @@ async def _stream_recommendations_for_conversation(
         return
 
     current_year = datetime.utcnow().year
+
+    # ── 第一步：LLM 流式总结 ──────────────────────────────────────────────────
+    summary_text = ""
+    if settings.llm_api_key:
+        async for token in _stream_recommendation_summary(query, recommendations):
+            summary_text += token
+            yield f"data: {json.dumps(token, ensure_ascii=False)}\n\n"
+        if summary_text:
+            # 总结与论文列表之间加分隔线
+            separator = "\n\n---\n\n"
+            summary_text += separator
+            yield f"data: {json.dumps(separator, ensure_ascii=False)}\n\n"
+
+    # ── 第二步：论文列表 Markdown ─────────────────────────────────────────────
     if prefer_recent:
         lines = [f"## 近 {settings.recommendation_recent_years_strict} 年推荐论文\n\n"]
     else:
@@ -372,21 +556,23 @@ async def _stream_recommendations_for_conversation(
             }
         )
 
-    markdown = "\n".join(lines)
+    paper_list_markdown = "\n".join(lines)
 
-    # 模拟流式输出，保持 SSE 协议一致
+    # 流式输出论文列表
     chunk_size = 40
-    for i in range(0, len(markdown), chunk_size):
-        yield f"data: {json.dumps(markdown[i : i + chunk_size], ensure_ascii=False)}\n\n"
+    for i in range(0, len(paper_list_markdown), chunk_size):
+        yield f"data: {json.dumps(paper_list_markdown[i : i + chunk_size], ensure_ascii=False)}\n\n"
 
     citations = build_citations_list([], rec_papers)
     if citations:
         yield f"data: [CITATIONS] {json.dumps(citations, ensure_ascii=False)}\n\n"
     yield "data: [DONE]\n\n"
 
+    # 保存完整消息（LLM 总结 + 论文列表）
+    full_markdown = summary_text + paper_list_markdown
     try:
         async with AsyncSessionLocal() as db:
-            await add_message(db, conversation_id, "assistant", markdown, citations=citations)
+            await add_message(db, conversation_id, "assistant", full_markdown, citations=citations)
     except Exception:
         logger.exception("保存推荐助手消息失败")
 
@@ -461,7 +647,7 @@ async def chat_stream_with_history(
                     },
                 )
             history = await get_messages(db, conversation_id, current_user.id)
-            previous_messages = _truncate_messages(
+            previous_messages = await _smart_truncate_messages(
                 [{"role": msg.role, "content": msg.content} for msg in history]
             )
             if not skip_user_message:
@@ -485,8 +671,6 @@ async def chat_stream_with_history(
 
     # RAG 类请求：先完成检索，再流式输出
     async def _stream_with_retrieval():
-        nonlocal is_recommend, prefer_recent
-
         async with AsyncSessionLocal() as db:
             conversation = await get_conversation(db, conversation_id, current_user.id)
             if conversation is None:
@@ -500,7 +684,7 @@ async def chat_stream_with_history(
 
             # 获取历史消息（不包含刚保存的当前问题），并截断避免超出上下文窗口
             history = await get_messages(db, conversation_id, current_user.id)
-            previous_messages = _truncate_messages(
+            previous_messages = await _smart_truncate_messages(
                 [{"role": msg.role, "content": msg.content} for msg in history[:-1]]
             )
 
@@ -542,6 +726,7 @@ async def chat_stream_with_history(
         # 数据库会话关闭后，开始流式输出
         try:
             yield "data: [START]\n\n"
+            answer_mode = _select_answer_mode(query, use_knowledge_base)
             async for chunk in _stream_answer_for_conversation(
                 conversation_id,
                 query,
@@ -551,6 +736,7 @@ async def chat_stream_with_history(
                 use_knowledge_base=use_knowledge_base,
                 request=request,
                 stop_signal=stop_signal,
+                mode=answer_mode,
             ):
                 yield chunk
         finally:
@@ -619,8 +805,6 @@ async def chat_stream(
 
     # RAG 类请求
     async def _stream_with_retrieval():
-        nonlocal is_recommend, prefer_recent
-
         async with AsyncSessionLocal() as db:
             conversation = await create_conversation(
                 db,
@@ -656,7 +840,8 @@ async def chat_stream(
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
                     )
-                    yield "data: [STATUS] 正在生成回答...\n\n"
+                    if effective_include_web:
+                        yield "data: [STATUS] 正在生成回答...\n\n"
                 except Exception:
                     yield "data: [ERROR] 检索失败，请稍后重试\n\n"
                     yield "data: [DONE]\n\n"
@@ -666,14 +851,17 @@ async def chat_stream(
         # 开始流式输出
         try:
             yield "data: [START]\n\n"
+            answer_mode = _select_answer_mode(query, use_knowledge_base)
             async for chunk in _stream_answer_for_conversation(
                 conversation.id,
                 query,
                 local_items,
                 web_papers,
+                previous_messages=[],
                 use_knowledge_base=use_knowledge_base,
                 request=request,
                 stop_signal=stop_signal,
+                mode=answer_mode,
             ):
                 yield chunk
         finally:

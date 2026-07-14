@@ -19,7 +19,12 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 @router.get("/")
 async def index(current_user: User = Depends(get_current_user)) -> RedirectResponse:
-    """根据角色重定向到对应仪表盘。"""
+    """根据角色重定向到对应仪表盘。
+
+    学生未填写研究方向时，优先引导至个人资料页完善信息。
+    """
+    if current_user.role == "student" and not current_user.research_direction:
+        return RedirectResponse(url="/auth/profile?setup=1", status_code=302)
     if current_user.role == "teacher":
         return RedirectResponse(url="/dashboard/teacher", status_code=302)
     return RedirectResponse(url="/dashboard/student", status_code=302)
@@ -32,6 +37,9 @@ async def student_dashboard(
     current_user: User = Depends(require_role("student")),
 ) -> HTMLResponse:
     """学生仪表盘，展示实际数据概览。"""
+    # 方向未填写时兜底跳转（直接访问 /dashboard/student 的场景）
+    if not current_user.research_direction:
+        return RedirectResponse(url="/auth/profile?setup=1", status_code=302)
     # 文献数量
     doc_stmt = select(Document).where(Document.user_id == current_user.id)
     doc_result = await db.execute(doc_stmt)

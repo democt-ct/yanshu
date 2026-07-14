@@ -131,15 +131,17 @@ async def logout() -> RedirectResponse:
 @router.get("/profile", response_class=HTMLResponse)
 async def profile_page(
     request: Request,
+    setup: int = 0,
     current_user=Depends(get_current_user),
 ) -> HTMLResponse:
-    """个人资料页面，可修改研究方向。"""
+    """个人资料页面，可修改研究方向。setup=1 时显示首次引导 banner。"""
     return templates.TemplateResponse(
         request,
         "auth/profile.html",
         {
             "user": current_user,
             "directions": RESEARCH_DIRECTIONS,
+            "setup": setup == 1,
         },
     )
 

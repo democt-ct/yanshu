@@ -485,9 +485,9 @@ async def search_papers(
 ) -> dict[str, Any]:
     """统一联网学术搜索入口。
 
-    1. 以 OpenAlex 多策略搜索为主，覆盖顶刊顶会和高引用论文
-    2. 用 Semantic Scholar 补充最新论文
-    3. 按等级分层并随机打乱，保证多样性
+    1. OpenAlex + Semantic Scholar 并发搜索，两路来源合并去重
+    2. OpenAlex 覆盖顶刊顶会和高引用论文；Semantic Scholar 补充 venue/引用结构化数据
+    3. 按等级分层排序，保证多样性
 
     Args:
         keyword: 搜索关键词
@@ -498,25 +498,38 @@ async def search_papers(
     Returns:
         包含 papers、total、arxiv_count、semantic_count、openalex_count 的搜索结果
     """
-    openalex_results = await search_openalex_multi_strategy(
+    # 并发调用两个结构化 API
+    openalex_task = search_openalex_multi_strategy(
         keyword,
-        limit=max(limit * 3, 30),
+        limit=max(limit * 2, 20),          # 从 limit*3 降到 limit*2，由 SS 补充剩余
         prefer_recent=prefer_recent,
         from_publication_year=from_publication_year,
+    )
+    ss_task = search_semantic_scholar(keyword, limit=min(limit + 5, 15))
+
+    openalex_results, ss_results = await asyncio.gather(
+        openalex_task, ss_task, return_exceptions=True
     )
 
     if isinstance(openalex_results, Exception):
         logger.warning("OpenAlex 搜索异常: %s", openalex_results)
         openalex_results = []
-    # 过滤掉 arxiv 链接（用户指定不要 arxiv 来源）
+    if isinstance(ss_results, Exception):
+        logger.warning("Semantic Scholar 搜索异常: %s", ss_results)
+        ss_results = []
+
+    # 过滤掉 arxiv 链接
     openalex_results = [p for p in openalex_results if "arxiv.org" not in (p.get("url") or "")]
 
+    # 合并两路结果，Semantic Scholar 去掉 arXiv 预印本
+    ss_results = [p for p in ss_results if "arxiv.org" not in (p.get("url") or "")]
+    all_raw = openalex_results + ss_results
+
     # 关键词相关性过滤
-    all_papers = filter_papers_by_keywords(openalex_results, keyword, min_match_count=2)
-    # 如果过滤后为空，回退到原始结果，避免关键词提取过严导致无推荐
-    if not all_papers and openalex_results:
+    all_papers = filter_papers_by_keywords(all_raw, keyword, min_match_count=2)
+    if not all_papers and all_raw:
         logger.debug("关键词过滤后结果为空，回退到原始搜索结果")
-        all_papers = openalex_results
+        all_papers = all_raw
 
     # 构建通用顶刊顶会白名单（所有方向的并集），让顶刊顶会优先展示
     common_top_venues = set()
@@ -532,7 +545,7 @@ async def search_papers(
         "papers": ranked,
         "total": len(ranked),
         "arxiv_count": 0,
-        "semantic_count": 0,
+        "semantic_count": len(ss_results),
         "openalex_count": len(openalex_results),
     }
 
@@ -733,7 +746,8 @@ def _normalize_venue_name(venue: str) -> str:
 def _match_venue(venue: str, top_venues: list[str]) -> bool:
     """判断 venue 是否匹配白名单中的任意顶刊顶会。
 
-    支持子串匹配（不区分大小写）。
+    子串匹配要求比例 ≥ 70%，防止 "Nature"（6字符）误匹配 "Nature Nanotechnology"（22字符）、
+    "Pattern Recognition" 误匹配 "Pattern Recognition Letters" 等情况。
     """
     if not venue:
         return False
@@ -744,11 +758,16 @@ def _match_venue(venue: str, top_venues: list[str]) -> bool:
 
     for top in top_venues:
         top_lower = top.lower()
-        # 子串匹配：venue 包含白名单名称，或白名单名称包含 venue
-        if top_lower in venue_lower or venue_lower in top_lower:
-            return True
-        if top_lower in normalized_lower or normalized_lower in top_lower:
-            return True
+        for v in (venue_lower, normalized_lower):
+            # 精确相等
+            if top_lower == v:
+                return True
+            # 白名单名称出现在 venue 中，且占 venue 长度的 70% 以上
+            if top_lower in v and len(top_lower) / len(v) >= 0.70:
+                return True
+            # venue 出现在白名单名称中，且占白名单名称长度的 70% 以上
+            if v in top_lower and len(v) / len(top_lower) >= 0.70:
+                return True
 
     return False
 

@@ -200,6 +200,83 @@ def is_classic_request(query: str) -> bool:
     return any(kw.lower() in query_lower for kw in _CLASSIC_KEYWORDS)
 
 
+_SURVEY_KEYWORDS = [
+    # 明确要求生成综述文章
+    "帮我写综述", "写一篇综述", "生成综述", "写综述", "综述文章", "综述报告",
+    "给我一篇综述", "做一个综述", "整理综述",
+    # 文献整理/梳理
+    "帮我梳理", "梳理一下", "整理一下这个方向", "整理文献",
+    "总结一下这个方向", "总结这个方向", "总结当前进展",
+    "帮我总结", "综合分析一下",
+    # 研究现状
+    "研究现状", "研究进展", "发展现状", "当前进展", "领域进展",
+    "这个方向有哪些方法", "主要方法有哪些", "有哪些主流方法", "主流方法有哪些",
+    "主流算法", "主要算法", "方向概述",
+    # 英文
+    "write a survey", "literature survey", "literature review",
+    "summarize the field", "overview of", "research overview",
+    "state of the art overview", "survey paper",
+]
+
+# 用于区分综述请求和单纯推荐论文请求的排除词
+# 包含这些词时优先走推荐路径，而非综述生成
+_SURVEY_EXCLUSION_KEYWORDS = ["推荐", "找几篇", "推荐几篇", "来几篇", "recommend"]
+
+
+def is_survey_request(query: str) -> bool:
+    """判断用户是否在请求生成文献综述（区别于推荐论文列表）。
+
+    命中综述关键词且不含推荐排除词时返回 True。
+    """
+    query_lower = query.strip().lower()
+    if not query_lower:
+        return False
+    # 含排除词时不触发综述（优先走推荐路径）
+    if any(kw.lower() in query_lower for kw in _SURVEY_EXCLUSION_KEYWORDS):
+        return False
+    return any(kw.lower() in query_lower for kw in _SURVEY_KEYWORDS)
+
+
+_WRITING_KEYWORDS = [
+    # 明确的写作动作 + 对象（要求同时包含动作词）
+    "帮我写摘要", "帮我生成摘要", "写个摘要", "写一下摘要",
+    "帮我写引言", "帮我写introduction", "写个引言",
+    "帮我写相关工作", "帮我写related work",
+    "帮我写实验", "帮我写实验分析", "帮我写实验部分",
+    "帮我写结论", "帮我写总结",
+    "帮我写论文", "帮我撰写", "帮我起草",
+    "帮我写一段", "帮我写一下",
+    # 润色/修改（动作词本身已足够明确）
+    "润色", "语言润色", "英文润色",
+    "修改一下", "帮我改", "帮我修改",
+    "polish", "proofread",
+    "改写", "重写", "优化表述",
+    # 翻译
+    "翻译成英文", "translate to english", "英文翻译",
+    # 投稿相关
+    "cover letter", "投稿信", "回复审稿", "rebuttal",
+]
+
+# 排除词：含这些词时可能是问技术问题，而非写作任务
+_WRITING_EXCLUSION_KEYWORDS = [
+    "推荐", "找", "搜索", "检索", "查找", "有哪些", "什么是", "是什么",
+    "怎么", "如何", "为什么", "原理", "算法", "方法",
+]
+
+
+def is_writing_request(query: str) -> bool:
+    """判断用户是否在请求学术写作辅助（撰写/润色/翻译）。
+
+    命中写作关键词且不含技术问答排除词时返回 True。
+    """
+    query_lower = query.strip().lower()
+    if not query_lower:
+        return False
+    if any(kw.lower() in query_lower for kw in _WRITING_EXCLUSION_KEYWORDS):
+        return False
+    return any(kw.lower() in query_lower for kw in _WRITING_KEYWORDS)
+
+
 def force_web_search(query: str) -> bool:
     """判断查询是否属于应强制启用联网搜索的学术问题。
 
@@ -322,6 +399,39 @@ async def classify_recommendation_intent(query: str) -> dict[str, Any]:
         logger.warning("LLM 推荐意图分类失败: %s", exc)
 
     return _rule_classify_recommendation_intent(query)
+
+
+_DEEP_READING_KEYWORDS = [
+    # 精读/深读
+    "精读", "精读一下", "仔细读", "深入分析", "详细分析",
+    # 分析特定论文（"这篇"信号最强）
+    "分析这篇", "分析这篇论文", "分析这篇文章", "分析一下这篇",
+    "解读这篇", "解读这篇论文",
+    # 创新点/贡献
+    "创新点", "这篇的创新", "这篇论文的创新", "这篇文章的创新",
+    "主要贡献", "核心贡献", "贡献是什么", "有什么贡献",
+    # 这篇讲了什么
+    "这篇讲了什么", "这篇说了什么", "这篇文章讲", "这篇论文讲",
+    "这篇文章说", "这篇论文说", "这篇研究了什么",
+    # 总结特定文章
+    "总结这篇", "总结一下这篇", "这篇的总结",
+    # 方法/实验
+    "这篇的方法", "这篇用了什么方法", "这篇文章的方法", "这篇论文的方法",
+    "这篇的实验", "这篇的结果", "这篇的实验结果",
+    # 局限性
+    "这篇的局限", "这篇有什么不足", "这篇的缺点",
+]
+
+
+def is_deep_reading_request(query: str) -> bool:
+    """判断用户是否在请求对特定文献进行深度精读分析。
+
+    通常含有"这篇"+"分析/创新点/方法"等信号词。
+    """
+    query_lower = query.strip().lower()
+    if not query_lower:
+        return False
+    return any(kw.lower() in query_lower for kw in _DEEP_READING_KEYWORDS)
 
 
 def _rule_classify_recommendation_intent(query: str) -> dict[str, Any]:

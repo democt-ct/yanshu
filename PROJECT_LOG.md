@@ -4,6 +4,98 @@
 
 ---
 
+## 2026-07-14（AI 问答功能扩展与逻辑修复）
+
+### 背景
+
+本日完成 AI 智能问答模块的多项功能扩展、Bug 修复和批判性代码复查。涉及文件：`journal_service.py`、`search_service.py`、`intent_service.py`、`rag_service.py`、`chat.py`、`documents.py`、`dashboard.py`、`auth.py`、`profile.html`。
+
+---
+
+### 一、期刊分类修正（`app/services/journal_service.py`）
+
+- **Nature/Science 系列从 CCF-A 改为 SCI-Q1**：这些综合期刊不在 CCF 体系内，原来错误地标为 CCF-A。已改为中科院一区（SCI-Q1），并新增 Nature Machine Intelligence、Science Advances、The Lancet Digital Health 等。
+- **子串匹配加75%比例门槛**：防止 "Nature"（6字符）误匹配 "Nature Nanotechnology"（22字符）等情况。`_match_venue()` 同样加了70%门槛。
+
+---
+
+### 二、学术搜索双源化（`app/services/search_service.py`）
+
+- `search_papers()` 改为并发调用 OpenAlex + Semantic Scholar，降低 OpenAlex 独占比重：
+  ```python
+  openalex_task = search_openalex_multi_strategy(keyword, limit=max(limit*2,20), ...)
+  ss_task = search_semantic_scholar(keyword, limit=min(limit+5,15))
+  openalex_results, ss_results = await asyncio.gather(...)
+  ```
+- 过滤掉 arxiv 链接，按来源合并去重后统一排名。
+
+---
+
+### 三、意图识别扩展（`app/services/intent_service.py`）
+
+新增三个意图识别函数：
+
+- **`is_deep_reading_request()`**：识别精读意图，触发词含"精读"、"分析这篇"、"创新点"、"这篇讲了什么"等20+关键词。
+- **`is_survey_request()`**：识别综述生成意图，含排除词机制（含"推荐/找几篇"时不触发）。
+- **`is_writing_request()`**：识别学术写作辅助意图，仅用动作短语组合触发（"帮我写摘要"），排除"是什么/怎么/原理"等技术问答词，防止误触发。
+
+---
+
+### 四、RAG 多模式回答（`app/services/rag_service.py`）
+
+- 更新 `SYSTEM_PROMPT`：500~1000字引导，覆盖CV/目标检测/医学/ML领域。
+- 更新 `NO_CONTEXT_PROMPT`：全能助手模式，无资料时不拒答。
+- **新增 `DEEP_READING_PROMPT`**：5章结构权重分析（引言/相关工作→一句话；方法→充分展开；实验→关键指标；结论→一句话）。
+- **新增 `SURVEY_PROMPT`**：研究背景/主流方法/对比/趋势/空白，800~1200字。
+- **新增 `WRITING_PROMPT`**：覆盖摘要/相关工作/引言/润色/翻译等场景。
+- `stream_answer()` 新增 `mode` 参数（default/deep_reading/survey/writing），按模式选择对应 prompt。
+
+---
+
+### 五、问答路由功能增强（`app/routers/chat.py`）
+
+- **推荐 LLM 总结**：新增 `_stream_recommendation_summary()`，先流式输出2~3句整体介绍，再输出论文列表。
+- **对话记忆压缩**：新增 `_compress_old_messages()` + `_smart_truncate_messages()`，超过10轮时调 LLM 将早期对话压缩为摘要注入 system 消息，替代硬截断。
+- **回答模式守卫**：新增 `_select_answer_mode()`，`use_knowledge_base=False`（闲聊）时强制返回 `"default"`，防止精读/综述/写作模式被寒暄误触发。
+- **Bug修复 — 寒暄触发检索+没有回复**：`is_writing_request` 的关键词从单独词（"摘要"、"引言"）改为动作短语组合，并在 `_select_answer_mode()` 加守卫，闲聊不进入特殊模式。
+
+---
+
+### 六、文献库方向隔离（`app/routers/documents.py`）
+
+- 学生访问文献列表时，未传 `direction` 参数时自动使用 `current_user.research_direction`，默认只看自己方向的文献。
+
+---
+
+### 七、方向引导（`dashboard.py` / `auth.py` / `profile.html`）
+
+- 学生未填写研究方向时，仪表盘自动重定向到 `/auth/profile?setup=1`。
+- `profile.html` 新增首次引导 banner，提示完善研究方向信息。
+
+---
+
+### 八、批判性修复（代码复查）
+
+- **精读模式无文献时静默降级（已修复）**：无 `context_section` 时直接 yield 明确提示，不再静默回退到普通问答。
+- **对话压缩只取末尾12条（已修复）**：改为压缩全部早期消息，6000字符预算保护。
+- **旧接口状态消息无条件发送（已修复）**：`chat_stream` 的"正在生成回答..."改为仅联网时发送。
+- **删除两处无意义 `nonlocal` 声明**：两个变量只读不写。
+- **删除 `stream_answer` 末尾多余 `build_citations_list` 调用**。
+- **更新 `stream_answer` docstring**：补全4种 mode 说明。
+
+---
+
+### 验证
+
+```bash
+python -m pytest tests/test_intent_service.py tests/test_chat.py tests/test_rag_service.py -x -q
+# 结果：62 passed
+ruff check app/services/rag_service.py app/routers/chat.py
+# All checks passed!
+```
+
+---
+
 ## 2026-07-13（学术文章严格主题筛选）
 
 ### 修改
@@ -45,233 +137,39 @@ ruff check app tests
 
 ---
 
-## 2026-07-04 ~ 2026-07-05
+## 2026-07-13 推荐主题对齐与可解释性改进
 
-### 背景
-
-继续开发 LabManagement 系统的剩余模块（Phase 2-5），并修复 AI 智能问答界面中的多个渲染和交互问题。期间遇到 Docker/数据库连接、静态文件缓存、API 速率限制等问题。
-
----
-
-### Phase 1：RAG 与文献库功能补齐
-
-**目标**：实现推荐论文、Q&A 洞察、质量分析、测试覆盖。
-
-**新增/修改文件**：
-
-- `app/services/recommendation_service.py`：新增推荐论文和质量评分逻辑。
-- `app/routers/library.py`：新增 `/library/recommendations`、`/library/insights`、`/library/papers/{id}/quality` 等端点。
-- `app/services/rag_service.py`：
-  - 调整 `SYSTEM_PROMPT`，禁止在正文中输出引用标记和“【引用来源】”。
-  - `build_citations_list` 返回结构化字典（含 `number/type/title/url/page`）。
-  - SSE 流结束前发送 `[CITATIONS]` 事件。
-  - 新增 `NO_CONTEXT_PROMPT`，KB 为空时基于专业知识回答。
-- `app/routers/chat.py`：默认启用联网搜索，传输结构化引用。
-- `tests/test_rag_service.py` / `tests/test_search_top_venues.py`：更新测试。
+- 将联网学术搜索与顶刊顶会搜索合并为统一学术搜索；新增公开网页来源（Google Scholar 导航、科研废物导航、X-MOL）的最佳努力检索与继续检索链接。
+- 新增 `requirements-dev.txt` 并在 Docker 开发镜像中安装 pytest、pytest-asyncio 和 ruff；重建 app 与 Celery 服务后验证可用。
+- 聊天推荐输出改为直接显示主题匹配和发表渠道/分级等质量依据，不再只展示内部综合分。
+- 修复聊天推荐缓存未按用户当次问题隔离的问题：含具体主题的请求不再复用或覆盖默认推荐缓存。
+- 用户输入经过去除“推荐论文”等套话后，作为首要学术检索词，并参与候选的相关性过滤与打分。
+- 默认推荐取消随机抽样，稳定返回已排序的高相关候选。
+- 推荐列表直接呈现主题匹配、收录渠道/分级、引用量或近年研究等判断依据，减少进入详情页前的信息不对称。
 
 ---
 
-### Phase 2：AI 聊天界面修复
+## 2026-07-13 Recommendation intent retrieval correction
 
-**问题清单**：
-
-1. AI 回复字体与用户输入不一致。
-2. 标题/正文被错误合并或渲染为加粗。
-3. 实时流式渲染与历史渲染不一致。
-4. 引用来源出现在正文中。
-5. 无法删除单个对话。
-6. 新建对话缺少收起侧边栏按钮。
-
-**关键修改**：
-
-- `app/static/js/chat.js`：
-  - 统一实时消息和历史消息的 DOM 结构：`.msg-bubble > .msg-content`，不再使用 `.content` 包装层。
-  - 实时流中每收到一个 chunk 就调用 `renderMarkdown`。
-  - 新增 `fixMarkdownBlock` 修正模型输出的不规范 Markdown。
-  - 新增 `appendCitations` 在 SSE `[CITATIONS]` 事件后渲染引用链接。
-  - 新增 `sendQuickQuestion` 和会话删除支持。
-- `app/templates/chat/chat.html`：
-  - 修正 `.msg-content` 字体继承规则。
-  - 新增侧边栏收起按钮、对话删除按钮、引用链接样式。
-  - 升级 `chat.js?v=12` 强制刷新缓存。
-- `app/templates/chat/messages.html`：
-  - 所有角色统一使用 `{{ message.content | e }}`。
-  - 引用渲染支持结构化和旧字符串两种格式。
-
-**遗留问题**：
-
-- 流式过程中，若加粗标记 `**...**` 跨 chunk 到达，可能短暂出现标题与下文都被渲染为加粗。已在 `fixMarkdownBlock` 中增加换行后补空行规则缓解。
-- 最终渲染在 `[DONE]` 和历史刷新后均正确。
+- Recommendation intent in AI chat now reuses unified academic search and requests three papers, instead of relying on the former local recommendation / top-venue path.
+- A non-ASCII Semantic Scholar API key now falls back to anonymous access; source throttling remains isolated by unified search.
 
 ---
 
-### Phase 3：服务部署与数据库连接修复
+## 2026-07-13 导航驱动学术搜索
 
-**问题**：
-
-- 本地 uvicorn 与 Docker 容器端口冲突。
-- PostgreSQL 未启动导致登录报 500（`socket.gaierror`）。
-- Docker Desktop 守护进程未响应。
-
-**解决过程**：
-
-1. 检查 `netstat` 发现 8000 端口被 Windows 原生 uvicorn 和 `wslrelay.exe` 同时占用。
-2. 停止 Windows 原生 uvicorn 进程，释放端口。
-3. 发现 Docker Desktop 守护进程无法连接，重启 Docker Desktop。
-4. 启动完整 Docker Compose 栈：
-   ```bash
-   docker compose up -d
-   ```
-5. 确认 `lab-postgres` healthy 后，登录恢复正常。
-
-**结论**：后续开发以 Docker Compose 为准，不再使用 Windows 原生 uvicorn 长期运行。
+- 学术来源改为导航下游站点注册表：OpenAlex、arXiv、PubMed、X-MOL 与受限跳转来源（Google Scholar、CNKI、万方、Web of Science、ScienceDirect）。
+- 统一搜索返回来源状态、匹配词与受限来源直达检索链接；OpenAlex 保持基础元数据来源，Semantic Scholar 不在业务链路中调用。
+- AI 推荐没有严格匹配时改为给出下一轮检索建议，不再显示上传文献或切换模式的空提示。
 
 ---
 
-### Phase 4：搜索服务重构
+## 2026-07-13 AI 问答推荐检索修正
 
-**用户诉求**：
-
-- 不要只搜 arXiv，要 SCI 一二区 / 顶刊顶会。
-- 把顶刊顶会搜索融合进联网学术搜索。
-- 每次搜索结果不能一样，要保证多样性。
-
-**实现方案**：
-
-1. `app/services/search_service.py`：
-   - `search_papers()` 改为以 OpenAlex 多策略搜索为主源，arXiv/Semantic Scholar 补充。
-   - 新增 `classify_paper_tier()`：
-     - `顶刊/顶会`：venue 匹配 `TOP_VENUES` 白名单。
-     - `高引用`：`cited_by_count >= 100`，作为 SCI 一二区代理。
-     - `其他`：普通论文。
-   - 新增 `rank_papers_diverse()`：分层后组内随机打乱，轮询抽取，保证高价值论文露出且每次顺序不同。
-   - `search_top_papers()` 复用统一逻辑。
-2. arXiv API 改为 HTTPS 并跟随重定向。
-3. OpenAlex 增加 429 重试机制。
-4. `app/templates/search/results.html`：显示 `顶刊/顶会` / `高引用` / `其他` 标签。
-
-**限制说明**：
-
-- 真正的 SCI Q1/Q2 需要 JCR 分区数据，免费 API 不直接提供。
-- OpenAlex / Semantic Scholar 有速率限制，短时间内多次搜索可能返回 429。
-
----
-
-### Phase 5：RAG 查询改写（可选）
-
-**实现**：
-
-- `app/config.py`：新增 `RAG_QUERY_REWRITE_ENABLED`、`RAG_REWRITE_VARIANTS`、`RAG_REWRITE_TEMPERATURE`。
-- `app/services/rag_service.py`：新增 `rewrite_query_for_rag()`，失败回退到原始查询。
-- `app/routers/chat.py`：SSE 接口增加 `rewrite_query` 查询参数。
-- 默认关闭，避免额外 LLM 开销。
-
----
-
-### 当前状态（截至 2026-07-05）
-
-- 全部服务通过 Docker Compose 运行：
-  - `lab-app` healthy on port 8000
-  - `lab-postgres` healthy on port 5432
-  - `lab-redis` on port 6379
-  - `lab-nginx` on port 80
-- 测试全部通过：
-  ```bash
-  pytest tests/test_search_top_venues.py tests/test_search.py tests/test_rag_service.py
-  # 59 passed, 1 skipped
-  ```
-- AI 聊天、联网搜索、顶刊顶会搜索、登录均可用。
-
----
-
-### 给后续 AI 代理的提示
-
-1. 修改 `app/static/js/chat.js` 后，务必同步升级 `app/templates/chat/chat.html` 中的 `?v=` 版本号。
-2. 外部 API 调用注意异常处理和速率限制。
-3. 数据库操作使用 SQLAlchemy 2.0 异步风格。
-4. 新增功能模块遵循 `model -> schema -> service -> router -> template -> test` 流程。
-5. 遇到 500 首先检查 Docker 服务状态和数据库连接。
-
----
-
-## 2026-07-06
-
-### 背景
-
-修复 AI 智能问答 Markdown SSE 流式渲染中的多个问题：标题/正文粘连、h1-h6 层级无区分、加粗文本被过度拆分、favicon 404。
-
----
-
-### 修复 1：Markdown SSE 流式渲染器重构
-
-**问题**：旧方案每收到一个 SSE token 就对全文调用 `marked.parse()` + 大量正则修补（`fixMarkdownBlock` 9 步骤、`splitListItems`、`processMarkdownFixes`），导致：
-- `## 标题` 在空行到达前被渲染成 `<h2>`，正文被吞进标题
-- 列表标记、代码块等在流式输出中不完整时被误解析
-- 正则修补永远滞后于 LLM 输出变体
-
-**方案**：改用 **Block 级增量渲染**，按最后一个 `\n\n` 拆分文本：
-- 已完成块 → `fixHeadingBodySplit` + `marked.parse` 完整解析
-- 当前编辑块 → `renderInlinePreview` 仅渲染加粗/斜体/行内代码，不触发任何块级元素
-- 未闭合代码块检测（`` ``` `` 出现奇数次）→ 尾部按 `<pre><code>` 渲染
-
-**移除的函数**（`chat.js`）：`splitListItems`、`fixMarkdownBlock`、`processMarkdownFixes`（共 ~178 行）
-
-**新增的函数**（`chat.js`）：`hasUnclosedFence`、`findFenceStart`、`renderInlinePreview`、`fixHeadingBodySplit`、`renderBlocks`、`renderMarkdown` 重写（共 ~130 行）
-
-**同步修改**：
-- `app/static/js/library_insights.js`：同样替换 `renderMarkdown` 为 Block 级增量渲染
-- `app/templates/chat/chat.html`：版本号 v15→v16，新增 `.streaming-pending` 闪烁光标样式
-- `app/templates/library/insights.html`：版本号 v2→v3，新增 `.streaming-pending` 样式
-
----
-
-### 修复 2：CSS 标题层级
-
-**文件**：`app/templates/chat/chat.html`
-
-**改动**：
-- h1-h4 从合并声明拆为独立声明，字号/粗细逐级递增
-- h1: 1.15rem/600 → 1.25rem/700
-- h2: 1.05rem → 1.1rem/600
-- h3: 0.95rem → 1rem/600
-- 新增 h5: 0.85rem/600, h6: 0.8rem/600 + 灰色弱化
-
----
-
-### 修复 3：favicon 404
-
-**文件**：`app/main.py`
-
-添加 `/favicon.ico` 路由返回 `204 No Content`，消除浏览器自动请求产生的 404 日志。
-
----
-
-### 修复 5：SSE token 换行符丢失导致 Markdown 渲染失效
-
-**文件**：`app/routers/chat.py`、`app/static/js/chat.js`、`app/templates/chat/chat.html`
-
-**问题**：`yield f"data: {token}\n\n"` 中，若 token 含 `\n`，SSE 协议会将其解析为字段分隔符，换行符被丢弃。AI 回答的段落分隔、标题、列表全部依赖换行符，丢失后整段回答渲染成一行平铺文本。
-
-**方案**：
-- `chat.py`：`yield f"data: {json.dumps(token, ensure_ascii=False)}\n\n"` — JSON 编码 token，`\n` 变成 `\\n`，不再破坏 SSE 行格式
-- `chat.js`：在 `[DONE]`/`[ERROR]`/`[CITATIONS]` 三个控制分支之后，普通 token 用 `JSON.parse(event.data)` 解码，还原换行符
-- `chat.html`：版本号 v18→v19，强制刷新浏览器缓存
-
-**同时修复**：
-- `marked` CDN 引入锁定到 `marked@11.2.0`，防止未来版本升级静默破坏 API
-- `renderInlinePreview` 正则 `.+?` → `[^*\n]+?` / `` [^`\n]+? ``，避免灾难性回溯
-
-**移除**：流式生成时的闪烁光标（`::after` 伪元素 + `@keyframes pending-cursor-blink`）
-
----
-
-### 修复 4：heading+body 拆分遗漏
-
-**文件**：`app/static/js/chat.js`
-
-旧正则 `^(#{1,6})([^#\s]...)` 只匹配 `##标题。正文`（无空格），LLM 最常见的 `## 标题。正文`（有空格）被遗漏。新增 `^(#{1,6}\s)([^。！？.!?\n]+[。！？.!?])([^\n]+)$` 处理有空格格式。
-
-> 注：此修复在新渲染器中保留于 `fixHeadingBodySplit`，仅对已完成块生效；当前编辑块走内联预览，不触发块级解析。
+- 推荐意图新增领域查询扩展：金属表面缺陷/表面缺陷/工业缺陷会扩展为 metal surface defect detection、industrial surface defect detection、steel surface defect detection 等英文检索词。
+- 当次主题相关性过滤改为“足够多主题信号命中”，避免中文长短语把英文精确论文全部过滤掉。
+- 推荐分支支持多轮上下文：用户说“继续、这个方向、类似”等追问时，会合并最近用户问题生成检索提示。
+- 修复统一学术搜索排序中 `published_date=None` 与字符串比较导致的异常；真实烟测“金属表面缺陷检测”可召回 3 篇论文题名。
 
 ---
 
@@ -344,85 +242,6 @@ pytest
   - **缓存层**：写入时多保存 `limit × POOL_MULTIPLIER`（默认 3 倍）篇作为候选池；`_load_cached_recommendations` 改为随机抽取，按"近 3 年 / 近 5 年 / 较早"分组轮询，每次返回不同子集。新增 `_random_sample_from_pool()` 辅助函数。
   - **配置**：新增 `RECOMMENDATION_SEARCH_FROM_YEARS=5`、`RECOMMENDATION_POOL_MULTIPLIER=3`。
   - 缓存 key 版本升级（`v2 + :fromYYYY`），避免旧缓存污染。
-
----
-
-## 2026-07-08
-
-### 背景
-
-用户反馈 5 个问题：AI 问答无法真正暂停、模型输出太慢、OpenAlex 检索结果不够准确且缺少摘要介绍、明确要顶刊顶会推荐却没有返回、上传文件名错误地包含期刊名。
-
-### 修复 1：AI 问答真正暂停/停止
-
-**文件**：`app/routers/chat.py`、`app/services/rag_service.py`、`app/static/js/chat.js`、`app/templates/chat/chat.html`
-
-**要点**：
-- 前端生成唯一 `request_id` 并通过 SSE URL 传给服务端。
-- 后端维护 `_active_stop_events: dict[str, asyncio.Event]`，新增 `POST /chat/conversations/{id}/stop` 端点。
-- `stream_answer()` 与 `retrieve_context()` 支持 `stop_event`，生成器在每次读取 token/IO 等待点检查取消。
-- `_stream_answer_for_conversation()` 检查 `request.is_disconnected()` 与 `stop_event`，用户停止后不保存未完成的助手消息。
-- `chat.js?v=30 → v31` 强制刷新缓存。
-
-### 修复 2：模型输出速度优化
-
-**文件**：`app/services/http_client.py`（新增）、`app/main.py`、`app/config.py`、`app/services/rag_service.py`、`app/services/embedding_service.py`、`app/services/search_service.py`、`app/services/intent_service.py`
-
-**要点**：
-- 新增全局复用的 `httpx.AsyncClient`，按事件循环缓存，应用关闭时统一释放。
-- LLM/Embedding/学术搜索均改为复用共享 client，减少 TCP/TLS 握手。
-- `retrieve_context()` 中多个查询变体改为 `asyncio.gather` 并发执行。
-- `embedding_batch_size` 默认从 10 提升到 50。
-- `stream_answer()` payload 增加 `max_tokens: 2048`（可配置 `RAG_MAX_TOKENS`）。
-- HTTP/2 默认关闭，避免未安装 `h2` 包的环境报错；可通过 `HTTP_HTTP2_ENABLED=true` 开启。
-
-### 修复 3：OpenAlex 准确性与摘要完整性
-
-**文件**：`app/services/search_service.py`、`app/constants.py`、`app/templates/search/top_results.html`、`app/templates/search/results.html`
-
-**要点**：
-- `search_openalex()` 默认排序改为 `relevance_score:desc`，查询语法改为 `default.search:"term" AND ...`，并增加 `filter=type:article`。
-- 新增 `_backfill_abstracts_with_semantic_scholar()`，对 OpenAlex 缺失摘要的论文按标题回填 Semantic Scholar 摘要。
-- `filter_papers_by_keywords()` 默认 `min_match_count` 从 1 提升到 2。
-- 扩展 `VENUE_ALIASES`，增加 TPAMI/TIP/TNNLS/TKDE/TMI/MedIA 等常见缩写。
-- 模板空摘要显示「摘要缺失」占位。
-
-### 修复 4：顶刊顶会推荐
-
-**文件**：`app/services/intent_service.py`、`app/routers/chat.py`、`app/services/recommendation_service.py`、`app/models/recommendation.py`、`app/templates/library/recommendations_list.html`、Alembic 迁移
-
-**要点**：
-- 新增 `is_recommendation_request()` 识别推荐类意图。
-- 聊天入口命中推荐意图时直接调用 `get_recommended_papers(strict=True)`，通过 SSE 返回推荐列表，不再走 RAG/LLM。
-- `_extract_keywords()` 增加中文词提取与中文停用词过滤。
-- 推荐搜索改为 `asyncio.gather` 并发，并通过 `Semaphore(2)` 控制外部 API 并发量。
-- `get_recommended_papers()` 增加 `strict` 模式，严格过滤顶刊顶会；空结果不再写入 24h 缓存。
-- `RecommendedPaper` 增加 `journal_tier` 字段；生成 Alembic 迁移 `a3b7c9d1e5f2_add_journal_tier_to_recommended_papers`。
-- 推荐列表模板展示 `journal_tier` 徽章。
-
-### 修复 5：上传文件名只保留标题
-
-**文件**：`app/routers/documents.py`
-
-**要点**：
-- 新增 `_build_display_file_name()`，清洗非法字符、截断长度，展示文件名只使用文章标题，不再拼接期刊名。
-- `extracted_journal` 仍作为 `journal` 字段写入 `Document`，保证期刊信息不丢失。
-
-### 验证
-
-```bash
-ruff format app tests
-ruff check app tests
-pytest
-```
-
-结果：`114 passed, 1 skipped`。
-
-### 待办/注意
-
-- 新增 Alembic 迁移需在 Docker 环境中执行 `docker compose exec app alembic upgrade head`。
-- HTTP/2 如需启用，安装 `h2` 包后设置 `HTTP_HTTP2_ENABLED=true`。
-- 生产部署前建议在 Docker 环境中做端到端验证（停止按钮、推荐请求、OpenAlex 摘要回填）。
 
 ---
 
@@ -631,28 +450,314 @@ pytest --ignore=tests/test_document_parser.py -q  # 152 passed, 1 skipped
 - 维度保持 1024，无需数据库迁移。
 - 已有文档的向量是伪嵌入生成的，切到真实 embedding 后建议重新上传或重建向量（通过"重新生成 Wiki"触发）。
 - `ruff format` / `ruff check` 请在 Docker 环境中执行。
-# 2026-07-13 推荐主题对齐与可解释性改进
 
-- 将联网学术搜索与顶刊顶会搜索合并为统一学术搜索；新增公开网页来源（Google Scholar 导航、科研废物导航、X-MOL）的最佳努力检索与继续检索链接。
-- 新增 `requirements-dev.txt` 并在 Docker 开发镜像中安装 pytest、pytest-asyncio 和 ruff；重建 app 与 Celery 服务后验证可用。
-- 聊天推荐输出改为直接显示主题匹配和发表渠道/分级等质量依据，不再只展示内部综合分。
-- 修复聊天推荐缓存未按用户当次问题隔离的问题：含具体主题的请求不再复用或覆盖默认推荐缓存。
-- 用户输入经过去除“推荐论文”等套话后，作为首要学术检索词，并参与候选的相关性过滤与打分。
-- 默认推荐取消随机抽样，稳定返回已排序的高相关候选。
-- 推荐列表直接呈现主题匹配、收录渠道/分级、引用量或近年研究等判断依据，减少进入详情页前的信息不对称。
-## 2026-07-13 Recommendation intent retrieval correction
+---
 
-- Recommendation intent in AI chat now reuses unified academic search and requests three papers, instead of relying on the former local recommendation / top-venue path.
-- A non-ASCII Semantic Scholar API key now falls back to anonymous access; source throttling remains isolated by unified search.
-## 2026-07-13 导航驱动学术搜索
+## 2026-07-08
 
-- 学术来源改为导航下游站点注册表：OpenAlex、arXiv、PubMed、X-MOL 与受限跳转来源（Google Scholar、CNKI、万方、Web of Science、ScienceDirect）。
-- 统一搜索返回来源状态、匹配词与受限来源直达检索链接；OpenAlex 保持基础元数据来源，Semantic Scholar 不在业务链路中调用。
-- AI 推荐没有严格匹配时改为给出下一轮检索建议，不再显示上传文献或切换模式的空提示。
+### 背景
 
-## 2026-07-13 AI 问答推荐检索修正
+用户反馈 5 个问题：AI 问答无法真正暂停、模型输出太慢、OpenAlex 检索结果不够准确且缺少摘要介绍、明确要顶刊顶会推荐却没有返回、上传文件名错误地包含期刊名。
 
-- 推荐意图新增领域查询扩展：金属表面缺陷/表面缺陷/工业缺陷会扩展为 metal surface defect detection、industrial surface defect detection、steel surface defect detection 等英文检索词。
-- 当次主题相关性过滤改为“足够多主题信号命中”，避免中文长短语把英文精确论文全部过滤掉。
-- 推荐分支支持多轮上下文：用户说“继续、这个方向、类似”等追问时，会合并最近用户问题生成检索提示。
-- 修复统一学术搜索排序中 `published_date=None` 与字符串比较导致的异常；真实烟测“金属表面缺陷检测”可召回 3 篇论文题名。
+### 修复 1：AI 问答真正暂停/停止
+
+**文件**：`app/routers/chat.py`、`app/services/rag_service.py`、`app/static/js/chat.js`、`app/templates/chat/chat.html`
+
+**要点**：
+- 前端生成唯一 `request_id` 并通过 SSE URL 传给服务端。
+- 后端维护 `_active_stop_events: dict[str, asyncio.Event]`，新增 `POST /chat/conversations/{id}/stop` 端点。
+- `stream_answer()` 与 `retrieve_context()` 支持 `stop_event`，生成器在每次读取 token/IO 等待点检查取消。
+- `_stream_answer_for_conversation()` 检查 `request.is_disconnected()` 与 `stop_event`，用户停止后不保存未完成的助手消息。
+- `chat.js?v=30 → v31` 强制刷新缓存。
+
+### 修复 2：模型输出速度优化
+
+**文件**：`app/services/http_client.py`（新增）、`app/main.py`、`app/config.py`、`app/services/rag_service.py`、`app/services/embedding_service.py`、`app/services/search_service.py`、`app/services/intent_service.py`
+
+**要点**：
+- 新增全局复用的 `httpx.AsyncClient`，按事件循环缓存，应用关闭时统一释放。
+- LLM/Embedding/学术搜索均改为复用共享 client，减少 TCP/TLS 握手。
+- `retrieve_context()` 中多个查询变体改为 `asyncio.gather` 并发执行。
+- `embedding_batch_size` 默认从 10 提升到 50。
+- `stream_answer()` payload 增加 `max_tokens: 2048`（可配置 `RAG_MAX_TOKENS`）。
+- HTTP/2 默认关闭，避免未安装 `h2` 包的环境报错；可通过 `HTTP_HTTP2_ENABLED=true` 开启。
+
+### 修复 3：OpenAlex 准确性与摘要完整性
+
+**文件**：`app/services/search_service.py`、`app/constants.py`、`app/templates/search/top_results.html`、`app/templates/search/results.html`
+
+**要点**：
+- `search_openalex()` 默认排序改为 `relevance_score:desc`，查询语法改为 `default.search:"term" AND ...`，并增加 `filter=type:article`。
+- 新增 `_backfill_abstracts_with_semantic_scholar()`，对 OpenAlex 缺失摘要的论文按标题回填 Semantic Scholar 摘要。
+- `filter_papers_by_keywords()` 默认 `min_match_count` 从 1 提升到 2。
+- 扩展 `VENUE_ALIASES`，增加 TPAMI/TIP/TNNLS/TKDE/TMI/MedIA 等常见缩写。
+- 模板空摘要显示「摘要缺失」占位。
+
+### 修复 4：顶刊顶会推荐
+
+**文件**：`app/services/intent_service.py`、`app/routers/chat.py`、`app/services/recommendation_service.py`、`app/models/recommendation.py`、`app/templates/library/recommendations_list.html`、Alembic 迁移
+
+**要点**：
+- 新增 `is_recommendation_request()` 识别推荐类意图。
+- 聊天入口命中推荐意图时直接调用 `get_recommended_papers(strict=True)`，通过 SSE 返回推荐列表，不再走 RAG/LLM。
+- `_extract_keywords()` 增加中文词提取与中文停用词过滤。
+- 推荐搜索改为 `asyncio.gather` 并发，并通过 `Semaphore(2)` 控制外部 API 并发量。
+- `get_recommended_papers()` 增加 `strict` 模式，严格过滤顶刊顶会；空结果不再写入 24h 缓存。
+- `RecommendedPaper` 增加 `journal_tier` 字段；生成 Alembic 迁移 `a3b7c9d1e5f2_add_journal_tier_to_recommended_papers`。
+- 推荐列表模板展示 `journal_tier` 徽章。
+
+### 修复 5：上传文件名只保留标题
+
+**文件**：`app/routers/documents.py`
+
+**要点**：
+- 新增 `_build_display_file_name()`，清洗非法字符、截断长度，展示文件名只使用文章标题，不再拼接期刊名。
+- `extracted_journal` 仍作为 `journal` 字段写入 `Document`，保证期刊信息不丢失。
+
+### 验证
+
+```bash
+ruff format app tests
+ruff check app tests
+pytest
+```
+
+结果：`114 passed, 1 skipped`。
+
+### 待办/注意
+
+- 新增 Alembic 迁移需在 Docker 环境中执行 `docker compose exec app alembic upgrade head`。
+- HTTP/2 如需启用，安装 `h2` 包后设置 `HTTP_HTTP2_ENABLED=true`。
+- 生产部署前建议在 Docker 环境中做端到端验证（停止按钮、推荐请求、OpenAlex 摘要回填）。
+
+---
+
+## 2026-07-06
+
+### 背景
+
+修复 AI 智能问答 Markdown SSE 流式渲染中的多个问题：标题/正文粘连、h1-h6 层级无区分、加粗文本被过度拆分、favicon 404。
+
+---
+
+### 修复 1：Markdown SSE 流式渲染器重构
+
+**问题**：旧方案每收到一个 SSE token 就对全文调用 `marked.parse()` + 大量正则修补（`fixMarkdownBlock` 9 步骤、`splitListItems`、`processMarkdownFixes`），导致：
+- `## 标题` 在空行到达前被渲染成 `<h2>`，正文被吞进标题
+- 列表标记、代码块等在流式输出中不完整时被误解析
+- 正则修补永远滞后于 LLM 输出变体
+
+**方案**：改用 **Block 级增量渲染**，按最后一个 `\n\n` 拆分文本：
+- 已完成块 → `fixHeadingBodySplit` + `marked.parse` 完整解析
+- 当前编辑块 → `renderInlinePreview` 仅渲染加粗/斜体/行内代码，不触发任何块级元素
+- 未闭合代码块检测（`` ``` `` 出现奇数次）→ 尾部按 `<pre><code>` 渲染
+
+**移除的函数**（`chat.js`）：`splitListItems`、`fixMarkdownBlock`、`processMarkdownFixes`（共 ~178 行）
+
+**新增的函数**（`chat.js`）：`hasUnclosedFence`、`findFenceStart`、`renderInlinePreview`、`fixHeadingBodySplit`、`renderBlocks`、`renderMarkdown` 重写（共 ~130 行）
+
+**同步修改**：
+- `app/static/js/library_insights.js`：同样替换 `renderMarkdown` 为 Block 级增量渲染
+- `app/templates/chat/chat.html`：版本号 v15→v16，新增 `.streaming-pending` 闪烁光标样式
+- `app/templates/library/insights.html`：版本号 v2→v3，新增 `.streaming-pending` 样式
+
+---
+
+### 修复 2：CSS 标题层级
+
+**文件**：`app/templates/chat/chat.html`
+
+**改动**：
+- h1-h4 从合并声明拆为独立声明，字号/粗细逐级递增
+- h1: 1.15rem/600 → 1.25rem/700
+- h2: 1.05rem → 1.1rem/600
+- h3: 0.95rem → 1rem/600
+- 新增 h5: 0.85rem/600, h6: 0.8rem/600 + 灰色弱化
+
+---
+
+### 修复 3：favicon 404
+
+**文件**：`app/main.py`
+
+添加 `/favicon.ico` 路由返回 `204 No Content`，消除浏览器自动请求产生的 404 日志。
+
+---
+
+### 修复 5：SSE token 换行符丢失导致 Markdown 渲染失效
+
+**文件**：`app/routers/chat.py`、`app/static/js/chat.js`、`app/templates/chat/chat.html`
+
+**问题**：`yield f"data: {token}\n\n"` 中，若 token 含 `\n`，SSE 协议会将其解析为字段分隔符，换行符被丢弃。AI 回答的段落分隔、标题、列表全部依赖换行符，丢失后整段回答渲染成一行平铺文本。
+
+**方案**：
+- `chat.py`：`yield f"data: {json.dumps(token, ensure_ascii=False)}\n\n"` — JSON 编码 token，`\n` 变成 `\\n`，不再破坏 SSE 行格式
+- `chat.js`：在 `[DONE]`/`[ERROR]`/`[CITATIONS]` 三个控制分支之后，普通 token 用 `JSON.parse(event.data)` 解码，还原换行符
+- `chat.html`：版本号 v18→v19，强制刷新浏览器缓存
+
+**同时修复**：
+- `marked` CDN 引入锁定到 `marked@11.2.0`，防止未来版本升级静默破坏 API
+- `renderInlinePreview` 正则 `.+?` → `[^*\n]+?` / `` [^`\n]+? ``，避免灾难性回溯
+
+**移除**：流式生成时的闪烁光标（`::after` 伪元素 + `@keyframes pending-cursor-blink`）
+
+---
+
+### 修复 4：heading+body 拆分遗漏
+
+**文件**：`app/static/js/chat.js`
+
+旧正则 `^(#{1,6})([^#\s]...)` 只匹配 `##标题。正文`（无空格），LLM 最常见的 `## 标题。正文`（有空格）被遗漏。新增 `^(#{1,6}\s)([^。！？.!?\n]+[。！？.!?])([^\n]+)$` 处理有空格格式。
+
+> 注：此修复在新渲染器中保留于 `fixHeadingBodySplit`，仅对已完成块生效；当前编辑块走内联预览，不触发块级解析。
+
+---
+
+## 2026-07-04 ~ 2026-07-05
+
+### 背景
+
+继续开发 LabManagement 系统的剩余模块（Phase 2-5），并修复 AI 智能问答界面中的多个渲染和交互问题。期间遇到 Docker/数据库连接、静态文件缓存、API 速率限制等问题。
+
+---
+
+### Phase 1：RAG 与文献库功能补齐
+
+**目标**：实现推荐论文、Q&A 洞察、质量分析、测试覆盖。
+
+**新增/修改文件**：
+
+- `app/services/recommendation_service.py`：新增推荐论文和质量评分逻辑。
+- `app/routers/library.py`：新增 `/library/recommendations`、`/library/insights`、`/library/papers/{id}/quality` 等端点。
+- `app/services/rag_service.py`：
+  - 调整 `SYSTEM_PROMPT`，禁止在正文中输出引用标记和“【引用来源】”。
+  - `build_citations_list` 返回结构化字典（含 `number/type/title/url/page`）。
+  - SSE 流结束前发送 `[CITATIONS]` 事件。
+  - 新增 `NO_CONTEXT_PROMPT`，KB 为空时基于专业知识回答。
+- `app/routers/chat.py`：默认启用联网搜索，传输结构化引用。
+- `tests/test_rag_service.py` / `tests/test_search_top_venues.py`：更新测试。
+
+---
+
+### Phase 2：AI 聊天界面修复
+
+**问题清单**：
+
+1. AI 回复字体与用户输入不一致。
+2. 标题/正文被错误合并或渲染为加粗。
+3. 实时流式渲染与历史渲染不一致。
+4. 引用来源出现在正文中。
+5. 无法删除单个对话。
+6. 新建对话缺少收起侧边栏按钮。
+
+**关键修改**：
+
+- `app/static/js/chat.js`：
+  - 统一实时消息和历史消息的 DOM 结构：`.msg-bubble > .msg-content`，不再使用 `.content` 包装层。
+  - 实时流中每收到一个 chunk 就调用 `renderMarkdown`。
+  - 新增 `fixMarkdownBlock` 修正模型输出的不规范 Markdown。
+  - 新增 `appendCitations` 在 SSE `[CITATIONS]` 事件后渲染引用链接。
+  - 新增 `sendQuickQuestion` 和会话删除支持。
+- `app/templates/chat/chat.html`：
+  - 修正 `.msg-content` 字体继承规则。
+  - 新增侧边栏收起按钮、对话删除按钮、引用链接样式。
+  - 升级 `chat.js?v=12` 强制刷新缓存。
+- `app/templates/chat/messages.html`：
+  - 所有角色统一使用 `{{ message.content | e }}`。
+  - 引用渲染支持结构化和旧字符串两种格式。
+
+**遗留问题**：
+
+- 流式过程中，若加粗标记 `**...**` 跨 chunk 到达，可能短暂出现标题与下文都被渲染为加粗。已在 `fixMarkdownBlock` 中增加换行后补空行规则缓解。
+- 最终渲染在 `[DONE]` 和历史刷新后均正确。
+
+---
+
+### Phase 3：服务部署与数据库连接修复
+
+**问题**：
+
+- 本地 uvicorn 与 Docker 容器端口冲突。
+- PostgreSQL 未启动导致登录报 500（`socket.gaierror`）。
+- Docker Desktop 守护进程未响应。
+
+**解决过程**：
+
+1. 检查 `netstat` 发现 8000 端口被 Windows 原生 uvicorn 和 `wslrelay.exe` 同时占用。
+2. 停止 Windows 原生 uvicorn 进程，释放端口。
+3. 发现 Docker Desktop 守护进程无法连接，重启 Docker Desktop。
+4. 启动完整 Docker Compose 栈：
+   ```bash
+   docker compose up -d
+   ```
+5. 确认 `lab-postgres` healthy 后，登录恢复正常。
+
+**结论**：后续开发以 Docker Compose 为准，不再使用 Windows 原生 uvicorn 长期运行。
+
+---
+
+### Phase 4：搜索服务重构
+
+**用户诉求**：
+
+- 不要只搜 arXiv，要 SCI 一二区 / 顶刊顶会。
+- 把顶刊顶会搜索融合进联网学术搜索。
+- 每次搜索结果不能一样，要保证多样性。
+
+**实现方案**：
+
+1. `app/services/search_service.py`：
+   - `search_papers()` 改为以 OpenAlex 多策略搜索为主源，arXiv/Semantic Scholar 补充。
+   - 新增 `classify_paper_tier()`：
+     - `顶刊/顶会`：venue 匹配 `TOP_VENUES` 白名单。
+     - `高引用`：`cited_by_count >= 100`，作为 SCI 一二区代理。
+     - `其他`：普通论文。
+   - 新增 `rank_papers_diverse()`：分层后组内随机打乱，轮询抽取，保证高价值论文露出且每次顺序不同。
+   - `search_top_papers()` 复用统一逻辑。
+2. arXiv API 改为 HTTPS 并跟随重定向。
+3. OpenAlex 增加 429 重试机制。
+4. `app/templates/search/results.html`：显示 `顶刊/顶会` / `高引用` / `其他` 标签。
+
+**限制说明**：
+
+- 真正的 SCI Q1/Q2 需要 JCR 分区数据，免费 API 不直接提供。
+- OpenAlex / Semantic Scholar 有速率限制，短时间内多次搜索可能返回 429。
+
+---
+
+### Phase 5：RAG 查询改写（可选）
+
+**实现**：
+
+- `app/config.py`：新增 `RAG_QUERY_REWRITE_ENABLED`、`RAG_REWRITE_VARIANTS`、`RAG_REWRITE_TEMPERATURE`。
+- `app/services/rag_service.py`：新增 `rewrite_query_for_rag()`，失败回退到原始查询。
+- `app/routers/chat.py`：SSE 接口增加 `rewrite_query` 查询参数。
+- 默认关闭，避免额外 LLM 开销。
+
+---
+
+### 当前状态（截至 2026-07-05）
+
+- 全部服务通过 Docker Compose 运行：
+  - `lab-app` healthy on port 8000
+  - `lab-postgres` healthy on port 5432
+  - `lab-redis` on port 6379
+  - `lab-nginx` on port 80
+- 测试全部通过：
+  ```bash
+  pytest tests/test_search_top_venues.py tests/test_search.py tests/test_rag_service.py
+  # 59 passed, 1 skipped
+  ```
+- AI 聊天、联网搜索、顶刊顶会搜索、登录均可用。
+
+---
+
+### 给后续 AI 代理的提示
+
+1. 修改 `app/static/js/chat.js` 后，务必同步升级 `app/templates/chat/chat.html` 中的 `?v=` 版本号。
+2. 外部 API 调用注意异常处理和速率限制。
+3. 数据库操作使用 SQLAlchemy 2.0 异步风格。
+4. 新增功能模块遵循 `model -> schema -> service -> router -> template -> test` 流程。
+5. 遇到 500 首先检查 Docker 服务状态和数据库连接。
+
+---

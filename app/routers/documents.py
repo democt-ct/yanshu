@@ -106,7 +106,12 @@ async def list_documents_page(
     """文献列表页，支持按研究方向筛选。
 
     学生只显示自己的文献，教师/管理员可查看全部或按方向筛选。
+    学生未指定 direction 时，自动使用其自身的研究方向作为默认过滤条件。
     """
+    # 学生未指定方向时，默认展示自身研究方向的文献
+    if current_user.role == "student" and direction is None:
+        direction = current_user.research_direction
+
     if current_user.role == "student":
         documents = await document_service.list_documents(
             db,
