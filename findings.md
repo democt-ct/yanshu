@@ -16,3 +16,10 @@
 - X-MOL public individual paper pages expose title, DOI, authors, venue and abstract, but anonymous advanced paper search redirects to login. It can enrich or verify a known paper, not guarantee query recall.
 - A live `search_academic("金属表面缺陷检测")` run produced five OpenAlex records with abstracts. Semantic Scholar logged an ASCII encoding failure for a Chinese request path and returned no records; diagnose and fix this before claiming hybrid recall.
 - Next design: recommendation intent must retrieve a three-paper academic evidence set with progressive query broadening, never an empty local-library-only response. Precision search remains strict and may state that it has no exact match rather than silently broaden.
+
+## 2026-07-14 双轨学术检索与 venue 识别
+
+- 现有 `/search` 已同时执行 OpenAlex/arXiv 与少量公开网页补充，但界面只用一组来源复选框呈现，用户无法明确选择“查看系统整理结果”还是“前往权威数据库继续搜”。
+- `search_academic()` 的 `only_top_venues` 直接依赖 `classify_paper_tier()`，而后者的 venue 匹配主要取决于字符串白名单。OpenAlex 的正式会议名、缩写、Proceedings 前缀及标点变体会造成漏标或误标。
+- `constants.py` 已维护 `VENUE_ALIASES`，但统一搜索服务没有使用它。改动应复用这份离线可维护映射，并返回匹配到的标准 venue，避免把 OpenAlex 的字段当作权威分级。
+- 外部跳转适合注册为显式搜索门户：DBLP、Google Scholar、Crossref、OpenAlex、arXiv、PubMed、Web of Science、CNKI、万方、X-MOL 与现有导航站。跳转链接只编码查询，不伪造 API 结果或绕过登录。

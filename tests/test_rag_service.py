@@ -8,6 +8,7 @@ import pytest
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
 from app.services.rag_service import (
+    _format_general_web_context,
     _format_local_context,
     _format_web_context,
     _limit_context_text,
@@ -17,6 +18,7 @@ from app.services.rag_service import (
     build_citations_list,
     retrieve_chunks,
     retrieve_context,
+    retrieve_general_web_results,
     retrieve_web_papers,
     rewrite_query_for_rag,
     stream_answer,
@@ -577,3 +579,57 @@ class TestWebRetrievalPriority:
 
         assert result == academic
         mock_general.assert_not_awaited()
+
+
+class TestGeneralWebRetrieval:
+    def test_format_general_web_context_does_not_use_paper_fields(self):
+        context, next_idx = _format_general_web_context(
+            [
+                {
+                    "title": "FastAPI release notes",
+                    "url": "https://example.com/fastapi",
+                    "snippet": "FastAPI current release information.",
+                    "source": "example.com",
+                    "published_at": "2026-07-14",
+                }
+            ],
+            start=3,
+        )
+
+        assert "[3] FastAPI release notes" in context
+        assert "来源：example.com；2026-07-14" in context
+        assert "作者：" not in context
+        assert "摘要：FastAPI current release information." in context
+        assert next_idx == 4
+
+    @pytest.mark.asyncio
+    async def test_retrieve_general_web_results_normalizes_and_deduplicates(self):
+        with patch(
+            "app.services.rag_service.search_service.search_web_general",
+            new_callable=AsyncMock,
+        ) as mock_search:
+            mock_search.return_value = [
+                {"title": "A", "url": "https://example.com/a", "snippet": "one"},
+                {"title": "A duplicate", "url": "https://example.com/a", "snippet": "two"},
+                {"title": "B", "link": "https://example.com/b", "content": "three"},
+            ]
+
+            results = await retrieve_general_web_results("FastAPI 最新版本", limit=3)
+
+        assert len(results) == 2
+        assert results[0]["title"] == "A"
+        assert results[0]["snippet"] == "one"
+        assert results[1]["url"] == "https://example.com/b"
+        assert results[1]["snippet"] == "three"
+
+    @pytest.mark.asyncio
+    async def test_retrieve_general_web_results_fails_softly(self):
+        with patch(
+            "app.services.rag_service.search_service.search_web_general",
+            new_callable=AsyncMock,
+        ) as mock_search:
+            mock_search.side_effect = TimeoutError("timeout")
+
+            results = await retrieve_general_web_results("当前政策", limit=3)
+
+        assert results == []

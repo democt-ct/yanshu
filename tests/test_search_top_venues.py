@@ -9,8 +9,6 @@ from app.config import get_settings
 from app.constants import TOP_VENUES
 from app.services.search_service import (
     SearchApiError,
-    add_paper_insight,
-    build_academic_queries,
     _extract_retry_after,
     _fetch_with_retry,
     _get_fallback_papers,
@@ -18,6 +16,8 @@ from app.services.search_service import (
     _normalize_venue_name,
     _parse_openalex_results,
     _reconstruct_abstract_from_inverted_index,
+    add_paper_insight,
+    build_academic_queries,
     classify_paper_tier,
     filter_papers_by_keywords,
     filter_top_venues,
@@ -329,6 +329,20 @@ class TestClassifyPaperTier:
         """顶刊顶会优先于高引用。"""
         paper = {"venue": "CVPR", "cited_by_count": 1000}
         assert classify_paper_tier(paper, top_venues=["CVPR"]) == "顶刊/顶会"
+
+    def test_matches_openalex_proceedings_venue_alias(self):
+        """OpenAlex 的论文集正式名称应映射为标准会议缩写。"""
+        paper = {
+            "venue": "Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition 2025",
+            "cited_by_count": 1,
+        }
+        assert classify_paper_tier(paper, top_venues=["CVPR"]) == "顶刊/顶会"
+        assert paper["top_venue_match"] == "CVPR"
+
+    def test_does_not_match_similarly_named_journal(self):
+        """不能将 Pattern Recognition Letters 误标为 Pattern Recognition。"""
+        paper = {"venue": "Pattern Recognition Letters", "cited_by_count": 1}
+        assert classify_paper_tier(paper, top_venues=["Pattern Recognition"]) == "其他"
 
 
 class TestRankPapersDiverse:

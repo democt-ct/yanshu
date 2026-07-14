@@ -175,13 +175,15 @@ class TestStreamChat:
         mock_conv.id = conv_id
         mock_conv.document_ids = []
 
+        from app.services.intent_service import ChatRouteDecision
+
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.needs_knowledge_base", new_callable=AsyncMock) as mock_needs, \
+             patch("app.routers.chat.classify_chat_route", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_needs.return_value = False
+            mock_route.return_value = ChatRouteDecision("general_llm", False, False, False, "test")
             mock_session = AsyncMock()
             mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
             mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -200,6 +202,53 @@ class TestStreamChat:
             assert response.headers["content-type"] == "text/event-stream; charset=utf-8"
             assert "hello" in response.text
 
+    @pytest.mark.asyncio
+    async def test_general_web_route_uses_web_pages_not_academic_retrieval(
+        self,
+        authenticated_client,
+        mock_user,
+    ):
+        """普通知识联网问答应检索网页资料，而不是走联网论文检索。"""
+        from app.services.intent_service import ChatRouteDecision
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+        web_results = [{"title": "YOLO docs", "url": "https://example.com/yolo", "snippet": "YOLO"}]
+
+        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.add_message", new_callable=AsyncMock), \
+             patch("app.routers.chat.classify_chat_route", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.retrieve_general_web_results", new_callable=AsyncMock) as mock_web, \
+             patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
+             patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
+             patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+            mock_create.return_value = mock_conv
+            mock_route.return_value = ChatRouteDecision("general_web", True, False, False, "test")
+            mock_web.return_value = web_results
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            async def _fake_stream():
+                yield "data: \"answer\"\n\n"
+                yield "data: [DONE]\n\n"
+
+            mock_stream.return_value = _fake_stream()
+
+            response = authenticated_client.get(
+                "/chat/stream?query=什么是YOLO&include_web=true",
+                headers={"Accept": "text/event-stream"},
+            )
+
+        assert response.status_code == 200
+        assert "正在联网检索资料" in response.text
+        mock_web.assert_awaited_once_with("什么是YOLO", limit=3)
+        mock_context.assert_not_awaited()
+        assert mock_stream.call_args.kwargs["general_web_results"] == web_results
+        assert mock_stream.call_args.kwargs["use_knowledge_base"] is True
+
 
 class TestConversationStreamPersistence:
     """自动重试与用户主动停止的会话持久化边界。"""
@@ -211,7 +260,7 @@ class TestConversationStreamPersistence:
         return request
 
     @pytest.mark.asyncio
-    async def test_disconnect_does_not_persist_partial_answer(self):
+    async def test_request_disconnect_probe_does_not_interrupt_first_tokens(self):
         from app.routers.chat import _stream_answer_for_conversation
 
         async def fake_stream_answer(*args, **kwargs):
@@ -219,8 +268,13 @@ class TestConversationStreamPersistence:
             yield "second"
 
         with patch("app.routers.chat.stream_answer", fake_stream_answer), patch(
+            "app.routers.chat.AsyncSessionLocal"
+        ) as mock_session_factory, patch(
             "app.routers.chat.add_message", new_callable=AsyncMock
         ) as mock_add:
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
             events = [
                 event
                 async for event in _stream_answer_for_conversation(
@@ -233,7 +287,9 @@ class TestConversationStreamPersistence:
             ]
 
         assert any('"first"' in event for event in events)
-        mock_add.assert_not_awaited()
+        assert any('"second"' in event for event in events)
+        saved_content = mock_add.await_args.args[3]
+        assert saved_content == "firstsecond"
 
     @pytest.mark.asyncio
     async def test_user_stop_persists_marked_partial_answer(self):
@@ -353,3 +409,11 @@ class TestStopSignalService:
         # 这里仅验证接口可调用
         result = await service.set_stop("req-123", uuid4(), uuid4())
         assert result is False
+
+    def test_redis_stop_payload_requires_explicit_stopped_flag(self):
+        """注册时写入的 stopped=false 不能被误判为已停止。"""
+        from app.services.stop_signal_service import _is_redis_stop_payload_stopped
+
+        assert _is_redis_stop_payload_stopped('{"stopped": false}') is False
+        assert _is_redis_stop_payload_stopped('{"stopped": true}') is True
+        assert _is_redis_stop_payload_stopped("true") is True

@@ -378,7 +378,7 @@ def _safe_url(url: str) -> str:
 
 
 def _format_web_context(papers: list[dict[str, Any]], start: int = 1) -> tuple[str, int]:
-    """将联网搜索结果格式化为上下文。
+    """将联网论文搜索结果格式化为上下文。
 
     Returns:
         (格式化后的上下文字符串, 下一个可用的引用编号)
@@ -393,6 +393,28 @@ def _format_web_context(papers: list[dict[str, Any]], start: int = 1) -> tuple[s
         authors = paper.get("authors", "")
         url = _paper_url(paper)
         parts.append(f"[{i}] {title}\n作者：{authors}\n摘要：{abstract}\n链接：{url}")
+        i += 1
+    return "\n\n".join(parts), i
+
+
+def _format_general_web_context(
+    web_results: list[dict[str, Any]],
+    start: int = 1,
+) -> tuple[str, int]:
+    """将普通网页搜索结果格式化为上下文，不伪装成论文。"""
+    if not web_results:
+        return "", start
+    parts = []
+    i = start
+    for result in web_results:
+        title = result.get("title", "")
+        snippet = result.get("snippet", "") or result.get("summary", "")
+        source = result.get("source", "") or result.get("site_name", "")
+        published_at = result.get("published_at", "") or result.get("published_date", "")
+        url = result.get("url", "") or result.get("link", "")
+        meta = "；".join(part for part in [source, str(published_at)] if part)
+        meta_text = f"\n来源：{meta}" if meta else ""
+        parts.append(f"[{i}] {title}{meta_text}\n摘要：{snippet[:600]}\n链接：{url}")
         i += 1
     return "\n\n".join(parts), i
 
@@ -625,6 +647,37 @@ async def retrieve_web_papers(
         return []
 
 
+async def retrieve_general_web_results(query: str, limit: int = 3) -> list[dict[str, Any]]:
+    """为普通知识问答检索网页资料，不进入论文/DOI/期刊逻辑。"""
+    try:
+        raw_results = await search_service.search_web_general(query, limit=limit)
+    except Exception:
+        logger.exception("普通联网搜索失败")
+        return []
+
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_results:
+        url = item.get("url") or item.get("link") or ""
+        title = item.get("title") or ""
+        key = (url or title).strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        results.append(
+            {
+                "title": title,
+                "url": url,
+                "snippet": item.get("snippet") or item.get("summary") or item.get("content") or "",
+                "source": item.get("source") or item.get("site_name") or item.get("domain") or "",
+                "published_at": item.get("published_at") or item.get("published_date") or "",
+            }
+        )
+        if len(results) >= limit:
+            break
+    return results
+
+
 async def _retrieve_academic(
     query: str, limit: int = 3, research_direction: str | None = None
 ) -> list[dict[str, Any]]:
@@ -772,6 +825,7 @@ async def stream_answer(
     query: str,
     local_items: list[Any],
     web_papers: list[dict[str, Any]],
+    general_web_results: list[dict[str, Any]] | None = None,
     previous_messages: list[dict[str, str]] | None = None,
     use_knowledge_base: bool = True,
     stop_signal: StopSignal | None = None,
@@ -784,7 +838,8 @@ async def stream_answer(
     Args:
         query: 当前问题。
         local_items: 本地检索结果。
-        web_papers: 联网检索结果。
+        web_papers: 联网论文检索结果。
+        general_web_results: 普通网页检索结果，不按论文处理。
         previous_messages: 历史消息，每项包含 role 与 content；会被 prepend 到当前请求中。
         use_knowledge_base: 是否基于检索到的资料回答。False 时使用通用闲聊 prompt。
         stop_signal: 可选的取消信号，设置后提前终止生成。
@@ -805,24 +860,41 @@ async def stream_answer(
     web_context = _limit_context_text(
         web_context, max(0, context_max_chars - len(local_context))
     )
+    general_web_context, _ = _format_general_web_context(
+        general_web_results or [],
+        start=next_idx + len(web_papers),
+    )
+    general_web_context = _limit_context_text(
+        general_web_context,
+        max(0, context_max_chars - len(local_context) - len(web_context)),
+    )
 
     # 仅在有资料时才附加参考上下文
     parts = []
     if local_context:
         parts.append(f"【本地文献资料】\n{local_context}")
     if web_context:
-        parts.append(f"【联网搜索结果】\n{web_context}")
+        parts.append(f"【联网论文证据】\n{web_context}")
         parts.append(
             "【文献叙述要求】仅使用上述最多三篇论文作为证据。回答时先概括结论，"
             "再说明每篇论文的研究对象、方法或贡献如何支持该结论；不要把论文列表原样复述。"
         )
+    if general_web_context:
+        parts.append(f"【联网网页资料】\n{general_web_context}")
+        parts.append(
+            "【网页资料使用要求】这些是普通网页资料，不是论文证据。可用于回答实时信息、版本、"
+            "政策、工具用法或常规知识补充；不要把网页资料描述成论文、期刊或学术引用。"
+        )
     context_section = "\n\n".join(parts) if parts else ""
 
+    has_context_sources = bool(local_items or web_papers or general_web_results)
+
     if not settings.llm_api_key:
-        if use_knowledge_base and (local_items or web_papers):
+        if has_context_sources:
             demo_text = (
                 f"（本地演示模式）根据检索到的 {len(local_items)} 段本地文献和 "
-                f"{len(web_papers)} 篇联网论文，问题「{query}」的答案是：\n\n"
+                f"{len(web_papers)} 篇联网论文、{len(general_web_results or [])} 条网页资料，"
+                f"问题「{query}」的答案是：\n\n"
                 "由于未配置 LLM_API_KEY，当前返回的是占位回答。"
                 "配置真实 API Key 后即可看到基于上下文的生成结果。"
             )
@@ -860,7 +932,7 @@ async def stream_answer(
             context_section=context_section if context_section else "（未检索到相关文献，请基于专业知识协助写作）",
             query=query,
         )
-    elif use_knowledge_base and context_section:
+    elif context_section:
         prompt = SYSTEM_PROMPT.format(
             context_section=context_section,
             query=query,
@@ -983,6 +1055,7 @@ async def stream_answer(
 def build_citations_list(
     local_items: list[Any],
     web_papers: list[dict[str, Any]] | None = None,
+    general_web_results: list[dict[str, Any]] | None = None,
     start: int = 1,
 ) -> list[dict[str, Any]]:
     """从本地检索结果和联网搜索结果构建统一编号引用列表。
@@ -1046,6 +1119,20 @@ def build_citations_list(
         )
         i += 1
 
+    # 普通网页引用
+    for result in general_web_results or []:
+        url = result.get("url", "") or result.get("link", "")
+        citations.append(
+            {
+                "number": i,
+                "type": "web_page",
+                "title": result.get("title", ""),
+                "url": url,
+                "page": None,
+            }
+        )
+        i += 1
+
     return citations
 
 
@@ -1057,6 +1144,8 @@ def format_citation_text(citation: dict[str, Any]) -> str:
         return f"[{citation['number']}] 《{citation['title']}》{page_info}"
     if citation["type"] == "wiki":
         return f"[{citation['number']}] Wiki: [[{citation['title']}]]"
+    if citation["type"] == "web_page":
+        return f"[{citation['number']}] 网页: {citation['title']}"
     return f"[{citation['number']}] Web: {citation['title']}"
 
 

@@ -755,6 +755,42 @@
 }
 .chat-theme .chat-textarea::placeholder { color: var(--chat-text-muted); }
 
+/* 附件按钮 */
+.chat-theme .chat-attach-btn {
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--chat-text-secondary);
+    font-size: 1rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    padding: 0;
+}
+.chat-theme .chat-attach-btn:hover {
+    background: #f3f4f6;
+    color: var(--chat-text);
+}
+.chat-theme .chat-attach-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+/* 上传进度条 */
+.chat-theme .chat-upload-progress {
+    font-size: 0.75rem;
+    color: var(--chat-text-secondary);
+    text-align: center;
+    margin-top: 0.375rem;
+    display: none;
+}
+.chat-theme .chat-upload-progress.visible { display: block; }
+
 /* 发送按钮 */
 .chat-theme .chat-send-btn {
     flex-shrink: 0;
@@ -821,6 +857,12 @@
     40% { transform: scale(1); opacity: 1; }
 }
 
+@keyframes spin {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+}
+.spin-icon { display: inline-block; animation: spin 1s linear infinite; }
+
 /* 错误/警告 */
 .chat-theme .chat-error { color: #dc2626; font-size: 0.9rem; }
 .chat-theme .chat-warning { color: #d97706; font-size: 0.85rem; }
@@ -876,7 +918,8 @@
 {% block content %}
 <div class="chat-page">
 <div class="chat-theme {% if messages %}has-messages{% endif %}" id="chat-theme"
-     data-conversation-id="{{ current_conversation.id if current_conversation else '' }}">
+     data-conversation-id="{{ current_conversation.id if current_conversation else '' }}"
+     data-research-direction="{{ user.research_direction or 'object_detection' }}">
 
     <!-- 右侧展开按钮（有引用时显示） -->
     <button type="button" class="rightbar-expand-btn" id="rightbar-expand-btn"
@@ -985,13 +1028,21 @@
 
             <!-- 输入区域（固定在底部） -->
             <div class="chat-input-area">
+                <input type="file" id="file-input" accept=".pdf,.docx,.txt" style="display:none">
                 <form id="chat-form" class="chat-input-box">
+                    <button type="button" class="chat-attach-btn" id="attach-btn"
+                            title="上传文献（PDF / DOCX / TXT）" aria-label="上传文献">
+                        <i class="bi bi-paperclip"></i>
+                    </button>
                     <textarea id="query" name="query" class="chat-textarea"
                            placeholder="输入你的学术问题..." rows="1"
                            required maxlength="2000" autocomplete="off"
                            aria-label="学术问题输入框"></textarea>
                     <button type="submit" class="chat-send-btn" id="send-btn" title="发送" aria-label="发送">↑</button>
                 </form>
+                <div class="chat-upload-progress" id="upload-progress">
+                    <i class="bi bi-arrow-repeat spin-icon"></i> <span id="upload-progress-text">正在上传...</span>
+                </div>
                 <div class="d-flex align-items-center justify-content-center gap-2 mt-2">
                     <div class="form-check form-switch form-check-reverse">
                         <input class="form-check-input" type="checkbox" id="include-web-switch" checked>
@@ -1032,5 +1083,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', path='js/chat.js') }}?v=37"></script>
+<script src="{{ url_for('static', path='js/chat.js') }}?v=38"></script>
 {% endblock %}

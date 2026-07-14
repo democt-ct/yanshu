@@ -26,18 +26,18 @@ from app.services.conversation_service import (
     list_conversations,
 )
 from app.services.intent_service import (
+    classify_chat_route,
     classify_recommendation_intent,
-    force_web_search,
     is_deep_reading_request,
     is_recent_request,
     is_recommendation_request,
     is_survey_request,
     is_writing_request,
-    needs_knowledge_base,
 )
 from app.services.rag_service import (
     build_citations_list,
     retrieve_context,
+    retrieve_general_web_results,
     stream_answer,
 )
 from app.services.rate_limit_service import (
@@ -324,6 +324,7 @@ async def _stream_answer_for_conversation(
     query: str,
     local_items: list[Any],
     web_papers: list[dict[str, Any]],
+    general_web_results: list[dict[str, Any]] | None = None,
     previous_messages: list[dict[str, str]] | None = None,
     use_knowledge_base: bool = True,
     request: Request | None = None,
@@ -337,13 +338,13 @@ async def _stream_answer_for_conversation(
     full_answer = ""
     citations: list[dict[str, Any]] = []
     stopped_by_user = False
-    client_disconnected = False
     generation_failed = False
     try:
         async for token in stream_answer(
             query,
             local_items,
             web_papers,
+            general_web_results=general_web_results,
             previous_messages=previous_messages,
             use_knowledge_base=use_knowledge_base,
             stop_signal=stop_signal,
@@ -351,9 +352,6 @@ async def _stream_answer_for_conversation(
         ):
             if stop_signal and await stop_signal.check():
                 stopped_by_user = True
-                break
-            if request and await request.is_disconnected():
-                client_disconnected = True
                 break
             full_answer += token
             yield f"data: {json.dumps(token, ensure_ascii=False)}\n\n"
@@ -363,16 +361,16 @@ async def _stream_answer_for_conversation(
         if stop_signal and await stop_signal.check():
             stopped_by_user = True
 
-        if use_knowledge_base and not stopped_by_user and not client_disconnected:
-            citations = build_citations_list(local_items, web_papers)
+        if use_knowledge_base and not stopped_by_user:
+            citations = build_citations_list(local_items, web_papers, general_web_results)
     except Exception:
         generation_failed = True
         logger.exception("流式生成失败")
         yield "data: [ERROR] 生成回答时出现错误，请稍后重试\n\n"
     finally:
-        # 自动断线或生成失败时不保存半条回答：前端可能自动重试，保留它会让
-        # 后续上下文出现重复提问或中断残片。只有用户明确停止时才保留部分内容。
-        answer_to_save = "" if client_disconnected or generation_failed else full_answer
+        # 生成失败时不保存半条回答；真实客户端断开会由 ASGI 取消生成器，
+        # 不在 token 循环中轮询 request.is_disconnected，避免 SSE 误判导致首 token 前中断。
+        answer_to_save = "" if generation_failed else full_answer
         if stopped_by_user and answer_to_save.strip():
             answer_to_save += "\n\n（生成已停止）"
         if answer_to_save.strip():
@@ -601,7 +599,7 @@ async def chat_stream_with_history(
     conversation_id: UUID,
     query: str = Query(..., min_length=1, max_length=2000),
     document_ids: list[UUID] | None = Query(None),
-    include_web: bool = Query(True, description="是否同时检索联网论文"),
+    include_web: bool = Query(True, description="是否启用联网搜索"),
     rewrite_query: bool = Query(False, description="是否启用 RAG 查询改写"),
     request_id: str | None = Query(None, description="前端生成的唯一请求 ID，用于停止生成"),
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
@@ -688,40 +686,47 @@ async def chat_stream_with_history(
                 [{"role": msg.role, "content": msg.content} for msg in history[:-1]]
             )
 
-            # 意图分类：是否需要检索知识库
-            use_knowledge_base = await needs_knowledge_base(query)
+            # 统一意图分流：普通网页搜索与学术论文检索分开处理
+            route_decision = await classify_chat_route(query, include_web)
+            use_knowledge_base = (
+                route_decision.use_local_docs
+                or route_decision.use_academic_search
+                or route_decision.use_general_web
+            )
 
-            # 对学术/论文/方法/算法/模型类问题，强制启用联网搜索
-            effective_include_web = include_web or (use_knowledge_base and force_web_search(query))
-
-            # 检索上下文（仅在需要知识库时执行）
             stop_signal = await stop_signal_service.register(effective_request_id, conversation_id, current_user.id)
 
             local_items: list[Any] = []
             web_papers: list[dict[str, Any]] = []
+            general_web_results: list[dict[str, Any]] = []
 
-            if use_knowledge_base:
+            if route_decision.use_local_docs or route_decision.use_academic_search:
                 effective_document_ids = document_ids or conversation.document_ids or None
                 try:
-                    # 发送检索开始状态
-                    yield "data: [STATUS] 正在检索本地文献...\n\n"
+                    if route_decision.use_academic_search:
+                        yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
+                    else:
+                        yield "data: [STATUS] 正在检索本地文档...\n\n"
                     local_items, web_papers = await retrieve_context(
                         db,
                         query,
                         user_id=current_user.id,
                         research_direction=current_user.research_direction,
                         document_ids=effective_document_ids,
-                        include_web=effective_include_web,
+                        include_web=route_decision.use_academic_search,
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
                     )
-                    if effective_include_web:
-                        yield "data: [STATUS] 正在生成回答...\n\n"
                 except Exception:
                     yield "data: [ERROR] 检索失败，请稍后重试\n\n"
                     yield "data: [DONE]\n\n"
                     await stop_signal_service.unregister(effective_request_id)
                     return
+            if route_decision.use_general_web:
+                yield "data: [STATUS] 正在联网检索资料...\n\n"
+                general_web_results = await retrieve_general_web_results(query, limit=3)
+            if use_knowledge_base:
+                yield "data: [STATUS] 正在生成回答...\n\n"
 
         # 数据库会话关闭后，开始流式输出
         try:
@@ -732,6 +737,7 @@ async def chat_stream_with_history(
                 query,
                 local_items,
                 web_papers,
+                general_web_results=general_web_results,
                 previous_messages=previous_messages,
                 use_knowledge_base=use_knowledge_base,
                 request=request,
@@ -750,7 +756,7 @@ async def chat_stream(
     request: Request,
     query: str = Query(..., min_length=1, max_length=2000),
     document_ids: list[UUID] | None = Query(None),
-    include_web: bool = Query(True, description="是否同时检索联网论文"),
+    include_web: bool = Query(True, description="是否启用联网搜索"),
     rewrite_query: bool = Query(False, description="是否启用 RAG 查询改写"),
     request_id: str | None = Query(None, description="前端生成的唯一请求 ID，用于停止生成"),
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
@@ -815,38 +821,46 @@ async def chat_stream(
             if not skip_user_message:
                 await add_message(db, conversation.id, "user", query)
 
-            # 意图分类：是否需要检索知识库
-            use_knowledge_base = await needs_knowledge_base(query)
+            # 统一意图分流：普通网页搜索与学术论文检索分开处理
+            route_decision = await classify_chat_route(query, include_web)
+            use_knowledge_base = (
+                route_decision.use_local_docs
+                or route_decision.use_academic_search
+                or route_decision.use_general_web
+            )
 
-            # 对学术/论文/方法/算法/模型类问题，强制启用联网搜索
-            effective_include_web = include_web or (use_knowledge_base and force_web_search(query))
-
-            # 检索上下文（仅在需要知识库时执行）
             stop_signal = await stop_signal_service.register(effective_request_id, conversation.id, current_user.id)
 
             local_items: list[Any] = []
             web_papers: list[dict[str, Any]] = []
+            general_web_results: list[dict[str, Any]] = []
 
-            if use_knowledge_base:
+            if route_decision.use_local_docs or route_decision.use_academic_search:
                 try:
-                    yield "data: [STATUS] 正在检索本地文献...\n\n"
+                    if route_decision.use_academic_search:
+                        yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
+                    else:
+                        yield "data: [STATUS] 正在检索本地文档...\n\n"
                     local_items, web_papers = await retrieve_context(
                         db,
                         query,
                         user_id=current_user.id,
                         research_direction=current_user.research_direction,
                         document_ids=document_ids,
-                        include_web=effective_include_web,
+                        include_web=route_decision.use_academic_search,
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
                     )
-                    if effective_include_web:
-                        yield "data: [STATUS] 正在生成回答...\n\n"
                 except Exception:
                     yield "data: [ERROR] 检索失败，请稍后重试\n\n"
                     yield "data: [DONE]\n\n"
                     await stop_signal_service.unregister(effective_request_id)
                     return
+            if route_decision.use_general_web:
+                yield "data: [STATUS] 正在联网检索资料...\n\n"
+                general_web_results = await retrieve_general_web_results(query, limit=3)
+            if use_knowledge_base:
+                yield "data: [STATUS] 正在生成回答...\n\n"
 
         # 开始流式输出
         try:
@@ -857,6 +871,7 @@ async def chat_stream(
                 query,
                 local_items,
                 web_papers,
+                general_web_results=general_web_results,
                 previous_messages=[],
                 use_knowledge_base=use_knowledge_base,
                 request=request,

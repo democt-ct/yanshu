@@ -24,3 +24,27 @@
 - Recommendation chat now uses recent user context for follow-up prompts such as "继续推荐这个方向".
 - Fixed unified academic search sorting when publication dates are missing.
 - Validation: focused recommendation/chat/search/RAG suite passed (106 tests); live search for "金属表面缺陷检测" returned 3 paper titles.
+
+## 2026-07-14 chat SSE no-response repair
+
+- Diagnosed a no-response chat request: app and DeepSeek returned 200, but no assistant message was persisted.
+- Removed the per-token `request.is_disconnected()` probe from the SSE loop because it can falsely interrupt before the first token.
+- Fixed Redis stop signal parsing so registered `stopped:false` payloads no longer stop generation immediately.
+- Validation: rebuilt app, focused chat tests passed (20 tests), Ruff passed.
+
+## 2026-07-14 intent rule broadening
+
+- Added broader retrieval-intent patterns for "有没有...文献/论文/文章" phrasing.
+- Marked recommendation/top-venue requests as knowledge-needed in the generic intent service while preserving chat.py's dedicated recommendation path.
+- Validation: intent tests passed (11 tests), chat tests passed (20 tests), Ruff passed, app healthy.
+
+## 2026-07-14 双轨学术检索
+
+- 已检查统一搜索服务、顶刊筛选、页面模板和既有测试。
+- 确认当前工作区有用户未提交的聊天与意图识别改动；本次将只触及检索相关文件及项目记录，不覆盖这些改动。
+- 下一步：实现搜索模式参数、外部跳转门户与 venue 规范化匹配。
+
+- 已实现 `search_mode=structured|redirect`，外部跳转模式不调用论文 API，仅生成官方检索 URL。
+- 已增加 DBLP/Crossref 入口，按各来源的查询参数填充关键词；导航站保留为不伪造查询的官方入口。
+- 顶刊/顶会改用论文集前缀、年份、标点归一化后的精确别名和缩写匹配，并向结果返回 `top_venue_match`。
+- 验证：Docker 镜像中的聚焦测试 56 项通过，Ruff、模板解析和 `git diff --check` 通过；`lab-app` 健康运行。

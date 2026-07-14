@@ -11,7 +11,7 @@ from urllib.parse import quote_plus
 import httpx
 
 from app.config import get_settings
-from app.constants import TOP_VENUES
+from app.constants import TOP_VENUES, VENUE_ALIASES
 from app.services.cache_service import get_search_cache
 from app.services.http_client import get_async_client
 from app.services.stop_words import get_common_stop_words
@@ -49,18 +49,21 @@ _ACADEMIC_QUERY_ALIASES: dict[str, tuple[str, ...]] = {
 # 用户指定的公开学术站点。它们没有稳定的匿名 API，因此通过站点限定的
 # 公开网页检索作为最佳努力补充；任一站点失败都不会影响结构化 API 结果。
 NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
-    "openalex": {"label": "OpenAlex", "domain": "openalex.org", "search_url": "https://openalex.org/works", "mode": "automatic", "abstract": "yes"},
-    "arxiv": {"label": "arXiv", "domain": "arxiv.org", "search_url": "https://arxiv.org/search/", "mode": "automatic", "abstract": "yes"},
-    "pubmed": {"label": "PubMed", "domain": "pubmed.ncbi.nlm.nih.gov", "search_url": "https://pubmed.ncbi.nlm.nih.gov/", "mode": "public_index", "abstract": "yes"},
-    "x_mol": {"label": "X-MOL", "domain": "www.x-mol.com", "search_url": "https://www.x-mol.com/paper/search", "mode": "verification", "abstract": "yes"},
-    "google_scholar": {"label": "Google Scholar", "domain": "scholar.google.com", "search_url": "https://scholar.google.com/scholar", "mode": "restricted", "abstract": "unknown"},
-    "cnki": {"label": "中国知网", "domain": "kns.cnki.net", "search_url": "https://kns.cnki.net/kns8s/defaultresult/index", "mode": "restricted", "abstract": "unknown"},
-    "wanfang": {"label": "万方数据", "domain": "www.wanfangdata.com.cn", "search_url": "https://www.wanfangdata.com.cn/search/searchList.do", "mode": "restricted", "abstract": "unknown"},
-    "web_of_science": {"label": "Web of Science", "domain": "www.webofscience.com", "search_url": "https://www.webofscience.com/wos/woscc/basic-search", "mode": "restricted", "abstract": "unknown"},
-    "sciencedirect": {"label": "ScienceDirect", "domain": "www.sciencedirect.com", "search_url": "https://www.sciencedirect.com/search", "mode": "restricted", "abstract": "unknown"},
-    "yanweb": {"label": "科研导航", "domain": "www.yanweb.top", "search_url": "https://www.yanweb.top/", "mode": "navigation", "abstract": "no"},
-    "ruanmao": {"label": "学术导航", "domain": "ac.ruanmao.net", "search_url": "https://ac.ruanmao.net/", "mode": "navigation", "abstract": "no"},
+    "ruanmao": {"label": "学术导航", "domain": "ac.ruanmao.net", "search_url": "https://ac.ruanmao.net/", "mode": "navigation", "abstract": "no", "group": "navigation"},
+    "yanweb": {"label": "科研导航", "domain": "www.yanweb.top", "search_url": "https://www.yanweb.top/", "mode": "navigation", "abstract": "no", "group": "navigation"},
+    "openalex": {"label": "OpenAlex", "domain": "openalex.org", "search_url": "https://openalex.org/works?search={query}", "mode": "automatic", "abstract": "yes", "group": "global"},
+    "pubmed": {"label": "PubMed", "domain": "pubmed.ncbi.nlm.nih.gov", "search_url": "https://pubmed.ncbi.nlm.nih.gov/?term={query}", "mode": "public_index", "abstract": "yes", "group": "biomedicine"},
+    "x_mol": {"label": "X-MOL", "domain": "www.x-mol.com", "search_url": "https://www.x-mol.com/paper/search?q={query}", "mode": "verification", "abstract": "yes", "group": "china"},
+    "google_scholar": {"label": "Google Scholar", "domain": "scholar.google.com", "search_url": "https://scholar.google.com/scholar?q={query}", "mode": "restricted", "abstract": "unknown", "group": "global"},
+    "cnki": {"label": "中国知网", "domain": "kns.cnki.net", "search_url": "https://kns.cnki.net/kns8s/defaultresult/index?kw={query}", "mode": "restricted", "abstract": "unknown", "group": "china"},
+    "wanfang": {"label": "万方数据", "domain": "www.wanfangdata.com.cn", "search_url": "https://www.wanfangdata.com.cn/search/searchList.do?searchType=all&searchWord={query}", "mode": "restricted", "abstract": "unknown", "group": "china"},
+    "web_of_science": {"label": "Web of Science", "domain": "www.webofscience.com", "search_url": "https://www.webofscience.com/wos/woscc/basic-search?query={query}", "mode": "restricted", "abstract": "unknown", "group": "global"},
+    "sciencedirect": {"label": "ScienceDirect", "domain": "www.sciencedirect.com", "search_url": "https://www.sciencedirect.com/search?qs={query}", "mode": "restricted", "abstract": "unknown", "group": "global"},
+    "dblp": {"label": "DBLP", "domain": "dblp.org", "search_url": "https://dblp.org/search?q={query}", "mode": "automatic", "abstract": "yes", "group": "computer_science"},
+    "crossref": {"label": "Crossref", "domain": "search.crossref.org", "search_url": "https://search.crossref.org/?q={query}", "mode": "automatic", "abstract": "yes", "group": "global"},
 }
+
+SEARCH_MODES = {"structured", "redirect"}
 
 # Backward-compatible alias for templates and callers added before the navigation registry.
 PUBLIC_ACADEMIC_SOURCES = NAVIGATION_ACADEMIC_SOURCES
@@ -422,8 +425,12 @@ def classify_paper_tier(paper: dict[str, Any], top_venues: list[str] | None = No
     - 其他：普通论文
     """
     venue = paper.get("venue", "")
-    if top_venues and _match_venue(venue, top_venues):
+    matched_venue = _match_top_venue(venue, top_venues or [])
+    if matched_venue:
+        paper["top_venue_match"] = matched_venue
         return "顶刊/顶会"
+
+    paper.pop("top_venue_match", None)
 
     cited_by_count = paper.get("cited_by_count", 0) or 0
     if cited_by_count >= HIGH_CITATION_THRESHOLD:
@@ -728,48 +735,47 @@ async def _backfill_abstracts_with_semantic_scholar(
     return papers
 
 
-def _normalize_venue_name(venue: str) -> str:
-    """标准化 venue 名称，用于匹配。"""
-    from app.constants import VENUE_ALIASES
+def _venue_key(venue: str) -> str:
+    """生成稳定的 venue 比较键，忽略年份、标点和论文集前缀。"""
+    key = venue.casefold()
+    key = re.sub(r"\b(?:19|20)\d{2}\b", " ", key)
+    key = re.sub(r"\bproceedings of(?: the)?\b", " ", key)
+    return re.sub(r"[^\w]+", " ", key).strip()
 
-    if not venue:
+
+def _normalize_venue_name(venue: str) -> str:
+    """将 OpenAlex 的 venue 变体映射为维护的标准名称。"""
+    venue_key = _venue_key(venue)
+    if not venue_key:
         return ""
 
-    # 先检查同义词映射
     for alias, standard in VENUE_ALIASES.items():
-        if venue.lower() == alias.lower():
+        if venue_key == _venue_key(alias):
             return standard
+    return venue.strip()
 
-    return venue
+
+def _match_top_venue(venue: str, top_venues: list[str]) -> str | None:
+    """返回白名单中的标准 venue；只接受可解释的精确、别名或缩写匹配。"""
+    venue_key = _venue_key(venue)
+    if not venue_key:
+        return None
+
+    normalized_key = _venue_key(_normalize_venue_name(venue))
+    for top in top_venues:
+        top_key = _venue_key(top)
+        if top_key in {venue_key, normalized_key}:
+            return top
+
+        # CCF 会议等短缩写可作为独立 token 出现在 OpenAlex 的正式名称中。
+        if len(top_key) <= 10 and re.search(rf"(?<!\w){re.escape(top_key)}(?!\w)", venue_key):
+            return top
+    return None
 
 
 def _match_venue(venue: str, top_venues: list[str]) -> bool:
-    """判断 venue 是否匹配白名单中的任意顶刊顶会。
-
-    子串匹配要求比例 ≥ 70%，防止 "Nature"（6字符）误匹配 "Nature Nanotechnology"（22字符）、
-    "Pattern Recognition" 误匹配 "Pattern Recognition Letters" 等情况。
-    """
-    if not venue:
-        return False
-
-    normalized = _normalize_venue_name(venue)
-    venue_lower = venue.lower()
-    normalized_lower = normalized.lower()
-
-    for top in top_venues:
-        top_lower = top.lower()
-        for v in (venue_lower, normalized_lower):
-            # 精确相等
-            if top_lower == v:
-                return True
-            # 白名单名称出现在 venue 中，且占 venue 长度的 70% 以上
-            if top_lower in v and len(top_lower) / len(v) >= 0.70:
-                return True
-            # venue 出现在白名单名称中，且占白名单名称长度的 70% 以上
-            if v in top_lower and len(v) / len(top_lower) >= 0.70:
-                return True
-
-    return False
+    """判断 venue 是否匹配白名单中的任意顶刊/顶会。"""
+    return _match_top_venue(venue, top_venues) is not None
 
 
 def build_academic_queries(keyword: str) -> list[str]:
@@ -1129,20 +1135,21 @@ async def search_web_general(query: str, limit: int = 5) -> list[dict[str, Any]]
     return await search_duckduckgo(query, limit=limit)
 
 
-def build_external_academic_links(query: str) -> list[dict[str, str]]:
+def build_external_academic_links(query: str) -> list[dict[str, Any]]:
     """返回可供用户继续检索的公开学术门户链接。"""
     encoded_query = quote_plus(query.strip())
     links: list[dict[str, str]] = []
     for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items():
-        # 导航站和 X-MOL 的检索 URL 可能要求登录或由页面脚本处理查询；仍提供
-        # 明确的来源入口，让用户在站点内继续检索，不伪造或绕过身份验证。
-        separator = "&" if "?" in source["search_url"] else "?"
+        # 受限站点只提供正常的站内检索入口，不伪造结果或绕过登录验证。
+        query_supported = "{query}" in source["search_url"]
         links.append(
             {
                 "id": source_id,
                 "label": source["label"],
-                "url": f"{source['search_url']}{separator}q={encoded_query}",
+                "url": source["search_url"].replace("{query}", encoded_query),
                 "mode": source["mode"],
+                "group": source["group"],
+                "query_supported": query_supported,
             }
         )
     return links
@@ -1261,10 +1268,26 @@ async def search_academic(
     direction: str | None = None,
     only_top_venues: bool = False,
     sources: list[str] | None = None,
+    search_mode: str = "structured",
 ) -> dict[str, Any]:
-    """统一学术搜索：结构化 API 为主，公开网页来源为最佳努力补充。"""
+    """统一学术搜索：返回结构化结果，或仅生成外部检索跳转入口。"""
     academic_query = build_academic_queries(query)[0]
+    if search_mode not in SEARCH_MODES:
+        search_mode = "structured"
+    external_links = build_external_academic_links(academic_query)
+    if search_mode == "redirect":
+        return {
+            "papers": [],
+            "total": 0,
+            "query_used": academic_query,
+            "external_links": external_links,
+            "source_statuses": [],
+            "only_top_venues": False,
+            "search_mode": search_mode,
+        }
+
     selected_sources = set(NAVIGATION_ACADEMIC_SOURCES if sources is None else sources)
+    selected_sources.intersection_update(NAVIGATION_ACADEMIC_SOURCES)
     # OpenAlex is the stable metadata baseline. Source filters only control
     # navigation-derived downstream sources, never the baseline itself.
     api_task = search_papers(academic_query, limit=max(limit * 2, 20))
@@ -1333,6 +1356,8 @@ async def search_academic(
         relevant.append(paper)
 
     top_venues = TOP_VENUES.get(direction or "", [])
+    if not top_venues:
+        top_venues = list({venue for venues in TOP_VENUES.values() for venue in venues})
     for paper in relevant:
         paper["journal_tier"] = classify_paper_tier(paper, top_venues)
     if only_top_venues:
@@ -1351,9 +1376,10 @@ async def search_academic(
         "papers": relevant[:limit],
         "total": min(len(relevant), limit),
         "query_used": academic_query,
-        "external_links": build_external_academic_links(academic_query),
+        "external_links": external_links,
         "source_statuses": source_statuses,
         "only_top_venues": only_top_venues,
+        "search_mode": search_mode,
     }
 
 

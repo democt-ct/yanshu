@@ -21,6 +21,10 @@ document.addEventListener('DOMContentLoaded', function () {
     const rightbarEmpty = document.getElementById('rightbar-empty');
     const stageStatus = document.getElementById('chat-stage-status');
     const stageText = document.getElementById('stage-text');
+    const attachBtn = document.getElementById('attach-btn');
+    const fileInput = document.getElementById('file-input');
+    const uploadProgress = document.getElementById('upload-progress');
+    const uploadProgressText = document.getElementById('upload-progress-text');
     let autoScrollEnabled = true;
 
     // 连接超时：仅用于保护"建立连接后长时间没有任何数据"的情况。
@@ -576,13 +580,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
         var timeoutId = null;
 
-        // 若当前正在流式生成，点击发送按钮视为停止生成
-        if (window.activeEventSource) {
+        // 若当前正在生成（流式或检索阶段），点击发送按钮视为停止
+        if (window.activeEventSource || window.preSSEActive) {
+            window.preSSEActive = false;
             window.stopRequested = true;
             var activeRequestId = window.activeRequestId;
             var activeConversationId = getConversationId();
-            // 先通知服务端，再关闭 SSE。这样服务端能区分用户主动停止和
-            // 网络断线/自动重试，并按主动停止的语义保存已生成部分。
             if (activeRequestId && activeConversationId) {
                 sendBtn.disabled = true;
                 setStageStatus('正在停止生成...', true);
@@ -604,10 +607,27 @@ document.addEventListener('DOMContentLoaded', function () {
         var query = queryInput.value.trim();
         if (!query) return;
 
+        // 立即标记检索阶段为活跃，并切换按钮为"停止"状态
+        window.preSSEActive = true;
+        sendBtn.disabled = false;
+        sendBtn.textContent = '■';
+        sendBtn.title = '停止生成';
+        sendBtn.setAttribute('aria-label', '停止生成');
+        sendBtn.classList.add('chat-stop-btn');
+
         var conversationId;
         try {
             conversationId = await ensureConversation(query);
         } catch (err) {
+            window.preSSEActive = false;
+            finishStream();
+            return;
+        }
+
+        // 检索阶段若用户已点停止，直接退出
+        if (!window.preSSEActive) {
+            hideTyping();
+            setStageStatus('准备就绪', false);
             return;
         }
 
@@ -617,8 +637,6 @@ document.addEventListener('DOMContentLoaded', function () {
         appendUserMessage(query);
         queryInput.value = '';
         queryInput.style.height = 'auto';
-        sendBtn.disabled = true;
-        sendBtn.textContent = '...';
         showTyping();
 
         var assistant = null;
@@ -670,6 +688,7 @@ document.addEventListener('DOMContentLoaded', function () {
             window.activeEventSource = null;
             window.activeRequestId = null;
             window.stopRequested = false;
+            window.preSSEActive = false;
         }
 
         var includeWeb = includeWebSwitch && includeWebSwitch.checked ? 'true' : 'false';
@@ -677,10 +696,11 @@ document.addEventListener('DOMContentLoaded', function () {
         var requestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
 
         function createEventSource(url, currentRequestId) {
+            window.preSSEActive = false; // SSE 接管，清除检索阶段标志
             var evtSource = new EventSource(url);
             window.activeEventSource = evtSource;
             window.activeRequestId = currentRequestId;
-            // 发送按钮切换为停止按钮，允许用户中断生成
+            // 按钮已在提交时切为停止状态，此处仅确保一致性
             sendBtn.disabled = false;
             sendBtn.textContent = '■';
             sendBtn.title = '停止生成';
@@ -790,6 +810,13 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId);
+
+        // 若在创建会话/检索阶段用户已点停止，不再发起 SSE
+        if (!window.preSSEActive) {
+            finishStream();
+            return;
+        }
+
         createEventSource(initialUrl, requestId);
     });
 
@@ -842,4 +869,55 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         }
     });
+
+    // ── 文件上传功能 ──────────────────────────────────────────────────────────
+    if (attachBtn && fileInput) {
+        attachBtn.addEventListener('click', function () {
+            fileInput.click();
+        });
+
+        fileInput.addEventListener('change', async function () {
+            if (!this.files || !this.files.length) return;
+            var file = this.files[0];
+            this.value = ''; // 重置，允许重复选同一文件
+
+            var MAX_MB = 50;
+            if (file.size > MAX_MB * 1024 * 1024) {
+                showToast('文件大小超过 ' + MAX_MB + 'MB 限制', 'error');
+                return;
+            }
+
+            // 显示上传进度
+            attachBtn.disabled = true;
+            if (uploadProgress) uploadProgress.classList.add('visible');
+            if (uploadProgressText) uploadProgressText.textContent = '正在上传 ' + file.name + '...';
+
+            var formData = new FormData();
+            formData.append('file', file);
+            // 获取用户研究方向（从 data 属性或默认值）
+            var direction = chatTheme.getAttribute('data-research-direction') || 'object_detection';
+            formData.append('research_direction', direction);
+
+            try {
+                var resp = await fetch('/documents/upload', {
+                    method: 'POST',
+                    body: formData,
+                    redirect: 'follow',
+                });
+
+                if (resp.ok || resp.redirected || resp.type === 'opaqueredirect') {
+                    showToast('「' + file.name + '」上传成功，后台处理中，完成后即可检索', 'success');
+                } else {
+                    var errText = '';
+                    try { var errJson = await resp.json(); errText = errJson.detail || ''; } catch (_) {}
+                    showToast('上传失败：' + (errText || resp.status), 'error');
+                }
+            } catch (err) {
+                showToast('上传失败：' + err.message, 'error');
+            } finally {
+                attachBtn.disabled = false;
+                if (uploadProgress) uploadProgress.classList.remove('visible');
+            }
+        });
+    }
 });

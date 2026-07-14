@@ -60,7 +60,7 @@ class StopSignal:
 
         try:
             raw = await self._redis.get(f"chat:stop:{self.request_id}")
-            if raw:
+            if raw and _is_redis_stop_payload_stopped(raw):
                 self._stopped = True
                 self._event.set()
                 return True
@@ -181,6 +181,19 @@ class StopSignalService:
 
 # 内存回退：单进程/Redis 不可用场景使用
 _memory_events: dict[str, tuple[UUID, UUID, asyncio.Event]] = {}
+
+
+def _is_redis_stop_payload_stopped(raw: str | bytes) -> bool:
+    """Return True only when the Redis stop payload explicitly says stopped."""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="ignore")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return raw.lower() in {"1", "true", "stopped"}
+    if isinstance(data, dict):
+        return data.get("stopped") is True
+    return data is True
 
 
 def _register_memory_stop_event(

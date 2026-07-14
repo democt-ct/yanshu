@@ -1,7 +1,32 @@
-{% if papers %}
+{% if search_mode == "redirect" %}
+<section class="border rounded-3 p-4 bg-light">
+    <div class="d-flex align-items-start gap-3 mb-4">
+        <div class="rounded-circle bg-primary text-white d-inline-flex align-items-center justify-content-center flex-shrink-0" style="width: 42px; height: 42px;">
+            <i class="bi bi-box-arrow-up-right"></i>
+        </div>
+        <div>
+            <h5 class="mb-1">外部跳转检索</h5>
+            <p class="text-muted small mb-0">“{{ query_used }}” 已填入支持查询参数的数据库；受限平台仍提供其官方入口，不绕过登录或权限限制。</p>
+        </div>
+    </div>
+    <div class="row g-2">
+        {% for link in external_links %}
+        <div class="col-sm-6 col-lg-4">
+            <a href="{{ link.url }}" target="_blank" rel="noopener" class="d-flex align-items-center justify-content-between text-decoration-none border bg-white rounded-3 p-3 h-100">
+                <span>
+                    <strong class="d-block text-dark">{{ link.label }}</strong>
+                    <span class="small text-muted">{% if link.query_supported %}带入当前检索词{% else %}打开官方入口{% endif %}</span>
+                </span>
+                <i class="bi bi-arrow-up-right-square text-primary"></i>
+            </a>
+        </div>
+        {% endfor %}
+    </div>
+</section>
+{% elif papers %}
 {% if external_links %}
 <div class="alert alert-light border small py-2">
-    <i class="bi bi-box-arrow-up-right me-1"></i>可在以下公开门户继续检索：
+    <i class="bi bi-box-arrow-up-right me-1"></i>需要扩大召回时，可继续到外部数据库检索：
     {% for link in external_links %}
     <a href="{{ link.url }}" target="_blank" rel="noopener" class="ms-2">{{ link.label }}</a>
     {% endfor %}
@@ -45,6 +70,9 @@
                         {{ paper.journal_tier }}
                     </span>
                     {% endif %}
+                    {% if paper.top_venue_match %}
+                    <span class="badge bg-success bg-opacity-10 text-success border border-success-subtle ms-1">匹配：{{ paper.top_venue_match }}</span>
+                    {% endif %}
                 </h5>
                 <p class="mb-2 text-muted small">
                     {% if paper.authors %}
@@ -52,6 +80,9 @@
                     {% endif %}
                     {% if paper.published_date %}
                     <span class="ms-2"><i class="bi bi-calendar me-1"></i>{{ paper.published_date }}</span>
+                    {% endif %}
+                    {% if paper.venue %}
+                    <span class="ms-2"><i class="bi bi-journal-text me-1"></i>{{ paper.venue }}</span>
                     {% endif %}
                 </p>
                 <p class="mb-0 small text-secondary">

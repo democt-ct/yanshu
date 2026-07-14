@@ -11,9 +11,32 @@ from app.services.search_service import (
 
 def test_external_academic_links_include_requested_sources():
     links = build_external_academic_links("metal surface defect detection")
+    assert [link["id"] for link in links[:4]] == ["ruanmao", "yanweb", "openalex", "pubmed"]
+    assert [link["id"] for link in links[-2:]] == ["dblp", "crossref"]
     link_ids = {link["id"] for link in links}
-    assert {"ruanmao", "yanweb", "x_mol", "cnki", "wanfang", "web_of_science"} <= link_ids
-    assert all("metal+surface+defect+detection" in link["url"] for link in links)
+    assert {"dblp", "crossref", "ruanmao", "yanweb", "x_mol", "cnki", "wanfang"} <= link_ids
+    assert "arxiv" not in link_ids
+    links_by_id = {link["id"]: link for link in links}
+    assert "dblp.org/search?q=metal+surface+defect+detection" in links_by_id["dblp"]["url"]
+    assert "search.crossref.org/?q=metal+surface+defect+detection" in links_by_id["crossref"]["url"]
+    assert links_by_id["ruanmao"]["query_supported"] is False
+
+
+@pytest.mark.asyncio
+async def test_redirect_mode_returns_links_without_querying_paper_apis():
+    with patch(
+        "app.services.search_service.search_papers",
+        new=AsyncMock(side_effect=AssertionError("structured API should not run")),
+    ):
+        result = await search_academic(
+            "metal surface defect detection",
+            search_mode="redirect",
+        )
+
+    assert result["search_mode"] == "redirect"
+    assert result["papers"] == []
+    assert result["total"] == 0
+    assert any(link["id"] == "google_scholar" for link in result["external_links"])
 
 
 def test_merges_doi_record_with_title_only_web_record():
