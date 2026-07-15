@@ -125,12 +125,9 @@
         <div class="mb-4">
             <small class="text-muted">热门搜索：</small>
             <div class="d-inline-flex flex-wrap gap-1 mt-1">
-                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('object detection')">object detection</button>
-                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('YOLO')">YOLO</button>
-                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('DETR transformer')">DETR</button>
-                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('instance segmentation')">instance segmentation</button>
-                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('feature pyramid network')">FPN</button>
-                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch('knowledge distillation detection')">知识蒸馏检测</button>
+                {% for item in hot_searches %}
+                <button class="btn btn-sm btn-outline-secondary rounded-pill" onclick="quickSearch({{ item.query | tojson }})">{{ item.label }}</button>
+                {% endfor %}
             </div>
         </div>
 

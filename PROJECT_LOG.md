@@ -4,6 +4,56 @@
 
 ---
 
+## 2026-07-15（精读完整文档、临时上传优化、Bug 修复）
+
+### 背景
+
+继续完善 AI 智能问答模块，重点修复精读模式缺陷、文件上传体验问题，以及学术搜索热门词动态化。
+
+### 修改
+
+**精读模式：绕过向量检索，直接重解析原文件（`app/services/rag_service.py`、`app/routers/chat.py`）**
+
+- 新增 `retrieve_full_document(db, document_ids, user_id)` 函数：重解析原文件取完整全文（最多12000字），DOCX 利用 heading 结构插入章节标记，PDF/TXT 使用全文。
+- `stream_answer()` 新增 `deep_reading_context` 参数：精读时优先使用完整文档全文，不再使用向量检索的零散分块。
+- `_stream_answer_for_conversation()` 和两处 `_stream_with_retrieval` 均已更新：精读意图时调用 `retrieve_full_document`，发送 "正在读取文献全文..." 状态提示。
+- 更新 `DEEP_READING_PROMPT`：告知 LLM 接收的是完整全文，可引用任意章节。
+
+**临时文档（AI 问答区上传）跳过 Celery（`app/tasks/document_tasks.py`、`app/routers/chat.py`）**
+
+- `document_tasks.py`：`is_temporary=True` 时走快速通道，只做解析验证，不分块、不 embedding、不生成 Wiki。
+- `chat.py`：临时文档上传后直接设 `status="completed"`，完全跳过 `process_document.delay()`，上传即可用。
+
+**向量维度不匹配修复（Alembic 迁移）**
+
+- 创建迁移 `f9c3d2e1a4b5`：`wiki_pages.embedding` 从 1536 维改为 1024 维（与 `document_chunks` 保持一致）。
+- 根本原因：旧迁移 `b8ae1e4fbf6a` 只修改了 `document_chunks`，漏掉 `wiki_pages`，DashScope 1024 维向量写入时报错，Celery 任务反复重试。
+
+**推荐问题与热门搜索词动态化（`app/constants_questions.py`、路由、模板）**
+
+- 新增 `app/constants_questions.py`：按4个研究方向各定义10题快捷问题池和8个搜索词池，提供 `get_random_quick_questions()` / `get_random_hot_searches()` 随机抽取函数。
+- `chat.py`、`search.py` 路由传入随机抽取的题/词到模板。
+- `chat.html`、`search/index.html` 改为 Jinja2 循环动态渲染，不再硬编码。
+
+**发送按钮上传后卡住修复（`app/static/js/chat.js`，v38→v39）**
+
+- 根本原因：`ensureConversation()` 内部设 `sendBtn.disabled = true`，成功时不重置，导致文件上传成功后发送按钮永久禁用。
+- 修复：上传成功后显式重置按钮状态；已 completed 的文档跳过不必要的轮询。
+
+**引用来源只给文献类意图（`app/routers/chat.py`）**
+
+- 只有实际检索到本地文献或学术论文（`local_items` 或 `web_papers` 非空）时才构建引用。
+- 普通知识问答（`knowledge` 意图、general_web_results）不给引用，避免把网页当论文引用。
+
+### 验证
+
+```bash
+ruff check app/services/rag_service.py app/routers/chat.py app/tasks/document_tasks.py
+python -m pytest tests/test_chat.py -q   # 21 passed
+```
+
+---
+
 ## 2026-07-14（AI 问答功能扩展与逻辑修复）
 
 ### 背景

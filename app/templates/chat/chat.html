@@ -189,13 +189,9 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    opacity: 0;
+    opacity: 0.45;
     transition: all 0.12s ease;
     flex-shrink: 0;
-}
-
-.chat-theme .conv-item-wrapper:hover .conv-delete-btn {
-    opacity: 1;
 }
 
 .chat-theme .conv-delete-btn:hover {
@@ -791,6 +787,51 @@
 }
 .chat-theme .chat-upload-progress.visible { display: block; }
 
+/* 绑定文档标记 */
+.chat-theme .attached-doc-badge {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.75rem;
+    background: #f0f9f5;
+    border: 1px solid #c3e8d9;
+    border-radius: 0.5rem;
+    padding: 0.3rem 0.6rem;
+    margin-bottom: 0.4rem;
+    color: var(--chat-text-secondary);
+    max-width: 100%;
+}
+.chat-theme .attached-doc-filename {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    color: var(--chat-text);
+}
+.chat-theme .attached-doc-status {
+    flex-shrink: 0;
+    font-size: 0.7rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: 0.25rem;
+    white-space: nowrap;
+}
+.chat-theme .attached-doc-status.pending  { background: #fef9c3; color: #854d0e; }
+.chat-theme .attached-doc-status.ready    { background: #dcfce7; color: #166534; }
+.chat-theme .attached-doc-status.failed   { background: #fee2e2; color: #991b1b; }
+.chat-theme .attached-doc-remove {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    line-height: 1;
+    color: var(--chat-text-secondary);
+    font-size: 0.9rem;
+}
+.chat-theme .attached-doc-remove:hover { color: #ef4444; }
+
 /* 发送按钮 */
 .chat-theme .chat-send-btn {
     flex-shrink: 0;
@@ -986,22 +1027,12 @@
                         {% endif %}
                     </p>
                     <div class="quick-questions">
-                        <button type="button" class="quick-question-card" onclick="sendQuickQuestion('YOLO 系列目标检测算法的发展历程是怎样的？')">
-                            <span class="card-title">YOLO 发展历程</span>
-                            <span class="card-desc">了解 YOLO 从 v1 到 v8 的演进</span>
+                        {% for q in quick_questions %}
+                        <button type="button" class="quick-question-card" onclick="sendQuickQuestion({{ q.question | tojson }})">
+                            <span class="card-title">{{ q.title }}</span>
+                            <span class="card-desc">{{ q.desc }}</span>
                         </button>
-                        <button type="button" class="quick-question-card" onclick="sendQuickQuestion('DETR 和 DINO 的核心创新是什么？')">
-                            <span class="card-title">DETR / DINO 创新</span>
-                            <span class="card-desc">Transformer 在目标检测中的应用</span>
-                        </button>
-                        <button type="button" class="quick-question-card" onclick="sendQuickQuestion('目标检测中 Anchor-based 和 Anchor-free 方法有什么区别？')">
-                            <span class="card-title">Anchor vs Anchor-free</span>
-                            <span class="card-desc">两种检测范式的对比分析</span>
-                        </button>
-                        <button type="button" class="quick-question-card" onclick="sendQuickQuestion('两阶段和单阶段目标检测器的优缺点对比')">
-                            <span class="card-title">两阶段 vs 单阶段</span>
-                            <span class="card-desc">精度与速度的权衡</span>
-                        </button>
+                        {% endfor %}
                     </div>
                 </div>
 
@@ -1029,6 +1060,17 @@
             <!-- 输入区域（固定在底部） -->
             <div class="chat-input-area">
                 <input type="file" id="file-input" accept=".pdf,.docx,.txt" style="display:none">
+                <!-- 绑定文档标记（上传后显示） -->
+                <div id="attached-doc-badge" style="display:none"
+                     class="attached-doc-badge">
+                    <i class="bi bi-file-earmark-text"></i>
+                    <span id="attached-doc-name" class="attached-doc-filename"></span>
+                    <span id="attached-doc-status" class="attached-doc-status pending">处理中…</span>
+                    <button type="button" id="attached-doc-remove"
+                            class="attached-doc-remove" title="移除绑定文档" aria-label="移除绑定文档">
+                        <i class="bi bi-x"></i>
+                    </button>
+                </div>
                 <form id="chat-form" class="chat-input-box">
                     <button type="button" class="chat-attach-btn" id="attach-btn"
                             title="上传文献（PDF / DOCX / TXT）" aria-label="上传文献">
@@ -1083,5 +1125,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', path='js/chat.js') }}?v=38"></script>
+<script src="{{ url_for('static', path='js/chat.js') }}?v=39"></script>
 {% endblock %}

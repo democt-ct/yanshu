@@ -175,15 +175,17 @@ class TestStreamChat:
         mock_conv.id = conv_id
         mock_conv.document_ids = []
 
-        from app.services.intent_service import ChatRouteDecision
+        from app.services.intent_service import IntentDecision
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_chat_route", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = ChatRouteDecision("general_llm", False, False, False, "test")
+            mock_route.return_value = IntentDecision(
+                "knowledge", "default", False, False, False, "test"
+            )
             mock_session = AsyncMock()
             mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
             mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -209,7 +211,7 @@ class TestStreamChat:
         mock_user,
     ):
         """普通知识联网问答应检索网页资料，而不是走联网论文检索。"""
-        from app.services.intent_service import ChatRouteDecision
+        from app.services.intent_service import IntentDecision
 
         conv_id = uuid4()
         mock_conv = MagicMock()
@@ -219,13 +221,15 @@ class TestStreamChat:
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_chat_route", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_general_web_results", new_callable=AsyncMock) as mock_web, \
              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = ChatRouteDecision("general_web", True, False, False, "test")
+            mock_route.return_value = IntentDecision(
+                "knowledge", "default", False, False, True, "test"
+            )
             mock_web.return_value = web_results
             mock_session = AsyncMock()
             mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
@@ -362,8 +366,10 @@ class TestDeleteConversation:
         """删除成功后应重定向到 /chat。"""
         conv_id = uuid4()
 
-        with patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete:
+        with patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete, \
+             patch("app.services.document_service.delete_temp_docs_for_conversation", new_callable=AsyncMock) as mock_temp:
             mock_delete.return_value = True
+            mock_temp.return_value = 0
             response = authenticated_client.delete(
                 f"/chat/conversations/{conv_id}",
                 follow_redirects=False,
@@ -376,8 +382,10 @@ class TestDeleteConversation:
         """删除不存在的会话应返回 404。"""
         conv_id = uuid4()
 
-        with patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete:
+        with patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete, \
+             patch("app.services.document_service.delete_temp_docs_for_conversation", new_callable=AsyncMock) as mock_temp:
             mock_delete.return_value = False
+            mock_temp.return_value = 0
             response = authenticated_client.delete(f"/chat/conversations/{conv_id}")
             assert response.status_code == 404
 

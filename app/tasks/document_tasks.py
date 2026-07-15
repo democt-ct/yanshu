@@ -67,7 +67,13 @@ async def _mark_document_failed(
 
 
 async def _process_document_async(document_id: str) -> dict:
-    """异步执行文档处理（含 Wiki 生成）。"""
+    """异步执行文档处理（含 Wiki 生成）。
+
+    临时文档（AI 问答区上传）只做基础解析验证，不分块、不 embedding、不生成 Wiki，
+    因为它们仅用于单次精读分析，retrieve_full_document 会重解析原文件。
+
+    正式文档（文献库上传）走完整流水线：解析→分块→embedding→Wiki，支持跨文献检索。
+    """
     engine = _create_task_engine()
     async_session_local = async_sessionmaker(
         bind=engine,
@@ -90,6 +96,25 @@ async def _process_document_async(document_id: str) -> dict:
             await db.commit()
 
             try:
+                # 临时文档（AI 问答区上传）：只做解析验证，跳过分块和 Wiki
+                if document.is_temporary:
+                    # 验证文件可解析，设置标题/期刊元数据
+                    parsed = parse_document(Path(document.file_path), document.file_type)
+                    if not document.title and parsed.metadata.get("title"):
+                        document.title = parsed.metadata["title"][:255]
+                    if not document.journal and parsed.metadata.get("journal"):
+                        document.journal = parsed.metadata["journal"][:255]
+                    document.status = "completed"
+                    document.chunk_count = 0  # 临时文档不分块
+                    await db.commit()
+                    return {
+                        "document_id": document_id,
+                        "status": "completed",
+                        "chunk_count": 0,
+                        "note": "temporary document: parsing only, no chunking",
+                    }
+
+                # 正式文档：完整流水线（分块+embedding+Wiki）
                 await document_service.process_and_store_document(db, document)
 
                 # 生成 wiki 页面（同一 session，避免 asyncpg 连接池跨 loop 问题）

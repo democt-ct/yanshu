@@ -86,13 +86,15 @@ NO_CONTEXT_PROMPT = """你是实验室管理系统的智能学术助手，擅长
 
 DEEP_READING_PROMPT = """你是实验室管理系统的智能学术助手，正在对用户上传的论文进行结构化精读分析。
 
+以下提供了该论文的**完整全文**（非检索片段），你可以引用任意章节内容。
+
 学术论文通常分为五章，各章侧重不同，分析时请按以下权重处理：
-- **第1章引言 / 第2章相关工作**：快速提炼研究背景和动机，不需要深入展开，用1~2句说清楚"为什么做这件事"即可。
+- **第1章引言 / 第2章相关工作**：快速提炼研究背景和动机，用1~2句说清楚"为什么做这件事"即可。
 - **第3章方法（核心创新）**：这是重点，需要深度分析——创新是什么、怎么实现的、与已有方法相比新在哪里。
-- **第4章实验**：提取关键数据佐证效果，不需要罗列所有实验，只取最能说明问题的指标和结论。
+- **第4章实验**：提取关键数据佐证效果，只取最能说明问题的指标和结论。
 - **第5章总结**：用一句话概括作者的结论即可。
 
-请严格基于下方文献内容输出，不要捏造未出现的数据或方法名：
+请严格基于下方论文原文输出，不要捏造未出现的数据或方法名：
 
 ---
 
@@ -524,7 +526,11 @@ async def retrieve_chunks(
         stmt = stmt.where(Document.research_direction == research_direction)
 
     if document_ids:
+        # 显式指定文档范围（如问答区绑定的临时文档）：精准检索这些文档，含临时文档
         stmt = stmt.where(Document.id.in_(document_ids))
+    else:
+        # 未指定范围时排除临时文档，避免问答区上传的临时文件污染全局检索
+        stmt = stmt.where(Document.is_temporary.is_(False))
 
     result = await db.execute(stmt)
     rows = result.all()
@@ -676,6 +682,86 @@ async def retrieve_general_web_results(query: str, limit: int = 3) -> list[dict[
         if len(results) >= limit:
             break
     return results
+
+
+async def retrieve_full_document(
+    db: AsyncSession,
+    document_ids: list[UUID],
+    user_id: UUID,
+    max_chars: int = 12000,
+) -> tuple[str, str] | tuple[None, None]:
+    """精读模式：重解析原文件取完整全文，绕过向量检索。
+
+    向量检索每篇文档最多返回3个分块，无法保证方法章节完整。
+    精读需要看到完整的5章结构，因此直接重解析原文件。
+
+    Returns:
+        (formatted_text, document_title) 或 (None, None) 表示未找到可用文献
+    """
+    from pathlib import Path as _Path
+
+    from app.models.document import Document
+    from app.services.document_parser import parse_document
+
+    document = None
+    for doc_id in (document_ids or []):
+        result = await db.execute(
+            select(Document).where(
+                Document.id == doc_id,
+                Document.user_id == user_id,
+                Document.status == "completed",
+            )
+        )
+        doc = result.scalar_one_or_none()
+        if doc is not None:
+            document = doc
+            break
+
+    if document is None:
+        return None, None
+
+    file_path = _Path(document.file_path)
+    if not file_path.exists():
+        logger.warning("精读：文献文件不存在 %s", file_path)
+        return None, None
+
+    try:
+        parsed = parse_document(file_path, document.file_type)
+    except Exception as exc:
+        logger.warning("精读：解析文件失败 %s: %s", file_path, exc)
+        return None, None
+
+    title = document.title or parsed.metadata.get("title") or "未知标题"
+    author = parsed.metadata.get("author", "")
+
+    # DOCX：利用 heading 结构插入章节标记；PDF/TXT：使用全文
+    if document.file_type == "docx" and any(
+        s.get("type") == "heading" for s in parsed.sections
+    ):
+        parts: list[str] = []
+        pending: list[str] = []
+        for section in parsed.sections:
+            if section.get("type") == "heading":
+                if pending:
+                    parts.append("\n".join(pending))
+                    pending = []
+                parts.append(f"\n\n[{section['text']}]")
+            else:
+                pending.append(section.get("text", ""))
+        if pending:
+            parts.append("\n".join(pending))
+        full_text = "\n".join(parts)
+    else:
+        full_text = parsed.text
+
+    if len(full_text) > max_chars:
+        full_text = full_text[:max_chars].rstrip() + "\n\n[全文已截断，以上为前部分内容]"
+
+    header = f"《{title}》"
+    if author:
+        header += f"\n作者：{author}"
+    formatted = f"{header}\n\n{full_text}"
+    return formatted, title
 
 
 async def _retrieve_academic(
@@ -830,6 +916,7 @@ async def stream_answer(
     use_knowledge_base: bool = True,
     stop_signal: StopSignal | None = None,
     mode: str = "default",
+    deep_reading_context: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """流式生成回答。
 
@@ -837,17 +924,15 @@ async def stream_answer(
 
     Args:
         query: 当前问题。
-        local_items: 本地检索结果。
+        local_items: 本地检索结果（普通RAG路径使用）。
         web_papers: 联网论文检索结果。
         general_web_results: 普通网页检索结果，不按论文处理。
-        previous_messages: 历史消息，每项包含 role 与 content；会被 prepend 到当前请求中。
-        use_knowledge_base: 是否基于检索到的资料回答。False 时使用通用闲聊 prompt。
+        previous_messages: 历史消息，每项包含 role 与 content。
+        use_knowledge_base: 是否基于检索到的资料回答。
         stop_signal: 可选的取消信号，设置后提前终止生成。
-        mode: 回答模式，可选值：
-            - "default"：普通 RAG 问答
-            - "deep_reading"：文献精读，按5章结构分析（需要 context_section 非空，否则提示用户上传文献）
-            - "survey"：生成结构化文献综述
-            - "writing"：学术写作辅助（摘要/润色/翻译等）
+        mode: 回答模式：default / deep_reading / survey / writing
+        deep_reading_context: 精读专用——完整文档全文字符串（由 retrieve_full_document 提供）。
+            提供时直接作为分析依据，不再使用向量检索结果。
     """
     if stop_signal and stop_signal.is_set():
         return
@@ -906,18 +991,21 @@ async def stream_answer(
         return
 
     if mode == "deep_reading":
-        if context_section:
+        # 精读优先使用完整文档全文（retrieve_full_document 提供），
+        # 而非向量检索的零散分块，保证能看到完整的方法/实验章节。
+        reading_source = deep_reading_context or context_section
+        if reading_source:
             prompt = DEEP_READING_PROMPT.format(
-                context_section=context_section,
+                context_section=reading_source,
                 query=query,
             )
         else:
             # 精读模式依赖论文原文，没有上下文时直接给出明确提示，不静默降级
             yield (
-                "**⚠️ 精读模式：未检索到相关文献**\n\n"
-                "精读分析需要你的本地文献库或联网检索结果作为依据。请尝试：\n\n"
-                "- 先上传相关论文至「文献库」，再提问\n"
-                "- 或在问题中包含论文标题，让系统通过联网检索获取摘要\n\n"
+                "**⚠️ 精读模式：未找到可分析的论文**\n\n"
+                "精读分析需要一篇完整的论文原文作为依据。请尝试：\n\n"
+                "- 在 AI 问答区上传要精读的论文（PDF/DOCX），再提问\n"
+                "- 或先将论文加入「文献库」，在对话中绑定该文献后提问\n\n"
                 "如果你想了解某个研究方向的总体情况，可以问「帮我梳理某某方向的研究现状」，"
                 "我会以综述模式回答。"
             )

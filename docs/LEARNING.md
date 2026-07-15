@@ -537,4 +537,88 @@ OpenAlex 默认 `search=keyword` + `cited_by_count:desc` 是全文模糊匹配�
 2. 常规知识问答在联网开关开启时查普通网页，不搜论文。
 3. “最新/当前/版本/政策/新闻”等实时问题优先查普通网页。
 4. “论文/文献/相关研究/推荐/顶刊顶会”才走学术检索。
+
+---
+
+### 精读模式：向量检索与全文分析的根本矛盾
+
+**涉及文件**：`app/services/rag_service.py`（`retrieve_full_document`）、`app/routers/chat.py`
+
+**问题**：
+
+精读分析需要 LLM 看到完整的5章结构（方法/创新为重点），但 RAG 向量检索每篇文档最多返回 `max_chunks_per_doc=3` 个相似分块。三个随机碎片根本无法支撑”充分展开第3章方法创新”的要求。这是设计上的根本矛盾：向量检索为”跨多篇文献找相关段落”设计，精读为”看完一篇论文所有内容”设计。
+
+**解决方案**：
+
+精读时绕过向量检索，调用 `retrieve_full_document()` 重新解析原文件：
+- PDF/TXT：直接使用 `parsed.text` 全文
+- DOCX：利用 `heading` 结构插入章节标记，如 `[第3章 Method]`
+- 12000 字符上限（约5000 token），可覆盖大多数论文全文
+- 通过 `deep_reading_context` 参数传给 `stream_answer()`，跳过向量检索结果
+
+**学到的点**：同一个”文档检索”需求在不同场景下含义完全不同。跨文献 Q&A 需要语义相关的碎片；精读单篇需要按章节顺序的完整全文。两者不能共用同一个检索路径，必须在意图层分叉。
+
+---
+
+### 临时文档（对话上传）与正式文档的处理分级
+
+**涉及文件**：`app/tasks/document_tasks.py`、`app/routers/chat.py`
+
+**问题**：
+
+AI 问答区上传的临时文档（`is_temporary=True`）和文献库上传的正式文档走完全相同的 Celery 流水线（解析→分块→embedding→Wiki），但临时文档仅用于单次精读分析，分块和 embedding 的结果根本不会被使用。浪费计算资源，还让用户等待不必要的”处理中”时间。
+
+**处理原则**：
+
+| 类型 | 处理逻辑 | 原因 |
+|---|---|---|
+| 临时文档（对话上传） | 上传即 `status=completed`，不分块，不 embedding，不生成 Wiki | 精读时由 `retrieve_full_document()` 重解析，结果不持久化 |
+| 正式文档（文献库上传） | 完整流水线：分块→embedding→Wiki | 支持跨文献向量检索、推荐、Wiki 知识图谱 |
+
+**实现**：`chat.py` 上传端点直接 `document.status = “completed”; await db.commit()`，不调用 `process_document.delay()`。
+
+**学到的点**：不同生命周期的资源应该有不同的处理路径。把”一次性分析用的临时文件”和”长期存储用的文献库文件”送到同一条处理流水线，是过度设计。精读依赖重解析原文，与 embedding 无关，因此 embedding 对临时文档毫无价值。
+
+---
+
+### pgvector 向量维度不匹配问题
+
+**涉及文件**：`alembic/versions/f9c3d2e1a4b5_fix_wiki_pages_embedding_dimension_to_1024.py`
+
+**现象**：
+
+文献上传处理卡在”处理中”，Celery 日志报 `expected 1536 dimensions, not 1024`，任务重试3次（每次等10秒）后失败。
+
+**根因**：
+
+切换 embedding 模型（从 OpenAI text-embedding-3-small 1536维 → DashScope text-embedding-v4 1024维）时，迁移 `b8ae1e4fbf6a` 只修改了 `document_chunks.embedding`，遗漏了 `wiki_pages.embedding`，它仍是 `vector(1536)`。
+
+**学到的点**：换 embedding 模型时必须检查所有含向量列的表，不止是最常用的那个。在迁移里应一次性修改所有相关列。同时，Celery 任务的”重试后最终标记失败”机制会让文献长时间停在”处理中”，而不是立刻报错，容易让问题被掩盖。
+
+---
+
+### SSE 前端状态管理：`sendBtn.disabled` 的生命周期
+
+**涉及文件**：`app/static/js/chat.js`
+
+**问题**：
+
+`ensureConversation()` 函数在内部将 `sendBtn.disabled = true`（正在创建会话），但只在 catch 块里重置为 `false`。正常成功路径不重置。
+
+这个函数被两处调用：
+1. 表单提交时（正常 — `finishStream()` 最终会重置按钮）
+2. 文件上传前（问题 — 上传成功后没有任何地方重置按钮）
+
+结果：上传文件成功后，发送按钮永久禁用，用户无法发送消息。
+
+**修复**：在上传成功的回调里显式重置：
+```js
+sendBtn.disabled = false;
+sendBtn.textContent = '↑';
+sendBtn.title = '发送';
+sendBtn.setAttribute('aria-label', '发送');
+sendBtn.classList.remove('chat-stop-btn');
+```
+
+**学到的点**：共享 UI 状态（如按钮的 disabled 状态）在多个调用路径共用同一个函数时，必须在每个出口都明确恢复状态，不能依赖”某个其他流程最终会恢复”的隐式假设。按钮状态机的每个状态变更都应有对应的恢复点，且最好封装成成对的 enable/disable 函数。
 5. prompt 中必须区分“联网网页资料”和“联网论文证据”，避免模型把网页伪装成论文引用。

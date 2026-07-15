@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import RESEARCH_DIRECTIONS, TOP_VENUES
+from app.constants_questions import get_random_hot_searches
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.bookmark import PaperBookmark
@@ -41,6 +42,9 @@ async def search_page(
             "default_direction": current_user.research_direction or "",
             "top_venues": TOP_VENUES,
             "source_registry": search_service.get_navigation_source_registry(),
+            "hot_searches": get_random_hot_searches(
+                current_user.research_direction or "object_detection", count=6
+            ),
         },
     )
 

@@ -2,16 +2,31 @@
 
 import json
 import logging
+import re as _re
+import uuid as _uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime
+from pathlib import Path as _Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.constants_questions import get_random_quick_questions
 from app.database import AsyncSessionLocal, get_db
 from app.dependencies import get_current_user
 from app.models.recommendation import RecommendedPaper
@@ -26,17 +41,15 @@ from app.services.conversation_service import (
     list_conversations,
 )
 from app.services.intent_service import (
-    classify_chat_route,
+    classify_intent,
     classify_recommendation_intent,
-    is_deep_reading_request,
     is_recent_request,
     is_recommendation_request,
-    is_survey_request,
-    is_writing_request,
 )
 from app.services.rag_service import (
     build_citations_list,
     retrieve_context,
+    retrieve_full_document,
     retrieve_general_web_results,
     stream_answer,
 )
@@ -47,6 +60,19 @@ from app.services.rate_limit_service import (
 from app.services.recommendation_service import _parse_year, get_recommended_papers
 from app.services.stop_signal_service import StopSignal, get_stop_signal_service
 from app.templating import templates
+
+_FILE_NAME_INVALID_CHARS = _re.compile(r'[\\/:*?"<>|]')
+_ALLOWED_EXTENSIONS = {"pdf", "docx", "txt"}
+_MAX_DISPLAY_NAME_LENGTH = 150
+
+
+def _chat_build_display_file_name(title: str | None, file_type: str, fallback: str) -> str:
+    if title:
+        clean = _FILE_NAME_INVALID_CHARS.sub(" ", title)
+        clean = _re.sub(r"\s+", " ", clean).strip()[:_MAX_DISPLAY_NAME_LENGTH].strip()
+        if clean:
+            return f"{clean}.{file_type}"
+    return fallback or f"{_uuid.uuid4()}.{file_type}"
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -180,23 +206,6 @@ _CONTEXTUAL_RECOMMENDATION_CUES = (
 )
 
 
-def _select_answer_mode(query: str, use_knowledge_base: bool) -> str:
-    """选择回答模式。
-
-    闲聊/问候等不需要知识库的请求一律走 default，
-    避免精读/综述/写作模式在寒暄场景被误触发导致 prompt 错配。
-    """
-    if not use_knowledge_base:
-        return "default"
-    if is_deep_reading_request(query):
-        return "deep_reading"
-    if is_survey_request(query):
-        return "survey"
-    if is_writing_request(query):
-        return "writing"
-    return "default"
-
-
 def _build_contextual_recommendation_hint(
     query: str,
     previous_messages: list[dict[str, str]] | None,
@@ -255,6 +264,9 @@ async def chat_page(
             "conversations": conversations,
             "current_conversation": current_conversation,
             "messages": messages,
+            "quick_questions": get_random_quick_questions(
+                current_user.research_direction or "object_detection", count=4
+            ),
         },
     )
 
@@ -330,6 +342,7 @@ async def _stream_answer_for_conversation(
     request: Request | None = None,
     stop_signal: StopSignal | None = None,
     mode: str = "default",
+    deep_reading_context: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """为指定会话流式生成回答并持久化助手消息。
 
@@ -349,6 +362,7 @@ async def _stream_answer_for_conversation(
             use_knowledge_base=use_knowledge_base,
             stop_signal=stop_signal,
             mode=mode,
+            deep_reading_context=deep_reading_context,
         ):
             if stop_signal and await stop_signal.check():
                 stopped_by_user = True
@@ -361,7 +375,9 @@ async def _stream_answer_for_conversation(
         if stop_signal and await stop_signal.check():
             stopped_by_user = True
 
-        if use_knowledge_base and not stopped_by_user:
+        # 只有文献类意图（本地文献/学术论文检索）才给出引用，普通知识问答不引用
+        is_literature_mode = bool(local_items or web_papers)
+        if use_knowledge_base and not stopped_by_user and is_literature_mode:
             citations = build_citations_list(local_items, web_papers, general_web_results)
     except Exception:
         generation_failed = True
@@ -686,12 +702,12 @@ async def chat_stream_with_history(
                 [{"role": msg.role, "content": msg.content} for msg in history[:-1]]
             )
 
-            # 统一意图分流：普通网页搜索与学术论文检索分开处理
-            route_decision = await classify_chat_route(query, include_web)
+            # 统一意图分流：一次分类同时得到检索路径与回答模式
+            intent = await classify_intent(query, include_web)
             use_knowledge_base = (
-                route_decision.use_local_docs
-                or route_decision.use_academic_search
-                or route_decision.use_general_web
+                intent.use_local_docs
+                or intent.use_academic_search
+                or intent.use_general_web
             )
 
             stop_signal = await stop_signal_service.register(effective_request_id, conversation_id, current_user.id)
@@ -699,11 +715,20 @@ async def chat_stream_with_history(
             local_items: list[Any] = []
             web_papers: list[dict[str, Any]] = []
             general_web_results: list[dict[str, Any]] = []
+            deep_reading_context: str | None = None
 
-            if route_decision.use_local_docs or route_decision.use_academic_search:
-                effective_document_ids = document_ids or conversation.document_ids or None
+            effective_document_ids = document_ids or conversation.document_ids or None
+
+            if intent.answer_mode == "deep_reading":
+                # 精读：绕过向量检索，直接重解析原文件取完整全文
+                yield "data: [STATUS] 正在读取文献全文...\n\n"
+                deep_reading_context, _doc_title = await retrieve_full_document(
+                    db, effective_document_ids or [], current_user.id
+                )
+                yield "data: [STATUS] 正在生成精读分析...\n\n"
+            elif intent.use_local_docs or intent.use_academic_search:
                 try:
-                    if route_decision.use_academic_search:
+                    if intent.use_academic_search:
                         yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
                     else:
                         yield "data: [STATUS] 正在检索本地文档...\n\n"
@@ -713,7 +738,7 @@ async def chat_stream_with_history(
                         user_id=current_user.id,
                         research_direction=current_user.research_direction,
                         document_ids=effective_document_ids,
-                        include_web=route_decision.use_academic_search,
+                        include_web=intent.use_academic_search,
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
                     )
@@ -722,16 +747,15 @@ async def chat_stream_with_history(
                     yield "data: [DONE]\n\n"
                     await stop_signal_service.unregister(effective_request_id)
                     return
-            if route_decision.use_general_web:
+            if intent.use_general_web:
                 yield "data: [STATUS] 正在联网检索资料...\n\n"
                 general_web_results = await retrieve_general_web_results(query, limit=3)
-            if use_knowledge_base:
+            if use_knowledge_base and intent.answer_mode != "deep_reading":
                 yield "data: [STATUS] 正在生成回答...\n\n"
 
         # 数据库会话关闭后，开始流式输出
         try:
             yield "data: [START]\n\n"
-            answer_mode = _select_answer_mode(query, use_knowledge_base)
             async for chunk in _stream_answer_for_conversation(
                 conversation_id,
                 query,
@@ -742,7 +766,8 @@ async def chat_stream_with_history(
                 use_knowledge_base=use_knowledge_base,
                 request=request,
                 stop_signal=stop_signal,
-                mode=answer_mode,
+                mode=intent.answer_mode,
+                deep_reading_context=deep_reading_context,
             ):
                 yield chunk
         finally:
@@ -821,8 +846,8 @@ async def chat_stream(
             if not skip_user_message:
                 await add_message(db, conversation.id, "user", query)
 
-            # 统一意图分流：普通网页搜索与学术论文检索分开处理
-            route_decision = await classify_chat_route(query, include_web)
+            # 统一意图分类：一次决策拿到 category + answer_mode + 检索标志
+            route_decision = await classify_intent(query, include_web)
             use_knowledge_base = (
                 route_decision.use_local_docs
                 or route_decision.use_academic_search
@@ -834,8 +859,15 @@ async def chat_stream(
             local_items: list[Any] = []
             web_papers: list[dict[str, Any]] = []
             general_web_results: list[dict[str, Any]] = []
+            deep_reading_context: str | None = None
 
-            if route_decision.use_local_docs or route_decision.use_academic_search:
+            if route_decision.answer_mode == "deep_reading":
+                yield "data: [STATUS] 正在读取文献全文...\n\n"
+                deep_reading_context, _doc_title = await retrieve_full_document(
+                    db, document_ids or [], current_user.id
+                )
+                yield "data: [STATUS] 正在生成精读分析...\n\n"
+            elif route_decision.use_local_docs or route_decision.use_academic_search:
                 try:
                     if route_decision.use_academic_search:
                         yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
@@ -859,13 +891,12 @@ async def chat_stream(
             if route_decision.use_general_web:
                 yield "data: [STATUS] 正在联网检索资料...\n\n"
                 general_web_results = await retrieve_general_web_results(query, limit=3)
-            if use_knowledge_base:
+            if use_knowledge_base and route_decision.answer_mode != "deep_reading":
                 yield "data: [STATUS] 正在生成回答...\n\n"
 
         # 开始流式输出
         try:
             yield "data: [START]\n\n"
-            answer_mode = _select_answer_mode(query, use_knowledge_base)
             async for chunk in _stream_answer_for_conversation(
                 conversation.id,
                 query,
@@ -876,7 +907,8 @@ async def chat_stream(
                 use_knowledge_base=use_knowledge_base,
                 request=request,
                 stop_signal=stop_signal,
-                mode=answer_mode,
+                mode=route_decision.answer_mode,
+                deep_reading_context=deep_reading_context,
             ):
                 yield chunk
         finally:
@@ -915,7 +947,16 @@ async def delete_chat_conversation(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Response:
-    """删除指定会话及其消息。"""
+    """删除指定会话及其消息，并清理该会话绑定的临时文档。"""
+    from app.services.document_service import delete_temp_docs_for_conversation
+
+    # 先清理临时文档（CASCADE 也会处理，但主动清理可以删除磁盘文件）
+    # 即使会话不存在，清理操作也是幂等的，不会报错
+    try:
+        await delete_temp_docs_for_conversation(db, conversation_id)
+    except Exception:
+        logger.warning("清理会话 %s 的临时文档失败，继续删除会话", conversation_id)
+
     deleted = await delete_conversation(db, conversation_id, current_user.id)
     if not deleted:
         raise HTTPException(status_code=404, detail="会话不存在")
@@ -923,3 +964,87 @@ async def delete_chat_conversation(
     if _is_htmx(request):
         return Response(status_code=204, headers={"HX-Redirect": "/chat"})
     return RedirectResponse(url="/chat", status_code=303)
+
+
+@router.post("/conversations/{conversation_id}/upload")
+async def chat_upload_document(
+    request: Request,
+    conversation_id: UUID,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """聊天区临时上传文献。
+
+    上传的文档标记为 is_temporary=True，绑定到当前会话，仅用于本次对话的
+    精读分析，不进入文献库列表、不参与全局检索，随会话删除而自动清理。
+    返回 JSON 供前端获取 document_id 并绑定到 SSE 请求。
+    """
+    # 验证会话归属
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    # 文件类型校验
+    filename = (file.filename or "").strip()
+    file_type = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if file_type not in _ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"不支持的文件类型，仅允许: {', '.join(_ALLOWED_EXTENSIONS)}",
+        )
+
+    # 读取内容并校验大小
+    contents = await file.read()
+    if len(contents) > settings.max_upload_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"文件大小超过 {settings.max_upload_size_mb}MB 限制",
+        )
+
+    # 保存文件
+    from app.services.document_parser import extract_paper_metadata
+    from app.services.document_service import create_document_record
+
+    upload_dir = _Path(settings.upload_dir)
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    stored_filename = f"{_uuid.uuid4()}.{file_type}"
+    file_path = upload_dir / stored_filename
+    with file_path.open("wb") as f:
+        f.write(contents)
+
+    # 提取标题元数据
+    extracted = extract_paper_metadata(file_path, file_type)
+    extracted_title = (extracted.get("title") or "").strip()
+    display_file_name = _chat_build_display_file_name(extracted_title or None, file_type, filename or stored_filename)
+
+    # 创建临时文档记录（绑定会话、标记为临时）
+    document = await create_document_record(
+        db,
+        user_id=current_user.id,
+        title=extracted_title or None,
+        journal=(extracted.get("journal") or None),
+        description=None,
+        file_path=file_path,
+        file_name=display_file_name,
+        file_size=len(contents),
+        file_type=file_type,
+        research_direction=current_user.research_direction or "object_detection",
+        is_temporary=True,
+        conversation_id=conversation_id,
+    )
+
+    # 临时文档直接标记为 completed，无需经过 Celery 流水线。
+    # 全文分析在提问时由 retrieve_full_document() 重解析原文件，无需提前分块或 embedding。
+    document.status = "completed"
+    await db.commit()
+
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "document_id": str(document.id),
+            "file_name": display_file_name,
+            "status": "completed",
+        },
+    )
+

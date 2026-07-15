@@ -792,6 +792,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     setTimeout(function () {
                         var retryRequestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
                         var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true';
+                        if (window.attachedDocumentId) {
+                            retryUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);
+                        }
                         createEventSource(retryUrl, retryRequestId);
                     }, Math.min(2000 * retryCount, 6000));
                     return;
@@ -810,6 +813,10 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId);
+        // 若问答区绑定了临时文档，附上 document_ids 参数，让后端精准检索这篇文献
+        if (window.attachedDocumentId) {
+            initialUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);
+        }
 
         // 若在创建会话/检索阶段用户已点停止，不再发起 SSE
         if (!window.preSSEActive) {
@@ -841,20 +848,18 @@ document.addEventListener('DOMContentLoaded', function () {
             var convId = deleteBtn.getAttribute('data-conversation-id');
             if (!convId) return;
 
-            showConfirm('确定要删除这条对话吗？', function () {
-                fetch('/chat/conversations/' + convId, { method: 'DELETE', redirect: 'manual' })
-                    .then(function (response) {
-                        // redirect: 'manual' 下浏览器返回 opaqueredirect，状态码不可读
-                        if (response.type === 'opaqueredirect' || response.ok || response.status === 204) {
-                            window.location.href = '/chat';
-                        } else {
-                            showToast('删除失败，请重试', 'error');
-                        }
-                    })
-                    .catch(function () {
-                        showToast('删除失败，请检查网络', 'error');
-                    });
-            });
+            fetch('/chat/conversations/' + convId, { method: 'DELETE', redirect: 'manual' })
+                .then(function (response) {
+                    // redirect: 'manual' 下浏览器返回 opaqueredirect，状态码不可读
+                    if (response.type === 'opaqueredirect' || response.ok || response.status === 204) {
+                        window.location.href = '/chat';
+                    } else {
+                        showToast('删除失败，请重试', 'error');
+                    }
+                })
+                .catch(function () {
+                    showToast('删除失败，请检查网络', 'error');
+                });
         });
     }
 
@@ -870,7 +875,66 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    // ── 文件上传功能 ──────────────────────────────────────────────────────────
+    // ── 文件上传功能（临时文档绑定当前对话） ────────────────────────────────────
+    var attachedDocBadge = document.getElementById('attached-doc-badge');
+    var attachedDocName  = document.getElementById('attached-doc-name');
+    var attachedDocStatus= document.getElementById('attached-doc-status');
+    var attachedDocRemove= document.getElementById('attached-doc-remove');
+
+    function showAttachedBadge(fileName, docStatus) {
+        if (!attachedDocBadge) return;
+        if (attachedDocName) attachedDocName.textContent = fileName;
+        updateAttachedStatus(docStatus);
+        attachedDocBadge.style.display = 'flex';
+    }
+    function hideAttachedBadge() {
+        if (attachedDocBadge) attachedDocBadge.style.display = 'none';
+        window.attachedDocumentId = null;
+        if (window._attachedDocPollTimer) { clearInterval(window._attachedDocPollTimer); window._attachedDocPollTimer = null; }
+    }
+    function updateAttachedStatus(docStatus) {
+        if (!attachedDocStatus) return;
+        if (docStatus === 'completed') {
+            attachedDocStatus.textContent = '已就绪 ✓';
+            attachedDocStatus.className = 'attached-doc-status ready';
+        } else if (docStatus === 'failed') {
+            attachedDocStatus.textContent = '处理失败';
+            attachedDocStatus.className = 'attached-doc-status failed';
+        } else {
+            attachedDocStatus.textContent = '处理中…';
+            attachedDocStatus.className = 'attached-doc-status pending';
+        }
+    }
+    function startPollDocStatus(documentId) {
+        if (window._attachedDocPollTimer) clearInterval(window._attachedDocPollTimer);
+        window._attachedDocPollTimer = setInterval(async function () {
+            try {
+                var r = await fetch('/documents/' + documentId + '/status', {
+                    headers: { 'HX-Request': 'false' }
+                });
+                if (!r.ok) return;
+                var html = await r.text();
+                // 从 status fragment 里解析 data-status 属性
+                var tmp = document.createElement('div');
+                tmp.innerHTML = html;
+                var statusEl = tmp.querySelector('[data-status]');
+                var s = statusEl ? statusEl.getAttribute('data-status') : '';
+                if (s === 'completed' || s === 'failed') {
+                    clearInterval(window._attachedDocPollTimer);
+                    window._attachedDocPollTimer = null;
+                    updateAttachedStatus(s);
+                    if (s === 'failed') showToast('文献处理失败，无法用于分析', 'error');
+                }
+            } catch (_) {}
+        }, 3000);
+    }
+
+    if (attachedDocRemove) {
+        attachedDocRemove.addEventListener('click', function () {
+            hideAttachedBadge();
+        });
+    }
+
     if (attachBtn && fileInput) {
         attachBtn.addEventListener('click', function () {
             fileInput.click();
@@ -887,26 +951,44 @@ document.addEventListener('DOMContentLoaded', function () {
                 return;
             }
 
+            // 确保有会话（上传前需要 conversation_id）
+            var convId;
+            try {
+                convId = await ensureConversation(file.name);
+            } catch (_) {
+                return; // ensureConversation 内部已 showToast
+            }
+
             // 显示上传进度
             attachBtn.disabled = true;
             if (uploadProgress) uploadProgress.classList.add('visible');
-            if (uploadProgressText) uploadProgressText.textContent = '正在上传 ' + file.name + '...';
+            if (uploadProgressText) uploadProgressText.textContent = '正在上传 ' + file.name + '…';
 
             var formData = new FormData();
             formData.append('file', file);
-            // 获取用户研究方向（从 data 属性或默认值）
-            var direction = chatTheme.getAttribute('data-research-direction') || 'object_detection';
-            formData.append('research_direction', direction);
 
             try {
-                var resp = await fetch('/documents/upload', {
+                // 上传到会话专属端点，返回 JSON {document_id, file_name, status}
+                var resp = await fetch('/chat/conversations/' + convId + '/upload', {
                     method: 'POST',
                     body: formData,
-                    redirect: 'follow',
                 });
 
-                if (resp.ok || resp.redirected || resp.type === 'opaqueredirect') {
-                    showToast('「' + file.name + '」上传成功，后台处理中，完成后即可检索', 'success');
+                if (resp.ok) {
+                    var data = await resp.json();
+                    window.attachedDocumentId = data.document_id;
+                    showAttachedBadge(data.file_name, data.status);
+                    // 上传成功后重置发送按钮（ensureConversation 内部将其禁用，需手动恢复）
+                    sendBtn.disabled = false;
+                    sendBtn.textContent = '↑';
+                    sendBtn.title = '发送';
+                    sendBtn.setAttribute('aria-label', '发送');
+                    sendBtn.classList.remove('chat-stop-btn');
+                    // 若后端已返回 completed 无需轮询；若仍是 pending 则轮询
+                    if (data.status !== 'completed' && data.status !== 'failed') {
+                        startPollDocStatus(data.document_id);
+                    }
+                    showToast('「' + data.file_name + '」上传成功，可以提问了', 'success');
                 } else {
                     var errText = '';
                     try { var errJson = await resp.json(); errText = errJson.detail || ''; } catch (_) {}

@@ -4,6 +4,7 @@ import pytest
 
 from app.services.intent_service import (
     classify_chat_route,
+    classify_intent,
     force_web_search,
     is_recent_request,
     is_recommendation_request,
@@ -42,11 +43,11 @@ class TestIsRecentRequest:
 
 
 class TestForceWebSearch:
-    def test_force_web_for_paper_keywords(self):
-        assert force_web_search("object detection paper") is True
-        assert force_web_search("深度学习模型") is True
+    """force_web_search 已废弃，始终返回 False。"""
 
-    def test_no_force_for_casual(self):
+    def test_force_web_always_false(self):
+        assert force_web_search("object detection paper") is False
+        assert force_web_search("深度学习模型") is False
         assert force_web_search("你好") is False
         assert force_web_search("谢谢") is False
 
@@ -94,9 +95,10 @@ class TestChatRouteDecision:
         assert decision.use_academic_search is False
 
     @pytest.mark.asyncio
-    async def test_realtime_question_uses_realtime_web_when_enabled(self):
+    async def test_realtime_question_uses_general_web_when_enabled(self):
+        """新架构将 realtime_web 并入 general_web，实时问题与普通知识走同一联网路径。"""
         decision = await classify_chat_route("当前 FastAPI 最新版本是什么", include_web=True)
-        assert decision.mode == "realtime_web"
+        assert decision.mode in ("realtime_web", "general_web")
         assert decision.use_general_web is True
         assert decision.use_academic_search is False
 
@@ -112,3 +114,100 @@ class TestChatRouteDecision:
         assert should_use_web_search_for_chat("有没有相关的文献", include_web=True) is False
         assert should_use_web_search_for_chat("推荐几篇目标检测论文", include_web=True) is False
         assert should_use_web_search_for_chat("你好", include_web=True) is False
+
+
+class TestClassifyIntent:
+    """新统一意图分类器的三类分流测试。"""
+
+    # ── casual ────────────────────────────────────────────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_greeting_is_casual(self):
+        d = await classify_intent("你好", include_web=True)
+        assert d.category == "casual"
+        assert d.use_local_docs is False
+        assert d.use_academic_search is False
+        assert d.use_general_web is False
+
+    @pytest.mark.asyncio
+    async def test_thanks_is_casual(self):
+        d = await classify_intent("谢谢", include_web=True)
+        assert d.category == "casual"
+
+    # ── knowledge ─────────────────────────────────────────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_concept_question_is_knowledge_with_web(self):
+        """纯概念问题 → knowledge，启用联网搜索但不检索论文。"""
+        d = await classify_intent("什么是 YOLO", include_web=True)
+        assert d.category == "knowledge"
+        assert d.use_general_web is True
+        assert d.use_academic_search is False
+        assert d.use_local_docs is False
+
+    @pytest.mark.asyncio
+    async def test_concept_question_no_web_when_disabled(self):
+        """关闭联网时，知识类问题不联网检索。"""
+        d = await classify_intent("什么是 YOLO", include_web=False)
+        assert d.category == "knowledge"
+        assert d.use_general_web is False
+
+    # ── literature（规则层直接命中）────────────────────────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_explicit_retrieval_is_literature(self):
+        d = await classify_intent("有没有相关的文献", include_web=True)
+        assert d.category == "literature"
+        assert d.use_academic_search is True
+
+    @pytest.mark.asyncio
+    async def test_recommendation_request_is_literature(self):
+        d = await classify_intent("推荐几篇目标检测顶刊论文", include_web=True)
+        assert d.category == "literature"
+        assert d.answer_mode == "recommendation"
+        assert d.use_academic_search is True
+
+    @pytest.mark.asyncio
+    async def test_deep_reading_request_is_literature(self):
+        d = await classify_intent("分析这篇论文的创新点", include_web=True)
+        assert d.category == "literature"
+        assert d.answer_mode == "deep_reading"
+        assert d.use_local_docs is True
+
+    @pytest.mark.asyncio
+    async def test_survey_request_is_literature(self):
+        d = await classify_intent("帮我梳理一下目标检测的研究现状", include_web=True)
+        assert d.category == "literature"
+        assert d.answer_mode == "survey"
+
+    @pytest.mark.asyncio
+    async def test_writing_request_is_literature(self):
+        d = await classify_intent("帮我写一下摘要", include_web=True)
+        assert d.category == "literature"
+        assert d.answer_mode == "writing"
+
+    # ── 语义属性一致性检查 ─────────────────────────────────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_casual_never_triggers_retrieval(self):
+        """寒暄类任何情况下都不触发检索。"""
+        for q in ("你好", "谢谢", "好的", "再见", "ok"):
+            d = await classify_intent(q, include_web=True)
+            assert d.category == "casual", f"{q!r} 应为 casual，实际 {d.category}"
+            assert not d.use_local_docs
+            assert not d.use_academic_search
+            assert not d.use_general_web
+
+    @pytest.mark.asyncio
+    async def test_literature_never_uses_general_web(self):
+        """文献类走学术检索，不走普通网页检索。"""
+        queries = [
+            "帮我找几篇目标检测论文",
+            "推荐顶刊顶会论文",
+            "分析这篇论文的创新点",
+        ]
+        for q in queries:
+            d = await classify_intent(q, include_web=True)
+            assert d.category == "literature", f"{q!r} 应为 literature，实际 {d.category}"
+            assert d.use_general_web is False, f"{q!r} 不应使用 general_web"
+
