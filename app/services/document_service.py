@@ -29,8 +29,14 @@ async def create_document_record(
     file_size: int,
     file_type: str,
     research_direction: str = "object_detection",
+    is_temporary: bool = False,
+    conversation_id: UUID | None = None,
 ) -> Document:
-    """创建文献数据库记录。"""
+    """创建文献数据库记录。
+
+    is_temporary=True 时为 AI 问答区上传的临时文档，绑定到 conversation_id，
+    不进入文献库列表、不参与全局检索，随对话删除而清理。
+    """
     document = Document(
         user_id=user_id,
         title=title,
@@ -43,6 +49,8 @@ async def create_document_record(
         status="pending",
         chunk_count=0,
         research_direction=research_direction,
+        is_temporary=is_temporary,
+        conversation_id=conversation_id,
     )
     db.add(document)
     await db.commit()
@@ -80,9 +88,15 @@ async def list_documents(
     offset: int = 0,
     research_direction: str | None = None,
     user_id: UUID | None = None,
+    include_temp: bool = False,
 ) -> list[Document]:
-    """查询文献列表，按创建时间倒序。"""
+    """查询文献列表，按创建时间倒序。
+
+    默认排除临时文档（问答区上传、仅绑定单次对话），使其不出现在文献库列表中。
+    """
     stmt = select(Document).order_by(Document.created_at.desc())
+    if not include_temp:
+        stmt = stmt.where(Document.is_temporary.is_(False))
     if research_direction:
         stmt = stmt.where(Document.research_direction == research_direction)
     if user_id:
@@ -140,6 +154,27 @@ async def delete_document(
             file_path.unlink()
     except OSError as exc:
         logger.warning("删除文献文件失败 %s: %s", file_path, exc)
+
+
+async def delete_temp_docs_for_conversation(
+    db: AsyncSession,
+    conversation_id: UUID,
+) -> int:
+    """删除某会话绑定的所有临时文档（含分块与本地文件）。
+
+    会话删除时主动清理，避免遗留临时文件。数据库层的 ON DELETE CASCADE
+    也会清除记录，但本函数额外负责删除磁盘文件。返回删除的文档数。
+    """
+    result = await db.execute(
+        select(Document).where(
+            Document.conversation_id == conversation_id,
+            Document.is_temporary.is_(True),
+        )
+    )
+    temp_docs = list(result.scalars().all())
+    for doc in temp_docs:
+        await delete_document(db, doc)
+    return len(temp_docs)
 
 
 async def process_and_store_document(
@@ -212,14 +247,8 @@ async def process_and_store_document(
             chunk_meta["doc_title"] = parsed.metadata["title"]
         if parsed.metadata.get("author"):
             chunk_meta["doc_author"] = parsed.metadata["author"]
-
-        # 尝试从 sections 补充页码信息
-        if parsed.sections and "paragraph_index" in chunk_meta:
-            para_idx = chunk_meta["paragraph_index"]
-            if para_idx < len(parsed.sections):
-                section = parsed.sections[para_idx]
-                if "page" in section:
-                    chunk_meta["page"] = section["page"]
+        # page 字段已由 split_text_semantic 通过 page_map 正确写入 chunk.metadata，
+        # 不再重复回填（旧逻辑用 paragraph_index 直接索引 sections 数组导致索引错位）。
 
         db_chunk = DocumentChunk(
             document_id=document.id,

@@ -1,39 +1,198 @@
 {% if not chunks %}
 <div class="text-center text-muted py-3">暂无分块数据</div>
 {% else %}
-<div class="table-responsive">
-    <table class="table table-sm table-hover">
-        <thead class="table-light">
-            <tr>
-                <th style="width:60px">#</th>
-                <th>内容预览</th>
-                <th style="width:100px">向量维度</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for chunk in chunks %}
-            <tr>
-                <td class="text-muted">{{ chunk.chunk_index }}</td>
-                <td>
-                    {% set heading = chunk.chunk_metadata.get('heading') if chunk.chunk_metadata else None %}
-                    {% if heading %}
-                    <span class="badge bg-secondary me-1">{{ heading[:40] }}{% if heading|length > 40 %}...{% endif %}</span>
-                    {% endif %}
-                    <div class="text-truncate" style="max-width: 600px;" title="{{ chunk.content | e }}">
-                        {{ chunk.content[:200] | e }}{% if chunk.content | length > 200 %}...{% endif %}
-                    </div>
-                    {% set page = chunk.chunk_metadata.get('page') if chunk.chunk_metadata %}
-                    {% set token_count = chunk.chunk_metadata.get('token_count') if chunk.chunk_metadata %}
-                    <small class="text-muted">
-                        {% if page %}第 {{ page }} 页{% endif %}
-                        {% if token_count %}&middot; {{ token_count }} tokens{% endif %}
-                    </small>
-                </td>
-                <td><span class="badge bg-light text-dark">{{ chunk.embedding | length }}</span></td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
+{# ── 统计摘要 ── #}
+{% set total = chunks | length %}
+{% set vec_dim = chunks[0].embedding | length if chunks else 0 %}
+{% set pages_set = [] %}
+{% for c in chunks %}
+  {% set p = c.chunk_metadata.get('page') if c.chunk_metadata else None %}
+  {% if p and p not in pages_set %}{% set _ = pages_set.append(p) %}{% endif %}
+{% endfor %}
+
+<div class="d-flex flex-wrap gap-3 mb-3 small text-muted">
+  <span>📦 共 <strong>{{ total }}</strong> 个分块</span>
+  <span>🔢 向量维度 <strong>{{ vec_dim }}</strong></span>
+  {% if pages_set %}
+  <span>📄 覆盖 <strong>{{ pages_set | length }}</strong> 页</span>
+  {% endif %}
 </div>
-<small class="text-muted">共 {{ chunks | length }} 个分块，每个向量 {{ chunks[0].embedding | length if chunks else 0 }} 维</small>
+
+{# ── 控制栏 ── #}
+<div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+  <input id="chunk-search" type="text" class="form-control form-control-sm"
+         style="max-width:220px" placeholder="搜索内容…" oninput="filterChunks()">
+  <select id="chunk-page-size" class="form-select form-select-sm" style="width:auto"
+          onchange="changePage(1)">
+    <option value="20">20 条/页</option>
+    <option value="50">50 条/页</option>
+    <option value="100">100 条/页</option>
+  </select>
+  <span class="ms-auto small text-muted" id="chunk-range-label"></span>
+</div>
+
+{# ── 切片表格 ── #}
+<div class="table-responsive">
+  <table class="table table-sm table-hover align-middle mb-1" id="chunk-table">
+    <thead class="table-light">
+      <tr>
+        <th style="width:50px">#</th>
+        <th>内容预览</th>
+        <th style="width:70px">页码</th>
+        <th style="width:75px">Tokens</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for chunk in chunks %}
+      {% set cid = loop.index0 %}
+      {% set meta = chunk.chunk_metadata or {} %}
+      {% set heading = meta.get('heading') %}
+      {% set page    = meta.get('page') %}
+      {% set tokens  = meta.get('token_count') %}
+      {% set trunc   = meta.get('truncated') %}
+      <tr class="chunk-row" data-content="{{ chunk.content | e }}">
+        <td class="text-muted fw-bold">{{ chunk.chunk_index }}</td>
+        <td>
+          {% if heading %}
+          <span class="badge bg-secondary me-1 text-truncate" style="max-width:200px"
+                title="{{ heading | e }}">{{ heading[:35] }}{% if heading | length > 35 %}…{% endif %}</span>
+          {% endif %}
+          {% if trunc %}
+          <span class="badge bg-warning text-dark me-1">截断</span>
+          {% endif %}
+          {# 折叠/展开预览 #}
+          <div class="chunk-preview text-truncate" style="max-width:560px;cursor:pointer"
+               title="点击展开/收起" onclick="toggleChunk(this)">
+            {{ chunk.content[:180] | e }}{% if chunk.content | length > 180 %}…{% endif %}
+          </div>
+          <div class="chunk-full d-none">
+            <pre class="p-2 bg-light rounded small" style="white-space:pre-wrap;word-break:break-word;max-height:260px;overflow-y:auto">{{ chunk.content | e }}</pre>
+            <button class="btn btn-link btn-sm p-0 text-muted" onclick="toggleChunk(this.previousElementSibling.previousElementSibling)">▲ 收起</button>
+          </div>
+        </td>
+        <td class="text-center">
+          {% if page %}
+          <span class="badge bg-light text-dark border">p.{{ page }}</span>
+          {% else %}
+          <span class="text-muted">—</span>
+          {% endif %}
+        </td>
+        <td class="text-center">
+          {% if tokens %}
+          <span class="badge bg-light text-dark border">{{ tokens }}</span>
+          {% else %}
+          <span class="text-muted">—</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{# ── 分页控件 ── #}
+<div class="d-flex align-items-center justify-content-between mt-2">
+  <nav>
+    <ul class="pagination pagination-sm mb-0" id="chunk-pagination"></ul>
+  </nav>
+</div>
+
+<script>
+(function () {
+  const ROWS_ALL = Array.from(document.querySelectorAll('#chunk-table tbody .chunk-row'));
+  let filtered = ROWS_ALL.slice();
+  let currentPage = 1;
+
+  function pageSize() {
+    return parseInt(document.getElementById('chunk-page-size').value, 10);
+  }
+
+  function render() {
+    const ps = pageSize();
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / ps));
+    if (currentPage > totalPages) currentPage = totalPages;
+    const start = (currentPage - 1) * ps;
+    const end = Math.min(start + ps, total);
+
+    // 隐藏所有行，显示当前页
+    ROWS_ALL.forEach(r => r.style.display = 'none');
+    filtered.slice(start, end).forEach(r => r.style.display = '');
+
+    // 更新范围标签
+    document.getElementById('chunk-range-label').textContent =
+      total ? `显示 ${start + 1}–${end} / ${total}` : '无结果';
+
+    // 渲染分页按钮
+    buildPagination(totalPages);
+  }
+
+  function buildPagination(totalPages) {
+    const ul = document.getElementById('chunk-pagination');
+    ul.innerHTML = '';
+    if (totalPages <= 1) return;
+
+    const mkLi = (label, page, disabled, active) => {
+      const li = document.createElement('li');
+      li.className = 'page-item' + (disabled ? ' disabled' : '') + (active ? ' active' : '');
+      const a = document.createElement('a');
+      a.className = 'page-link';
+      a.href = '#';
+      a.textContent = label;
+      if (!disabled) a.onclick = e => { e.preventDefault(); changePage(page); };
+      li.appendChild(a);
+      return li;
+    };
+
+    ul.appendChild(mkLi('«', 1, currentPage === 1, false));
+    ul.appendChild(mkLi('‹', currentPage - 1, currentPage === 1, false));
+
+    // 显示前后2页
+    const range = [];
+    for (let p = Math.max(1, currentPage - 2); p <= Math.min(totalPages, currentPage + 2); p++) {
+      range.push(p);
+    }
+    if (range[0] > 1) {
+      ul.appendChild(mkLi('1', 1, false, false));
+      if (range[0] > 2) ul.appendChild(mkLi('…', null, true, false));
+    }
+    range.forEach(p => ul.appendChild(mkLi(p, p, false, p === currentPage)));
+    if (range[range.length - 1] < totalPages) {
+      if (range[range.length - 1] < totalPages - 1) ul.appendChild(mkLi('…', null, true, false));
+      ul.appendChild(mkLi(totalPages, totalPages, false, false));
+    }
+
+    ul.appendChild(mkLi('›', currentPage + 1, currentPage === totalPages, false));
+    ul.appendChild(mkLi('»', totalPages, currentPage === totalPages, false));
+  }
+
+  window.changePage = function (p) {
+    currentPage = p;
+    render();
+    document.getElementById('chunk-table').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  window.filterChunks = function () {
+    const q = document.getElementById('chunk-search').value.trim().toLowerCase();
+    filtered = q
+      ? ROWS_ALL.filter(r => r.dataset.content.toLowerCase().includes(q))
+      : ROWS_ALL.slice();
+    currentPage = 1;
+    render();
+  };
+
+  window.toggleChunk = function (preview) {
+    const full = preview.nextElementSibling;
+    if (full.classList.contains('d-none')) {
+      preview.style.display = 'none';
+      full.classList.remove('d-none');
+    } else {
+      full.classList.add('d-none');
+      preview.style.display = '';
+    }
+  };
+
+  render();
+})();
+</script>
 {% endif %}

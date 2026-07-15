@@ -1,6 +1,7 @@
 """文献模型。"""
 
-from sqlalchemy import Column, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, Text
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from app.models.base import BaseModel
@@ -42,6 +43,19 @@ class Document(BaseModel):
         Integer,
         nullable=False,
         default=0,
+    )
+    # 临时文档：由 AI 问答区上传，仅绑定单次对话分析，不进入文献库、不参与全局检索
+    is_temporary = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        index=True,
+    )
+    conversation_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
     )
 
     user = relationship("User", backref="documents")

@@ -220,6 +220,10 @@ async def _embed_texts_uncached(texts: list[str]) -> list[list[float]]:
     # OpenAI 兼容接口（默认）
     embedding_base_url = settings.embedding_base_url or settings.llm_base_url
     batch_size = settings.embedding_batch_size
+    # DashScope 的 OpenAI 兼容端点单次最多 10 条，超出会返回 400。
+    # 检测到该端点时收紧批量上限，避免重新分块后未缓存批次超限报错。
+    if "dashscope" in (embedding_base_url or "").lower():
+        batch_size = min(batch_size, 10)
     batches = [texts[i : i + batch_size] for i in range(0, len(texts), batch_size)]
     results = await asyncio.gather(
         *(

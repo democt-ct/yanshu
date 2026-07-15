@@ -63,27 +63,34 @@ class Chunk:
 
 def _build_heading_map(
     sections: list[dict[str, Any]],
-) -> dict[int, str]:
-    """从 PDF sections 构建段落索引 -> 最近标题的映射。
+) -> tuple[dict[int, str], dict[int, int]]:
+    """从 sections 构建段落索引 -> 最近标题 / 页码的映射。
 
-    遍历 sections 中的 heading 条目，记录每个 heading 之后的 paragraph 属于哪个标题。
-    返回 {paragraph_index: heading_text} 映射。
+    只计入 type='paragraph' 的 section，与 split_text_semantic 直接
+    从 sections 提取段落时的序号保持一致，避免用重分割后的文本索引错位。
+
+    Returns:
+        (heading_map, page_map)
+        heading_map: {para_idx: heading_text}
+        page_map:    {para_idx: page_num}
     """
     heading_map: dict[int, str] = {}
+    page_map: dict[int, int] = {}
     current_heading = ""
+    current_page = 1
     para_idx = 0
     for sec in sections:
+        # 任意类型的 section 都可能携带 page，优先更新当前页码
+        if "page" in sec:
+            current_page = sec["page"]
         if sec.get("type") == "heading":
             current_heading = sec.get("text", "").strip()
         elif sec.get("type") == "paragraph":
-            # 如果该段落紧跟在标题后，映射到该标题
             if current_heading:
                 heading_map.setdefault(para_idx, current_heading)
+            page_map[para_idx] = current_page
             para_idx += 1
-        elif sec.get("type") == "page":
-            # 页面标记不改变段落计数
-            pass
-    return heading_map
+    return heading_map, page_map
 
 
 def split_text_semantic(
@@ -96,18 +103,19 @@ def split_text_semantic(
     """按语义边界（标题/段落/句子）和 token 数切分文本。
 
     策略：
-    1. 先按段落切分，保留段落结构。
-    2. 利用 PDF 标题层级作为硬分块边界。
+    1. 优先从 sections 中直接提取 paragraph 文本（及其页码/标题信息），
+       使 paragraph_index 与 heading_map/page_map 的索引严格对应。
+    2. 若无 sections，回退到对 text 做双换行分割。
     3. 对每个段落，按句子切分。
     4. 将句子组合成 chunk，保证 token 数不超过 chunk_size。
     5. 相邻 chunk 之间保留 overlap（按 token 数计算）。
-    6. 每个 chunk 注入标题上下文前缀。
+    6. 每个 chunk 注入标题上下文前缀，并在 metadata 中写入 page。
 
     Args:
-        text: 原始文本
+        text: 原始文本（无 sections 时使用）
         chunk_size: 每块最大 token 数
         chunk_overlap: 块间重叠 token 数
-        sections: PDF 解析出的 sections 列表（含 heading/paragraph 信息）
+        sections: 解析出的 sections 列表（含 heading/paragraph 信息）
         doc_title: 文档标题，用于上下文前缀
 
     Returns:
@@ -119,14 +127,23 @@ def split_text_semantic(
     if not text or not text.strip():
         return []
 
-    # 构建标题映射
+    # ── 段落来源 ──────────────────────────────────────────────────────────────
+    # 优先从 sections 直接提取 paragraph 文本，保持 para_idx 与 heading/page 映射一致。
     heading_map: dict[int, str] = {}
-    if sections:
-        heading_map = _build_heading_map(sections)
+    page_map: dict[int, int] = {}
 
-    paragraphs = _split_into_paragraphs(text)
-    if not paragraphs:
-        paragraphs = [text.strip()]
+    if sections:
+        heading_map, page_map = _build_heading_map(sections)
+        paragraphs = [
+            sec["text"].strip()
+            for sec in sections
+            if sec.get("type") == "paragraph" and sec.get("text", "").strip()
+        ]
+        if not paragraphs:
+            # sections 里没有 paragraph（如纯 txt），回退到文本分割
+            paragraphs = _split_into_paragraphs(text) or [text.strip()]
+    else:
+        paragraphs = _split_into_paragraphs(text) or [text.strip()]
 
     chunks: list[Chunk] = []
     current_chunk_sentences: list[str] = []
@@ -158,18 +175,18 @@ def split_text_semantic(
         prefix = _heading_prefix(heading)
         content = prefix + raw
 
-        chunks.append(
-            Chunk(
-                content=content,
-                metadata={
-                    "paragraph_index": current_chunk_paragraph_index,
-                    "sentence_start": sentence_index - len(current_chunk_sentences),
-                    "sentence_end": sentence_index - 1,
-                    "token_count": _count_tokens(content),
-                    "heading": heading or None,
-                },
-            )
-        )
+        meta: dict[str, Any] = {
+            "paragraph_index": current_chunk_paragraph_index,
+            "sentence_start": sentence_index - len(current_chunk_sentences),
+            "sentence_end": sentence_index - 1,
+            "token_count": _count_tokens(content),
+            "heading": heading or None,
+        }
+        # 从 page_map 取页码（sections 模式下才有）
+        if current_chunk_paragraph_index in page_map:
+            meta["page"] = page_map[current_chunk_paragraph_index]
+
+        chunks.append(Chunk(content=content, metadata=meta))
 
         # 保留 overlap
         overlap_sentences: list[str] = []
@@ -211,17 +228,20 @@ def split_text_semantic(
                 while start < len(tokens):
                     end = min(start + chunk_size, len(tokens))
                     fragment = encoder.decode(tokens[start:end])
+                    meta: dict[str, Any] = {
+                        "paragraph_index": para_idx,
+                        "sentence_start": sent_idx,
+                        "sentence_end": sent_idx,
+                        "token_count": end - start,
+                        "truncated": True,
+                        "heading": current_heading or None,
+                    }
+                    if para_idx in page_map:
+                        meta["page"] = page_map[para_idx]
                     chunks.append(
                         Chunk(
                             content=_heading_prefix(current_heading) + fragment,
-                            metadata={
-                                "paragraph_index": para_idx,
-                                "sentence_start": sent_idx,
-                                "sentence_end": sent_idx,
-                                "token_count": end - start,
-                                "truncated": True,
-                                "heading": current_heading or None,
-                            },
+                            metadata=meta,
                         )
                     )
                     start = end
@@ -230,17 +250,22 @@ def split_text_semantic(
                 continue
 
             # 超过 chunk_size → flush
-            if (
-                current_chunk_tokens + sentence_tokens > chunk_size
-                and current_chunk_sentences
-            ):
-                _flush_chunk(force=True, heading=current_heading)
-                current_chunk_paragraph_index = para_idx
-                # 重新获取当前标题（可能已经变了）
-                current_heading = heading_map.get(para_idx, current_heading)
+            # 用实际 joined（含 heading 前缀）的 token 数判断，避免 BPE 跨边界或
+            # heading 前缀拼接后超限
+            if current_chunk_sentences:
+                raw_candidate = " ".join(current_chunk_sentences + [sentence])
+                prefix = _heading_prefix(current_heading)
+                actual_candidate_tokens = _count_tokens(prefix + raw_candidate)
+                if actual_candidate_tokens > chunk_size:
+                    _flush_chunk(force=True, heading=current_heading)
+                    current_chunk_paragraph_index = para_idx
+                    # 重新获取当前标题（可能已经变了）
+                    current_heading = heading_map.get(para_idx, current_heading)
 
             current_chunk_sentences.append(sentence)
-            current_chunk_tokens += sentence_tokens
+            current_chunk_tokens = _count_tokens(
+                _heading_prefix(current_heading) + " ".join(current_chunk_sentences)
+            )
 
     # flush 最后一块
     _flush_chunk(force=True, heading=current_heading)
