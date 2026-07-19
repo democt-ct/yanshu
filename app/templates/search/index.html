@@ -74,6 +74,14 @@
                     <input class="form-check-input" type="checkbox" name="only_top_venues" value="true" {% if request.query_params.get('only_top_venues') == 'true' %}checked{% endif %}>
                     <span class="form-check-label">仅顶刊顶会</span>
                 </label>
+                <div class="btn-group btn-group-sm" role="group" aria-label="论文发表时间范围">
+                    <input type="radio" class="btn-check" name="time_range" id="time-range-2y" value="2y" checked>
+                    <label class="btn btn-outline-primary" for="time-range-2y">近 2 年</label>
+                    <input type="radio" class="btn-check" name="time_range" id="time-range-5y" value="5y">
+                    <label class="btn btn-outline-primary" for="time-range-5y">近 5 年</label>
+                    <input type="radio" class="btn-check" name="time_range" id="time-range-all" value="all">
+                    <label class="btn btn-outline-primary" for="time-range-all">全部</label>
+                </div>
             </div>
             <div class="mt-3">
                 <div class="small text-muted mb-2">检索方式</div>

@@ -56,6 +56,7 @@ async def _academic_results(
     only_top_venues: bool,
     sources: list[str] | None,
     search_mode: str = "structured",
+    time_range: str = "2y",
 ) -> dict:
     return await search_service.search_academic(
         q,
@@ -64,6 +65,7 @@ async def _academic_results(
         only_top_venues=only_top_venues,
         sources=sources,
         search_mode=search_mode,
+        time_range=time_range,
     )
 
 
@@ -75,10 +77,13 @@ async def search_api(
     only_top_venues: bool = Query(default=False),
     sources: list[str] | None = Query(default=None),
     search_mode: str = Query(default="structured", pattern="^(structured|redirect)$"),
+    time_range: str = Query(default="2y", pattern="^(2y|5y|all)$"),
     current_user: User = Depends(get_current_user),
 ) -> dict:
     """统一学术搜索 JSON 接口。"""
-    return await _academic_results(q, limit, direction, only_top_venues, sources, search_mode)
+    return await _academic_results(
+        q, limit, direction, only_top_venues, sources, search_mode, time_range
+    )
 
 
 @router.get("/htmx", response_class=HTMLResponse)
@@ -90,11 +95,14 @@ async def search_htmx(
     only_top_venues: bool = Query(default=False),
     sources: list[str] | None = Query(default=None),
     search_mode: str = Query(default="structured", pattern="^(structured|redirect)$"),
+    time_range: str = Query(default="2y", pattern="^(2y|5y|all)$"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
     """统一学术搜索 HTMX 片段。"""
-    results = await _academic_results(q, limit, direction, only_top_venues, sources, search_mode)
+    results = await _academic_results(
+        q, limit, direction, only_top_venues, sources, search_mode, time_range
+    )
     return templates.TemplateResponse(
         request,
         "search/results.html",
@@ -107,6 +115,7 @@ async def search_htmx(
             "source_statuses": results.get("source_statuses", []),
             "only_top_venues": only_top_venues,
             "search_mode": results.get("search_mode", search_mode),
+            "time_range": results.get("time_range", time_range),
             "bookmarked_ids": await _bookmarked_ids(db, current_user.id),
             "user": current_user,
         },
@@ -160,6 +169,7 @@ async def top_search_htmx(
             "external_links": results.get("external_links", []),
             "source_statuses": results.get("source_statuses", []),
             "only_top_venues": True,
+            "time_range": results.get("time_range", "2y"),
             "bookmarked_ids": await _bookmarked_ids(db, current_user.id),
             "user": current_user,
         },

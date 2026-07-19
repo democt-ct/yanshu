@@ -38,3 +38,5 @@ email-validator==2.3.0
 # ---------- Utilities ----------
 python-dotenv==1.2.2
 duckduckgo_search==7.5.1
+markdown==3.7
+playwright==1.55.0

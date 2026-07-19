@@ -23,6 +23,8 @@ class Message(BaseModel):
     )
     content = Column(Text, nullable=False)
     citations = Column(JSONB, nullable=False, default=list)
+    # 用户消息随附的文献信息（问答区上传的临时文献），每项含 document_id/file_name/file_type
+    attachments = Column(JSONB, nullable=False, default=list)
 
     __table_args__ = (
         CheckConstraint(

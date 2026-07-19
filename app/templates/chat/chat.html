@@ -832,6 +832,38 @@
 }
 .chat-theme .attached-doc-remove:hover { color: #ef4444; }
 
+/* 用户消息气泡内的附件 chip（随消息一起展示，持久化） */
+.chat-theme .msg-attachments {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 0.4rem;
+    align-items: flex-end;
+    width: 100%;
+}
+.chat-theme .msg-attachment-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    max-width: 100%;
+    font-size: 0.8rem;
+    background: #f0f9f5;
+    border: 1px solid #c3e8d9;
+    border-radius: 0.6rem;
+    padding: 0.4rem 0.7rem;
+    color: var(--chat-text);
+}
+.chat-theme .msg-attachment-chip .bi {
+    flex-shrink: 0;
+    color: var(--chat-accent);
+}
+.chat-theme .msg-attachment-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+
 /* 发送按钮 */
 .chat-theme .chat-send-btn {
     flex-shrink: 0;
@@ -1028,7 +1060,7 @@
                     </p>
                     <div class="quick-questions">
                         {% for q in quick_questions %}
-                        <button type="button" class="quick-question-card" onclick="sendQuickQuestion({{ q.question | tojson }})">
+                        <button type="button" class="quick-question-card" data-question="{{ q.question }}">
                             <span class="card-title">{{ q.title }}</span>
                             <span class="card-desc">{{ q.desc }}</span>
                         </button>
@@ -1125,5 +1157,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', path='js/chat.js') }}?v=39"></script>
+<script src="/static/js/chat.js?v=40"></script>
 {% endblock %}

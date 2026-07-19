@@ -2,79 +2,35 @@
 
 {% block title %}个人资料 - {{ app_name }}{% endblock %}
 
-{% block page_header %}
-{% from "macros/ui.html" import page_header %}
-{{ page_header('个人资料') }}
-{% endblock %}
-
 {% block content %}
 {% from "macros/badges.html" import direction_badge, role_badge %}
-{% from "macros/ui.html" import icon %}
+
+<section class="content-intro profile-intro">
+    <div>
+        <p class="content-kicker">ACCOUNT SETTINGS</p>
+        <h1>个人资料</h1>
+        <p>设置研究方向后，文献筛选、Wiki 聚合和智能问答都会优先使用该方向的内容。</p>
+    </div>
+</section>
 
 {% if setup %}
-<div class="alert alert-warning alert-dismissible fade show mb-4" role="alert">
-    <i class="bi bi-info-circle me-2"></i>
-    <strong>完善资料</strong> — 请先选择您的研究方向，系统将据此为您提供针对性的文献检索和智能问答服务。
-    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-</div>
+<div class="knowledge-note mb-4"><i class="bi bi-info-circle"></i><p><strong>还差一步：</strong>请选择研究方向，系统才能为你建立更贴近研究场景的内容入口。</p></div>
 {% endif %}
 
-<div class="row justify-content-center fade-in">
-    <div class="col-md-8 col-lg-6">
-        <div class="card border-0 shadow">
-            <div class="card-body p-4 p-md-5">
-                <div class="text-center mb-4">
-                    <div class="d-inline-flex align-items-center justify-content-center rounded-circle mb-3" style="width: 64px; height: 64px; background: linear-gradient(135deg, #c65d2a 0%, #e07b3c 100%);">
-                        {{ icon('person', size=1) }}
-                    </div>
-                    <h2 class="fw-bold">个人资料</h2>
-                </div>
-
-                <div class="card bg-light border-0 mb-4">
-                    <div class="card-body">
-                        <div class="row g-3">
-                            <div class="col-sm-4 text-muted small">用户名</div>
-                            <div class="col-sm-8 fw-semibold">{{ user.username }}</div>
-                            <div class="col-12"><hr class="my-1"></div>
-                            <div class="col-sm-4 text-muted small">邮箱</div>
-                            <div class="col-sm-8">{{ user.email }}</div>
-                            <div class="col-12"><hr class="my-1"></div>
-                            <div class="col-sm-4 text-muted small">角色</div>
-                            <div class="col-sm-8">{{ role_badge(user.role) }}</div>
-                            {% if user.research_direction %}
-                            <div class="col-12"><hr class="my-1"></div>
-                            <div class="col-sm-4 text-muted small">研究方向</div>
-                            <div class="col-sm-8">{{ direction_badge(user.research_direction, show_icon=True) }}</div>
-                            {% endif %}
-                        </div>
-                    </div>
-                </div>
-
-                <h5 class="mb-3 fw-bold">设置研究方向</h5>
-                <form action="/auth/profile" method="post">
-                    <div class="mb-3">
-                        <label for="research_direction" class="form-label">研究方向</label>
-                        <select class="form-select" id="research_direction" name="research_direction" required>
-                            {% for value, label in directions %}
-                            <option value="{{ value }}" {% if user.research_direction == value %}selected{% endif %}>
-                                {{ label }}
-                            </option>
-                            {% endfor %}
-                        </select>
-                        <div class="form-text">
-                            设置后，智能问答将优先基于您选择方向的文献资料进行回答。
-                        </div>
-                    </div>
-                    <div class="d-flex gap-2">
-                        <button type="submit" class="btn btn-primary">
-                            {{ icon('check-lg', size=6) }}
-                            保存设置
-                        </button>
-                        <a href="/chat" class="btn btn-outline-secondary">返回问答</a>
-                    </div>
-                </form>
-            </div>
-        </div>
-    </div>
+<div class="settings-sheet">
+    <section class="account-identity">
+        <div class="profile-avatar"><i class="bi bi-person"></i></div>
+        <div><h2>{{ user.username }}</h2><p>{{ user.email }}</p><div class="d-flex gap-2 flex-wrap">{{ role_badge(user.role) }}{% if user.research_direction %}{{ direction_badge(user.research_direction, show_icon=True) }}{% endif %}</div></div>
+    </section>
+    <section class="settings-form">
+        <div class="settings-heading"><div><p class="section-label">研究偏好</p><h2>研究方向</h2><p>它决定系统默认展示的文献范围与知识上下文。</p></div></div>
+        <form action="/auth/profile" method="post" class="row g-3 align-items-end">
+            <div class="col-md-8"><label for="research_direction" class="form-label">选择方向</label><select class="form-select form-select-lg" id="research_direction" name="research_direction" required>{% for value, label in directions %}<option value="{{ value }}" {% if user.research_direction == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+            <div class="col-md-4 d-grid"><button type="submit" class="btn btn-primary btn-lg">保存设置</button></div>
+        </form>
+    </section>
+    <section class="settings-links">
+        <span>设置完成后可继续：</span><a href="/chat">智能问答</a><a href="/wiki">知识库 Wiki</a><a href="/documents">文献资料</a>
+    </section>
 </div>
 {% endblock %}

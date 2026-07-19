@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 
-ANALYSIS_PROMPT = """你是一位知识库整理专家。请阅读以下文献内容，提取核心知识并返回严格的 JSON。
+ANALYSIS_PROMPT = """你是一位知识库整理专家，专注于{direction_label}领域。请阅读以下文献内容，提取与该研究方向相关的核心知识并返回严格的 JSON。
 
 文献内容：
 {text}
@@ -125,8 +125,17 @@ def _pseudo_analysis(text: str, max_entities: int, max_topics: int) -> dict[str,
     }
 
 
-async def analyze_document(text: str) -> dict[str, Any]:
-    """对文献文本做结构化分析。"""
+async def analyze_document(text: str, research_direction: str | None = None) -> dict[str, Any]:
+    """对文献文本做结构化分析。
+
+    Args:
+        text: 文献全文
+        research_direction: 研究方向 key（如 "deep_clustering"），用于向 LLM 提供领域上下文
+    """
+    from app.constants import DIRECTION_LABELS
+
+    direction_label = DIRECTION_LABELS.get(research_direction or "", "人工智能与机器学习")
+
     if not settings.llm_api_key:
         logger.debug("LLM_API_KEY 为空，使用伪模式分析")
         return _pseudo_analysis(
@@ -138,6 +147,7 @@ async def analyze_document(text: str) -> dict[str, Any]:
     # 测试模式下如果 API Key 无效（401），回退到伪模式，避免测试失败
     prompt = ANALYSIS_PROMPT.format(
         text=text[:8000],
+        direction_label=direction_label,
         max_entities=settings.wiki_max_entities_per_doc,
         max_topics=settings.wiki_max_topics_per_doc,
     )
@@ -575,7 +585,7 @@ async def ingest_document(db: AsyncSession, document: Document, text: str) -> li
         return []
 
     try:
-        analysis = await analyze_document(text)
+        analysis = await analyze_document(text, research_direction=document.research_direction)
         pages = await generate_wiki_pages(db, document, analysis)
         await update_index_page(db, research_direction=document.research_direction)
         await update_log_page(
@@ -601,3 +611,88 @@ async def ingest_document(db: AsyncSession, document: Document, text: str) -> li
         await db.commit()
         await db.refresh(error_page)
         return [error_page]
+
+
+async def save_analysis_to_wiki(
+    db: AsyncSession,
+    *,
+    title: str,
+    content: str,
+    research_direction: str,
+    document_id: str | None = None,
+) -> WikiPage:
+    """将精读分析结果持久化为 wiki analysis 类型页面。
+
+    按研究方向严格隔离：页面的 research_direction 固定为传入值，
+    只有同方向的用户才能在 wiki 列表中看到此页面。
+    每次调用生成唯一 slug（含时间戳），同一论文可多次保存不同版本分析。
+    """
+    from uuid import UUID as _UUID
+
+    timestamp = now_iso()
+    slug = slugify(f"analysis-{title}-{timestamp}")
+    # 极低概率 slug 碰撞时追加毫秒
+    import time as _time
+    slug = f"{slug}-{int(_time.time() * 1000) % 100000}"
+
+    doc_uuid: _UUID | None = None
+    if document_id:
+        try:
+            doc_uuid = _UUID(document_id)
+        except ValueError:
+            pass
+
+    page = WikiPage(
+        page_type="analysis",
+        slug=slug,
+        title=title,
+        content=content,
+        frontmatter={},
+        status="completed",
+        research_direction=research_direction,
+        document_id=doc_uuid,
+    )
+    db.add(page)
+    await db.flush()
+
+    # 生成 embedding（失败不阻断保存）
+    try:
+        from app.services.embedding_service import embed_texts
+        embeddings = await embed_texts([f"{title}\n{content[:500]}"])
+        if embeddings:
+            page.embedding = embeddings[0]
+    except Exception:
+        logger.exception("Wiki analysis 向量化失败，跳过")
+
+    await db.commit()
+    await db.refresh(page)
+    return page
+
+
+async def update_analysis_page(
+    db: AsyncSession,
+    slug: str,
+    content: str,
+) -> WikiPage | None:
+    """更新 analysis 类型页面的内容，重新生成 embedding。"""
+    result = await db.execute(
+        select(WikiPage).where(WikiPage.slug == slug, WikiPage.page_type == "analysis")
+    )
+    page = result.scalar_one_or_none()
+    if page is None:
+        return None
+
+    page.content = content
+    await db.flush()
+
+    try:
+        from app.services.embedding_service import embed_texts
+        embeddings = await embed_texts([f"{page.title}\n{content[:500]}"])
+        if embeddings:
+            page.embedding = embeddings[0]
+    except Exception:
+        logger.exception("Wiki analysis 更新向量化失败，跳过")
+
+    await db.commit()
+    await db.refresh(page)
+    return page

@@ -5,6 +5,7 @@ import logging
 import re as _re
 import uuid as _uuid
 from collections.abc import AsyncGenerator
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path as _Path
 from typing import Any
@@ -45,6 +46,7 @@ from app.services.intent_service import (
     classify_recommendation_intent,
     is_recent_request,
     is_recommendation_request,
+    should_show_citations,
 )
 from app.services.rag_service import (
     build_citations_list,
@@ -53,6 +55,7 @@ from app.services.rag_service import (
     retrieve_general_web_results,
     stream_answer,
 )
+from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.rate_limit_service import (
     check_stop_rate_limit,
     check_stream_rate_limit,
@@ -73,6 +76,51 @@ def _chat_build_display_file_name(title: str | None, file_type: str, fallback: s
         if clean:
             return f"{clean}.{file_type}"
     return fallback or f"{_uuid.uuid4()}.{file_type}"
+
+async def _build_message_attachments(
+    db: AsyncSession,
+    document_ids: list[UUID] | None,
+    user_id: UUID,
+) -> list[dict[str, str]]:
+    """按 document_ids 查出文件名，构建用户消息的附件信息。
+
+    用于把问答区上传的文献随用户消息一起持久化展示。查不到的 id 静默跳过，
+    不阻断问答主流程。返回的每项含 document_id / file_name / file_type。
+    """
+    if not document_ids:
+        return []
+
+    from sqlalchemy import select
+
+    from app.models.document import Document
+
+    attachments: list[dict[str, str]] = []
+    try:
+        result = await db.execute(
+            select(Document).where(
+                Document.id.in_(document_ids),
+                Document.user_id == user_id,
+            )
+        )
+        docs = {doc.id: doc for doc in result.scalars().all()}
+    except Exception:
+        logger.warning("构建消息附件信息失败，忽略附件展示")
+        return []
+
+    # 保持传入顺序
+    for doc_id in document_ids:
+        doc = docs.get(doc_id)
+        if doc is None:
+            continue
+        attachments.append(
+            {
+                "document_id": str(doc.id),
+                "file_name": doc.file_name or (doc.title or "未命名文献"),
+                "file_type": doc.file_type or "",
+            }
+        )
+    return attachments
+
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -251,6 +299,7 @@ async def chat_page(
                     "role": m.role,
                     "content": m.content,
                     "citations": m.citations or [],
+                    "attachments": m.attachments or [],
                     "created_at": m.created_at,
                 }
                 for m in raw_messages
@@ -343,16 +392,28 @@ async def _stream_answer_for_conversation(
     stop_signal: StopSignal | None = None,
     mode: str = "default",
     deep_reading_context: str | None = None,
+    research_direction: str | None = None,
+    doc_title: str | None = None,
+    show_citations: bool = False,
+    cache_key: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """为指定会话流式生成回答并持久化助手消息。
 
     注意：流式生成不持有数据库连接，仅在最后保存消息时新建会话，避免长时间占用连接。
+
+    cache_key 非空时，普通知识问答成功生成后将答案写入 Redis 缓存，供同方向重复提问命中。
     """
     full_answer = ""
     citations: list[dict[str, Any]] = []
     stopped_by_user = False
     generation_failed = False
     try:
+        # 精读模式：在回答正文前插入来源标注行（随消息一起持久化，不产生编号引用）
+        if mode == "deep_reading" and doc_title:
+            source_line = f"**分析来源：《{doc_title}》**\n\n"
+            full_answer += source_line
+            yield f"data: {json.dumps(source_line, ensure_ascii=False)}\n\n"
+
         async for token in stream_answer(
             query,
             local_items,
@@ -363,6 +424,7 @@ async def _stream_answer_for_conversation(
             stop_signal=stop_signal,
             mode=mode,
             deep_reading_context=deep_reading_context,
+            research_direction=research_direction,
         ):
             if stop_signal and await stop_signal.check():
                 stopped_by_user = True
@@ -375,9 +437,11 @@ async def _stream_answer_for_conversation(
         if stop_signal and await stop_signal.check():
             stopped_by_user = True
 
-        # 只有文献类意图（本地文献/学术论文检索）才给出引用，普通知识问答不引用
-        is_literature_mode = bool(local_items or web_papers)
-        if use_knowledge_base and not stopped_by_user and is_literature_mode:
+        # 仅当 show_citations=True（用户明确要求推荐/检索/综述）时才构建引用列表；
+        # 精读模式通过"分析来源"行标注，普通问答不打扰用户。
+        if show_citations and not stopped_by_user and (
+            local_items or web_papers or general_web_results
+        ):
             citations = build_citations_list(local_items, web_papers, general_web_results)
     except Exception:
         generation_failed = True
@@ -392,15 +456,41 @@ async def _stream_answer_for_conversation(
         if answer_to_save.strip():
             try:
                 async with AsyncSessionLocal() as session:
-                    await add_message(
+                    saved_msg = await add_message(
                         session,
                         conversation_id,
                         "assistant",
                         answer_to_save,
                         citations=citations,
                     )
+                # 精读模式：发送 ANALYSIS_DONE 事件，前端渲染"保存到 Wiki"按钮
+                if (
+                    mode == "deep_reading"
+                    and not generation_failed
+                    and not stopped_by_user
+                    and saved_msg is not None
+                    and doc_title
+                ):
+                    yield (
+                        f"data: [ANALYSIS_DONE] {json.dumps({'message_id': str(saved_msg.id), 'title': doc_title}, ensure_ascii=False)}\n\n"
+                    )
             except Exception:
                 logger.exception("保存助手消息失败")
+        # 普通知识问答成功生成后写入缓存（未被中断、未失败、有实际内容）
+        if (
+            cache_key
+            and not generation_failed
+            and not stopped_by_user
+            and full_answer.strip()
+        ):
+            try:
+                await get_search_cache().set_json(
+                    cache_key,
+                    {"answer": full_answer},
+                    ttl=settings.qa_cache_ttl_seconds,
+                )
+            except Exception:
+                logger.exception("写入 Q&A 缓存失败")
         if citations:
             yield f"data: [CITATIONS] {json.dumps(citations, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
@@ -635,12 +725,19 @@ async def chat_stream_with_history(
     # 预先判断是否推荐类请求（不需要知识库检索）
     is_recommend = False
     prefer_recent = False
+    rule_recommend = is_recommendation_request(query)
     if settings.recommendation_llm_intent_detection_enabled and settings.llm_api_key:
         intent_result = await classify_recommendation_intent(query)
-        is_recommend = intent_result["intent"] != "not_recommendation"
-        prefer_recent = intent_result["intent"] == "recommend_recent"
+        # 明确命中推荐关键词时，LLM 只用于判断时间偏好，不能否决推荐意图。
+        # 这样可避免分类偶发误判让请求错误地落入普通问答链路。
+        is_recommend = rule_recommend or intent_result["intent"] != "not_recommendation"
+        prefer_recent = (
+            intent_result["intent"] == "recommend_recent"
+            if intent_result["intent"] != "not_recommendation"
+            else is_recent_request(query)
+        )
     else:
-        is_recommend = is_recommendation_request(query)
+        is_recommend = rule_recommend
         prefer_recent = is_recent_request(query)
 
     # 推荐类请求走独立路径
@@ -665,7 +762,8 @@ async def chat_stream_with_history(
                 [{"role": msg.role, "content": msg.content} for msg in history]
             )
             if not skip_user_message:
-                await add_message(db, conversation_id, "user", query)
+                attachments = await _build_message_attachments(db, document_ids, current_user.id)
+                await add_message(db, conversation_id, "user", query, attachments=attachments)
             recommendation_hint = _build_contextual_recommendation_hint(query, previous_messages)
             recommendations = await get_recommended_papers(
                 db,
@@ -694,7 +792,8 @@ async def chat_stream_with_history(
 
             # 保存用户提问（重试时跳过，避免重复保存）
             if not skip_user_message:
-                await add_message(db, conversation_id, "user", query)
+                attachments = await _build_message_attachments(db, document_ids, current_user.id)
+                await add_message(db, conversation_id, "user", query, attachments=attachments)
 
             # 获取历史消息（不包含刚保存的当前问题），并截断避免超出上下文窗口
             history = await get_messages(db, conversation_id, current_user.id)
@@ -704,6 +803,21 @@ async def chat_stream_with_history(
 
             # 统一意图分流：一次分类同时得到检索路径与回答模式
             intent = await classify_intent(query, include_web)
+
+            # 问答区显式挂载了文献 → 强制精读该文献。
+            # 临时文档不分块，向量检索取不到内容，必须走全文精读；
+            # 且用户挂载文档的意图就是分析这篇，无论提问是否含"精读"关键词。
+            if document_ids and intent.answer_mode != "deep_reading":
+                intent = replace(
+                    intent,
+                    category="literature",
+                    answer_mode="deep_reading",
+                    use_local_docs=True,
+                    use_academic_search=False,
+                    use_general_web=False,
+                    reason=intent.reason + " + 挂载文献强制精读",
+                )
+
             use_knowledge_base = (
                 intent.use_local_docs
                 or intent.use_academic_search
@@ -716,13 +830,14 @@ async def chat_stream_with_history(
             web_papers: list[dict[str, Any]] = []
             general_web_results: list[dict[str, Any]] = []
             deep_reading_context: str | None = None
+            doc_title: str | None = None
 
             effective_document_ids = document_ids or conversation.document_ids or None
 
             if intent.answer_mode == "deep_reading":
                 # 精读：绕过向量检索，直接重解析原文件取完整全文
                 yield "data: [STATUS] 正在读取文献全文...\n\n"
-                deep_reading_context, _doc_title = await retrieve_full_document(
+                deep_reading_context, doc_title = await retrieve_full_document(
                     db, effective_document_ids or [], current_user.id
                 )
                 yield "data: [STATUS] 正在生成精读分析...\n\n"
@@ -752,10 +867,35 @@ async def chat_stream_with_history(
                 general_web_results = await retrieve_general_web_results(query, limit=3)
             if use_knowledge_base and intent.answer_mode != "deep_reading":
                 yield "data: [STATUS] 正在生成回答...\n\n"
+            # 联网网页检索到结果时始终展示来源，避免用户只看到生成回答、
+            # 却无法确认网页搜索是否实际返回了内容。
+            show_citations = should_show_citations(query, intent) or bool(general_web_results)
+            # 仅对 knowledge 类且无历史对话的独立问答做缓存；上下文相关问题不缓存
+            cache_key: str | None = None
+            if (
+                settings.qa_cache_enabled
+                and intent.category == "knowledge"
+                and not previous_messages
+            ):
+                cache_key = build_qa_cache_key(current_user.research_direction, query)
 
         # 数据库会话关闭后，开始流式输出
         try:
             yield "data: [START]\n\n"
+            # 缓存命中：假流式输出缓存内容，省去一次 LLM 调用
+            if cache_key:
+                cached = await get_search_cache().get_json(cache_key)
+                if cached and cached.get("answer"):
+                    cached_answer_text: str = cached["answer"]
+                    for i in range(0, len(cached_answer_text), 8):
+                        yield f"data: {json.dumps(cached_answer_text[i:i+8], ensure_ascii=False)}\n\n"
+                    try:
+                        async with AsyncSessionLocal() as _cache_db:
+                            await add_message(_cache_db, conversation_id, "assistant", cached_answer_text)
+                    except Exception:
+                        logger.exception("保存缓存回答失败")
+                    yield "data: [DONE]\n\n"
+                    return
             async for chunk in _stream_answer_for_conversation(
                 conversation_id,
                 query,
@@ -768,6 +908,10 @@ async def chat_stream_with_history(
                 stop_signal=stop_signal,
                 mode=intent.answer_mode,
                 deep_reading_context=deep_reading_context,
+                research_direction=current_user.research_direction,
+                doc_title=doc_title,
+                show_citations=show_citations,
+                cache_key=cache_key,
             ):
                 yield chunk
         finally:
@@ -799,12 +943,18 @@ async def chat_stream(
     # 预先判断推荐类请求
     is_recommend = False
     prefer_recent = False
+    rule_recommend = is_recommendation_request(query)
     if settings.recommendation_llm_intent_detection_enabled and settings.llm_api_key:
         intent_result = await classify_recommendation_intent(query)
-        is_recommend = intent_result["intent"] != "not_recommendation"
-        prefer_recent = intent_result["intent"] == "recommend_recent"
+        # 明确命中推荐关键词时，LLM 只用于判断时间偏好，不能否决推荐意图。
+        is_recommend = rule_recommend or intent_result["intent"] != "not_recommendation"
+        prefer_recent = (
+            intent_result["intent"] == "recommend_recent"
+            if intent_result["intent"] != "not_recommendation"
+            else is_recent_request(query)
+        )
     else:
-        is_recommend = is_recommendation_request(query)
+        is_recommend = rule_recommend
         prefer_recent = is_recent_request(query)
 
     # 推荐类请求走独立路径
@@ -817,7 +967,12 @@ async def chat_stream(
                 document_ids=document_ids,
             )
             if not skip_user_message:
-                await add_message(db, conversation.id, "user", query)
+                attachments = await _build_message_attachments(
+                    db, document_ids, current_user.id
+                )
+                await add_message(
+                    db, conversation.id, "user", query, attachments=attachments
+                )
             recommendations = await get_recommended_papers(
                 db,
                 current_user.id,
@@ -844,10 +999,28 @@ async def chat_stream(
                 document_ids=document_ids,
             )
             if not skip_user_message:
-                await add_message(db, conversation.id, "user", query)
+                attachments = await _build_message_attachments(
+                    db, document_ids, current_user.id
+                )
+                await add_message(
+                    db, conversation.id, "user", query, attachments=attachments
+                )
 
             # 统一意图分类：一次决策拿到 category + answer_mode + 检索标志
             route_decision = await classify_intent(query, include_web)
+
+            # 问答区显式挂载了文献 → 强制精读该文献（同 chat_stream_with_history）。
+            if document_ids and route_decision.answer_mode != "deep_reading":
+                route_decision = replace(
+                    route_decision,
+                    category="literature",
+                    answer_mode="deep_reading",
+                    use_local_docs=True,
+                    use_academic_search=False,
+                    use_general_web=False,
+                    reason=route_decision.reason + " + 挂载文献强制精读",
+                )
+
             use_knowledge_base = (
                 route_decision.use_local_docs
                 or route_decision.use_academic_search
@@ -860,10 +1033,11 @@ async def chat_stream(
             web_papers: list[dict[str, Any]] = []
             general_web_results: list[dict[str, Any]] = []
             deep_reading_context: str | None = None
+            doc_title: str | None = None
 
             if route_decision.answer_mode == "deep_reading":
                 yield "data: [STATUS] 正在读取文献全文...\n\n"
-                deep_reading_context, _doc_title = await retrieve_full_document(
+                deep_reading_context, doc_title = await retrieve_full_document(
                     db, document_ids or [], current_user.id
                 )
                 yield "data: [STATUS] 正在生成精读分析...\n\n"
@@ -893,10 +1067,31 @@ async def chat_stream(
                 general_web_results = await retrieve_general_web_results(query, limit=3)
             if use_knowledge_base and route_decision.answer_mode != "deep_reading":
                 yield "data: [STATUS] 正在生成回答...\n\n"
+            # 联网网页检索到结果时始终展示来源，避免用户只看到生成回答、
+            # 却无法确认网页搜索是否实际返回了内容。
+            show_citations = should_show_citations(query, route_decision) or bool(general_web_results)
+            # 仅对 knowledge 类做缓存（此端点新建会话，无历史对话，条件天然满足）
+            cache_key2: str | None = None
+            if settings.qa_cache_enabled and route_decision.category == "knowledge":
+                cache_key2 = build_qa_cache_key(current_user.research_direction, query)
 
         # 开始流式输出
         try:
             yield "data: [START]\n\n"
+            # 缓存命中：假流式输出，省去 LLM 调用
+            if cache_key2:
+                cached2 = await get_search_cache().get_json(cache_key2)
+                if cached2 and cached2.get("answer"):
+                    cached_text2: str = cached2["answer"]
+                    for i in range(0, len(cached_text2), 8):
+                        yield f"data: {json.dumps(cached_text2[i:i+8], ensure_ascii=False)}\n\n"
+                    try:
+                        async with AsyncSessionLocal() as _cdb2:
+                            await add_message(_cdb2, conversation.id, "assistant", cached_text2)
+                    except Exception:
+                        logger.exception("保存缓存回答失败")
+                    yield "data: [DONE]\n\n"
+                    return
             async for chunk in _stream_answer_for_conversation(
                 conversation.id,
                 query,
@@ -909,6 +1104,10 @@ async def chat_stream(
                 stop_signal=stop_signal,
                 mode=route_decision.answer_mode,
                 deep_reading_context=deep_reading_context,
+                research_direction=current_user.research_direction,
+                doc_title=doc_title,
+                show_citations=show_citations,
+                cache_key=cache_key2,
             ):
                 yield chunk
         finally:

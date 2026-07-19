@@ -268,6 +268,47 @@ class TestParseOpenalexResults:
         assert len(papers) == 1
         assert papers[0]["abstract"] == ""
 
+    def test_prefers_article_landing_page_over_openalex_record(self):
+        data = {
+            "results": [
+                {
+                    "id": "https://openalex.org/W123456789",
+                    "doi": "https://doi.org/10.1000/example",
+                    "title": "Sample Paper",
+                    "authorships": [],
+                    "primary_location": {
+                        "landing_page_url": "https://publisher.example/article/123",
+                        "source": {},
+                    },
+                    "best_oa_location": {
+                        "landing_page_url": "https://repository.example/record/123",
+                    },
+                    "open_access": {"is_oa": True},
+                }
+            ]
+        }
+
+        paper = _parse_openalex_results(data)[0]
+
+        assert paper["url"] == "https://publisher.example/article/123"
+        assert paper["open_access_url"] == "https://repository.example/record/123"
+
+    def test_uses_doi_when_openalex_has_no_article_landing_page(self):
+        data = {
+            "results": [
+                {
+                    "id": "https://openalex.org/W123456789",
+                    "doi": "10.1000/example",
+                    "title": "Sample Paper",
+                    "authorships": [],
+                    "primary_location": {"source": {}},
+                    "open_access": {},
+                }
+            ]
+        }
+
+        assert _parse_openalex_results(data)[0]["url"] == "https://doi.org/10.1000/example"
+
 
 class TestFilterPapersByKeywords:
     """测试关键词过滤。"""

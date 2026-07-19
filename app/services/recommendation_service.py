@@ -77,9 +77,64 @@ _DOMAIN_QUERY_EXPANSIONS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
             "visual defect detection",
         ),
     ),
+    # 医学图像分割扩展
+    (
+        ("医学图像分割", "medical image segmentation"),
+        (
+            "medical image segmentation",
+            "medical segmentation deep learning",
+            "u-net medical segmentation",
+            "3d medical image segmentation",
+        ),
+    ),
+    (
+        ("ct分割", "mri分割", "肿瘤分割", "器官分割", "病理分割"),
+        (
+            "medical image segmentation",
+            "organ segmentation deep learning",
+            "tumor segmentation",
+            "pathology image segmentation",
+        ),
+    ),
+    # 深度聚类扩展
+    (
+        ("深度聚类", "deep clustering"),
+        (
+            "deep clustering",
+            "deep embedded clustering",
+            "self-supervised clustering",
+            "contrastive clustering representation learning",
+        ),
+    ),
+    # 传统聚类扩展
+    (
+        ("聚类算法", "传统聚类", "clustering algorithm"),
+        (
+            "clustering algorithm",
+            "k-means clustering",
+            "spectral clustering",
+            "hierarchical clustering density",
+        ),
+    ),
+    (
+        ("谱聚类", "spectral clustering"),
+        (
+            "spectral clustering graph",
+            "spectral clustering algorithm",
+        ),
+    ),
+    (
+        ("对比学习", "自监督学习", "contrastive learning"),
+        (
+            "contrastive learning clustering",
+            "self-supervised representation learning clustering",
+            "contrastive self-supervised learning",
+        ),
+    ),
 ]
 
 _CHINESE_TOPIC_TERMS = (
+    # 检测类
     "金属表面缺陷",
     "工业缺陷",
     "表面缺陷",
@@ -88,8 +143,23 @@ _CHINESE_TOPIC_TERMS = (
     "异常检测",
     "目标检测",
     "小目标检测",
+    # 医学分割类
     "医学图像分割",
     "图像分割",
+    "ct分割",
+    "mri分割",
+    "病理分割",
+    "肿瘤分割",
+    "器官分割",
+    # 聚类类
+    "深度聚类",
+    "聚类算法",
+    "传统聚类",
+    "谱聚类",
+    "密度聚类",
+    "层次聚类",
+    "对比学习",
+    "自监督学习",
 )
 
 
@@ -282,6 +352,7 @@ _DIRECTION_BASE_QUERY: dict[str, str] = {
     "medical_segmentation": "medical image segmentation",
     "traditional_clustering": "clustering algorithm",
     "deep_clustering": "deep clustering",
+    "embodied_intelligence": "embodied intelligence robot learning",
 }
 
 
@@ -367,6 +438,34 @@ _DIRECTION_CORE_TERMS: dict[str, list[str]] = {
         "deep clustering",
         "深度聚类",
         "神经聚类",
+    ],
+    "embodied_intelligence": [
+        "embodied intelligence",
+        "embodied ai",
+        "embodied agent",
+        "robot learning",
+        "robotic manipulation",
+        "vision-language-action",
+        "vision language action model",
+        "vla model",
+        "imitation learning",
+        "reinforcement learning robot",
+        "sim-to-real",
+        "sim2real",
+        "robot policy learning",
+        "manipulation policy",
+        "navigation agent",
+        "embodied navigation",
+        "object manipulation",
+        "dexterous manipulation",
+        "diffusion policy",
+        "world model",
+        "具身智能",
+        "具身",
+        "机器人学习",
+        "机器人操作",
+        "模仿学习",
+        "策略学习",
     ],
 }
 
@@ -888,6 +987,7 @@ async def get_recommended_papers(
         keywords=keywords,
         topic_keywords=topic_keywords,
     )
+    expanded_match = False
     if relevant_papers:
         unique_papers = relevant_papers
         logger.info(
@@ -898,11 +998,21 @@ async def get_recommended_papers(
         )
     else:
         if research_direction:
-            # 用户已明确指定研究方向，过滤后无结果应保持空，不回退到未过滤结果
-            unique_papers = []
+            # 第二阶段仅放宽“细分主题必须全部命中”的条件，仍要求命中
+            # 研究方向核心词或至少一个用户关键词，避免无关论文凑数。
+            expanded = [
+                paper
+                for paper in unique_papers
+                if _paper_matches_direction(
+                    paper, research_direction, keywords, min_keyword_matches=1
+                )
+            ]
+            unique_papers = expanded
+            expanded_match = bool(expanded)
             logger.info(
-                "方向 %s 相关性过滤后无匹配论文，返回空结果",
+                "方向 %s 严格过滤无结果，扩展召回保留 %d 篇",
                 research_direction,
+                len(expanded),
             )
         else:
             # 无研究方向时，回退结果至少命中 1 个用户关键词，避免全部放行
@@ -944,7 +1054,8 @@ async def get_recommended_papers(
         )
         # 剔除相关性明显不足的论文，避免低相关结果进入候选池；
         # 若用户未提供任何关键词，则跳过相关性阈值过滤，避免把方向基础查询的所有结果都剔除
-        if keywords and scores["relevance_score"] < _MIN_RELEVANCE_SCORE:
+        min_relevance = 0.45 if expanded_match else _MIN_RELEVANCE_SCORE
+        if keywords and scores["relevance_score"] < min_relevance:
             logger.debug(
                 "论文 '%s' 相关性分数 %.2f 低于阈值 %.2f，跳过",
                 paper.get("title", "")[:50],

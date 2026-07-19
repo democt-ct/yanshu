@@ -3,8 +3,9 @@
 import asyncio
 import hashlib
 import logging
+import math
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote_plus
 
@@ -12,7 +13,11 @@ import httpx
 
 from app.config import get_settings
 from app.constants import TOP_VENUES, VENUE_ALIASES
-from app.services.cache_service import get_search_cache
+from app.services.browser_academic_search_service import (
+    browser_search_enabled_for,
+    search_browser_academic_sources,
+)
+from app.services.cache_service import build_search_cache_key, get_search_cache
 from app.services.http_client import get_async_client
 from app.services.stop_words import get_common_stop_words
 
@@ -52,6 +57,7 @@ NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
     "ruanmao": {"label": "学术导航", "domain": "ac.ruanmao.net", "search_url": "https://ac.ruanmao.net/", "mode": "navigation", "abstract": "no", "group": "navigation"},
     "yanweb": {"label": "科研导航", "domain": "www.yanweb.top", "search_url": "https://www.yanweb.top/", "mode": "navigation", "abstract": "no", "group": "navigation"},
     "openalex": {"label": "OpenAlex", "domain": "openalex.org", "search_url": "https://openalex.org/works?search={query}", "mode": "automatic", "abstract": "yes", "group": "global"},
+    "arxiv": {"label": "arXiv", "domain": "arxiv.org", "search_url": "https://arxiv.org/search/?query={query}&searchtype=all", "mode": "automatic", "abstract": "yes", "group": "global"},
     "pubmed": {"label": "PubMed", "domain": "pubmed.ncbi.nlm.nih.gov", "search_url": "https://pubmed.ncbi.nlm.nih.gov/?term={query}", "mode": "public_index", "abstract": "yes", "group": "biomedicine"},
     "x_mol": {"label": "X-MOL", "domain": "www.x-mol.com", "search_url": "https://www.x-mol.com/paper/search?q={query}", "mode": "verification", "abstract": "yes", "group": "china"},
     "google_scholar": {"label": "Google Scholar", "domain": "scholar.google.com", "search_url": "https://scholar.google.com/scholar?q={query}", "mode": "restricted", "abstract": "unknown", "group": "global"},
@@ -64,9 +70,57 @@ NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
 }
 
 SEARCH_MODES = {"structured", "redirect"}
+ACADEMIC_TIME_RANGES = {"2y", "5y", "all"}
 
 # Backward-compatible alias for templates and callers added before the navigation registry.
 PUBLIC_ACADEMIC_SOURCES = NAVIGATION_ACADEMIC_SOURCES
+
+
+def normalize_academic_time_range(time_range: str | None) -> str:
+    """Return a supported user-visible academic recommendation time range."""
+    return time_range if time_range in ACADEMIC_TIME_RANGES else "2y"
+
+
+def academic_from_year(time_range: str | None, *, current_year: int | None = None) -> int | None:
+    """Resolve the inclusive publication-year lower bound for a time-range choice."""
+    normalized = normalize_academic_time_range(time_range)
+    if normalized == "all":
+        return None
+    year = current_year or datetime.now(UTC).year
+    return year - (1 if normalized == "2y" else 4)
+
+
+def _paper_publication_year(paper: dict[str, Any]) -> int | None:
+    """Extract a usable four-digit publication year from a normalized paper record."""
+    match = re.search(r"(?:19|20)\d{2}", str(paper.get("published_date") or ""))
+    return int(match.group(0)) if match else None
+
+
+def _filter_papers_by_from_year(
+    papers: list[dict[str, Any]], from_year: int | None
+) -> list[dict[str, Any]]:
+    """Apply the recommendation time window as a hard filter when configured."""
+    if from_year is None:
+        return papers
+    return [
+        paper
+        for paper in papers
+        if (publication_year := _paper_publication_year(paper)) is not None
+        and publication_year >= from_year
+    ]
+
+
+def _recommendation_sort_key(paper: dict[str, Any]) -> tuple[float, bool, int, float]:
+    """Favor topical, recent work while normalizing citations for publication age."""
+    publication_year = _paper_publication_year(paper) or 0
+    age = max(datetime.now(UTC).year - publication_year + 1, 1) if publication_year else 99
+    normalized_impact = math.log1p(paper.get("cited_by_count", 0) or 0) / math.sqrt(age)
+    return (
+        float(paper.get("relevance_score", 0) or 0),
+        paper.get("journal_tier") == "顶刊/顶会",
+        publication_year,
+        normalized_impact,
+    )
 
 _CONTRIBUTION_CUES = (
     "we propose",
@@ -173,6 +227,48 @@ HIGH_CITATION_THRESHOLD = 100
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 SEMANTIC_SCHOLAR_API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 OPENALEX_API_URL = "https://api.openalex.org/works"
+CROSSREF_API_URL = "https://api.crossref.org/works"
+DBLP_API_URL = "https://dblp.org/search/publ/api"
+
+
+async def _run_source(
+    source: str,
+    operation: Any,
+    *,
+    timeout: float | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run one source within the shared search budget and return safe status."""
+    cache = get_search_cache()
+    cooldown_key = f"search:cooldown:{source}"
+    def status(value: str, count: int = 0) -> dict[str, Any]:
+        meta = NAVIGATION_ACADEMIC_SOURCES.get(source, {})
+        return {
+            "id": source,
+            "label": meta.get("label", source.replace("_", " ").title()),
+            "status": value,
+            "result_count": count,
+        }
+
+    if await cache.get_json(cooldown_key):
+        return [], status("cooldown")
+    try:
+        result = await asyncio.wait_for(
+            operation,
+            timeout=timeout or max(1.0, settings.search_result_budget_seconds - 2),
+        )
+        return result, status("searched", len(result))
+    except (TimeoutError, asyncio.TimeoutError, SearchApiError, httpx.HTTPError) as exc:
+        # A short Redis marker prevents one rate-limited source from delaying every request.
+        await cache.set_json(
+            cooldown_key,
+            {"reason": type(exc).__name__},
+            ttl=settings.search_source_cooldown_seconds,
+        )
+        logger.warning("search_source_failed source=%s error=%s", source, exc)
+        return [], status("failed")
+    except Exception as exc:
+        logger.warning("search_source_failed source=%s error=%s", source, exc)
+        return [], status("failed")
 
 
 async def search_arxiv(keyword: str, max_results: int = 10) -> list[dict[str, Any]]:
@@ -314,6 +410,8 @@ async def search_semantic_scholar(keyword: str, limit: int = 10) -> list[dict[st
 
         paper_id = ""
         external_ids = item.get("externalIds", {})
+        if not isinstance(external_ids, dict):
+            external_ids = {}
         if external_ids:
             paper_id = external_ids.get("ArXiv", external_ids.get("DOI", ""))
         if not paper_id:
@@ -326,10 +424,9 @@ async def search_semantic_scholar(keyword: str, limit: int = 10) -> list[dict[st
                 "title": item.get("title", ""),
                 "authors": ", ".join(authors) if authors else "",
                 "abstract": item.get("abstract", ""),
-                "url": item.get(
-                    "url",
-                    f"https://www.semanticscholar.org/paper/{item.get('paperId', '')}",
-                ),
+                # Semantic Scholar 的 url 通常是其聚合页。优先交给 DOI/arXiv
+                # 落地页，方便用户直接阅读原文或进入出版商页面。
+                "url": _preferred_semantic_scholar_url(item, external_ids),
                 "published_date": str(item.get("year", "")) if item.get("year") else "",
                 "venue": item.get("venue", ""),
                 "cited_by_count": item.get("citationCount", 0) or 0,
@@ -483,6 +580,59 @@ def rank_papers_diverse(
     return result
 
 
+async def search_crossref(keyword: str, limit: int = 10) -> list[dict[str, Any]]:
+    """Search Crossref's public metadata API for verified publication records."""
+    client = get_async_client()
+    response = await _fetch_with_retry(
+        client,
+        CROSSREF_API_URL,
+        params={"query": keyword, "rows": limit, "select": "DOI,title,author,abstract,published,container-title,is-referenced-by-count,URL"},
+        source="Crossref",
+    )
+    papers: list[dict[str, Any]] = []
+    for item in (response.json().get("message", {}).get("items", []) or []):
+        doi = item.get("DOI") or ""
+        title = (item.get("title") or [""])[0]
+        authors = ", ".join(
+            " ".join(filter(None, (author.get("given"), author.get("family"))))
+            for author in item.get("author", [])
+        )
+        date_parts = (item.get("published", {}).get("date-parts", [[]]) or [[]])[0]
+        year = str(date_parts[0]) if date_parts else ""
+        papers.append({
+            "source": "crossref", "paper_id": doi, "title": title, "authors": authors,
+            "abstract": re.sub(r"<[^>]+>", "", item.get("abstract") or ""),
+            "url": _doi_resolver_url(doi) or item.get("URL", ""), "published_date": year,
+            "venue": (item.get("container-title") or [""])[0],
+            "cited_by_count": item.get("is-referenced-by-count", 0) or 0,
+        })
+    return papers
+
+
+async def search_dblp(keyword: str, limit: int = 10) -> list[dict[str, Any]]:
+    """Search DBLP's public API for computer-science publication metadata."""
+    client = get_async_client()
+    response = await _fetch_with_retry(
+        client, DBLP_API_URL, params={"q": keyword, "h": limit, "format": "json"}, source="DBLP"
+    )
+    hits = response.json().get("result", {}).get("hits", {}).get("hit", []) or []
+    if isinstance(hits, dict):
+        hits = [hits]
+    papers: list[dict[str, Any]] = []
+    for hit in hits:
+        info = hit.get("info", {})
+        title = info.get("title", "")
+        key = info.get("key", "")
+        papers.append({
+            "source": "dblp", "paper_id": key, "title": title,
+            "authors": info.get("authors", {}).get("author", "") if isinstance(info.get("authors"), dict) else "",
+            "abstract": "", "url": info.get("url") or (f"https://dblp.org/rec/{key}" if key else ""),
+            "published_date": str(info.get("year") or ""), "venue": info.get("venue") or info.get("booktitle") or "",
+            "cited_by_count": 0,
+        })
+    return papers
+
+
 async def search_papers(
     keyword: str,
     limit: int = 10,
@@ -505,32 +655,36 @@ async def search_papers(
     Returns:
         包含 papers、total、arxiv_count、semantic_count、openalex_count 的搜索结果
     """
-    # 并发调用两个结构化 API
-    openalex_task = search_openalex_multi_strategy(
+    cache_key = build_search_cache_key(
+        f"academic:{int(prefer_recent)}:{from_publication_year or 'all'}", keyword
+    )
+    cached = await get_search_cache().get_json(cache_key)
+    if cached and isinstance(cached.get("papers"), list):
+        cached["source_statuses"] = [
+            {"id": "cache", "label": "cache", "status": "cached", "result_count": len(cached["papers"])}
+        ]
+        return cached
+
+    # Concurrent, budgeted official metadata sources. A slow source must not
+    # cancel results already obtained from the others.
+    openalex_task = _run_source("openalex", search_openalex_multi_strategy(
         keyword,
         limit=max(limit * 2, 20),          # 从 limit*3 降到 limit*2，由 SS 补充剩余
         prefer_recent=prefer_recent,
         from_publication_year=from_publication_year,
-    )
-    ss_task = search_semantic_scholar(keyword, limit=min(limit + 5, 15))
-
-    openalex_results, ss_results = await asyncio.gather(
-        openalex_task, ss_task, return_exceptions=True
-    )
-
-    if isinstance(openalex_results, Exception):
-        logger.warning("OpenAlex 搜索异常: %s", openalex_results)
-        openalex_results = []
-    if isinstance(ss_results, Exception):
-        logger.warning("Semantic Scholar 搜索异常: %s", ss_results)
-        ss_results = []
+    ))
+    ss_task = _run_source("semantic_scholar", search_semantic_scholar(keyword, limit=min(limit + 5, 15)))
+    crossref_task = _run_source("crossref", search_crossref(keyword, limit=limit))
+    dblp_task = _run_source("dblp", search_dblp(keyword, limit=limit))
+    outcomes = await asyncio.gather(openalex_task, ss_task, crossref_task, dblp_task)
+    (openalex_results, openalex_status), (ss_results, ss_status), (crossref_results, crossref_status), (dblp_results, dblp_status) = outcomes
 
     # 过滤掉 arxiv 链接
     openalex_results = [p for p in openalex_results if "arxiv.org" not in (p.get("url") or "")]
 
     # 合并两路结果，Semantic Scholar 去掉 arXiv 预印本
     ss_results = [p for p in ss_results if "arxiv.org" not in (p.get("url") or "")]
-    all_raw = openalex_results + ss_results
+    all_raw = openalex_results + ss_results + crossref_results + dblp_results
 
     # 关键词相关性过滤
     all_papers = filter_papers_by_keywords(all_raw, keyword, min_match_count=2)
@@ -548,13 +702,19 @@ async def search_papers(
         all_papers, keyword, limit=limit, top_venues=list(common_top_venues)
     )
 
-    return {
+    result = {
         "papers": ranked,
         "total": len(ranked),
         "arxiv_count": 0,
         "semantic_count": len(ss_results),
         "openalex_count": len(openalex_results),
+        "crossref_count": len(crossref_results),
+        "dblp_count": len(dblp_results),
+        "source_statuses": [openalex_status, ss_status, crossref_status, dblp_status],
     }
+    if ranked:
+        await get_search_cache().set_json(cache_key, result, ttl=86400)
+    return result
 
 
 # ---------- OpenAlex 顶刊顶会搜索 ----------
@@ -584,8 +744,8 @@ async def search_openalex(
         "per-page": limit,
         "sort": sort,
         "filter": ",".join(filter_parts),
-        "select": "id,title,authorships,abstract_inverted_index,publication_year,"
-        "primary_location,open_access,cited_by_count",
+        "select": "id,doi,title,authorships,abstract_inverted_index,publication_year,"
+        "primary_location,best_oa_location,open_access,cited_by_count",
         "mailto": "admin@example.com",
     }
     if offset:
@@ -628,9 +788,18 @@ def _parse_openalex_results(data: dict[str, Any]) -> list[dict[str, Any]]:
         source = primary_location.get("source") or {}
         venue_name = source.get("display_name", "")
 
-        # 构建 OpenAlex URL
+        # OpenAlex 是元数据来源，不应把用户带到它的聚合页。优先使用论文的
+        # 首要落地页，其次 DOI 与开放获取落地页，最后才回退到 OpenAlex。
         oa_id = (item.get("id") or "").replace("https://openalex.org/", "")
-        url = f"https://openalex.org/works/{oa_id}" if oa_id else ""
+        primary_landing_url = _location_landing_url(primary_location)
+        best_oa_location = item.get("best_oa_location") or {}
+        open_access_url = _location_landing_url(best_oa_location)
+        url = (
+            primary_landing_url
+            or _doi_resolver_url(item.get("doi"))
+            or open_access_url
+            or (f"https://openalex.org/works/{oa_id}" if oa_id else "")
+        )
 
         # 解析摘要（OpenAlex 使用 inverted index）
         abstract = ""
@@ -650,10 +819,39 @@ def _parse_openalex_results(data: dict[str, Any]) -> list[dict[str, Any]]:
                 "venue": venue_name,
                 "cited_by_count": item.get("cited_by_count", 0) or 0,
                 "open_access": (item.get("open_access") or {}).get("is_oa", False),
+                "open_access_url": open_access_url,
             }
         )
 
     return papers
+
+
+def _location_landing_url(location: Any) -> str:
+    """Return a safe article landing URL from an OpenAlex location record."""
+    if not isinstance(location, dict):
+        return ""
+    url = location.get("landing_page_url")
+    return url.strip() if isinstance(url, str) and url.startswith(("https://", "http://")) else ""
+
+
+def _doi_resolver_url(doi: Any) -> str:
+    """Normalize a DOI value into its stable article landing URL."""
+    if not isinstance(doi, str):
+        return ""
+    normalized = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", doi.strip(), flags=re.I)
+    return f"https://doi.org/{normalized}" if normalized else ""
+
+
+def _preferred_semantic_scholar_url(item: dict[str, Any], external_ids: dict[str, Any]) -> str:
+    """Prefer a publisher or preprint landing page over Semantic Scholar's record."""
+    doi_url = _doi_resolver_url(external_ids.get("DOI"))
+    if doi_url:
+        return doi_url
+    arxiv_id = external_ids.get("ArXiv")
+    if isinstance(arxiv_id, str) and arxiv_id.strip():
+        return f"https://arxiv.org/abs/{arxiv_id.strip()}"
+    url = item.get("url")
+    return url.strip() if isinstance(url, str) else ""
 
 
 def _reconstruct_abstract_from_inverted_index(
@@ -1081,7 +1279,9 @@ BING_API_URL = "https://api.bing.microsoft.com/v7.0/search"
 
 
 async def search_searxng(query: str, limit: int = 5) -> list[dict[str, Any]]:
-    params = {"q": query, "format": "json", "categories": "general,science"}
+    # 普通网页检索只使用 general。science 会触发 PubMed 等学术引擎，
+    # 既与本函数的用途不符，也会让普通问答受这些引擎的限流影响。
+    params = {"q": query, "format": "json", "categories": "general"}
     try:
         client = get_async_client()
         resp = await client.get(
@@ -1092,47 +1292,77 @@ async def search_searxng(query: str, limit: int = 5) -> list[dict[str, Any]]:
     except Exception as exc:
         logger.warning("SearXNG search failed: %s", exc)
         return []
-    papers = []
+    results = []
     for item in data.get("results", [])[:limit]:
-        papers.append({
+        results.append({
             "source": "searxng",
             "paper_id": hashlib.sha256((item.get("url") or "").encode()).hexdigest()[:32],
             "title": item.get("title", ""),
             "authors": "",
-            "abstract": (item.get("content") or item.get("snippet", ""))[:500],
+            # 通用网页结果在 RAG 中读取 snippet；此前写入 abstract 会导致
+            # AI 虽拿到链接，却拿不到可用的网页摘要。
+            "snippet": (item.get("content") or item.get("snippet", ""))[:500],
             "url": item.get("url", ""),
-            "published_date": item.get("publishedDate", ""),
+            "published_at": item.get("publishedDate") or item.get("pubdate", ""),
         })
-    return papers
+    return results
 
 
 async def search_duckduckgo(query: str, limit: int = 5) -> list[dict[str, Any]]:
     try:
         from duckduckgo_search import DDGS
         loop = asyncio.get_event_loop()
-        results = await loop.run_in_executor(None, lambda: list(DDGS().text(query, max_results=limit)))
+        raw_results = await loop.run_in_executor(
+            None, lambda: list(DDGS().text(query, max_results=limit))
+        )
     except Exception as exc:
         logger.warning("DuckDuckGo search failed: %s", exc)
         return []
-    papers = []
-    for item in results[:limit]:
-        papers.append({
+    results = []
+    for item in raw_results[:limit]:
+        results.append({
             "source": "duckduckgo",
             "paper_id": hashlib.sha256((item.get("href") or "").encode()).hexdigest()[:32],
             "title": item.get("title", ""),
             "authors": "",
-            "abstract": (item.get("body") or "")[:500],
+            "snippet": (item.get("body") or "")[:500],
             "url": item.get("href", ""),
-            "published_date": "",
+            "published_at": "",
         })
-    return papers
+    return results
 
 
 async def search_web_general(query: str, limit: int = 5) -> list[dict[str, Any]]:
-    results = await search_searxng(query, limit=limit)
+    cache_key = build_search_cache_key("web", query)
+    cache = get_search_cache()
+    cached = await cache.get_json(cache_key)
+    if cached and isinstance(cached.get("results"), list):
+        logger.info("web_search_cache_hit query=%r", query[:80])
+        return cached["results"][:limit]
+
+    searx_task = _run_source("searxng", search_searxng(query, limit=limit), timeout=8.0)
+    ddg_task = _run_source("duckduckgo", search_duckduckgo(query, limit=limit), timeout=8.0)
+    (searx_results, searx_status), (ddg_results, ddg_status) = await asyncio.gather(
+        searx_task, ddg_task
+    )
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in [*searx_results, *ddg_results]:
+        key = (item.get("url") or item.get("title") or "").strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        results.append(item)
+        if len(results) >= limit:
+            break
     if results:
-        return results
-    return await search_duckduckgo(query, limit=limit)
+        await cache.set_json(
+            cache_key,
+            {"results": results, "source_statuses": [searx_status, ddg_status]},
+            ttl=3600,
+        )
+    logger.info("web_search_complete results=%d statuses=%s", len(results), [searx_status, ddg_status])
+    return results
 
 
 def build_external_academic_links(query: str) -> list[dict[str, Any]]:
@@ -1269,11 +1499,14 @@ async def search_academic(
     only_top_venues: bool = False,
     sources: list[str] | None = None,
     search_mode: str = "structured",
+    time_range: str = "2y",
 ) -> dict[str, Any]:
     """统一学术搜索：返回结构化结果，或仅生成外部检索跳转入口。"""
     academic_query = build_academic_queries(query)[0]
     if search_mode not in SEARCH_MODES:
         search_mode = "structured"
+    time_range = normalize_academic_time_range(time_range)
+    from_year = academic_from_year(time_range)
     external_links = build_external_academic_links(academic_query)
     if search_mode == "redirect":
         return {
@@ -1284,33 +1517,61 @@ async def search_academic(
             "source_statuses": [],
             "only_top_venues": False,
             "search_mode": search_mode,
+            "time_range": time_range,
         }
 
     selected_sources = set(NAVIGATION_ACADEMIC_SOURCES if sources is None else sources)
     selected_sources.intersection_update(NAVIGATION_ACADEMIC_SOURCES)
+    if direction != "medical_segmentation":
+        selected_sources.discard("pubmed")
     # OpenAlex is the stable metadata baseline. Source filters only control
     # navigation-derived downstream sources, never the baseline itself.
-    api_task = search_papers(academic_query, limit=max(limit * 2, 20))
+    api_task = search_papers(
+        academic_query,
+        limit=max(limit * 2, 20),
+        prefer_recent=from_year is not None,
+        from_publication_year=from_year,
+    )
     arxiv_task = (
         search_arxiv(academic_query, max_results=max(limit * 2, 20))
         if "arxiv" in selected_sources
         else _empty_search_results()
+    )
+    use_x_mol_browser = "x_mol" in selected_sources and browser_search_enabled_for("x_mol")
+    browser_task = (
+        search_browser_academic_sources(
+            academic_query,
+            source_ids=selected_sources,
+            limit=min(limit, 8),
+        )
+        if use_x_mol_browser
+        else _empty_browser_search_outcomes()
     )
     web_tasks = [
         _search_public_academic_source(source_id, academic_query, limit=2)
         for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items()
         if source["mode"] in {"public_index", "verification"}
         if source_id in selected_sources
+        if not (source_id == "x_mol" and use_x_mol_browser)
     ]
     web_source_ids = [
         source_id
         for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items()
-        if source["mode"] in {"public_index", "verification"} and source_id in selected_sources
+        if source["mode"] in {"public_index", "verification"}
+        and source_id in selected_sources
+        and not (source_id == "x_mol" and use_x_mol_browser)
     ]
-    outcomes = await asyncio.gather(api_task, arxiv_task, *web_tasks, return_exceptions=True)
+    outcomes = await asyncio.gather(
+        api_task,
+        arxiv_task,
+        browser_task,
+        *web_tasks,
+        return_exceptions=True,
+    )
 
     api_result = outcomes[0]
     arxiv_result = outcomes[1]
+    browser_outcomes = outcomes[2]
     all_papers: list[dict[str, Any]] = []
     source_statuses: list[dict[str, Any]] = []
     if isinstance(api_result, Exception):
@@ -1318,16 +1579,29 @@ async def search_academic(
         source_statuses.append(_source_state("openalex", status="failed"))
     else:
         all_papers.extend(api_result.get("papers", []))
-        source_statuses.append(
-            _source_state("openalex", status="searched", count=len(api_result.get("papers", [])))
-        )
+        api_statuses = api_result.get("source_statuses", [])
+        if api_statuses:
+            source_statuses.extend(api_statuses)
+        else:
+            source_statuses.append(
+                _source_state("openalex", status="searched", count=len(api_result.get("papers", [])))
+            )
     if isinstance(arxiv_result, Exception):
         logger.warning("arXiv 搜索失败: %s", arxiv_result)
         source_statuses.append(_source_state("arxiv", status="failed"))
     elif "arxiv" in selected_sources:
         all_papers.extend(arxiv_result)
         source_statuses.append(_source_state("arxiv", status="searched", count=len(arxiv_result)))
-    for source_id, outcome in zip(web_source_ids, outcomes[2:], strict=True):
+    if isinstance(browser_outcomes, Exception):
+        logger.warning("浏览器学术来源检索失败: %s", browser_outcomes)
+        source_statuses.append(_source_state("x_mol", status="failed"))
+    else:
+        for outcome in browser_outcomes:
+            all_papers.extend(outcome.papers)
+            source_statuses.append(
+                _source_state(outcome.source_id, status=outcome.status, count=len(outcome.papers))
+            )
+    for source_id, outcome in zip(web_source_ids, outcomes[3:], strict=True):
         if isinstance(outcome, Exception):
             logger.exception("统一学术搜索来源 %s 失败", source_id, exc_info=outcome)
             source_statuses.append(_source_state(source_id, status="failed"))
@@ -1344,10 +1618,14 @@ async def search_academic(
 
     query_groups = _query_terms(build_academic_queries(query))
     relevant: list[dict[str, Any]] = []
-    for paper in _merge_academic_papers(all_papers):
+    merged_papers = _filter_papers_by_from_year(_merge_academic_papers(all_papers), from_year)
+    for paper in merged_papers:
         relevance = score_paper_relevance(paper, query_groups)
-        # API 已按相同检索词召回，网页来源则要求可见文本命中主题。
-        if relevance <= 0 and paper.get("external_source"):
+        # 结构化 API 的召回范围也可能偏宽。只要可解析出查询术语，就要求
+        # 标题或摘要完整命中一个术语组，避免将泛化主题论文混入推荐列表。
+        # 无法解析术语（例如纯中文且没有预置别名）时保留 API 原始结果，
+        # 以免因本地规则造成整页空结果。
+        if query_groups and relevance <= 0:
             continue
         paper["relevance_score"] = relevance or paper.get("relevance_score", 1)
         paper["match_reasons"] = _match_reasons(paper, query_groups)
@@ -1363,15 +1641,7 @@ async def search_academic(
     if only_top_venues:
         relevant = [paper for paper in relevant if paper.get("journal_tier") == "顶刊/顶会"]
 
-    relevant.sort(
-        key=lambda paper: (
-            paper.get("relevance_score", 0),
-            paper.get("journal_tier") == "顶刊/顶会",
-            paper.get("published_date") or "",
-            paper.get("cited_by_count", 0) or 0,
-        ),
-        reverse=True,
-    )
+    relevant.sort(key=_recommendation_sort_key, reverse=True)
     return {
         "papers": relevant[:limit],
         "total": min(len(relevant), limit),
@@ -1380,8 +1650,14 @@ async def search_academic(
         "source_statuses": source_statuses,
         "only_top_venues": only_top_venues,
         "search_mode": search_mode,
+        "time_range": time_range,
     }
 
 
 async def _empty_search_results() -> list[dict[str, Any]]:
+    return []
+
+
+async def _empty_browser_search_outcomes() -> list[Any]:
+    """Keep browser enrichment optional without changing the search fan-out shape."""
     return []

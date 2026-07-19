@@ -3,193 +3,76 @@
 {% block title %}学生仪表盘 - {{ app_name }}{% endblock %}
 
 {% block content %}
-{% from "macros/badges.html" import direction_badge %}
-{% from "macros/ui.html" import icon, section_header %}
+{% from "macros/badges.html" import direction_badge, doc_status_badge %}
 
-<!-- 个人信息卡片 -->
-<div class="card mb-4 border-0 shadow" style="background: linear-gradient(135deg, #c65d2a 0%, #e07b3c 100%);">
-    <div class="card-body text-white p-4">
-        <div class="row align-items-center">
-            <div class="col-md-8">
-                <h2 class="mb-2 fw-bold"><i class="bi bi-hand-waving me-2"></i>欢迎，{{ user.username }}</h2>
-                <p class="mb-0 opacity-90">
-                    {% if user.research_direction %}
-                    {{ direction_badge(user.research_direction, show_icon=True, class='fs-6 me-2 bg-light text-dark border-0') }}
-                    <span class="small">智能问答将基于您方向文献进行回答</span>
-                    {% else %}
-                    <span class="badge bg-warning text-dark fs-6">{{ icon('exclamation-triangle', size=6) }} 未设置研究方向</span>
-                    <a href="/auth/profile" class="text-white text-decoration-underline ms-2">立即设置</a>
-                    {% endif %}
-                </p>
-            </div>
-            <div class="col-md-4 text-md-end mt-3 mt-md-0">
-                <a href="/chat" class="btn btn-light btn-lg fw-semibold">
-                    {{ icon('robot', size=5) }}
-                    开始智能问答
-                </a>
-            </div>
-        </div>
+<section class="content-intro dashboard-intro">
+    <div>
+        <p class="content-kicker">STUDENT WORKSPACE</p>
+        <h1>你好，{{ user.username }}</h1>
+        <p>在这里查看与你的研究方向相关的材料、笔记和下一步工作。</p>
+    </div>
+    <div class="content-context">
+        {% if user.research_direction %}
+        <span>研究方向</span>{{ direction_badge(user.research_direction, show_icon=True) }}
+        {% else %}
+        <a href="/auth/profile">设置研究方向</a>
+        {% endif %}
+    </div>
+</section>
+
+<section class="metric-strip mb-5" aria-label="学习数据概览">
+    <div><strong>{{ doc_count }}</strong><span>方向文献</span><small>{{ completed_docs }} 篇已处理</small></div>
+    <div><strong>{{ note_count }}</strong><span>个人笔记</span><small>沉淀阅读与实验想法</small></div>
+    <div><strong>{{ bookmark_count }}</strong><span>收藏论文</span><small>待读与精读清单</small></div>
+    <div><strong>{{ resource_count }}</strong><span>共享资料</span><small>教师发布的内容</small></div>
+</section>
+
+<div class="row g-5">
+    <div class="col-xl-8">
+        <section class="workspace-section">
+            <div class="section-heading"><div><p class="section-label">工作入口</p><h2>从这里继续</h2></div></div>
+            <nav class="workspace-list">
+                <a href="/chat" class="featured"><i class="bi bi-chat-dots"></i><span><strong>智能问答</strong><small>围绕当前方向的材料继续提问与梳理问题。</small></span><i class="bi bi-arrow-right"></i></a>
+                <a href="/wiki"><i class="bi bi-book"></i><span><strong>知识库 Wiki</strong><small>从摘要、实体和主题回看知识结构。</small></span><i class="bi bi-arrow-right"></i></a>
+                <a href="/documents"><i class="bi bi-journal-text"></i><span><strong>文献资料</strong><small>浏览同方向材料，查看解析状态和内容。</small></span><i class="bi bi-arrow-right"></i></a>
+                <a href="/notes"><i class="bi bi-pencil-square"></i><span><strong>我的笔记</strong><small>整理阅读结论、实验想法与论文复盘。</small></span><i class="bi bi-arrow-right"></i></a>
+                <a href="/search"><i class="bi bi-search"></i><span><strong>学术搜索</strong><small>从公开学术数据库补充新的研究材料。</small></span><i class="bi bi-arrow-right"></i></a>
+                <a href="/documents/upload"><i class="bi bi-upload"></i><span><strong>上传文献</strong><small>导入 PDF、DOCX 或 TXT，纳入知识库流程。</small></span><i class="bi bi-arrow-right"></i></a>
+            </nav>
+        </section>
+    </div>
+    <div class="col-xl-4">
+        <section class="activity-panel">
+            <p class="section-label">建议流程</p>
+            <ol>
+                <li><strong>补充材料</strong><span>上传或查找与你的方向相关的文献。</span></li>
+                <li><strong>整理线索</strong><span>通过 Wiki 查看主题、概念和关联内容。</span></li>
+                <li><strong>留下结论</strong><span>把有价值的问题和判断写进笔记。</span></li>
+            </ol>
+        </section>
     </div>
 </div>
 
-<!-- 数据统计 -->
-<div class="row mb-4 fade-in-up">
-    <div class="col-md-3 col-6">
-        <div class="card stat-card border-0 shadow-sm h-100">
-            <div class="stat-icon bg-primary bg-opacity-10 text-primary">
-                {{ icon('journal-text', size=3) }}
+<div class="row g-5 mt-1">
+    <div class="col-lg-6">
+        <section class="feed-section">
+            <div class="feed-heading"><h2>最近笔记</h2><a href="/notes">查看全部</a></div>
+            {% if recent_notes %}
+            <div class="simple-feed">
+                {% for note in recent_notes %}<a href="/notes/{{ note.id }}"><span>{{ note.title }}</span><time>{{ note.updated_at.strftime('%Y-%m-%d') }}</time></a>{% endfor %}
             </div>
-            <div class="stat-value text-primary">{{ doc_count }}</div>
-            <div class="stat-label">文献</div>
-            <small class="text-success">{{ completed_docs }} 篇已处理</small>
-        </div>
+            {% else %}<p class="empty-copy">还没有笔记。读完一篇材料后，先记下最值得保留的一句话。</p>{% endif %}
+        </section>
     </div>
-    <div class="col-md-3 col-6">
-        <div class="card stat-card border-0 shadow-sm h-100">
-            <div class="stat-icon bg-success bg-opacity-10 text-success">
-                {{ icon('sticky', size=3) }}
+    <div class="col-lg-6">
+        <section class="feed-section">
+            <div class="feed-heading"><h2>最近文献</h2><a href="/documents">查看全部</a></div>
+            {% if recent_docs %}
+            <div class="simple-feed">
+                {% for doc in recent_docs %}<a href="/documents/{{ doc.id }}"><span>{{ doc.title }}</span>{{ doc_status_badge(doc.status) }}</a>{% endfor %}
             </div>
-            <div class="stat-value text-success">{{ note_count }}</div>
-            <div class="stat-label">笔记</div>
-        </div>
+            {% else %}<p class="empty-copy">暂无文献。可以从上传第一篇论文开始建立自己的材料库。</p>{% endif %}
+        </section>
     </div>
-    <div class="col-md-3 col-6">
-        <div class="card stat-card border-0 shadow-sm h-100">
-            <div class="stat-icon bg-warning bg-opacity-10 text-warning">
-                {{ icon('star-fill', size=3) }}
-            </div>
-            <div class="stat-value text-warning">{{ bookmark_count }}</div>
-            <div class="stat-label">收藏</div>
-        </div>
-    </div>
-    <div class="col-md-3 col-6">
-        <div class="card stat-card border-0 shadow-sm h-100">
-            <div class="stat-icon bg-info bg-opacity-10 text-info">
-                {{ icon('folder', size=3) }}
-            </div>
-            <div class="stat-value text-info">{{ resource_count }}</div>
-            <div class="stat-label">可用资料</div>
-        </div>
-    </div>
-</div>
-
-<!-- 快速入口 -->
-<div class="row">
-    <div class="col-12 mb-4">
-        {{ section_header('文献管理', 'journal-text') }}
-        <div class="dashboard-quick-links">
-            <a href="/documents" class="dashboard-quick-link">
-                <div class="quick-icon bg-primary bg-opacity-10 text-primary">{{ icon('file-earmark-text', size=4) }}</div>
-                <div>
-                    <div class="quick-title">我的文献</div>
-                    <p class="quick-desc">上传管理英文论文，构建个人文献库</p>
-                </div>
-            </a>
-            <a href="/documents/upload" class="dashboard-quick-link">
-                <div class="quick-icon bg-success bg-opacity-10 text-success">{{ icon('cloud-upload', size=4) }}</div>
-                <div>
-                    <div class="quick-title">上传文献</div>
-                    <p class="quick-desc">上传 PDF/DOCX，系统自动解析并向量化</p>
-                </div>
-            </a>
-            <a href="/bookmarks" class="dashboard-quick-link">
-                <div class="quick-icon bg-warning bg-opacity-10 text-warning">{{ icon('star', size=4) }}</div>
-                <div>
-                    <div class="quick-title">收藏论文</div>
-                    <p class="quick-desc">管理学术搜索收藏的论文，标记已读/未读</p>
-                </div>
-            </a>
-            <a href="/notes" class="dashboard-quick-link">
-                <div class="quick-icon bg-info bg-opacity-10 text-info">{{ icon('pencil-square', size=4) }}</div>
-                <div>
-                    <div class="quick-title">我的笔记</div>
-                    <p class="quick-desc">Markdown 笔记，支持标签与文献关联</p>
-                </div>
-            </a>
-        </div>
-    </div>
-
-    <div class="col-12 mb-4">
-        {{ section_header('智能问答', 'robot') }}
-        <div class="dashboard-quick-links">
-            <a href="/chat" class="dashboard-quick-link">
-                <div class="quick-icon bg-info bg-opacity-10 text-info">{{ icon('chat-dots', size=4) }}</div>
-                <div>
-                    <div class="quick-title">AI 智能问答</div>
-                    <p class="quick-desc">
-                        基于研究方向文献 + 联网搜索智能问答
-                        {% if user.research_direction %}
-                        <span class="badge bg-info ms-1">{{ direction_label(user.research_direction) }}</span>
-                        {% endif %}
-                    </p>
-                </div>
-            </a>
-            <a href="/search" class="dashboard-quick-link">
-                <div class="quick-icon bg-secondary bg-opacity-10 text-secondary">{{ icon('search', size=4) }}</div>
-                <div>
-                    <div class="quick-title">联网学术搜索</div>
-                    <p class="quick-desc">对接 arXiv 和 Semantic Scholar 一键收藏</p>
-                </div>
-            </a>
-            <a href="/wiki" class="dashboard-quick-link">
-                <div class="quick-icon bg-dark bg-opacity-10 text-dark">{{ icon('book', size=4) }}</div>
-                <div>
-                    <div class="quick-title">知识库 Wiki</div>
-                    <p class="quick-desc">查看实验室积累的知识和资料</p>
-                </div>
-            </a>
-        </div>
-    </div>
-</div>
-
-<!-- 最近动态 -->
-<div class="row">
-    {% if recent_notes %}
-    <div class="col-md-6">
-        <div class="card border-0 shadow-sm">
-            <div class="card-header bg-white">
-                <h5 class="mb-0 fw-bold">{{ icon('pencil-square', size=6) }} 最近笔记</h5>
-            </div>
-            <div class="list-group list-group-flush">
-                {% for note in recent_notes %}
-                <a href="/notes/{{ note.id }}" class="list-group-item list-group-item-action">
-                    <div class="d-flex w-100 justify-content-between">
-                        <span class="fw-medium">{{ note.title }}</span>
-                        <small class="text-muted">{{ note.updated_at.strftime('%Y-%m-%d') }}</small>
-                    </div>
-                </a>
-                {% endfor %}
-            </div>
-        </div>
-    </div>
-    {% endif %}
-
-    {% if recent_docs %}
-    <div class="col-md-6">
-        <div class="card border-0 shadow-sm">
-            <div class="card-header bg-white">
-                <h5 class="mb-0 fw-bold">{{ icon('file-earmark-text', size=6) }} 最近上传文献</h5>
-            </div>
-            <div class="list-group list-group-flush">
-                {% for doc in recent_docs %}
-                <a href="/documents/{{ doc.id }}" class="list-group-item list-group-item-action">
-                    <div class="d-flex w-100 justify-content-between">
-                        <span class="fw-medium">{{ doc.title }}</span>
-                        <small class="text-muted">
-                            {% if doc.status == "completed" %}
-                            <span class="badge bg-success">已完成</span>
-                            {% elif doc.status == "processing" %}
-                            <span class="badge bg-warning">处理中</span>
-                            {% else %}
-                            <span class="badge bg-secondary">{{ doc.status }}</span>
-                            {% endif %}
-                        </small>
-                    </div>
-                </a>
-                {% endfor %}
-            </div>
-        </div>
-    </div>
-    {% endif %}
 </div>
 {% endblock %}

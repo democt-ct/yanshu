@@ -119,6 +119,52 @@ document.addEventListener('DOMContentLoaded', function () {
         renderRightbar(citations);
     }
 
+    /**
+     * 精读分析完成后，在消息气泡下方渲染"保存到 Wiki"按钮。
+     * 点击后调用 /wiki/analysis/from-message，成功则按钮变为"已保存 · 查看"链接。
+     */
+    function appendSaveToWikiButton(msgDiv, messageId, title) {
+        var bubble = msgDiv.querySelector('.msg-bubble');
+        if (!bubble) return;
+        // 防重复：同一条消息只加一个按钮
+        if (msgDiv.querySelector('.wiki-save-btn-block')) return;
+
+        var block = document.createElement('div');
+        block.className = 'wiki-save-btn-block mt-2';
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm btn-outline-success';
+        btn.innerHTML = '<i class="bi bi-journal-plus me-1"></i>保存到 Wiki';
+        btn.onclick = async function () {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>保存中…';
+            try {
+                var resp = await fetch('/wiki/analysis/from-message', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message_id: messageId })
+                });
+                if (resp.ok) {
+                    var data = await resp.json();
+                    btn.className = 'btn btn-sm btn-success';
+                    btn.innerHTML = '<i class="bi bi-check-circle me-1"></i>已保存 · <a href="' + escapeHtml(data.url) + '" target="_blank" class="text-white">前往查看</a>';
+                } else {
+                    var err = await resp.json().catch(function(){return {};});
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="bi bi-journal-plus me-1"></i>保存失败：' + escapeHtml(err.detail || '请重试');
+                    btn.className = 'btn btn-sm btn-outline-danger';
+                }
+            } catch (e) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="bi bi-journal-plus me-1"></i>网络错误，请重试';
+                btn.className = 'btn btn-sm btn-outline-danger';
+            }
+        };
+        block.appendChild(btn);
+        bubble.parentNode.insertBefore(block, bubble.nextSibling);
+    }
+
     function renderRightbar(citations) {
         if (!rightbarList || !rightbarEmpty) return;
         if (!citations || citations.length === 0) {
@@ -279,7 +325,19 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
-    function appendUserMessage(text) {
+    function renderAttachmentChips(attachments) {
+        if (!attachments || !attachments.length) return '';
+        var chips = attachments.map(function (att) {
+            var name = escapeHtml(att.file_name || att.fileName || '文献');
+            return '<span class="msg-attachment-chip">' +
+                '<i class="bi bi-file-earmark-text"></i>' +
+                '<span class="msg-attachment-name">' + name + '</span>' +
+            '</span>';
+        }).join('');
+        return '<div class="msg-attachments">' + chips + '</div>';
+    }
+
+    function appendUserMessage(text, attachments) {
         var msgId = 'user-msg-' + Date.now();
         var div = document.createElement('div');
         div.className = 'chat-message';
@@ -287,6 +345,7 @@ document.addEventListener('DOMContentLoaded', function () {
         div.innerHTML =
             '<div class="chat-message-row user">' +
                 '<div class="chat-message-inner">' +
+                    renderAttachmentChips(attachments) +
                     '<div class="msg-bubble">' +
                         '<div class="msg-content" data-role="user">' + escapeHtml(text) + '</div>' +
                     '</div>' +
@@ -634,7 +693,10 @@ document.addEventListener('DOMContentLoaded', function () {
         closeActiveEventSource();
 
         chatTheme.classList.add('has-messages');
-        appendUserMessage(query);
+        var submitAttachments = window.attachedDocumentId
+            ? [{ document_id: window.attachedDocumentId, file_name: window.attachedDocumentName || '文献' }]
+            : null;
+        appendUserMessage(query, submitAttachments);
         queryInput.value = '';
         queryInput.style.height = 'auto';
         showTyping();
@@ -742,6 +804,17 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                     return;
                 }
+                if (event.data.startsWith('[ANALYSIS_DONE]')) {
+                    try {
+                        var analysisInfo = JSON.parse(event.data.substring(15));
+                        if (assistant && analysisInfo.message_id) {
+                            appendSaveToWikiButton(assistant.msgDiv, analysisInfo.message_id, analysisInfo.title || '精读分析');
+                        }
+                    } catch (e) {
+                        console.error('解析 ANALYSIS_DONE 失败:', e);
+                    }
+                    return;
+                }
                 if (event.data.startsWith('[START]')) {
                     // 服务端保活/开始事件，无需额外处理
                     return;
@@ -827,12 +900,28 @@ document.addEventListener('DOMContentLoaded', function () {
         createEventSource(initialUrl, requestId);
     });
 
-    window.sendQuickQuestion = function (question) {
+    // 快捷问题：点击后作为用户输入填入输入框，聚焦并把光标移到末尾，
+    // 由用户确认后再发送（不自动提交，便于先编辑）。
+    function fillQuickQuestion(question) {
+        if (!queryInput || !question) return;
         queryInput.value = question;
         queryInput.style.height = 'auto';
         queryInput.style.height = Math.min(queryInput.scrollHeight, 140) + 'px';
-        form.dispatchEvent(new Event('submit'));
-    };
+        queryInput.focus();
+        var len = queryInput.value.length;
+        try { queryInput.setSelectionRange(len, len); } catch (e) { /* ignore */ }
+    }
+
+    // 事件委托：欢迎区可能随会话切换重新渲染，用委托保证按钮始终可点。
+    document.addEventListener('click', function (e) {
+        var card = e.target.closest('.quick-question-card');
+        if (!card) return;
+        e.preventDefault();
+        fillQuickQuestion(card.getAttribute('data-question'));
+    });
+
+    // 向后兼容：保留全局函数入口
+    window.sendQuickQuestion = fillQuickQuestion;
 
     // 初始化渲染服务端下发的历史消息
     renderHistory();
@@ -890,6 +979,7 @@ document.addEventListener('DOMContentLoaded', function () {
     function hideAttachedBadge() {
         if (attachedDocBadge) attachedDocBadge.style.display = 'none';
         window.attachedDocumentId = null;
+        window.attachedDocumentName = null;
         if (window._attachedDocPollTimer) { clearInterval(window._attachedDocPollTimer); window._attachedDocPollTimer = null; }
     }
     function updateAttachedStatus(docStatus) {
@@ -977,6 +1067,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (resp.ok) {
                     var data = await resp.json();
                     window.attachedDocumentId = data.document_id;
+                    window.attachedDocumentName = data.file_name;
                     showAttachedBadge(data.file_name, data.status);
                     // 上传成功后重置发送按钮（ensureConversation 内部将其禁用，需手动恢复）
                     sendBtn.disabled = false;

@@ -277,6 +277,7 @@ async def library_insights_stream(
                 web_papers,
                 previous_messages=previous_messages,
                 use_knowledge_base=use_knowledge_base,
+                research_direction=current_user.research_direction,
             ):
                 full_answer += token
                 yield f"data: {token}\n\n"

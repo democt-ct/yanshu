@@ -10,21 +10,112 @@
 {% block content %}
 {% from "macros/ui.html" import icon %}
 
-<div class="card border-0 shadow">
-    <div class="card-body p-4 p-md-5">
-        <div class="d-flex justify-content-between align-items-start mb-3">
-            <h1 class="card-title fw-bold">{{ page.title }}</h1>
-            <div class="d-flex gap-2">
-                <span class="badge bg-info">{{ directions.get(page.research_direction, page.research_direction) }}</span>
-                <span class="badge bg-primary">{{ page.page_type }}</span>
+<div class="row g-4">
+    <div class="col-lg-8">
+        <article class="card border-0 shadow wiki-detail-card">
+            <div class="card-body p-4 p-md-5">
+                <div class="d-flex flex-wrap gap-2 mb-3">
+                    <span class="badge bg-light text-dark border">
+                        <i class="bi bi-layers me-1"></i>{{ directions.get(page.research_direction, page.research_direction) }}
+                    </span>
+                    <span class="badge bg-primary">
+                        {% if page.page_type == 'source' %}素材摘要
+                        {% elif page.page_type == 'entity' %}实体
+                        {% elif page.page_type == 'topic' %}主题
+                        {% elif page.page_type == 'index' %}索引
+                        {% elif page.page_type == 'log' %}日志
+                        {% elif page.page_type == 'analysis' %}精读分析
+                        {% else %}{{ page.page_type }}{% endif %}
+                    </span>
+                </div>
+                <h1 class="fw-bold mb-3">{{ page.title }}</h1>
+                <div class="text-muted small mb-4">
+                    {{ icon('clock', size=6) }}
+                    更新于 {{ page.updated_at.strftime("%Y-%m-%d %H:%M") }}
+                </div>
+                <div class="wiki-content">
+                    {{ html_content | safe }}
+                </div>
+
+                {% if page.page_type == 'analysis' %}
+                <div id="wiki-edit-panel" class="d-none mt-4 border-top pt-4">
+                    <h6 class="fw-bold mb-2"><i class="bi bi-pencil me-2 text-warning"></i>编辑分析内容</h6>
+                    <textarea id="wiki-edit-textarea" class="form-control font-monospace mb-3" rows="20" style="font-size:0.85rem;">{{ page.content }}</textarea>
+                    <div class="d-flex gap-2">
+                        <button id="wiki-save-btn" type="button" class="btn btn-warning" onclick="saveWikiAnalysis('{{ page.slug }}')">
+                            <i class="bi bi-floppy me-1"></i>保存
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary" onclick="document.getElementById('wiki-edit-panel').classList.add('d-none')">取消</button>
+                        <span id="wiki-save-status" class="align-self-center text-muted small"></span>
+                    </div>
+                </div>
+                <script>
+                async function saveWikiAnalysis(slug) {
+                    const btn = document.getElementById('wiki-save-btn');
+                    const status = document.getElementById('wiki-save-status');
+                    const content = document.getElementById('wiki-edit-textarea').value;
+                    btn.disabled = true;
+                    status.textContent = '保存中…';
+                    try {
+                        const resp = await fetch('/wiki/pages/' + slug, {
+                            method: 'PUT',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({content: content})
+                        });
+                        if (resp.ok) {
+                            status.textContent = '✓ 已保存';
+                            status.className = 'align-self-center text-success small';
+                            setTimeout(() => location.reload(), 800);
+                        } else {
+                            const err = await resp.json();
+                            status.textContent = '保存失败：' + (err.detail || resp.status);
+                            status.className = 'align-self-center text-danger small';
+                            btn.disabled = false;
+                        }
+                    } catch (e) {
+                        status.textContent = '网络错误，请重试';
+                        status.className = 'align-self-center text-danger small';
+                        btn.disabled = false;
+                    }
+                }
+                </script>
+                {% endif %}
             </div>
-        </div>
-        <div class="text-muted small mb-4">
-            {{ icon('clock', size=6) }}
-            更新于 {{ page.updated_at.strftime("%Y-%m-%d %H:%M") }}
-        </div>
-        <div class="wiki-content">
-            {{ html_content | safe }}
+        </article>
+    </div>
+
+    <div class="col-lg-4">
+        <div class="sticky-lg-top wiki-side-panel">
+            <div class="card border-0 shadow-sm mb-3">
+                <div class="card-body">
+                    <h6 class="fw-bold mb-3"><i class="bi bi-compass me-2 text-primary"></i>相关操作</h6>
+                    <div class="d-grid gap-2">
+                        <a href="/wiki/pages?direction={{ page.research_direction }}" class="btn btn-outline-primary">
+                            <i class="bi bi-grid me-2"></i>查看同方向页面
+                        </a>
+                        <a href="/wiki/pages?page_type={{ page.page_type }}&direction={{ page.research_direction }}" class="btn btn-outline-secondary">
+                            <i class="bi bi-filter me-2"></i>查看同类型页面
+                        </a>
+                        <a href="/chat" class="btn btn-primary">
+                            <i class="bi bi-robot me-2"></i>去智能问答
+                        </a>
+                        {% if page.page_type == 'analysis' %}
+                        <button id="wiki-edit-btn" type="button" class="btn btn-outline-warning" onclick="document.getElementById('wiki-edit-panel').classList.toggle('d-none')">
+                            <i class="bi bi-pencil me-2"></i>编辑此分析
+                        </button>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+
+            <div class="card border-0 shadow-sm">
+                <div class="card-body">
+                    <h6 class="fw-bold mb-2"><i class="bi bi-lightbulb me-2 text-warning"></i>阅读建议</h6>
+                    <p class="text-muted small mb-0">
+                        先浏览摘要与主题，再把关键概念复制到智能问答中追问，可以更快建立论文之间的联系。
+                    </p>
+                </div>
+            </div>
         </div>
     </div>
 </div>

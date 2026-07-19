@@ -5,7 +5,7 @@
 {% if direction %}
 {% set label = direction_label(direction) %}
 {% set icon_name = direction_icons.get(direction, 'bi-tag') if show_icon else '' %}
-<span class="badge bg-dark {{ class }}">
+<span class="badge direction-badge {{ class }}">
     {% if show_icon and icon_name %}
     <i class="bi {{ icon_name }} me-1"></i>
     {% endif %}

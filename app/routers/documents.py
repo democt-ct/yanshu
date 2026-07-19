@@ -112,14 +112,8 @@ async def list_documents_page(
     if current_user.role == "student" and direction is None:
         direction = current_user.research_direction
 
-    if current_user.role == "student":
-        documents = await document_service.list_documents(
-            db,
-            research_direction=direction,
-            user_id=current_user.id,
-        )
-    else:
-        documents = await document_service.list_documents(db, research_direction=direction)
+    # 同方向内文献共享：学生和教师均按方向查询，不再按个人隔离
+    documents = await document_service.list_documents(db, research_direction=direction)
     return templates.TemplateResponse(
         request,
         "documents/list.html",
@@ -143,7 +137,7 @@ async def upload_page(
         "documents/upload.html",
         {
             "user": current_user,
-            "default_direction": current_user.research_direction or "object_detection",
+            "default_direction": current_user.research_direction,
             "directions": RESEARCH_DIRECTIONS,
         },
     )
@@ -155,7 +149,7 @@ async def upload_document(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     description: str | None = Form(default=None),
-    research_direction: str = Form(default="object_detection"),
+    research_direction: str | None = Form(default=None),
     file: UploadFile = File(...),
 ) -> RedirectResponse:
     """处理文献上传。"""
@@ -206,7 +200,7 @@ async def upload_document(
         file_name=display_file_name,
         file_size=len(contents),
         file_type=file_type,
-        research_direction=research_direction,
+        research_direction=research_direction or current_user.research_direction or "object_detection",
     )
 
     # 投递异步处理任务
@@ -234,7 +228,11 @@ async def document_detail_page(
         ) from exc
 
     document = await document_service.get_document_by_id(
-        db, doc_id, user_id=current_user.id, role=current_user.role
+        db,
+        doc_id,
+        user_id=current_user.id,
+        role=current_user.role,
+        viewer_research_direction=current_user.research_direction,
     )
     if document is None:
         raise HTTPException(
@@ -268,7 +266,11 @@ async def document_status_fragment(
         ) from exc
 
     document = await document_service.get_document_by_id(
-        db, doc_id, user_id=current_user.id, role=current_user.role
+        db,
+        doc_id,
+        user_id=current_user.id,
+        role=current_user.role,
+        viewer_research_direction=current_user.research_direction,
     )
     if document is None:
         raise HTTPException(
@@ -302,7 +304,11 @@ async def document_chunks_fragment(
         ) from exc
 
     document = await document_service.get_document_by_id(
-        db, doc_id, user_id=current_user.id, role=current_user.role
+        db,
+        doc_id,
+        user_id=current_user.id,
+        role=current_user.role,
+        viewer_research_direction=current_user.research_direction,
     )
     if document is None:
         raise HTTPException(

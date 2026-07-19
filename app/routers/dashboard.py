@@ -40,12 +40,20 @@ async def student_dashboard(
     # 方向未填写时兜底跳转（直接访问 /dashboard/student 的场景）
     if not current_user.research_direction:
         return RedirectResponse(url="/auth/profile?setup=1", status_code=302)
-    # 文献数量
-    doc_stmt = select(Document).where(Document.user_id == current_user.id)
+    # 文献数量（文献库按方向共享：统计同方向全部非临时文献，并单列本人上传数）
+    doc_stmt = (
+        select(Document)
+        .where(
+            Document.research_direction == current_user.research_direction,
+            Document.is_temporary.is_(False),
+        )
+        .order_by(Document.created_at.desc())
+    )
     doc_result = await db.execute(doc_stmt)
     documents = list(doc_result.scalars().all())
-    doc_count = len(documents)
+    doc_count = len(documents)  # 方向内共享文献总数
     completed_docs = sum(1 for d in documents if d.status == "completed")
+    my_doc_count = sum(1 for d in documents if d.user_id == current_user.id)  # 本人上传
 
     # 笔记数量
     note_stmt = select(Note).where(Note.user_id == current_user.id)
@@ -73,6 +81,7 @@ async def student_dashboard(
         {
             "user": current_user,
             "doc_count": doc_count,
+            "my_doc_count": my_doc_count,
             "completed_docs": completed_docs,
             "note_count": note_count,
             "bookmark_count": bookmark_count,

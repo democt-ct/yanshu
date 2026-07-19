@@ -623,6 +623,25 @@ class TestGeneralWebRetrieval:
         assert results[1]["snippet"] == "three"
 
     @pytest.mark.asyncio
+    async def test_retrieve_general_web_results_accepts_legacy_abstract_field(self):
+        """网页搜索服务的 abstract 字段也必须能进入 RAG 上下文。"""
+        with patch(
+            "app.services.rag_service.search_service.search_web_general",
+            new_callable=AsyncMock,
+        ) as mock_search:
+            mock_search.return_value = [
+                {
+                    "title": "Result",
+                    "url": "https://example.com/result",
+                    "abstract": "Search result summary",
+                }
+            ]
+
+            results = await retrieve_general_web_results("query", limit=3)
+
+        assert results[0]["snippet"] == "Search result summary"
+
+    @pytest.mark.asyncio
     async def test_retrieve_general_web_results_fails_softly(self):
         with patch(
             "app.services.rag_service.search_service.search_web_general",

@@ -5,6 +5,7 @@ RESEARCH_DIRECTIONS: list[tuple[str, str]] = [
     ("medical_segmentation", "深度学习医学图像分割"),
     ("traditional_clustering", "常规聚类"),
     ("deep_clustering", "深度聚类"),
+    ("embodied_intelligence", "具身智能"),
 ]
 
 DIRECTION_LABELS: dict[str, str] = dict(RESEARCH_DIRECTIONS)
@@ -15,6 +16,7 @@ DIRECTION_ICONS: dict[str, str] = {
     "medical_segmentation": "bi-heart-pulse",
     "traditional_clustering": "bi-bar-chart",
     "deep_clustering": "bi-cpu",
+    "embodied_intelligence": "bi-robot",
 }
 
 ROLE_LABELS: dict[str, str] = {
@@ -210,6 +212,39 @@ TOP_VENUES: dict[str, list[str]] = {
         "Nature Communications",
         "Science Advances",
     ],
+    "embodied_intelligence": [
+        # 机器人学顶会
+        "CoRL",
+        "RSS",
+        "ICRA",
+        "IROS",
+        "HRI",
+        # 机器学习 / AI 顶会
+        "NeurIPS",
+        "ICML",
+        "ICLR",
+        "AAAI",
+        "IJCAI",
+        "AISTATS",
+        # 计算机视觉顶会（具身感知）
+        "CVPR",
+        "ICCV",
+        "ECCV",
+        "BMVC",
+        "WACV",
+        # 机器人学 / 具身智能顶刊
+        "IEEE Transactions on Robotics",
+        "The International Journal of Robotics Research",
+        "IEEE Robotics and Automation Letters",
+        "Science Robotics",
+        "Autonomous Robots",
+        "Journal of Field Robotics",
+        "IEEE Transactions on Pattern Analysis and Machine Intelligence",
+        "IEEE Transactions on Neural Networks and Learning Systems",
+        "Nature Machine Intelligence",
+        "Nature Communications",
+        "Science Advances",
+    ],
 }
 
 # venue 名称同义词映射（用于提高匹配率）
@@ -250,6 +285,17 @@ VENUE_ALIASES: dict[str, str] = {
     "Annual Meeting of the Association for Computational Linguistics": "ACL",
     "Conference on Empirical Methods in Natural Language Processing": "EMNLP",
     "International Conference on Computational Linguistics": "COLING",
+    "Conference on Robot Learning": "CoRL",
+    "Robotics: Science and Systems": "RSS",
+    "IEEE International Conference on Robotics and Automation": "ICRA",
+    "IEEE/RSJ International Conference on Intelligent Robots and Systems": "IROS",
+    "ACM/IEEE International Conference on Human-Robot Interaction": "HRI",
+    "IEEE Trans. Robot.": "IEEE Transactions on Robotics",
+    "Int. J. Robot. Res.": "The International Journal of Robotics Research",
+    "IEEE Robot. Autom. Lett.": "IEEE Robotics and Automation Letters",
+    "RA-L": "IEEE Robotics and Automation Letters",
+    "IJRR": "The International Journal of Robotics Research",
+    "T-RO": "IEEE Transactions on Robotics",
     "Medical Image Computing and Computer Assisted Intervention": "MICCAI",
     "Information Processing in Medical Imaging": "IPMI",
     "IEEE International Symposium on Biomedical Imaging": "ISBI",

@@ -5,6 +5,16 @@
             {% if message.role == 'assistant' %}
             <div class="msg-role">AI</div>
             {% endif %}
+            {% if message.role == 'user' and message.attachments %}
+            <div class="msg-attachments">
+                {% for att in message.attachments %}
+                <div class="msg-attachment-chip" title="{{ att.file_name }}">
+                    <i class="bi bi-file-earmark-text"></i>
+                    <span class="msg-attachment-name">{{ att.file_name }}</span>
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
             <div class="msg-bubble">
                 <div class="msg-content" data-role="{{ message.role }}">
                     {{ message.content | e }}

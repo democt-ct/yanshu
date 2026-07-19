@@ -1,5 +1,6 @@
 """搜索缓存服务。"""
 
+import hashlib
 import json
 import logging
 from typing import Any
@@ -10,6 +11,24 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+
+
+def build_qa_cache_key(direction: str | None, query: str) -> str:
+    """构造普通知识问答的缓存 key，按研究方向隔离。
+
+    同方向内相同问题命中同一缓存；不同方向即使问法相同也互不干扰，
+    避免跨方向答案污染。query 归一化（小写去空白）后取 md5 前缀。
+    """
+    normalized = " ".join(query.strip().lower().split())
+    digest = hashlib.md5(normalized.encode("utf-8")).hexdigest()[:16]
+    return f"qa:{direction or 'none'}:{digest}"
+
+
+def build_search_cache_key(kind: str, query: str, direction: str | None = None) -> str:
+    """Build a stable cache key for external web or academic search results."""
+    normalized = " ".join(query.strip().lower().split())
+    digest = hashlib.md5(normalized.encode("utf-8")).hexdigest()[:16]
+    return f"search:{kind}:{direction or 'none'}:{digest}"
 
 
 class SearchCache:

@@ -56,9 +56,26 @@ class Settings(BaseSettings):
 
     # 搜索请求/重试参数
     search_timeout_seconds: float = Field(default=30.0, alias="SEARCH_TIMEOUT_SECONDS")
+    search_result_budget_seconds: float = Field(
+        default=10.0, alias="SEARCH_RESULT_BUDGET_SECONDS"
+    )
+    search_source_cooldown_seconds: int = Field(
+        default=300, alias="SEARCH_SOURCE_COOLDOWN_SECONDS"
+    )
     search_max_retries: int = Field(default=2, alias="SEARCH_MAX_RETRIES")
     search_retry_base_wait: float = Field(default=2.0, alias="SEARCH_RETRY_BASE_WAIT")
     search_retry_max_wait: float = Field(default=15.0, alias="SEARCH_RETRY_MAX_WAIT")
+
+    # 浏览器学术检索：只用于公开页面的候选补充，不保存登录态或 Cookie。
+    academic_browser_search_enabled: bool = Field(
+        default=True, alias="ACADEMIC_BROWSER_SEARCH_ENABLED"
+    )
+    academic_browser_sources: str = Field(
+        default="x_mol", alias="ACADEMIC_BROWSER_SOURCES"
+    )
+    academic_browser_timeout_seconds: float = Field(
+        default=8.0, alias="ACADEMIC_BROWSER_TIMEOUT_SECONDS"
+    )
 
     # HTTP 客户端连接池
     http_http2_enabled: bool = Field(default=False, alias="HTTP_HTTP2_ENABLED")
@@ -78,6 +95,13 @@ class Settings(BaseSettings):
     rag_rewrite_variants: int = Field(default=3, alias="RAG_REWRITE_VARIANTS")
     rag_rewrite_temperature: float = Field(default=0.3, alias="RAG_REWRITE_TEMPERATURE")
     rag_max_tokens: int = Field(default=2048, alias="RAG_MAX_TOKENS")
+    # 精读模式专用：全文更长、输出更充分，需要比普通问答更大的预算
+    rag_deep_reading_max_tokens: int = Field(
+        default=4096, alias="RAG_DEEP_READING_MAX_TOKENS"
+    )
+    rag_deep_reading_max_chars: int = Field(
+        default=30000, alias="RAG_DEEP_READING_MAX_CHARS"
+    )
     rag_wiki_similarity_threshold: float = Field(
         default=0.35, alias="RAG_WIKI_SIMILARITY_THRESHOLD"
     )
@@ -86,6 +110,19 @@ class Settings(BaseSettings):
     rag_context_chunk_max_chars: int = Field(
         default=1600, alias="RAG_CONTEXT_CHUNK_MAX_CHARS"
     )
+    # LLM 并发控制：精读上下文重（约普通问答 10 倍 token），单独限更小并发；
+    # 信号量满时请求排队等待而非报错，保护 DeepSeek 调用与服务器资源。
+    llm_deep_reading_concurrency: int = Field(
+        default=4, alias="LLM_DEEP_READING_CONCURRENCY"
+    )
+    llm_qa_concurrency: int = Field(default=8, alias="LLM_QA_CONCURRENCY")
+    # 信号量等待超时（秒），超时后提示系统繁忙
+    llm_semaphore_wait_timeout: float = Field(
+        default=60.0, alias="LLM_SEMAPHORE_WAIT_TIMEOUT"
+    )
+    # 普通知识问答结果缓存：同方向高重复率问题直接命中缓存，省一次 LLM 调用
+    qa_cache_enabled: bool = Field(default=True, alias="QA_CACHE_ENABLED")
+    qa_cache_ttl_seconds: int = Field(default=7200, alias="QA_CACHE_TTL_SECONDS")
 
     # Wiki
     wiki_generation_enabled: bool = Field(default=True, alias="WIKI_GENERATION_ENABLED")

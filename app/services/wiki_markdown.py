@@ -19,47 +19,34 @@ def slugify(text: str) -> str:
     return text[:200]
 
 
+_FRONTMATTER_RE = re.compile(r"^---\s*\n.*?\n---\s*\n", re.DOTALL)
+
+
 def render_markdown_html(content: str) -> str:
-    """将 Markdown 渲染为 HTML（简单实现，后续可替换为 markdown 库）。"""
-    import html
+    """将 Markdown 渲染为 HTML，使用 python-markdown 库。
 
-    escaped = html.escape(content)
-    # 代码块
-    escaped = re.sub(
-        r"```(.*?)```",
-        lambda m: f"<pre><code>{m.group(1).strip()}</code></pre>",
-        escaped,
-        flags=re.S,
-    )
-    # 标题
-    for level in range(6, 0, -1):
-        escaped = re.sub(
-            rf"^({'#' * level}) (.+)$",
-            rf"<h{level}>\2</h{level}>",
-            escaped,
-            flags=re.M,
-        )
+    先剥离 YAML frontmatter，再将 [[Wiki双向链接]] 转换为标准 Markdown 链接，
+    最后交由 markdown 库处理。
+    支持粗体、斜体、行内代码、有序/无序列表、代码块、表格等完整 Markdown 语法。
+    """
+    import markdown as _markdown
 
-    # Wiki 双向链接：[[标题]] 或 [[标题|显示文本]]
+    # 剥离 YAML frontmatter（--- 包裹的开头块），否则会被渲染成 <hr> + 裸文本
+    stripped = _FRONTMATTER_RE.sub("", content, count=1)
+
+    # 将 [[目标]] 或 [[目标|显示文本]] 转换为标准 Markdown 链接
     def _wiki_link_repl(match: re.Match) -> str:
         target = match.group(1).strip()
         display = (match.group(2) or target).strip()
         target_slug = slugify(target)
-        return f'<a href="/wiki/pages/{target_slug}">{display}</a>'
+        return f"[{display}](/wiki/pages/{target_slug})"
 
-    escaped = LINK_PATTERN.sub(_wiki_link_repl, escaped)
+    processed = LINK_PATTERN.sub(_wiki_link_repl, stripped)
 
-    # 列表项
-    escaped = re.sub(r"^- (.+)$", r"<li>\1</li>", escaped, flags=re.M)
-    # 段落
-    paragraphs = escaped.split("\n\n")
-    wrapped = []
-    for p in paragraphs:
-        p = p.strip()
-        if p and not p.startswith("<"):
-            p = f"<p>{p}</p>"
-        wrapped.append(p)
-    return "\n\n".join(wrapped)
+    return _markdown.markdown(
+        processed,
+        extensions=["fenced_code", "tables", "sane_lists"],
+    )
 
 
 def now_iso() -> str:

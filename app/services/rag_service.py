@@ -35,7 +35,58 @@ def _similarity_setting(name: str, default: float) -> float:
     value = getattr(settings, name, default)
     return float(value) if isinstance(value, int | float) and 0 < value <= 1 else default
 
-SYSTEM_PROMPT = """你是实验室管理系统的智能学术助手，擅长计算机视觉、目标检测、医学图像分割、机器学习等领域。
+
+def _positive_float_setting(name: str, default: float) -> float:
+    """读取正浮点配置；测试替换 settings 时安全回退。"""
+    value = getattr(settings, name, default)
+    return float(value) if isinstance(value, int | float) and value > 0 else default
+
+
+# ---------------------------------------------------------------------------
+# LLM 并发控制信号量
+#
+# 精读上下文是普通问答的 ~10 倍（全文 30k 字符），单独用更小的并发上限，
+# 避免多人同时精读时打满 DeepSeek 配额、拖垮服务器。信号量满时后续请求
+# 在 async with 处排队等待空位，而非直接报错——这就是"队列"的轻量实现。
+#
+# 惰性初始化：模块导入时可能没有运行中的事件循环，首次使用时按当前循环创建，
+# 确保信号量绑定到 uvicorn 实际运行的事件循环。
+# ---------------------------------------------------------------------------
+_deep_reading_semaphore: asyncio.Semaphore | None = None
+_qa_semaphore: asyncio.Semaphore | None = None
+
+
+def _get_llm_semaphore(mode: str) -> asyncio.Semaphore:
+    """按回答模式返回对应的并发信号量（精读单独限流）。"""
+    global _deep_reading_semaphore, _qa_semaphore
+    if mode == "deep_reading":
+        if _deep_reading_semaphore is None:
+            limit = _positive_int_setting("llm_deep_reading_concurrency", 4)
+            _deep_reading_semaphore = asyncio.Semaphore(limit)
+        return _deep_reading_semaphore
+    if _qa_semaphore is None:
+        limit = _positive_int_setting("llm_qa_concurrency", 8)
+        _qa_semaphore = asyncio.Semaphore(limit)
+    return _qa_semaphore
+
+_DIRECTION_EXPERTISE: dict[str, str] = {
+    "object_detection": "计算机视觉与目标检测",
+    "medical_segmentation": "深度学习医学图像分析与分割",
+    "traditional_clustering": "机器学习与聚类算法",
+    "deep_clustering": "深度学习与深度聚类",
+    "embodied_intelligence": "具身智能与机器人学习",
+}
+
+
+def _get_domain_line(research_direction: str | None) -> str:
+    """根据研究方向生成助手专业领域介绍行。"""
+    expertise = _DIRECTION_EXPERTISE.get(
+        research_direction or "", "计算机视觉与机器学习"
+    )
+    return f"你是实验室管理系统的智能学术助手，专注于{expertise}领域。"
+
+
+SYSTEM_PROMPT = """{domain_line}
 
 回答策略（必须严格遵守）：
 1. 综合利用下面提供的本地文献、联网搜索结果以及你自身的专业知识来回答。
@@ -68,7 +119,7 @@ GENERAL_PROMPT = """你是实验室管理系统的智能学术助手，性格友
 
 用户问题：{query}"""
 
-NO_CONTEXT_PROMPT = """你是实验室管理系统的智能学术助手，擅长计算机视觉、目标检测、医学图像分割、机器学习等领域。本次未检索到本地文献或联网结果，请直接基于你的专业知识回答。
+NO_CONTEXT_PROMPT = """{domain_line}本次未检索到足够可信的本地文献或联网结果。可以基于专业知识提供帮助，但必须在回答开头明确说明“未检索到可核验来源”，不得把未验证内容表述为已联网查证的事实。
 
 回答策略：
 - 综合你掌握的专业知识给出完整、有深度的回答，不要以"未找到相关资料"拒绝。
@@ -84,46 +135,59 @@ NO_CONTEXT_PROMPT = """你是实验室管理系统的智能学术助手，擅长
 
 用户问题：{query}"""
 
-DEEP_READING_PROMPT = """你是实验室管理系统的智能学术助手，正在对用户上传的论文进行结构化精读分析。
+DEEP_READING_PROMPT = """你是资深科研导师，正在带学生精读一篇学术论文。下方提供的是该论文的**完整全文**（非检索片段），请基于原文做一次有深度、可落地的结构化精读，覆盖论文标准的五章结构，重点深挖第三章（方法与创新）。
 
-以下提供了该论文的**完整全文**（非检索片段），你可以引用任意章节内容。
+核心要求（务必做到）：
+- **深挖而非罗列**：不要复述摘要或章节标题，要讲清楚"作者到底怎么想、怎么做、为什么有效"。
+- **紧扣原文证据**：涉及方法名称、公式思想、数据集、指标数字时，必须来自下方原文；原文没写的绝不编造，可注明"原文未明确说明"。
+- **创新点全部呈现**：第三章的创新点数量以原文为准，一条不少，每条三层深挖。
+- **有观点**：在忠于原文的基础上，给出你作为导师的判断（创新程度、说服力、适用边界）。
 
-学术论文通常分为五章，各章侧重不同，分析时请按以下权重处理：
-- **第1章引言 / 第2章相关工作**：快速提炼研究背景和动机，用1~2句说清楚"为什么做这件事"即可。
-- **第3章方法（核心创新）**：这是重点，需要深度分析——创新是什么、怎么实现的、与已有方法相比新在哪里。
-- **第4章实验**：提取关键数据佐证效果，只取最能说明问题的指标和结论。
-- **第5章总结**：用一句话概括作者的结论即可。
+各章篇幅权重：第一章（从简）→ 第二章（中等）→ **第三章（最重，主体篇幅）** → 第四章（有数字）→ 第五章（从简但有观点）。
 
-请严格基于下方论文原文输出，不要捏造未出现的数据或方法名：
+请严格按以下五章结构输出（使用 Markdown）：
+
+---
+
+## 第一章　引言
+
+用 2~3 句说清楚：这篇论文针对什么任务或问题，作者提出该工作的动机与背景，以及本文工作的核心贡献方向。
+
+## 第二章　相关工作
+
+梳理与本文直接相关的已有方法脉络（按技术路线分 2~3 组，每组 1~2 句），重点说明现有方法在什么问题上存在不足，本文是在哪个缺口切入的。
+
+## 第三章　方法与创新（核心，充分展开）
+
+**【总体架构】** 用 3~5 句描述论文的整体方法框架/流程/核心机制，让人对方法有全局认识。
+
+**【创新点逐条深挖】**（以下按原文的创新点数量全部列出，一条不省）
+
+对每一个创新点，严格按三层分析：
+
+> **创新点 N：〈创新点名称〉**
+> - **是什么**：该模块/机制/策略的名称与在整体方法中的定位。
+> - **怎么做**：技术实现的关键设计——结构/输入输出/关键步骤或公式核心思想，讲到"能让同行复述出来"的程度。
+> - **为什么有效**：它针对的是已有方法的哪个具体缺陷，解决了什么问题，带来什么提升，尽量结合原文动机描述或对应实验数据。
+
+**【端到端流程】**（如原文有完整的网络或算法流程）串讲从输入到输出的关键节点。
+
+## 第四章　实验
+
+- **数据集与对比基线**：在哪些数据集上验证，与哪些代表性方法对比。
+- **核心指标**：列出最有说服力的 2~4 个指标及提升幅度（有具体数字必须给出，如"COCO mAP 提升 2.3%"）。
+- **消融实验**：哪个创新点贡献最大，有无反直觉的实验结论值得关注。
+- **可视化/定性分析**（如原文有）：一句话说明其说明的问题。
+
+## 第五章　结论与展望
+
+- 作者的核心结论（1~2 句，聚焦贡献）。
+- 方法的局限或适用边界（结合原文；若原文未提，基于专业判断并注明）。
+- **导师视角**：这篇论文的创新程度评价，最值得借鉴的设计思想，以及可延伸的研究方向。
 
 ---
 
-## 背景与动机（引言 + 相关工作精要）
-
-一句话说明：这篇论文要解决什么问题，现有方法存在什么不足。
-
-## ⭐ 核心方法与创新（重点）
-
-**这是分析的主体，请充分展开：**
-
-1. **总体思路**：用2~3句描述论文提出的解决思路（框架/流程/机制）。
-2. **创新点逐条分析**：列出2~4个创新点，每个创新点说明：
-   - 是什么（模块名称/机制名称）
-   - 怎么做（技术实现简述）
-   - 为什么比旧方法好（改进了什么、解决了什么问题）
-3. **方法框架图解**（如有）：描述整体网络/算法流程的关键节点。
-
-## 实验效果（佐证）
-
-- 在哪个数据集上测试，与哪些方法对比
-- 最关键的1~2个指标及提升幅度（如"mAP 提升 2.3%"）
-- 消融实验中哪个创新点贡献最大（如有）
-
-## 结论一句话
-
-作者的核心结论是什么。
-
----
+篇幅要求：分析正文控制在 **1500~2500 字**，第三章占主体篇幅，其余章节从简但不缺要素；逻辑清晰，不为凑字数重复填充。
 
 {context_section}
 
@@ -516,21 +580,23 @@ async def retrieve_chunks(
             (1 - DocumentChunk.embedding.cosine_distance(query_vector)).label("similarity"),
         )
         .join(Document)
-        .where(Document.user_id == user_id)
         .where(DocumentChunk.embedding.cosine_distance(query_vector) <= distance_threshold)
         .order_by(DocumentChunk.embedding.cosine_distance(query_vector))
         .limit(candidate_limit)
     )
 
-    if research_direction:
-        stmt = stmt.where(Document.research_direction == research_direction)
-
     if document_ids:
         # 显式指定文档范围（如问答区绑定的临时文档）：精准检索这些文档，含临时文档
         stmt = stmt.where(Document.id.in_(document_ids))
     else:
-        # 未指定范围时排除临时文档，避免问答区上传的临时文件污染全局检索
+        # 未指定范围时按方向检索共享文献库；排除临时文档
         stmt = stmt.where(Document.is_temporary.is_(False))
+        if research_direction:
+            # 同方向内所有用户的文献都参与检索
+            stmt = stmt.where(Document.research_direction == research_direction)
+        else:
+            # 未提供方向时回退到个人文献（兜底，避免检索到无关方向）
+            stmt = stmt.where(Document.user_id == user_id)
 
     result = await db.execute(stmt)
     rows = result.all()
@@ -674,9 +740,20 @@ async def retrieve_general_web_results(query: str, limit: int = 3) -> list[dict[
             {
                 "title": title,
                 "url": url,
-                "snippet": item.get("snippet") or item.get("summary") or item.get("content") or "",
+                "snippet": (
+                    item.get("snippet")
+                    or item.get("summary")
+                    or item.get("content")
+                    or item.get("abstract")
+                    or ""
+                ),
                 "source": item.get("source") or item.get("site_name") or item.get("domain") or "",
-                "published_at": item.get("published_at") or item.get("published_date") or "",
+                "published_at": (
+                    item.get("published_at")
+                    or item.get("published_date")
+                    or item.get("publishedDate")
+                    or ""
+                ),
             }
         )
         if len(results) >= limit:
@@ -688,7 +765,7 @@ async def retrieve_full_document(
     db: AsyncSession,
     document_ids: list[UUID],
     user_id: UUID,
-    max_chars: int = 12000,
+    max_chars: int | None = None,
 ) -> tuple[str, str] | tuple[None, None]:
     """精读模式：重解析原文件取完整全文，绕过向量检索。
 
@@ -702,6 +779,10 @@ async def retrieve_full_document(
 
     from app.models.document import Document
     from app.services.document_parser import parse_document
+
+    # 精读需要看到完整章节结构，全文预算比普通 RAG 上下文大得多
+    if max_chars is None:
+        max_chars = _positive_int_setting("rag_deep_reading_max_chars", 30000)
 
     document = None
     for doc_id in (document_ids or []):
@@ -917,6 +998,7 @@ async def stream_answer(
     stop_signal: StopSignal | None = None,
     mode: str = "default",
     deep_reading_context: str | None = None,
+    research_direction: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """流式生成回答。
 
@@ -973,6 +1055,7 @@ async def stream_answer(
     context_section = "\n\n".join(parts) if parts else ""
 
     has_context_sources = bool(local_items or web_papers or general_web_results)
+    domain_line = _get_domain_line(research_direction)
 
     if not settings.llm_api_key:
         if has_context_sources:
@@ -1022,12 +1105,13 @@ async def stream_answer(
         )
     elif context_section:
         prompt = SYSTEM_PROMPT.format(
+            domain_line=domain_line,
             context_section=context_section,
             query=query,
         )
     elif use_knowledge_base:
         # 需要检索但无本地/联网资料：基于专业知识回答，不拒绝
-        prompt = NO_CONTEXT_PROMPT.format(query=query)
+        prompt = NO_CONTEXT_PROMPT.format(domain_line=domain_line, query=query)
     else:
         prompt = GENERAL_PROMPT.format(query=query)
 
@@ -1036,6 +1120,14 @@ async def stream_answer(
         for msg in (previous_messages or [])
         if msg.get("role") in ("user", "assistant") and msg.get("content")
     ]
+
+    # 精读需要逐章展开，输出上限更高；其余模式沿用默认上限
+    if mode == "deep_reading":
+        max_tokens = _positive_int_setting(
+            "rag_deep_reading_max_tokens", settings.rag_max_tokens
+        )
+    else:
+        max_tokens = settings.rag_max_tokens
 
     payload = {
         "model": settings.llm_model,
@@ -1054,9 +1146,41 @@ async def stream_answer(
         ],
         "stream": True,
         "temperature": 0.3,
-        "max_tokens": settings.rag_max_tokens,
+        "max_tokens": max_tokens,
     }
 
+    # 并发控制：按模式取信号量，满则排队等待；超时提示繁忙而非报错。
+    # 信号量在整个流式期间持有（请求一直"在飞行"中），生成正常结束或被中断后才释放，
+    # 这就是"精读队列"的轻量实现——第 5 个并发请求会在此处等待前面的空出名额。
+    semaphore = _get_llm_semaphore(mode)
+    wait_timeout = _positive_float_setting("llm_semaphore_wait_timeout", 60.0)
+    acquired = False
+    try:
+        try:
+            await asyncio.wait_for(semaphore.acquire(), timeout=wait_timeout)
+            acquired = True
+        except (TimeoutError, asyncio.TimeoutError):
+            logger.warning("LLM 信号量等待超时（mode=%s），提示系统繁忙", mode)
+            yield "（当前使用人数较多，系统繁忙，请稍后重试）"
+            return
+        async for token in _stream_llm_with_retry(payload, stop_signal):
+            yield token
+    finally:
+        if acquired:
+            semaphore.release()
+
+    # 流结束后不再附加【引用来源】文本，引用由 _stream_answer_for_conversation 单独构建并通过 [CITATIONS] 事件发送
+
+
+async def _stream_llm_with_retry(
+    payload: dict[str, Any],
+    stop_signal: StopSignal | None = None,
+) -> AsyncGenerator[str, None]:
+    """向 LLM 发起流式请求，带 3 次重试与错误兜底。
+
+    由 stream_answer 在并发信号量内消费——信号量在本生成器整个生命周期内持有，
+    因此这里只专注于"请求 + 流式 + 重试"，不关心并发控制。
+    """
     client = get_async_client()
     last_exc: Exception | None = None
     for attempt in range(3):
@@ -1136,8 +1260,6 @@ async def stream_answer(
         else:
             yield "（调用 AI 服务时出错，请稍后重试）"
         return
-
-    # 流结束后不再附加【引用来源】文本，引用由 _stream_answer_for_conversation 单独构建并通过 [CITATIONS] 事件发送
 
 
 def build_citations_list(

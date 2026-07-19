@@ -56,6 +56,18 @@ QUICK_QUESTIONS: dict[str, list[tuple[str, str, str]]] = {
         ("端到端深度聚类框架有哪些？", "端到端架构", "JULE / IIC / DeepCluster 等方法"),
         ("深度聚类的过拟合问题如何缓解？", "正则化策略", "Dropout / 数据增强 / 早停"),
     ],
+    "embodied_intelligence": [
+        ("具身智能和传统机器人学的核心区别是什么？", "具身 vs 传统机器人", "感知-决策-执行闭环与环境交互"),
+        ("大语言模型如何增强机器人的任务规划能力？", "LLM 任务规划", "GPT / LLaMA 驱动的高层规划"),
+        ("VLA（视觉-语言-行动）模型的最新进展", "VLA 模型", "RT-2 / OpenVLA / π0 等架构"),
+        ("具身智能中的模仿学习方法有哪些？", "模仿学习", "BC / IRL / DAgger 等策略"),
+        ("强化学习在机器人操作任务中的应用", "RL 机器人操作", "稀疏奖励 / Sim-to-Real 迁移"),
+        ("多模态感知在具身智能中的作用是什么？", "多模态感知", "视觉 + 触觉 + 语音融合"),
+        ("世界模型（World Model）怎样帮助具身智能体规划？", "世界模型", "Dreamer / JEPA 等预测模型"),
+        ("Sim-to-Real 迁移有哪些主要挑战和解决方案？", "Sim-to-Real", "域随机化 / 真实数据微调"),
+        ("如何评估具身智能体在操作任务中的表现？", "性能评估", "成功率 / 泛化性 / 任务复杂度"),
+        ("具身智能的 Foundation Model 路线与模块化路线对比", "技术路线对比", "端到端 vs 模块化设计取舍"),
+    ],
 }
 
 # 学术搜索热门词池（每个方向 8 个，前端随机抽 6 个展示）
@@ -100,6 +112,16 @@ HOT_SEARCHES: dict[str, list[tuple[str, str]]] = {
         ("unsupervised image segmentation", "无监督分割"),
         ("deep clustering evaluation", "深度聚类评估"),
         ("clustering with neural networks", "神经网络聚类"),
+    ],
+    "embodied_intelligence": [
+        ("vision-language-action model", "VLA 模型"),
+        ("robot learning manipulation", "机器人操作"),
+        ("embodied AI navigation", "具身导航"),
+        ("imitation learning robot", "模仿学习"),
+        ("sim-to-real transfer", "Sim-to-Real"),
+        ("diffusion policy robot", "Diffusion Policy"),
+        ("reinforcement learning robotics", "机器人强化学习"),
+        ("world model embodied agent", "世界模型"),
     ],
 }
 

@@ -1,21 +1,25 @@
 from unittest.mock import AsyncMock, patch
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from app.services.search_service import (
     _merge_academic_papers,
+    academic_from_year,
     build_external_academic_links,
     search_academic,
 )
+from app.services.browser_academic_search_service import BrowserSourceOutcome
 
 
 def test_external_academic_links_include_requested_sources():
     links = build_external_academic_links("metal surface defect detection")
-    assert [link["id"] for link in links[:4]] == ["ruanmao", "yanweb", "openalex", "pubmed"]
+    assert [link["id"] for link in links[:4]] == ["ruanmao", "yanweb", "openalex", "arxiv"]
     assert [link["id"] for link in links[-2:]] == ["dblp", "crossref"]
     link_ids = {link["id"] for link in links}
     assert {"dblp", "crossref", "ruanmao", "yanweb", "x_mol", "cnki", "wanfang"} <= link_ids
-    assert "arxiv" not in link_ids
+    assert "arxiv" in link_ids
     links_by_id = {link["id"]: link for link in links}
     assert "dblp.org/search?q=metal+surface+defect+detection" in links_by_id["dblp"]["url"]
     assert "search.crossref.org/?q=metal+surface+defect+detection" in links_by_id["crossref"]["url"]
@@ -82,11 +86,17 @@ async def test_single_public_source_failure_does_not_block_api_results():
         "app.services.search_service.search_papers",
         new=AsyncMock(return_value={"papers": [api_paper]}),
     ), patch(
+        "app.services.search_service.browser_search_enabled_for",
+        return_value=False,
+    ), patch(
         "app.services.search_service._search_public_academic_source",
         new=AsyncMock(side_effect=TimeoutError("source timeout")),
     ):
         result = await search_academic(
-            "金属表面缺陷检测", direction="object_detection", sources=["x_mol"]
+            "金属表面缺陷检测",
+            direction="object_detection",
+            sources=["x_mol"],
+            time_range="all",
         )
 
     assert result["total"] == 1
@@ -120,7 +130,11 @@ async def test_only_top_venues_filters_unified_results():
         new=AsyncMock(return_value={"papers": papers}),
     ):
         result = await search_academic(
-            "object detection", direction="object_detection", only_top_venues=True, sources=[]
+            "object detection",
+            direction="object_detection",
+            only_top_venues=True,
+            sources=[],
+            time_range="all",
         )
 
     assert [paper["paper_id"] for paper in result["papers"]] == ["W1"]
@@ -143,10 +157,109 @@ async def test_search_academic_sorts_papers_with_missing_publication_date():
         "app.services.search_service.search_papers",
         new=AsyncMock(return_value={"papers": papers}),
     ):
-        result = await search_academic("金属表面缺陷检测", direction="object_detection", sources=[])
+        result = await search_academic(
+            "金属表面缺陷检测",
+            direction="object_detection",
+            sources=[],
+            time_range="all",
+        )
 
     assert result["total"] == 1
     assert result["papers"][0]["paper_id"] == "W1"
+
+
+def test_time_range_boundaries_are_inclusive():
+    assert academic_from_year("2y", current_year=2026) == 2025
+    assert academic_from_year("5y", current_year=2026) == 2022
+    assert academic_from_year("all", current_year=2026) is None
+
+
+@pytest.mark.asyncio
+async def test_default_time_range_excludes_old_and_undated_results():
+    current_year = datetime.now(UTC).year
+    papers = [
+        {
+            "source": "openalex",
+            "paper_id": "W-recent",
+            "title": "Metal Surface Defect Detection",
+            "abstract": "Metal surface defect detection is studied.",
+            "published_date": str(current_year),
+            "venue": "CVPR",
+        },
+        {
+            "source": "openalex",
+            "paper_id": "W-old",
+            "title": "Metal Surface Defect Detection",
+            "abstract": "Metal surface defect detection is studied.",
+            "published_date": str(current_year - 6),
+            "venue": "CVPR",
+        },
+        {
+            "source": "openalex",
+            "paper_id": "W-undated",
+            "title": "Metal Surface Defect Detection",
+            "abstract": "Metal surface defect detection is studied.",
+            "published_date": "",
+            "venue": "CVPR",
+        },
+    ]
+    with patch(
+        "app.services.search_service.search_papers",
+        new=AsyncMock(return_value={"papers": papers}),
+    ):
+        result = await search_academic("metal surface defect detection", sources=[])
+
+    assert [paper["paper_id"] for paper in result["papers"]] == ["W-recent"]
+
+
+@pytest.mark.asyncio
+async def test_x_mol_browser_candidates_are_merged_into_recent_recommendations():
+    current_year = datetime.now(UTC).year
+    x_mol_paper = {
+        "source": "x_mol",
+        "paper_id": "x-mol-1",
+        "title": "Metal Surface Defect Detection with Transformers",
+        "abstract": "Metal surface defect detection is studied.",
+        "published_date": str(current_year),
+        "venue": "",
+        "url": "https://www.x-mol.com/paper/detail/1",
+    }
+    with patch(
+        "app.services.search_service.search_papers",
+        new=AsyncMock(return_value={"papers": []}),
+    ), patch(
+        "app.services.search_service.browser_search_enabled_for",
+        return_value=True,
+    ), patch(
+        "app.services.search_service.search_browser_academic_sources",
+        new=AsyncMock(
+            return_value=[BrowserSourceOutcome("x_mol", "searched", [x_mol_paper])]
+        ),
+    ):
+        result = await search_academic("metal surface defect detection", sources=["x_mol"])
+
+    assert [paper["paper_id"] for paper in result["papers"]] == ["x-mol-1"]
+
+
+@pytest.mark.asyncio
+async def test_search_academic_excludes_structured_results_without_topic_match():
+    papers = [
+        {
+            "source": "openalex",
+            "paper_id": "W1",
+            "title": "Object Detection with Transformers",
+            "abstract": "A general vision benchmark.",
+            "venue": "CVPR",
+            "published_date": "2025",
+        }
+    ]
+    with patch(
+        "app.services.search_service.search_papers",
+        new=AsyncMock(return_value={"papers": papers}),
+    ):
+        result = await search_academic("metal surface defect detection", sources=[])
+
+    assert result["papers"] == []
 
 
 @pytest.mark.asyncio

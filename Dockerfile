@@ -28,6 +28,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /root/.local /root/.local
 ENV PATH=/root/.local/bin:$PATH
 
+# Playwright is an optional academic-search enrichment source.  Install only
+# Chromium and its runtime dependencies; application code soft-degrades if it
+# is disabled or unavailable.
+RUN playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*
+
 # 复制应用代码
 COPY . .
 

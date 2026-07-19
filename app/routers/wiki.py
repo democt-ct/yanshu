@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -147,3 +147,129 @@ async def rebuild_wiki(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"重建失败: {exc}",
         ) from exc
+
+
+@router.post("/analysis")
+async def create_analysis_page(    title: str = Body(..., embed=True),
+    content: str = Body(..., embed=True),
+    document_id: str | None = Body(default=None, embed=True),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """将精读分析结果保存为 wiki analysis 页面。
+
+    方向固定为当前用户的研究方向，确保跨方向隔离。
+    """
+    direction = current_user.research_direction
+    if not direction:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请先在个人资料中设置研究方向",
+        )
+    page = await wiki_service.save_analysis_to_wiki(
+        db,
+        title=title,
+        content=content,
+        research_direction=direction,
+        document_id=document_id,
+    )
+    return {"slug": page.slug, "url": f"/wiki/pages/{page.slug}"}
+
+
+@router.put("/pages/{slug}")
+async def update_wiki_page(
+    slug: str,
+    content: str = Body(..., embed=True),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """更新 analysis 类型 wiki 页面内容（仅 analysis 类型支持用户编辑）。
+
+    其他类型由系统自动维护，用户不可直接修改。
+    """
+    result = await db.execute(select(WikiPage).where(WikiPage.slug == slug).limit(1))
+    page = result.scalar_one_or_none()
+    if page is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在")
+    if page.page_type != "analysis":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="只有 analysis 类型的页面支持用户编辑",
+        )
+    if page.research_direction != current_user.research_direction:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="不能编辑其他研究方向的页面",
+        )
+
+    updated = await wiki_service.update_analysis_page(db, slug=slug, content=content)
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="更新失败")
+    return {"slug": updated.slug, "ok": True}
+
+
+@router.post("/analysis/from-message")
+async def save_analysis_from_message(
+    message_id: str = Body(..., embed=True),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """根据消息 ID 将精读分析结果保存为 wiki analysis 页面。
+
+    服务端从数据库取回消息内容，从"分析来源"标注行提取论文标题，
+    避免大段文本在前端往返传输。
+    """
+    import re as _re
+    from app.models.message import Message
+    from app.models.conversation import Conversation
+
+    direction = current_user.research_direction
+    if not direction:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请先在个人资料中设置研究方向",
+        )
+
+    # 校验消息属于当前用户的会话
+    try:
+        msg_uuid = UUID(message_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的消息 ID") from exc
+
+    result = await db.execute(
+        select(Message).where(Message.id == msg_uuid)
+    )
+    message = result.scalar_one_or_none()
+    if message is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="消息不存在")
+
+    conv_result = await db.execute(
+        select(Conversation).where(
+            Conversation.id == message.conversation_id,
+            Conversation.user_id == current_user.id,
+        )
+    )
+    if conv_result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该消息")
+
+    # 从"分析来源"标注行提取标题，格式：**分析来源：《标题》**
+    content: str = message.content
+    title_match = _re.search(r"\*\*分析来源：《(.+?)》\*\*", content)
+    title = title_match.group(1) if title_match else "精读分析"
+
+    # 提取关联文献 ID（若会话绑定了文献）
+    conv_result2 = await db.execute(
+        select(Conversation).where(Conversation.id == message.conversation_id)
+    )
+    conversation = conv_result2.scalar_one_or_none()
+    doc_ids = conversation.document_ids if conversation else []
+    document_id_str = str(doc_ids[0]) if doc_ids else None
+
+    page = await wiki_service.save_analysis_to_wiki(
+        db,
+        title=title,
+        content=content,
+        research_direction=direction,
+        document_id=document_id_str,
+    )
+    return {"slug": page.slug, "url": f"/wiki/pages/{page.slug}", "title": title}

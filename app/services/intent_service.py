@@ -454,6 +454,25 @@ async def classify_chat_route(query: str, include_web: bool) -> ChatRouteDecisio
     return ChatRouteDecision("general_web", True, False, False, decision.reason)
 
 
+def should_show_citations(query: str, intent: "IntentDecision") -> bool:
+    """判断当前问答是否需要对用户显示引用列表。
+
+    只有用户明确要求文献推荐/检索/综述/写作辅助时才显示 [1][2] 引用列表。
+    普通学术问答即使内部用了本地文献辅助回答，也不对用户展示引用标记。
+    精读模式通过独立的"分析来源"行标注，不走引用列表。
+    """
+    if intent.answer_mode == "recommendation":
+        return True
+    if intent.answer_mode in ("survey", "writing"):
+        return True
+    if intent.answer_mode == "deep_reading":
+        return False  # 精读走"分析来源"标注，不走编号引用
+    # 明确的文献检索意图（"帮我找论文" / "搜相关文献"等）
+    if _has_retrieval_intent(query.strip().lower()):
+        return True
+    return False
+
+
 async def needs_knowledge_base(query: str) -> bool:
     """向后兼容：判断是否需要检索知识库。"""
     decision = await classify_intent(query, include_web=True)

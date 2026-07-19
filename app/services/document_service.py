@@ -63,10 +63,13 @@ async def get_document_by_id(
     document_id: UUID,
     user_id: UUID | None = None,
     role: str | None = None,
+    viewer_research_direction: str | None = None,
 ) -> Document | None:
     """通过 ID 查询文献。
 
-    当提供 user_id 和 role 时，仅允许文档所有者或教师/管理员访问。
+    当提供 user_id 和 role 时，仅允许文档所有者或教师/管理员访问；
+    另外，若提供 viewer_research_direction 且与文档方向一致，则允许同方向共享读取
+    （用于详情查看，写操作仍由调用方另行校验所有权）。
     """
     result = await db.execute(select(Document).where(Document.id == document_id))
     document = result.scalar_one_or_none()
@@ -78,6 +81,13 @@ async def get_document_by_id(
         and document.user_id != user_id
         and role not in {"teacher", "admin"}
     ):
+        # 同方向共享：非临时文档且方向一致时放开读取
+        if (
+            viewer_research_direction
+            and not document.is_temporary
+            and document.research_direction == viewer_research_direction
+        ):
+            return document
         return None
     return document
 
