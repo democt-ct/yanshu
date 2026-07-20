@@ -25,7 +25,7 @@ services:
       - ./alembic:/app/alembic:ro
       - ./alembic.ini:/app/alembic.ini:ro
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -58,6 +58,25 @@ services:
     healthcheck:
       disable: true
 
+  celery-beat:
+    build: .
+    container_name: lab-celery-beat
+    env_file:
+      - .env
+    volumes:
+      - uploads:/app/uploads
+      - ./app:/app/app:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - lab-network
+    command: ["celery", "-A", "app.tasks.celery_app", "beat", "--loglevel=info"]
+    healthcheck:
+      disable: true
+
   postgres:
     image: pgvector/pgvector:pg16
     container_name: lab-postgres
@@ -68,7 +87,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U lab -d lab_management"]
       interval: 5s
@@ -83,7 +102,7 @@ services:
     volumes:
       - redisdata:/data
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     networks:
       - lab-network
 
@@ -97,7 +116,7 @@ services:
       - searxngdata:/etc/searxng
       - ./searxng-settings.yml:/etc/searxng/settings.yml:ro
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     networks:
       - lab-network
     restart: unless-stopped

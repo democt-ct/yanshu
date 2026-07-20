@@ -17,9 +17,11 @@ class Settings(BaseSettings):
 
     # 应用
     app_name: str = Field(default="LabManagement", alias="APP_NAME")
+    app_environment: str = Field(default="development", alias="APP_ENV")
     secret_key: str = Field(default="change-me", alias="SECRET_KEY")
     debug: bool = Field(default=False, alias="DEBUG")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+    cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
 
     # 数据库
     database_url: str = Field(
@@ -182,6 +184,26 @@ class Settings(BaseSettings):
     def max_upload_size_bytes(self) -> int:
         """返回最大上传文件大小（字节）。"""
         return self.max_upload_size_mb * 1024 * 1024
+
+    def validate_production_settings(self) -> None:
+        """Reject known-insecure authentication settings in production."""
+        if self.app_environment.lower() != "production":
+            return
+
+        insecure_values = {"", "change-me", "change-me-in-production"}
+        invalid_fields = [
+            field
+            for field, value in {
+                "SECRET_KEY": self.secret_key,
+                "JWT_SECRET": self.jwt_secret,
+            }.items()
+            if value.strip().lower() in insecure_values
+        ]
+        if invalid_fields:
+            names = ", ".join(invalid_fields)
+            raise RuntimeError(f"Production requires secure values for: {names}")
+        if not self.cookie_secure:
+            raise RuntimeError("COOKIE_SECURE must be true in production.")
 
 
 @lru_cache

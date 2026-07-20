@@ -14,6 +14,7 @@ from app.database import get_db
 from app.dependencies import require_role
 from app.models.resource import Resource
 from app.models.user import User
+from app.services.upload_service import UploadValidationError, get_file_extension, save_upload_file
 from app.templating import templates
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,7 @@ async def upload_resource(
     file: UploadFile = File(...),
 ) -> RedirectResponse:
     """上传资料。"""
-    file_type = file.filename.rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else ""
+    file_type = get_file_extension(file.filename)
 
     allowed_types = {"pdf", "docx", "txt", "zip", "pptx", "xlsx"}
     if file_type not in allowed_types:
@@ -86,20 +87,24 @@ async def upload_resource(
             detail=f"不支持的文件类型: {file_type or 'unknown'}，仅允许上传 {', '.join(sorted(allowed_types))}",
         )
 
-    contents = await file.read()
-    if len(contents) > settings.max_upload_size_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"文件大小超过 {settings.max_upload_size_mb}MB 限制",
-        )
-
     upload_dir = Path(settings.upload_dir) / "resources"
-    upload_dir.mkdir(parents=True, exist_ok=True)
     stored_filename = f"{uuid.uuid4()}.{file_type}" if file_type else str(uuid.uuid4())
     file_path = upload_dir / stored_filename
-    with file_path.open("wb") as f:
-        f.write(contents)
-
+    try:
+        await save_upload_file(
+            file,
+            file_path,
+            file_type=file_type,
+            allowed_extensions=allowed_types,
+            max_size_bytes=settings.max_upload_size_bytes,
+        )
+    except UploadValidationError as exc:
+        status_code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "size limit" in str(exc)
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     resource = Resource(
         teacher_id=current_user.id,
         title=title,

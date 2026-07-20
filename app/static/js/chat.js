@@ -13,7 +13,6 @@ document.addEventListener('DOMContentLoaded', function () {
     const convList = document.getElementById('conv-list');
     const messagesArea = document.getElementById('chat-messages-area');
     const includeWebSwitch = document.getElementById('include-web-switch');
-    const retrievingHint = document.getElementById('retrieving-hint');
     const rightbar = document.getElementById('chat-rightbar');
     const rightbarToggle = document.getElementById('chat-rightbar-toggle');
     const rightbarExpandBtn = document.getElementById('rightbar-expand-btn');
@@ -286,9 +285,44 @@ document.addEventListener('DOMContentLoaded', function () {
         if (copyBtn) {
             copyBtn.addEventListener('click', function () {
                 var contentEl = msgDiv.querySelector('.msg-content');
-                copyToClipboard(getMessageCopyText(contentEl), '已复制');
+                copyQuietly(getMessageCopyText(contentEl), copyBtn);
             });
         }
+    }
+
+    function copyQuietly(text, button) {
+        if (!text) return;
+
+        function markCopied() {
+            button.classList.add('copy-success');
+            button.setAttribute('aria-label', '复制成功');
+            window.setTimeout(function () {
+                button.classList.remove('copy-success');
+                button.setAttribute('aria-label', '复制');
+            }, 900);
+        }
+
+        function fallbackCopy() {
+            var textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                markCopied();
+            } catch (_) {
+                showToast('复制失败，请手动复制', 'error');
+            }
+            document.body.removeChild(textarea);
+        }
+
+        if (!navigator.clipboard) {
+            fallbackCopy();
+            return;
+        }
+        navigator.clipboard.writeText(text).then(markCopied).catch(fallbackCopy);
     }
 
     /**
@@ -384,7 +418,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var contentEl = div.querySelector('.msg-content');
 
         div.querySelector('.copy-answer-btn').addEventListener('click', function () {
-            if (contentEl) copyToClipboard(getMessageCopyText(contentEl), '回答已复制');
+            if (contentEl) copyQuietly(getMessageCopyText(contentEl), this);
         });
 
         div.querySelector('.regenerate-btn').addEventListener('click', function () {
@@ -404,14 +438,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function showTyping() {
         typingIndicator.style.display = 'block';
-        if (retrievingHint) retrievingHint.style.display = 'block';
-        setStageStatus('正在检索资料...', true);
         scrollToBottom();
     }
 
     function hideTyping() {
         typingIndicator.style.display = 'none';
-        if (retrievingHint) retrievingHint.style.display = 'none';
     }
 
     function setStageStatus(text, active) {
@@ -435,10 +466,7 @@ document.addEventListener('DOMContentLoaded', function () {
             copyBtn.className = 'copy-code-btn';
             copyBtn.textContent = '复制';
             copyBtn.addEventListener('click', function () {
-                navigator.clipboard.writeText(block.textContent).then(function () {
-                    copyBtn.textContent = '已复制';
-                    setTimeout(function () { copyBtn.textContent = '复制'; }, 2000);
-                });
+                copyQuietly(block.textContent, copyBtn);
             });
             pre.parentNode.insertBefore(wrapper, pre);
             wrapper.appendChild(copyBtn);
@@ -638,6 +666,7 @@ document.addEventListener('DOMContentLoaded', function () {
         e.preventDefault();
 
         var timeoutId = null;
+        var retryTimeoutId = null;
 
         // 若当前正在生成（流式或检索阶段），点击发送按钮视为停止
         if (window.activeEventSource || window.preSSEActive) {
@@ -740,6 +769,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
         function finishStream() {
             clearConnectionTimeout();
+            if (retryTimeoutId) {
+                clearTimeout(retryTimeoutId);
+                retryTimeoutId = null;
+            }
             sendBtn.disabled = false;
             sendBtn.textContent = '↑';
             sendBtn.title = '发送';
@@ -820,9 +853,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     return;
                 }
                 if (event.data.startsWith('[STATUS]')) {
-                    // 分阶段状态更新，让用户了解当前进度
-                    var statusText = event.data.substring(8);
-                    setStageStatus(statusText, true);
+                    // 保留服务端心跳，避免首字节超时；不展示检索内部阶段。
                     return;
                 }
                 setStageStatus('AI 正在生成回答...', true);
@@ -862,7 +893,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     errorHandled = false;
                     window.stopRequested = false;
                     setStageStatus('连接中断，正在重试...', true);
-                    setTimeout(function () {
+                    retryTimeoutId = setTimeout(function () {
+                        retryTimeoutId = null;
                         var retryRequestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
                         var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true';
                         if (window.attachedDocumentId) {

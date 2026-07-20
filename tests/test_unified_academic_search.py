@@ -15,11 +15,11 @@ from app.services.browser_academic_search_service import BrowserSourceOutcome
 
 def test_external_academic_links_include_requested_sources():
     links = build_external_academic_links("metal surface defect detection")
-    assert [link["id"] for link in links[:4]] == ["ruanmao", "yanweb", "openalex", "arxiv"]
+    assert [link["id"] for link in links[:3]] == ["ruanmao", "yanweb", "openalex"]
     assert [link["id"] for link in links[-2:]] == ["dblp", "crossref"]
     link_ids = {link["id"] for link in links}
     assert {"dblp", "crossref", "ruanmao", "yanweb", "x_mol", "cnki", "wanfang"} <= link_ids
-    assert "arxiv" in link_ids
+    assert "arxiv" not in link_ids
     links_by_id = {link["id"]: link for link in links}
     assert "dblp.org/search?q=metal+surface+defect+detection" in links_by_id["dblp"]["url"]
     assert "search.crossref.org/?q=metal+surface+defect+detection" in links_by_id["crossref"]["url"]
@@ -141,6 +141,37 @@ async def test_only_top_venues_filters_unified_results():
 
 
 @pytest.mark.asyncio
+async def test_default_search_excludes_extended_or_q2_venues():
+    papers = [
+        {
+            "source": "openalex",
+            "paper_id": "W-top",
+            "title": "Object Detection with Transformers",
+            "abstract": "Object detection with transformers.",
+            "venue": "CVPR",
+            "published_date": "2025",
+        },
+        {
+            "source": "openalex",
+            "paper_id": "W-extended",
+            "title": "Object Detection in Practice",
+            "abstract": "Object detection in practice.",
+            "venue": "Image and Vision Computing",
+            "published_date": "2025",
+        },
+    ]
+    with patch(
+        "app.services.search_service.search_papers",
+        new=AsyncMock(return_value={"papers": papers}),
+    ):
+        result = await search_academic(
+            "object detection", direction="object_detection", sources=[], time_range="all"
+        )
+
+    assert [paper["paper_id"] for paper in result["papers"]] == ["W-top"]
+
+
+@pytest.mark.asyncio
 async def test_search_academic_sorts_papers_with_missing_publication_date():
     papers = [
         {
@@ -162,6 +193,7 @@ async def test_search_academic_sorts_papers_with_missing_publication_date():
             direction="object_detection",
             sources=[],
             time_range="all",
+            only_top_venues=False,
         )
 
     assert result["total"] == 1
@@ -236,7 +268,11 @@ async def test_x_mol_browser_candidates_are_merged_into_recent_recommendations()
             return_value=[BrowserSourceOutcome("x_mol", "searched", [x_mol_paper])]
         ),
     ):
-        result = await search_academic("metal surface defect detection", sources=["x_mol"])
+        result = await search_academic(
+            "metal surface defect detection",
+            sources=["x_mol"],
+            only_top_venues=False,
+        )
 
     assert [paper["paper_id"] for paper in result["papers"]] == ["x-mol-1"]
 

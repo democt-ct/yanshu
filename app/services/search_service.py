@@ -12,7 +12,7 @@ from urllib.parse import quote_plus
 import httpx
 
 from app.config import get_settings
-from app.constants import TOP_VENUES, VENUE_ALIASES
+from app.constants import STRICT_TOP_VENUES, TOP_VENUES, VENUE_ALIASES
 from app.services.browser_academic_search_service import (
     browser_search_enabled_for,
     search_browser_academic_sources,
@@ -57,7 +57,6 @@ NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
     "ruanmao": {"label": "学术导航", "domain": "ac.ruanmao.net", "search_url": "https://ac.ruanmao.net/", "mode": "navigation", "abstract": "no", "group": "navigation"},
     "yanweb": {"label": "科研导航", "domain": "www.yanweb.top", "search_url": "https://www.yanweb.top/", "mode": "navigation", "abstract": "no", "group": "navigation"},
     "openalex": {"label": "OpenAlex", "domain": "openalex.org", "search_url": "https://openalex.org/works?search={query}", "mode": "automatic", "abstract": "yes", "group": "global"},
-    "arxiv": {"label": "arXiv", "domain": "arxiv.org", "search_url": "https://arxiv.org/search/?query={query}&searchtype=all", "mode": "automatic", "abstract": "yes", "group": "global"},
     "pubmed": {"label": "PubMed", "domain": "pubmed.ncbi.nlm.nih.gov", "search_url": "https://pubmed.ncbi.nlm.nih.gov/?term={query}", "mode": "public_index", "abstract": "yes", "group": "biomedicine"},
     "x_mol": {"label": "X-MOL", "domain": "www.x-mol.com", "search_url": "https://www.x-mol.com/paper/search?q={query}", "mode": "verification", "abstract": "yes", "group": "china"},
     "google_scholar": {"label": "Google Scholar", "domain": "scholar.google.com", "search_url": "https://scholar.google.com/scholar?q={query}", "mode": "restricted", "abstract": "unknown", "group": "global"},
@@ -1008,7 +1007,12 @@ def _query_terms(queries: list[str]) -> list[tuple[str, ...]]:
 def score_paper_relevance(
     paper: dict[str, Any], query_groups: list[tuple[str, ...]]
 ) -> int:
-    """按具体主题给论文打分；标题命中比摘要命中权重更高。"""
+    """按具体主题给论文打分；标题命中比摘要命中权重更高。
+
+    检索源经常只在标题中给出方法名、在摘要中补全任务名。要求所有
+    术语必须落在同一个字段会把这类正常记录过滤掉，因此仍要求完整
+    术语组命中，但允许标题和摘要共同满足该组。
+    """
     if not query_groups:
         return 0
     title = (paper.get("title") or "").lower()
@@ -1017,11 +1021,15 @@ def score_paper_relevance(
     for group in query_groups:
         title_hits = sum(token in title for token in group)
         abstract_hits = sum(token in abstract for token in group)
-        # 必须完整命中一个具体短语，才能进入严格结果；这能挡住泛化的目标检测论文。
+        all_hits = sum(token in f"{title} {abstract}" for token in group)
+        # 必须完整命中一个具体术语组，才能进入严格结果；这能挡住泛化的目标检测论文。
         if title_hits == len(group):
             best_score = max(best_score, 20 + len(group))
         elif abstract_hits == len(group):
             best_score = max(best_score, 10 + len(group))
+        elif all_hits == len(group):
+            # 标题和摘要合计完整命中：保留，但排序低于单字段完整命中。
+            best_score = max(best_score, 10 + title_hits)
     return best_score
 
 
@@ -1496,7 +1504,7 @@ async def search_academic(
     limit: int = 10,
     *,
     direction: str | None = None,
-    only_top_venues: bool = False,
+    only_top_venues: bool = True,
     sources: list[str] | None = None,
     search_mode: str = "structured",
     time_range: str = "2y",
@@ -1522,20 +1530,19 @@ async def search_academic(
 
     selected_sources = set(NAVIGATION_ACADEMIC_SOURCES if sources is None else sources)
     selected_sources.intersection_update(NAVIGATION_ACADEMIC_SOURCES)
+    selected_sources.discard("arxiv")
     if direction != "medical_segmentation":
         selected_sources.discard("pubmed")
     # OpenAlex is the stable metadata baseline. Source filters only control
     # navigation-derived downstream sources, never the baseline itself.
+    # 顶刊筛选需要比普通列表更大的候选池。否则顶刊记录即使已被来源返回，
+    # 也可能在通用排序截断前被丢弃，最终表现为“顶刊搜索无结果”。
+    candidate_limit = max(limit * 5, 50) if only_top_venues else max(limit * 2, 20)
     api_task = search_papers(
         academic_query,
-        limit=max(limit * 2, 20),
+        limit=candidate_limit,
         prefer_recent=from_year is not None,
         from_publication_year=from_year,
-    )
-    arxiv_task = (
-        search_arxiv(academic_query, max_results=max(limit * 2, 20))
-        if "arxiv" in selected_sources
-        else _empty_search_results()
     )
     use_x_mol_browser = "x_mol" in selected_sources and browser_search_enabled_for("x_mol")
     browser_task = (
@@ -1563,15 +1570,13 @@ async def search_academic(
     ]
     outcomes = await asyncio.gather(
         api_task,
-        arxiv_task,
         browser_task,
         *web_tasks,
         return_exceptions=True,
     )
 
     api_result = outcomes[0]
-    arxiv_result = outcomes[1]
-    browser_outcomes = outcomes[2]
+    browser_outcomes = outcomes[1]
     all_papers: list[dict[str, Any]] = []
     source_statuses: list[dict[str, Any]] = []
     if isinstance(api_result, Exception):
@@ -1586,12 +1591,6 @@ async def search_academic(
             source_statuses.append(
                 _source_state("openalex", status="searched", count=len(api_result.get("papers", [])))
             )
-    if isinstance(arxiv_result, Exception):
-        logger.warning("arXiv 搜索失败: %s", arxiv_result)
-        source_statuses.append(_source_state("arxiv", status="failed"))
-    elif "arxiv" in selected_sources:
-        all_papers.extend(arxiv_result)
-        source_statuses.append(_source_state("arxiv", status="searched", count=len(arxiv_result)))
     if isinstance(browser_outcomes, Exception):
         logger.warning("浏览器学术来源检索失败: %s", browser_outcomes)
         source_statuses.append(_source_state("x_mol", status="failed"))
@@ -1601,7 +1600,7 @@ async def search_academic(
             source_statuses.append(
                 _source_state(outcome.source_id, status=outcome.status, count=len(outcome.papers))
             )
-    for source_id, outcome in zip(web_source_ids, outcomes[3:], strict=True):
+    for source_id, outcome in zip(web_source_ids, outcomes[2:], strict=True):
         if isinstance(outcome, Exception):
             logger.exception("统一学术搜索来源 %s 失败", source_id, exc_info=outcome)
             source_statuses.append(_source_state(source_id, status="failed"))
@@ -1633,9 +1632,9 @@ async def search_academic(
             add_paper_insight(paper)
         relevant.append(paper)
 
-    top_venues = TOP_VENUES.get(direction or "", [])
+    top_venues = STRICT_TOP_VENUES.get(direction or "", [])
     if not top_venues:
-        top_venues = list({venue for venues in TOP_VENUES.values() for venue in venues})
+        top_venues = list({venue for venues in STRICT_TOP_VENUES.values() for venue in venues})
     for paper in relevant:
         paper["journal_tier"] = classify_paper_tier(paper, top_venues)
     if only_top_venues:

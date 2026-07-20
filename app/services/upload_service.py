@@ -1,0 +1,131 @@
+"""Shared, streaming validation and persistence for uploaded files."""
+
+from __future__ import annotations
+
+import os
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import aiofiles
+from fastapi import UploadFile
+
+CHUNK_SIZE = 1024 * 1024
+
+CONTENT_TYPES: dict[str, set[str]] = {
+    "pdf": {"application/pdf"},
+    "docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+    "txt": {"text/plain"},
+    "zip": {"application/zip", "application/x-zip-compressed"},
+    "pptx": {"application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+    "xlsx": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+}
+
+OFFICE_PARTS = {
+    "docx": "word/document.xml",
+    "pptx": "ppt/presentation.xml",
+    "xlsx": "xl/workbook.xml",
+}
+
+
+class UploadValidationError(ValueError):
+    """Raised when an uploaded file does not satisfy the upload policy."""
+
+
+@dataclass(frozen=True)
+class StoredUpload:
+    """The path and verified size of a newly persisted upload."""
+
+    path: Path
+    size: int
+
+
+def get_file_extension(filename: str | None) -> str:
+    """Return a normalized filename extension without trusting the path."""
+    name = (filename or "").strip()
+    return name.rsplit(".", 1)[-1].lower() if "." in name else ""
+
+
+def validate_upload_metadata(
+    upload: UploadFile,
+    file_type: str,
+    allowed_extensions: set[str],
+) -> None:
+    """Validate extension and browser-declared MIME type before writing a file."""
+    if file_type not in allowed_extensions:
+        supported = ", ".join(sorted(allowed_extensions))
+        raise UploadValidationError(f"Unsupported file type. Allowed types: {supported}")
+
+    expected_types = CONTENT_TYPES[file_type]
+    if upload.content_type not in expected_types:
+        allowed_mimes = ", ".join(sorted(expected_types))
+        raise UploadValidationError(f"Invalid MIME type for .{file_type}. Expected: {allowed_mimes}")
+
+
+def _validate_file_signature(path: Path, file_type: str) -> None:
+    """Confirm that the on-disk payload matches its claimed type."""
+    with path.open("rb") as payload:
+        header = payload.read(8)
+        text_sample = payload.read(65528) if file_type == "txt" else b""
+
+    if file_type == "pdf":
+        if not header.startswith(b"%PDF-"):
+            raise UploadValidationError("The uploaded file is not a valid PDF.")
+        return
+
+    if file_type == "txt":
+        sample = header + text_sample
+        for encoding in ("utf-8", "utf-8-sig", "gb18030"):
+            try:
+                sample.decode(encoding)
+                return
+            except UnicodeDecodeError:
+                continue
+        raise UploadValidationError("The text file must use UTF-8 or a supported GB encoding.")
+
+    if not header.startswith(b"PK\\x03\\x04"):
+        raise UploadValidationError(f"The uploaded file is not a valid .{file_type} archive.")
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            if archive.testzip() is not None:
+                raise UploadValidationError("The uploaded archive is corrupt.")
+            required_part = OFFICE_PARTS.get(file_type)
+            if required_part and required_part not in archive.namelist():
+                raise UploadValidationError(f"The uploaded file is not a valid .{file_type} document.")
+    except zipfile.BadZipFile as exc:
+        raise UploadValidationError("The uploaded archive is corrupt.") from exc
+
+
+async def save_upload_file(
+    upload: UploadFile,
+    destination: Path,
+    *,
+    file_type: str,
+    allowed_extensions: set[str],
+    max_size_bytes: int,
+) -> StoredUpload:
+    """Stream, validate, and atomically persist an uploaded file."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = destination.with_name(f".{destination.name}.uploading")
+    total_size = 0
+
+    try:
+        validate_upload_metadata(upload, file_type, allowed_extensions)
+        async with aiofiles.open(temporary_path, "wb") as output:
+            while chunk := await upload.read(CHUNK_SIZE):
+                total_size += len(chunk)
+                if total_size > max_size_bytes:
+                    raise UploadValidationError("The uploaded file exceeds the configured size limit.")
+                await output.write(chunk)
+
+        if total_size == 0:
+            raise UploadValidationError("The uploaded file is empty.")
+        _validate_file_signature(temporary_path, file_type)
+        os.replace(temporary_path, destination)
+        return StoredUpload(path=destination, size=total_size)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+    finally:
+        await upload.close()

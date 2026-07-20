@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.constants import TOP_VENUES
+from app.constants import STRICT_TOP_VENUES
 from app.models.bookmark import PaperBookmark
 from app.models.document import Document
 from app.models.recommendation import RecommendedPaper
@@ -862,7 +862,7 @@ async def get_recommended_papers(
     user_hint: str | None = None,
     limit: int = 10,
     refresh: bool = False,
-    strict: bool = False,
+    strict: bool = True,
     prefer_recent: bool = False,
 ) -> list[RecommendedPaper]:
     """获取用户的论文推荐。
@@ -938,6 +938,7 @@ async def get_recommended_papers(
                     query,
                     limit=max(limit * 2, 10),
                     direction=research_direction,
+                    only_top_venues=True,
                 )
                 return result.get("papers", [])
             except Exception as exc:
@@ -949,8 +950,8 @@ async def get_recommended_papers(
         search_results.extend(papers)
 
     # 严格模式：过滤掉非顶刊顶会论文
-    if strict and research_direction and research_direction in TOP_VENUES:
-        top_venues = TOP_VENUES[research_direction]
+    if strict and research_direction and research_direction in STRICT_TOP_VENUES:
+        top_venues = STRICT_TOP_VENUES[research_direction]
         search_results = [
             p for p in search_results if search_service._match_venue(p.get("venue", ""), top_venues)
         ]

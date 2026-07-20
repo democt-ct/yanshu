@@ -14,10 +14,11 @@ from app.config import get_settings
 from app.constants import RESEARCH_DIRECTIONS
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models.user import User
 from app.models.document_chunk import DocumentChunk
+from app.models.user import User
 from app.services import document_service
-from app.services.document_parser import extract_paper_metadata
+from app.services.document_parser import DocumentParseError, extract_paper_metadata
+from app.services.upload_service import UploadValidationError, get_file_extension, save_upload_file
 from app.tasks.document_tasks import process_document
 from app.templating import templates
 
@@ -157,7 +158,7 @@ async def upload_document(
     description = _fix_encoding(description) if description else None
     filename = _fix_encoding(file.filename)
 
-    file_type = _extract_file_type(filename)
+    file_type = get_file_extension(filename)
     if file_type not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -165,23 +166,34 @@ async def upload_document(
         )
 
     # 读取内容并校验大小
-    contents = await file.read()
-    if len(contents) > settings.max_upload_size_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"文件大小超过 {settings.max_upload_size_mb}MB 限制",
-        )
-
     # 保存文件
     upload_dir = Path(settings.upload_dir)
-    upload_dir.mkdir(parents=True, exist_ok=True)
     stored_filename = f"{uuid.uuid4()}.{file_type}"
     file_path = upload_dir / stored_filename
-    with file_path.open("wb") as f:
-        f.write(contents)
-
+    try:
+        stored_upload = await save_upload_file(
+            file,
+            file_path,
+            file_type=file_type,
+            allowed_extensions=ALLOWED_EXTENSIONS,
+            max_size_bytes=settings.max_upload_size_bytes,
+        )
+    except UploadValidationError as exc:
+        status_code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "size limit" in str(exc)
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     # 自动提取标题和期刊元数据
-    extracted = extract_paper_metadata(file_path, file_type)
+    try:
+        extracted = extract_paper_metadata(file_path, file_type)
+    except DocumentParseError as exc:
+        file_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The uploaded file could not be parsed.",
+        ) from exc
     extracted_title = _fix_encoding(extracted.get("title") or "")
     extracted_journal = _fix_encoding(extracted.get("journal") or "")
 
@@ -198,7 +210,7 @@ async def upload_document(
         description=description,
         file_path=file_path,
         file_name=display_file_name,
-        file_size=len(contents),
+        file_size=stored_upload.size,
         file_type=file_type,
         research_direction=research_direction or current_user.research_direction or "object_detection",
     )

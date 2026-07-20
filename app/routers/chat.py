@@ -770,7 +770,8 @@ async def chat_stream_with_history(
                 current_user.id,
                 research_direction=current_user.research_direction,
                 user_hint=recommendation_hint,
-                limit=3,
+                limit=5,
+                strict=True,
                 prefer_recent=prefer_recent,
                 refresh=True,
             )
@@ -780,6 +781,21 @@ async def chat_stream_with_history(
             ),
             effective_request_id,
         )
+
+    # 在返回 SSE 响应之前注册停止信号。StreamingResponse 的生成器会在响应
+    # 建立后才运行；若在生成器内部才注册，用户刚点击“停止”时会得到 404，
+    # 服务端仍会继续生成并写入完整回答。
+    async with AsyncSessionLocal() as db:
+        conversation = await get_conversation(db, conversation_id, current_user.id)
+        if conversation is None:
+            async def error_stream():
+                yield "data: [ERROR] 会话不存在\n\n"
+                yield "data: [DONE]\n\n"
+
+            return _build_sse_response(error_stream(), effective_request_id)
+    stop_signal = await stop_signal_service.register(
+        effective_request_id, conversation_id, current_user.id
+    )
 
     # RAG 类请求：先完成检索，再流式输出
     async def _stream_with_retrieval():
@@ -823,8 +839,6 @@ async def chat_stream_with_history(
                 or intent.use_academic_search
                 or intent.use_general_web
             )
-
-            stop_signal = await stop_signal_service.register(effective_request_id, conversation_id, current_user.id)
 
             local_items: list[Any] = []
             web_papers: list[dict[str, Any]] = []
@@ -978,7 +992,8 @@ async def chat_stream(
                 current_user.id,
                 research_direction=current_user.research_direction,
                 user_hint=query,
-                limit=3,
+                limit=5,
+                strict=True,
                 prefer_recent=prefer_recent,
                 refresh=True,
             )
@@ -1194,26 +1209,39 @@ async def chat_upload_document(
         )
 
     # 读取内容并校验大小
-    contents = await file.read()
-    if len(contents) > settings.max_upload_size_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"文件大小超过 {settings.max_upload_size_mb}MB 限制",
-        )
-
     # 保存文件
-    from app.services.document_parser import extract_paper_metadata
+    from app.services.document_parser import DocumentParseError, extract_paper_metadata
     from app.services.document_service import create_document_record
 
     upload_dir = _Path(settings.upload_dir)
-    upload_dir.mkdir(parents=True, exist_ok=True)
     stored_filename = f"{_uuid.uuid4()}.{file_type}"
     file_path = upload_dir / stored_filename
-    with file_path.open("wb") as f:
-        f.write(contents)
+    from app.services.upload_service import UploadValidationError, save_upload_file
 
+    try:
+        stored_upload = await save_upload_file(
+            file,
+            file_path,
+            file_type=file_type,
+            allowed_extensions=_ALLOWED_EXTENSIONS,
+            max_size_bytes=settings.max_upload_size_bytes,
+        )
+    except UploadValidationError as exc:
+        status_code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "size limit" in str(exc)
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     # 提取标题元数据
-    extracted = extract_paper_metadata(file_path, file_type)
+    try:
+        extracted = extract_paper_metadata(file_path, file_type)
+    except DocumentParseError as exc:
+        file_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The uploaded file could not be parsed.",
+        ) from exc
     extracted_title = (extracted.get("title") or "").strip()
     display_file_name = _chat_build_display_file_name(extracted_title or None, file_type, filename or stored_filename)
 
@@ -1226,7 +1254,7 @@ async def chat_upload_document(
         description=None,
         file_path=file_path,
         file_name=display_file_name,
-        file_size=len(contents),
+        file_size=stored_upload.size,
         file_type=file_type,
         research_direction=current_user.research_direction or "object_detection",
         is_temporary=True,

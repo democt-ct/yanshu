@@ -645,6 +645,10 @@
     background: #f9f9f9;
     color: var(--chat-text);
 }
+.chat-theme .copy-success {
+    color: var(--chat-accent) !important;
+    opacity: 0.65;
+}
 
 /* 内联代码 */
 .chat-theme .msg-content code:not(pre code) {
@@ -1079,7 +1083,6 @@
                                 <div class="msg-role">AI</div>
                                 <div class="msg-bubble">
                                     <div class="msg-content">
-                                        <div class="retrieving-hint" id="retrieving-hint">正在检索资料...</div>
                                         <div class="typing-dots"><span></span><span></span><span></span></div>
                                     </div>
                                 </div>
@@ -1157,5 +1160,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/chat.js?v=40"></script>
+<script src="/static/js/chat.js?v=42"></script>
 {% endblock %}

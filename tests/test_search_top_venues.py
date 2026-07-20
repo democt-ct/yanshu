@@ -343,6 +343,15 @@ class TestStrictTopicMatching:
         assert score_paper_relevance(generic, query_groups) == 0
         assert score_paper_relevance(specific, query_groups) > 0
 
+    def test_accepts_complete_topic_split_between_title_and_abstract(self):
+        query_groups = [("metal", "surface", "defect", "detection")]
+        paper = {
+            "title": "Metal surface inspection with transformers",
+            "abstract": "We study defect detection for industrial production lines.",
+        }
+
+        assert score_paper_relevance(paper, query_groups) > 0
+
     def test_extracts_claimed_contribution_from_abstract(self):
         paper = {
             "abstract": "Surface inspection is difficult. We propose a lightweight detector for metal defects."

@@ -7,10 +7,12 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-
 from jose import JWTError, jwt
+from redis.asyncio import Redis
+from sqlalchemy import text
 
 from app.config import get_settings
+from app.database import AsyncSessionLocal
 from app.routers import (
     auth,
     bookmarks,
@@ -24,9 +26,9 @@ from app.routers import (
     teacher,
     wiki,
 )
+from app.services.auth_service import get_user_by_id
 from app.services.cache_service import get_search_cache
 from app.services.http_client import close_async_client
-from app.services.auth_service import get_user_by_id
 from app.templating import templates
 
 settings = get_settings()
@@ -43,6 +45,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """应用生命周期上下文：启动时预热全局 HTTP client，关闭时释放资源。"""
     logger.info("%s 启动完成", settings.app_name)
+    settings.validate_production_settings()
     yield
     logger.info("%s 关闭中...", settings.app_name)
     try:
@@ -92,7 +95,6 @@ async def root(request: Request) -> HTMLResponse:
 
 async def _get_current_user_or_none(request: Request):
     """尝试从 JWT 获取当前用户，未登录或失败时返回 None（用于首页等匿名场景）。"""
-    from sqlalchemy.ext.asyncio import AsyncSession
     from app.database import AsyncSessionLocal
 
     token_str = request.cookies.get("access_token")
@@ -119,9 +121,37 @@ async def _get_current_user_or_none(request: Request):
 
 
 @app.get("/health")
+@app.get("/health/live")
 async def health_check() -> dict:
     """健康检查端点。"""
     return {"status": "ok", "app": settings.app_name}
+
+
+@app.get("/health/ready")
+async def readiness_check() -> JSONResponse:
+    """Confirm that dependencies needed to serve traffic are reachable."""
+    redis_client: Redis | None = None
+    try:
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("SELECT 1"))
+
+        redis_client = Redis.from_url(
+            settings.redis_url,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+        )
+        await redis_client.ping()
+    except Exception as exc:
+        logger.warning("Readiness check failed: %s", exc)
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "not_ready"},
+        )
+    finally:
+        if redis_client is not None:
+            await redis_client.aclose()
+
+    return JSONResponse(content={"status": "ready", "app": settings.app_name})
 
 
 @app.exception_handler(HTTPException)

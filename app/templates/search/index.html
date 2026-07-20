@@ -53,7 +53,7 @@
                     style="padding-left: 1.5rem;"
                     autocomplete="off"
                 >
-                <button class="btn btn-primary px-4" type="submit">
+                <button class="btn btn-primary px-4" type="submit" id="search-submit">
                     <span class="htmx-indicator spinner-border spinner-border-sm me-2" id="search-indicator"></span>
                     {{ icon('search', size=6) }}
                     搜索
@@ -66,12 +66,12 @@
                     <select name="direction" class="form-select form-select-sm" style="width: 180px;">
                         <option value="">不限</option>
                         {% for value, label in directions %}
-                        <option value="{{ value }}" {% if value == default_direction %}selected{% endif %}>{{ label }}</option>
+                        <option value="{{ value }}" {% if value == selected_direction %}selected{% endif %}>{{ label }}</option>
                         {% endfor %}
                     </select>
                 </label>
                 <label class="form-check mb-0">
-                    <input class="form-check-input" type="checkbox" name="only_top_venues" value="true" {% if request.query_params.get('only_top_venues') == 'true' %}checked{% endif %}>
+                    <input class="form-check-input" type="checkbox" name="only_top_venues" value="true" {% if request.query_params.get('only_top_venues') != 'false' %}checked{% endif %}>
                     <span class="form-check-label">仅顶刊顶会</span>
                 </label>
                 <div class="btn-group btn-group-sm" role="group" aria-label="论文发表时间范围">
@@ -151,6 +151,40 @@
 (function() {
     const searchInput = document.getElementById('search-input');
     const searchForm = document.getElementById('search-form');
+    const searchSubmit = document.getElementById('search-submit');
+    let isSearching = false;
+
+    function setSearchButtonState(searching) {
+        isSearching = searching;
+        searchSubmit.classList.toggle('btn-danger', searching);
+        searchSubmit.classList.toggle('btn-primary', !searching);
+        searchSubmit.innerHTML = searching
+            ? '<i class="bi bi-stop-fill me-1"></i>停止'
+            : '<i class="bi bi-search me-1"></i>搜索';
+        searchSubmit.setAttribute('aria-label', searching ? '停止检索' : '开始检索');
+    }
+
+    searchForm.addEventListener('submit', function(event) {
+        if (!isSearching) return;
+        event.preventDefault();
+        htmx.trigger(searchForm, 'htmx:abort');
+        setSearchButtonState(false);
+    });
+    searchSubmit.addEventListener('click', function(event) {
+        if (!isSearching) return;
+        event.preventDefault();
+        htmx.trigger(searchForm, 'htmx:abort');
+        setSearchButtonState(false);
+    });
+    searchForm.addEventListener('htmx:beforeRequest', function() {
+        setSearchButtonState(true);
+    });
+    searchForm.addEventListener('htmx:afterRequest', function() {
+        setSearchButtonState(false);
+    });
+    searchForm.addEventListener('htmx:sendError', function() {
+        setSearchButtonState(false);
+    });
 
     document.querySelectorAll('[data-external-search-url]').forEach((link) => {
         link.addEventListener('click', (event) => {
@@ -225,7 +259,7 @@ window.quickSearch = function(query) {
         // 触发搜索
         const form = document.getElementById('search-form');
         if (form) {
-            form.dispatchEvent(new Event('submit'));
+            form.requestSubmit();
         }
     }
 };

@@ -1,5 +1,26 @@
 # 项目修改日志
 
+## 2026-07-19 上传安全与运行就绪性
+
+- Uploads now stream to a temporary file, validate extension, declared MIME type,
+  binary signature / Office container, and configured size before atomic storage.
+  Document and chat attachments also reject files that cannot be parsed.
+- Nginx and application uploads share a 50 MB limit. Production startup rejects
+  default signing secrets and insecure authentication cookies.
+- Added live and ready health endpoints, a `celery-beat` Compose service, and
+  localhost-only bindings for direct infrastructure ports.
+- Disabled the inherited HTTP healthcheck for `celery-beat`: it is a scheduler,
+  not an HTTP service, so the application image's port-8000 probe is inapplicable.
+
+## 2026-07-19 问答流与学术检索可靠性修复
+
+- 学术检索默认仅展示严格顶刊顶会白名单中的论文，排除扩展高质量/二区期刊和 arXiv；AI 问答及文献库推荐统一调整为 5 篇。
+- 聊天复制成功不再弹出右上角 Toast，仅短暂弱化复制按钮；AI 等待回复时只保留加载动画，不展示“正在检索资料”等内部阶段文案。
+- AI 问答会在 SSE 响应建立前登记停止信号，消除用户刚点击停止时服务端尚未登记请求、导致生成继续执行的竞态；前端停止时同时清除待执行的自动重试定时器。
+- 学术检索的严格相关性判断允许完整主题术语分布在标题和摘要中，避免误滤掉正常论文；顶刊/顶会筛选扩大候选池，减少通用排序截断造成的空结果。
+- 检索按钮在请求期间切换为“停止”，可取消当前 HTMX 请求；无结果时展示各来源状态和服务端错误提示；顶刊入口会正确保留 URL 指定的研究方向。
+- 验证：只读挂载当前代码的 Docker 测试容器执行 `pytest tests/test_chat.py tests/test_search_top_venues.py tests/test_unified_academic_search.py -q`，结果 `84 passed`；`git diff --check` 通过。
+
 ## 2026-07-17 联网检索与论文推荐可靠性修复
 
 - 新增 10 秒检索预算、来源短暂熔断与 Redis 结果缓存：网页缓存 1 小时，学术元数据缓存 24 小时；任一来源限流或超时时不阻塞其他来源。

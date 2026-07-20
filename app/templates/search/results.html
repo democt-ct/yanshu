@@ -144,6 +144,17 @@
     {% endfor %}
 </div>
 {% else %}
+{% if source_statuses %}
+<div class="small text-muted mb-3">
+    来源状态：
+    {% for source in source_statuses %}
+    <span class="badge bg-light text-dark border me-1">{{ source.label }}：{{ source.status }}{% if source.result_count %} {{ source.result_count }}{% endif %}</span>
+    {% endfor %}
+</div>
+{% endif %}
+{% if error %}
+<div class="alert alert-warning small py-2">{{ error }}</div>
+{% endif %}
 {% if external_links %}
 <div class="alert alert-light border small py-2">
     <i class="bi bi-box-arrow-up-right me-1"></i>没有精确结果时，可在以下来源继续检索：

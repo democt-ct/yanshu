@@ -30,9 +30,15 @@ async def _bookmarked_ids(db: AsyncSession, user_id: object) -> set[str]:
 @router.get("", response_class=HTMLResponse)
 async def search_page(
     request: Request,
+    direction: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
     """统一学术搜索页面。"""
+    selected_direction = (
+        direction
+        if direction in VALID_DIRECTIONS
+        else (current_user.research_direction or "")
+    )
     return templates.TemplateResponse(
         request,
         "search/index.html",
@@ -40,6 +46,7 @@ async def search_page(
             "user": current_user,
             "directions": RESEARCH_DIRECTIONS,
             "default_direction": current_user.research_direction or "",
+            "selected_direction": selected_direction,
             "top_venues": TOP_VENUES,
             "source_registry": search_service.get_navigation_source_registry(),
             "hot_searches": get_random_hot_searches(
@@ -74,7 +81,7 @@ async def search_api(
     q: str = Query(..., min_length=1, max_length=200),
     limit: int = Query(default=10, ge=1, le=50),
     direction: str | None = Query(default=None),
-    only_top_venues: bool = Query(default=False),
+    only_top_venues: bool = Query(default=True),
     sources: list[str] | None = Query(default=None),
     search_mode: str = Query(default="structured", pattern="^(structured|redirect)$"),
     time_range: str = Query(default="2y", pattern="^(2y|5y|all)$"),
@@ -92,7 +99,7 @@ async def search_htmx(
     q: str = Query(..., min_length=1, max_length=200),
     limit: int = Query(default=10, ge=1, le=50),
     direction: str | None = Query(default=None),
-    only_top_venues: bool = Query(default=False),
+    only_top_venues: bool = Query(default=True),
     sources: list[str] | None = Query(default=None),
     search_mode: str = Query(default="structured", pattern="^(structured|redirect)$"),
     time_range: str = Query(default="2y", pattern="^(2y|5y|all)$"),
@@ -116,6 +123,7 @@ async def search_htmx(
             "only_top_venues": only_top_venues,
             "search_mode": results.get("search_mode", search_mode),
             "time_range": results.get("time_range", time_range),
+            "error": results.get("error"),
             "bookmarked_ids": await _bookmarked_ids(db, current_user.id),
             "user": current_user,
         },
@@ -170,6 +178,7 @@ async def top_search_htmx(
             "source_statuses": results.get("source_statuses", []),
             "only_top_venues": True,
             "time_range": results.get("time_range", "2y"),
+            "error": results.get("error"),
             "bookmarked_ids": await _bookmarked_ids(db, current_user.id),
             "user": current_user,
         },

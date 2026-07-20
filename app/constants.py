@@ -247,6 +247,48 @@ TOP_VENUES: dict[str, list[str]] = {
     ],
 }
 
+# 严格筛选仅保留公认顶会、CCF-A 或 SCI-Q1 期刊。TOP_VENUES 保留了部分
+# 高质量扩展来源，不能直接作为“顶刊顶会”的质量门槛。
+STRICT_TOP_VENUES: dict[str, list[str]] = {
+    "object_detection": [
+        "CVPR", "ICCV", "ECCV", "NeurIPS", "ICML", "ICLR", "AAAI", "IJCAI",
+        "IEEE Transactions on Pattern Analysis and Machine Intelligence",
+        "International Journal of Computer Vision", "IEEE Transactions on Image Processing",
+        "IEEE Transactions on Neural Networks and Learning Systems", "Pattern Recognition",
+        "Nature", "Science", "Nature Communications", "Nature Machine Intelligence", "Science Advances",
+    ],
+    "medical_segmentation": [
+        "MICCAI", "IPMI", "CVPR", "ICCV", "ECCV", "NeurIPS", "ICML", "ICLR", "AAAI", "IJCAI",
+        "IEEE Transactions on Medical Imaging", "Medical Image Analysis", "NeuroImage",
+        "IEEE Journal of Biomedical and Health Informatics", "Nature Methods", "Nature Medicine",
+        "The Lancet Digital Health", "Radiology", "IEEE Transactions on Image Processing",
+        "IEEE Transactions on Neural Networks and Learning Systems", "Pattern Recognition",
+        "Nature Communications", "Science Advances",
+    ],
+    "traditional_clustering": [
+        "KDD", "SIGMOD", "VLDB", "ICDE", "AAAI", "IJCAI", "NeurIPS", "ICML", "ICLR",
+        "IEEE Transactions on Knowledge and Data Engineering",
+        "Journal of Machine Learning Research", "IEEE Transactions on Neural Networks and Learning Systems",
+        "Pattern Recognition", "Nature Communications", "Science Advances",
+    ],
+    "deep_clustering": [
+        "KDD", "AAAI", "IJCAI", "NeurIPS", "ICML", "ICLR", "CVPR", "ICCV", "ECCV",
+        "IEEE Transactions on Pattern Analysis and Machine Intelligence",
+        "IEEE Transactions on Neural Networks and Learning Systems",
+        "IEEE Transactions on Knowledge and Data Engineering",
+        "Journal of Machine Learning Research", "Pattern Recognition",
+        "Nature Machine Intelligence", "Nature Communications", "Science Advances",
+    ],
+    "embodied_intelligence": [
+        "RSS", "ICRA", "NeurIPS", "ICML", "ICLR", "AAAI", "IJCAI", "CVPR", "ICCV", "ECCV",
+        "IEEE Transactions on Robotics", "The International Journal of Robotics Research",
+        "IEEE Robotics and Automation Letters", "Science Robotics",
+        "IEEE Transactions on Pattern Analysis and Machine Intelligence",
+        "IEEE Transactions on Neural Networks and Learning Systems",
+        "Nature Machine Intelligence", "Nature Communications", "Science Advances",
+    ],
+}
+
 # venue 名称同义词映射（用于提高匹配率）
 # key: OpenAlex 中可能出现的 venue 名称 -> value: 白名单中的标准名称
 VENUE_ALIASES: dict[str, str] = {

@@ -101,3 +101,17 @@ uvicorn app.main:app --reload
 ## 许可证
 
 MIT
+
+---
+
+## Deployment safeguards
+
+- Keep `APP_ENV=development` and `COOKIE_SECURE=false` only for local HTTP work.
+  Set `APP_ENV=production`, strong `SECRET_KEY` / `JWT_SECRET`, and
+  `COOKIE_SECURE=true` before an HTTPS deployment.
+- The health endpoints are `/health/live` (process liveness) and
+  `/health/ready` (PostgreSQL and Redis readiness). `/health` remains a liveness
+  alias for compatibility.
+- PostgreSQL, Redis, the direct application port, and SearXNG bind to localhost;
+  route external traffic through Nginx. Celery Beat runs alongside the worker to
+  execute configured periodic tasks.

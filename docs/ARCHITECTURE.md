@@ -577,6 +577,10 @@ users ──1:N── documents ──1:N── document_chunks
 
 ### 7.2 Docker Compose 配置
 
+The deployment stack runs a dedicated `celery-beat` service for configured periodic
+tasks. Nginx is the only public listener by default; direct application,
+PostgreSQL, Redis, and SearXNG ports bind to localhost for local diagnostics.
+
 ```yaml
 # docker-compose.yml
 services:
