@@ -1,16 +1,15 @@
-from unittest.mock import AsyncMock, patch
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.services.browser_academic_search_service import BrowserSourceOutcome
 from app.services.search_service import (
     _merge_academic_papers,
     academic_from_year,
     build_external_academic_links,
     search_academic,
 )
-from app.services.browser_academic_search_service import BrowserSourceOutcome
 
 
 def test_external_academic_links_include_requested_sources():
@@ -275,6 +274,40 @@ async def test_x_mol_browser_candidates_are_merged_into_recent_recommendations()
         )
 
     assert [paper["paper_id"] for paper in result["papers"]] == ["x-mol-1"]
+
+
+@pytest.mark.asyncio
+async def test_x_mol_browser_is_skipped_when_structured_results_are_sufficient():
+    api_paper = {
+        "source": "openalex",
+        "paper_id": "W1",
+        "title": "Metal Surface Defect Detection with Transformers",
+        "abstract": "Metal surface defect detection is studied.",
+        "published_date": "2025",
+        "venue": "CVPR",
+    }
+    browser_search = AsyncMock()
+    with patch(
+        "app.services.search_service.search_papers",
+        new=AsyncMock(return_value={"papers": [api_paper]}),
+    ), patch(
+        "app.services.search_service.browser_search_enabled_for",
+        return_value=True,
+    ), patch(
+        "app.services.search_service.search_browser_academic_sources",
+        new=browser_search,
+    ):
+        result = await search_academic(
+            "metal surface defect detection",
+            sources=["x_mol"],
+            only_top_venues=False,
+            limit=1,
+            time_range="all",
+        )
+
+    browser_search.assert_not_awaited()
+    statuses = {item["id"]: item["status"] for item in result["source_statuses"]}
+    assert statuses["x_mol"] == "not_needed"
 
 
 @pytest.mark.asyncio

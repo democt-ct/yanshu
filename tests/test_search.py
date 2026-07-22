@@ -1,9 +1,11 @@
 """搜索服务单元测试。"""
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from app.services.search_service import (
+    _merge_academic_papers,
     _parse_arxiv_xml,
     search_crossref,
     search_dblp,
@@ -50,17 +52,43 @@ class TestArxivParse:
 
 @pytest.mark.asyncio
 async def test_search_papers_mock():
-    """测试搜索聚合逻辑（伪模式，不调用真实 API）。"""
-    # 由于网络可能不可用，这里仅测试函数能正常执行
-    # 真实 API 测试需要网络环境
-    try:
+    """聚合结果在排序前按论文身份合并，且缓存不截断候选池。"""
+    cache = MagicMock()
+    cache.get_json = AsyncMock(return_value=None)
+    cache.set_json = AsyncMock()
+    openalex_paper = {
+        "source": "openalex",
+        "paper_id": "10.1000/example",
+        "title": "Machine Learning for Surface Inspection",
+        "authors": "Ada Lovelace",
+        "abstract": "Machine learning improves surface inspection.",
+        "published_date": "2025",
+        "venue": "CVPR",
+        "cited_by_count": 5,
+        "url": "https://doi.org/10.1000/example",
+    }
+    semantic_duplicate = {
+        **openalex_paper,
+        "source": "semantic_scholar",
+        "cited_by_count": 12,
+    }
+
+    with patch("app.services.search_service.get_search_cache", return_value=cache), patch(
+        "app.services.search_service.search_openalex_multi_strategy",
+        new=AsyncMock(return_value=[openalex_paper]),
+    ), patch(
+        "app.services.search_service.search_semantic_scholar",
+        new=AsyncMock(return_value=[semantic_duplicate]),
+    ), patch("app.services.search_service.search_crossref", new=AsyncMock(return_value=[])), patch(
+        "app.services.search_service.search_dblp", new=AsyncMock(return_value=[])
+    ):
         results = await search_papers("machine learning", limit=2)
-        assert "papers" in results
-        assert "total" in results
-        assert isinstance(results["papers"], list)
-    except Exception:
-        # 网络不可用时不失败
-        pytest.skip("网络不可用，跳过真实 API 测试")
+
+    assert results["total"] == 1
+    assert results["papers"][0]["sources"] == ["openalex", "semantic_scholar"]
+    assert results["papers"][0]["cited_by_count"] == 12
+    cache_key = cache.set_json.await_args.args[0]
+    assert "academic:v2:limit2" in cache_key
 
 
 @pytest.mark.asyncio
@@ -138,3 +166,41 @@ async def test_search_dblp_normalizes_structured_record():
 
     assert papers[0]["source"] == "dblp"
     assert papers[0]["title"] == "DBLP paper"
+
+
+@pytest.mark.asyncio
+async def test_search_dblp_multi_author_list_normalized():
+    """DBLP 多作者返回 list[dict]，应标准化为逗号分隔字符串。"""
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        "result": {"hits": {"hit": [{"info": {
+            "key": "conf/test/Multi",
+            "title": "Multi author paper",
+            "year": "2024",
+            "authors": {"author": [
+                {"@pid": "1", "text": "Alice Zhang"},
+                {"@pid": "2", "text": "Bob Li"},
+            ]},
+        }}]}}
+    }
+    client = MagicMock()
+    client.get = AsyncMock(return_value=response)
+    with patch("app.services.search_service.get_async_client", return_value=client):
+        papers = await search_dblp("dblp", limit=3)
+
+    assert papers[0]["authors"] == "Alice Zhang, Bob Li"
+
+
+def test_merge_academic_papers_tolerates_list_authors():
+    """authors 为列表时跨来源去重不得崩溃（回归：AttributeError 导致检索全源失败）。"""
+    papers = [
+        {"source": "dblp", "paper_id": "k1", "title": "Some Paper",
+         "authors": ["Alice Zhang", "Bob Li"], "published_date": "2024"},
+        {"source": "openalex", "paper_id": "", "title": "Some Paper",
+         "authors": "Alice Zhang, Bob Li", "published_date": "2024"},
+    ]
+    merged = _merge_academic_papers(papers)
+    assert len(merged) == 1
+    assert set(merged[0]["sources"]) == {"dblp", "openalex"}

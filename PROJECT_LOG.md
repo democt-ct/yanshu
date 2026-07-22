@@ -1,5 +1,44 @@
 # 项目修改日志
 
+## 2026-07-22 学术检索跨源合并崩溃修复
+
+- 文献检索全部来源报 failed、返回 0 结果的根因：DBLP 多作者记录的作者字段是 list/dict，跨来源去重 `_paper_title_identity` 对其调用 `.split()` 抛 AttributeError，导致整个合并流程崩溃。
+- 修复：DBLP 解析新增 `_normalize_dblp_authors` 统一为逗号分隔字符串；`_paper_title_identity` 对非字符串作者字段做防御性处理。补 2 个回归测试（多作者标准化、列表作者去重不崩溃）。
+- 实测：OpenAlex 281 / Crossref 50 / DBLP 42 候选合并去重正常，顶刊模式返回 2 篇；Semantic Scholar 无 API key 限流走既有熔断降级。AI 问答实测 Wiki 引用优先命中、编号正确。
+
+## 2026-07-21 存量 Wiki 向量按新逻辑重建
+
+- 新增一次性脚本 `scripts/rebuild_wiki_embeddings.py`：对所有 `status="completed"` 的 Wiki 页按新逻辑（`title + 剥离 frontmatter 后正文前 500 字符`，与生成侧 `build_wiki_embedding_text` 共用同一实现）重算 embedding 并写回，批量 32 页、批量失败自动逐页重试、幂等可重复执行。
+- 执行结果：共 175 页，成功 175，失败 0（本机 .venv 连 Docker postgres，DashScope embedding API 全部 200）。至此存量与新生成页的向量逻辑一致，旧向量含 frontmatter 噪声的问题消除。
+- 注意：本机运行脚本需将 `.env` 中 `DATABASE_URL` 的 `@postgres:` 覆盖为 `@127.0.0.1:`（容器网络主机名在本机不可解析）。
+
+## 2026-07-20 Wiki 知识融入 AI 问答质量改进
+
+- Wiki 内容进 prompt 与向量化前统一剥离 YAML frontmatter 和元数据型“基本信息”节（新增 `strip_wiki_frontmatter`，`wiki_markdown.py` 共用），source_path、日期等噪声不再进入向量与上下文。
+- 问答检索 Wiki 的 page_type 过滤由 (source, entity, topic) 收紧为 (source, analysis)：精读保存的分析页重新回流问答，占位空壳的实体/主题页不再被召回（向量与关键词回退两条路径一致）。
+- prompt 中 Wiki 从【本地文献资料】拆出为独立的【实验室知识库（优先参考）】区块，置于文献区块之前并优先保证字符预算；SYSTEM_PROMPT 新增一条“知识库优先参考、与原文冲突时说明差异”的指引。
+- RRF 合并后 Wiki 保底 2 个本地名额（有合格结果时），不再被固定 5 条文献分块挤到只剩 1 个；本地总名额仍为 `rag_context_max_items`，无 Wiki 结果时行为不变。
+- 注意：存量 Wiki 页的 embedding 由旧逻辑（含 frontmatter 噪声）计算，新逻辑只影响之后生成/更新的页面；如需立即生效需重建存量向量，本次未提供全量重嵌入脚本。
+- 验证：`pytest -q` 297 passed / 1 skipped；`ruff check` 本次改动文件全过（仓库其余 13 处为既有问题）。
+
+## 2026-07-20 智能问答链路安全与可靠性修复
+
+- 删除会话时先校验会话归属再清理临时文档与磁盘文件，未通过校验直接 404，杜绝越权删除他人会话的临时文件。
+- 联网网页引用 URL 统一过 http/https 协议白名单，`javascript:` 等不安全链接置空且前端只渲染纯文本，修复引用存储型 XSS。
+- LLM 调用失败不再把错误提示文本当正常回答产出：全程失败、4xx、信号量等待超时（系统繁忙）统一走 SSE `data: [ERROR]`，错误内容不落库、不写入问答缓存；仅在未产出任何内容时重试，已产出部分回答后断流直接判失败，避免答案重复。
+- 修复同一 AsyncSession 被 asyncio.gather 并发操作的问题：本地文献与 Wiki 检索在锁内串行执行，联网检索（纯 HTTP）仍与其并发；检索失败不再静默降级为“无上下文照常回答”，改为前端可见的 `data: [ERROR] 检索失败`（联网检索失败仍降级为仅本地结果）。
+- 用户停止或客户端断连后，带“（生成已停止）”标记的部分回答一定落库、停止信号一定清理：落库与清理通过屏蔽取消的独立任务完成，取消语义在完成后再向上传递。
+- 验证：`ruff check`（本次改动文件全过，仓库其余 13 处为既有问题）、`pytest -q` 285 passed / 1 skipped；新增删除会话鉴权、引用 URL 过滤、LLM 失败不落库不写缓存、断流不重试、检索失败走 [ERROR]、取消后部分回答落库等回归测试。
+
+## 2026-07-20 文献检索候选质量与成本优化
+
+- 多来源论文在相关性排序和候选截断前按 DOI、题名、首作者、年份合并，避免同一论文被 OpenAlex、Semantic Scholar、Crossref 或 DBLP 的重复记录挤占顶刊候选池。
+- 学术搜索缓存升级为 `v2`：缓存键包含候选数量、时间偏好和年份边界，杜绝小结果集缓存截断顶刊检索的大候选池；TTL 改为遵循 `SEARCH_CACHE_TTL_SECONDS` 配置。
+- 结构化来源的严格主题过滤不再在无匹配时回填全部原始候选，避免为了凑数量而返回跑题论文；未知主题仍保留来源原始排序，防止纯中文未建词条被误伤。
+- X-MOL 浏览器检索调整为普通模式的延迟补位：结构化结果足够时不启动 Chromium，降低平均等待时间和网页来源负载；顶刊模式不使用其缺少 venue 证据的结果兜底。
+- 统一单来源超时为“单来源配置”和“整体结果预算”的较小值，并为重试/组装预留时间。
+- 新增跨源去重、缓存候选池隔离、X-MOL 延迟补位的全 mock 回归测试，移除原先依赖真实网络的聚合测试。
+
 ## 2026-07-19 上传安全与运行就绪性
 
 - Uploads now stream to a temporary file, validate extension, declared MIME type,

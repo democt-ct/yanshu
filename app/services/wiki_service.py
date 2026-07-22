@@ -15,7 +15,12 @@ from app.models.document import Document
 from app.models.wiki_link import WikiLink
 from app.models.wiki_page import WikiPage
 from app.services.embedding_service import embed_texts
-from app.services.wiki_markdown import extract_wiki_links, now_iso, slugify
+from app.services.wiki_markdown import (
+    extract_wiki_links,
+    now_iso,
+    slugify,
+    strip_wiki_frontmatter,
+)
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -408,18 +413,27 @@ async def generate_wiki_pages(
     return pages
 
 
+def build_wiki_embedding_text(title: str, content: str) -> str:
+    """构造 Wiki 页面向量化文本：title + 剥离 frontmatter 后的正文前 500 字符。
+
+    生成（_embed_wiki_pages / save_analysis_to_wiki）与存量重建脚本共用，
+    保证新旧向量编码的文本完全一致。
+    """
+    return f"{title}\n{strip_wiki_frontmatter(content)[:500]}".strip()
+
+
 async def _embed_wiki_pages(pages: list[WikiPage]) -> None:
     """为 wiki 页面生成 embedding 向量。
 
-    使用页面的 title + content 前 500 字符作为 embedding 文本。
+    使用页面的 title + 正文前 500 字符作为 embedding 文本；frontmatter 与
+    元数据型"基本信息"节先剥离，避免 source_path、日期等噪声编码进向量。
     """
     if not pages:
         return
 
     texts = []
     for page in pages:
-        text = f"{page.title}\n{page.content[:500]}".strip()
-        texts.append(text)
+        texts.append(build_wiki_embedding_text(page.title, page.content))
 
     try:
         embeddings = await embed_texts(texts)
@@ -658,7 +672,7 @@ async def save_analysis_to_wiki(
     # 生成 embedding（失败不阻断保存）
     try:
         from app.services.embedding_service import embed_texts
-        embeddings = await embed_texts([f"{title}\n{content[:500]}"])
+        embeddings = await embed_texts([build_wiki_embedding_text(title, content)])
         if embeddings:
             page.embedding = embeddings[0]
     except Exception:

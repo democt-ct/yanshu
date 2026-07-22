@@ -75,6 +75,8 @@ class TestGenerateWikiPages:
 
         mock_page = MagicMock(spec=WikiPage)
         mock_page.research_direction = "object_detection"
+        mock_page.title = "测试页面"
+        mock_page.content = "测试内容"
 
         async def _fake_get_or_create(*args, **kwargs):
             return mock_page
@@ -133,3 +135,112 @@ class TestRetrieveWikiPages:
         compiled = str(call_args.compile(compile_kwargs={"literal_binds": True}))
         assert "research_direction" in compiled
         assert "object_detection" in compiled
+
+class TestStripWikiFrontmatter:
+    """strip_wiki_frontmatter 剥离噪声节测试。"""
+
+    def test_strips_frontmatter_and_metadata_section(self):
+        from app.services.wiki_markdown import strip_wiki_frontmatter
+
+        content = (
+            "---\ntags: [素材摘要]\ncreated: 2026-07-20\nsource_path: /uploads/a.pdf\n---\n\n"
+            "# YOLO 素材摘要\n\n> 一句话总结\n\n"
+            "## 基本信息\n\n- **来源类型**：PDF\n- **原文位置**：/uploads/a.pdf\n\n"
+            "## 核心观点\n\n1. **要点1**：单阶段检测"
+        )
+        result = strip_wiki_frontmatter(content)
+        assert "source_path" not in result
+        assert "原文位置" not in result
+        assert "---" not in result
+        assert "单阶段检测" in result
+        assert "一句话总结" in result
+
+    def test_keeps_non_metadata_basic_info_section(self):
+        """基本信息节若非元数据罗列则保留。"""
+        from app.services.wiki_markdown import strip_wiki_frontmatter
+
+        content = "# 页面\n\n## 基本信息\n\n这是正文知识描述。\n\n## 其他\n\n内容"
+        result = strip_wiki_frontmatter(content)
+        assert "这是正文知识描述。" in result
+
+    def test_no_frontmatter_unchanged(self):
+        from app.services.wiki_markdown import strip_wiki_frontmatter
+
+        assert strip_wiki_frontmatter("# 标题\n\n正文") == "# 标题\n\n正文"
+
+
+class TestEmbedWikiPages:
+    """Wiki 向量化前剥离 frontmatter 测试。"""
+
+    @pytest.mark.asyncio
+    async def test_embed_wiki_pages_strips_frontmatter(self):
+        from app.services.wiki_service import _embed_wiki_pages
+
+        page = MagicMock(spec=WikiPage)
+        page.title = "YOLO 素材摘要"
+        page.content = (
+            "---\ntags: [素材摘要]\nsource_path: /uploads/a.pdf\n---\n\n"
+            "# YOLO 素材摘要\n\n"
+            "## 基本信息\n\n- **来源类型**：PDF\n- **原文位置**：/uploads/a.pdf\n\n"
+            "## 核心观点\n\n1. **要点1**：单阶段检测"
+        )
+        with patch(
+            "app.services.wiki_service.embed_texts", new_callable=AsyncMock
+        ) as mock_embed:
+            mock_embed.return_value = [[0.1] * 1024]
+            await _embed_wiki_pages([page])
+
+        embedded_text = mock_embed.await_args.args[0][0]
+        assert "source_path" not in embedded_text
+        assert "原文位置" not in embedded_text
+        assert "---" not in embedded_text
+        assert "单阶段检测" in embedded_text
+        assert page.embedding == [0.1] * 1024
+
+
+class TestRetrieveWikiPagesTypeFilter:
+    """Wiki 检索只召回 source/analysis 页（排除空壳 entity/topic）。"""
+
+    @staticmethod
+    def _assert_source_analysis_filter(stmt):
+        params = stmt.compile().params
+        assert ["source", "analysis"] in list(params.values())
+
+    @pytest.mark.asyncio
+    async def test_vector_path_filters_source_and_analysis(self):
+        from app.services.rag_service import retrieve_wiki_pages
+
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = mock_result
+
+        with patch(
+            "app.services.rag_service.embed_text", new_callable=AsyncMock
+        ) as mock_embed:
+            mock_embed.return_value = [0.1] * 1024
+            await retrieve_wiki_pages(mock_db, "query")
+
+        # 向量路径未命中后可能回退关键词路径，所有执行的 SQL 都应使用同一过滤
+        assert mock_db.execute.call_count >= 1
+        for call in mock_db.execute.call_args_list:
+            self._assert_source_analysis_filter(call.args[0])
+
+    @pytest.mark.asyncio
+    async def test_keyword_fallback_filters_source_and_analysis(self):
+        from app.services.rag_service import retrieve_wiki_pages
+
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = mock_result
+
+        with patch(
+            "app.services.rag_service.embed_text",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("embedding down"),
+        ):
+            await retrieve_wiki_pages(mock_db, "目标检测")
+
+        assert mock_db.execute.call_count == 1
+        self._assert_source_analysis_filter(mock_db.execute.call_args.args[0])

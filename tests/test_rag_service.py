@@ -3,11 +3,13 @@
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
 from app.services.rag_service import (
+    LLMStreamError,
     _format_general_web_context,
     _format_local_context,
     _format_web_context,
@@ -15,6 +17,7 @@ from app.services.rag_service import (
     _paper_url,
     _rank_fused_context,
     _safe_url,
+    _stream_llm_with_retry,
     build_citations_list,
     retrieve_chunks,
     retrieve_context,
@@ -652,3 +655,324 @@ class TestGeneralWebRetrieval:
             results = await retrieve_general_web_results("当前政策", limit=3)
 
         assert results == []
+
+class TestGeneralWebCitationUrlSafety:
+    """普通网页引用的 URL 协议白名单（防存储型 XSS）。"""
+
+    def test_javascript_url_is_dropped(self):
+        citations = build_citations_list(
+            [], [], [{"title": "evil", "url": "javascript:alert(1)"}]
+        )
+        assert len(citations) == 1
+        assert citations[0]["type"] == "web_page"
+        assert citations[0]["url"] == ""
+
+    def test_http_url_is_kept(self):
+        citations = build_citations_list(
+            [], [], [{"title": "ok", "url": "https://example.com/a"}]
+        )
+        assert citations[0]["url"] == "https://example.com/a"
+
+
+class TestStreamLlmWithRetry:
+    """_stream_llm_with_retry 的错误传播与重试边界。"""
+
+    @staticmethod
+    def _payload() -> dict:
+        return {"model": "m", "messages": [], "stream": True}
+
+    @pytest.mark.asyncio
+    async def test_all_attempts_fail_raises_llm_stream_error(self):
+        """全部重试失败：抛出 LLMStreamError，不产出错误提示文本。"""
+        fake_client = MagicMock()
+        fake_client.stream = MagicMock(side_effect=httpx.ConnectError("down"))
+        with patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ), patch(
+            "app.services.rag_service.asyncio.sleep", new_callable=AsyncMock
+        ):
+            tokens = []
+            with pytest.raises(LLMStreamError):
+                async for token in _stream_llm_with_retry(self._payload()):
+                    tokens.append(token)
+
+        assert tokens == []
+        assert fake_client.stream.call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_midstream_failure_does_not_retry(self):
+        """已产出 token 后断流：不再整段重试，直接失败且不重复内容。"""
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"abc"}}]}'
+                raise httpx.ConnectError("boom")
+
+        call_count = 0
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        with patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            tokens = []
+            with pytest.raises(LLMStreamError):
+                async for token in _stream_llm_with_retry(self._payload()):
+                    tokens.append(token)
+
+        assert tokens == ["abc"]
+        assert call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_client_error_status_raises_without_retry(self):
+        """4xx 错误：直接失败，不重试。"""
+        request = httpx.Request("POST", "http://llm.example.com/chat/completions")
+        response = httpx.Response(400, request=request)
+
+        class FakeResponse:
+            def raise_for_status(self):
+                raise httpx.HTTPStatusError(
+                    "bad request", request=request, response=response
+                )
+
+        call_count = 0
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        with patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ), pytest.raises(LLMStreamError, match="400"):
+            async for _ in _stream_llm_with_retry(self._payload()):
+                pass
+
+        assert call_count == 1
+
+
+class TestRetrieveContextFailure:
+    """检索失败不再静默降级为空上下文。"""
+
+    @pytest.mark.asyncio
+    async def test_db_retrieval_error_propagates(self):
+        """数据库检索抛异常时应向上传播，由上层走 [ERROR] 协议。"""
+        mock_db = AsyncMock()
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.top_k = 5
+            with patch(
+                "app.services.rag_service.embed_texts", new_callable=AsyncMock
+            ) as mock_embed, patch(
+                "app.services.rag_service.retrieve_chunks", new_callable=AsyncMock
+            ) as mock_chunks:
+                mock_embed.return_value = [[0.1] * 1024]
+                mock_chunks.side_effect = RuntimeError("db down")
+                with pytest.raises(RuntimeError, match="db down"):
+                    await retrieve_context(
+                        mock_db,
+                        query="test",
+                        user_id="550e8400-e29b-41d4-a716-446655440000",
+                        rewrite_query=False,
+                    )
+
+    @pytest.mark.asyncio
+    async def test_web_retrieval_error_degrades_to_local_only(self):
+        """联网检索失败降级为仅本地结果，不影响数据库检索。"""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.top_k = 5
+            with patch(
+                "app.services.rag_service.embed_texts", new_callable=AsyncMock
+            ) as mock_embed, patch(
+                "app.services.rag_service.retrieve_web_papers", new_callable=AsyncMock
+            ) as mock_web:
+                mock_embed.return_value = [[0.1] * 1024]
+                mock_web.side_effect = RuntimeError("searxng down")
+                local_items, web_papers = await retrieve_context(
+                    mock_db,
+                    query="test",
+                    user_id="550e8400-e29b-41d4-a716-446655440000",
+                    include_web=True,
+                    rewrite_query=False,
+                )
+
+        assert local_items == []
+        assert web_papers == []
+
+
+class TestFormatLocalContextWikiClean:
+    """进 prompt 的 Wiki 内容应剥离 frontmatter 与元数据节。"""
+
+    def test_format_wiki_page_strips_frontmatter(self):
+        page = _make_wiki_page(
+            "YOLO 素材摘要",
+            (
+                "---\ntags: [素材摘要]\nsource_path: /uploads/a.pdf\n---\n\n"
+                "# YOLO 素材摘要\n\n"
+                "## 基本信息\n\n- **来源类型**：PDF\n- **原文位置**：/uploads/a.pdf\n\n"
+                "## 核心观点\n\n1. **要点1**：单阶段检测"
+            ),
+        )
+        result, _ = _format_local_context([page])
+        assert "source_path" not in result
+        assert "原文位置" not in result
+        assert "---" not in result
+        assert "单阶段检测" in result
+
+
+class TestRankFusedContextWikiQuota:
+    """RRF 合并后 Wiki 保底 2 个本地名额。"""
+
+    @staticmethod
+    def _make_chunks(n: int) -> list:
+        chunks = [
+            _make_chunk(f"内容{i}", {"document_id": f"doc-{i}"}) for i in range(n)
+        ]
+        for i, chunk in enumerate(chunks):
+            chunk.id = f"chunk-{i}"
+        return chunks
+
+    def test_wiki_pages_get_reserved_slots(self):
+        """有合格 Wiki 结果时至少占 2 个名额，且总名额不变。"""
+        chunks = self._make_chunks(5)
+        wiki1 = _make_wiki_page("知识库1", "内容")
+        wiki1.id = "wiki-1"
+        wiki2 = _make_wiki_page("知识库2", "内容")
+        wiki2.id = "wiki-2"
+
+        local_items, _ = _rank_fused_context(
+            [(chunks, [wiki1, wiki2], [])],
+            local_limit=6,
+            web_limit=1,
+        )
+
+        wiki_items = [it for it in local_items if isinstance(it, WikiPage)]
+        assert len(local_items) == 6
+        assert len(wiki_items) == 2
+
+    def test_no_wiki_results_behavior_unchanged(self):
+        """无 Wiki 结果时行为不变，仍按 RRF 顺序取前 local_limit 条。"""
+        chunks = self._make_chunks(4)
+
+        local_items, _ = _rank_fused_context(
+            [(chunks, [], [])],
+            local_limit=3,
+            web_limit=1,
+        )
+
+        assert local_items == chunks[:3]
+
+
+class TestStreamAnswerWikiSection:
+    """prompt 中 Wiki 独立成段且先于文献区块。"""
+
+    @pytest.mark.asyncio
+    async def test_wiki_section_precedes_literature_section(self):
+        captured = {}
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"ok"}}]}'
+                yield "data: [DONE]"
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            captured["payload"] = kwargs.get("json", {})
+            yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        chunk = _make_chunk(
+            "文献片段内容", {"doc_title": "文献A", "page": 1, "document_id": "doc-1"}
+        )
+        wiki = _make_wiki_page(
+            "YOLO 素材摘要",
+            (
+                "---\ntags: [素材摘要]\nsource_path: /uploads/a.pdf\n---\n\n"
+                "# YOLO 素材摘要\n\n## 核心观点\n\n知识库正文"
+            ),
+        )
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            mock_settings.llm_api_key = "test-key"
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_max_tokens = 100
+            tokens = [token async for token in stream_answer("问题", [chunk, wiki], [])]
+
+        assert tokens == ["ok"]
+        prompt = captured["payload"]["messages"][-1]["content"]
+        assert "【实验室知识库（优先参考）】" in prompt
+        assert prompt.index("【实验室知识库（优先参考）】") < prompt.index("【本地文献资料】")
+        assert "知识库正文" in prompt
+        assert "source_path" not in prompt
+        assert "文献片段内容" in prompt
+
+    @pytest.mark.asyncio
+    async def test_no_wiki_items_no_wiki_section(self):
+        """无 Wiki 结果时不出现知识库区块，行为不变。"""
+        captured = {}
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"ok"}}]}'
+                yield "data: [DONE]"
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            captured["payload"] = kwargs.get("json", {})
+            yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        chunk = _make_chunk(
+            "文献片段内容", {"doc_title": "文献A", "page": 1, "document_id": "doc-1"}
+        )
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            mock_settings.llm_api_key = "test-key"
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_max_tokens = 100
+            tokens = [token async for token in stream_answer("问题", [chunk], [])]
+
+        assert tokens == ["ok"]
+        prompt = captured["payload"]["messages"][-1]["content"]
+        assert "【实验室知识库（优先参考）】" not in prompt
+        assert "【本地文献资料】" in prompt
+
+
+class TestBuildCitationsWikiFirst:
+    """Wiki 引用编号与 prompt 中知识库区块顺序一致（排在文献前）。"""
+
+    def test_wiki_citation_numbered_before_chunks(self):
+        chunk = _make_chunk("内容", {"doc_title": "文献A", "page": 1, "document_id": "doc-1"})
+        page = _make_wiki_page("深度学习", "内容")
+        result = build_citations_list([chunk, page])
+        assert result[0]["type"] == "wiki"
+        assert result[0]["number"] == 1
+        assert result[1]["type"] == "local"
+        assert result[1]["number"] == 2

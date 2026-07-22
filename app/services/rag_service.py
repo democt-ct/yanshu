@@ -19,6 +19,7 @@ from app.services import search_service
 from app.services.embedding_service import embed_text, embed_texts
 from app.services.http_client import get_async_client
 from app.services.stop_signal_service import StopSignal
+from app.services.wiki_markdown import strip_wiki_frontmatter
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -90,9 +91,10 @@ SYSTEM_PROMPT = """{domain_line}
 
 回答策略（必须严格遵守）：
 1. 综合利用下面提供的本地文献、联网搜索结果以及你自身的专业知识来回答。
-2. 本地文献或联网结果不足时，直接基于你的专业知识补充回答，不要以"未能检索到相关信息"或"无法回答"拒绝用户。
-3. 对于网络文献，优先参考顶刊顶会（CCF-A/B、中科院一区如 CVPR/ICCV/NeurIPS/ICML/IEEE TPAMI 等）的结论。
-4. 回答要有深度：结论 → 原理/机制 → 具体方法/数据 → 你的判断或建议。
+2. 【实验室知识库】是本研究方向沉淀的可靠二手知识（Wiki），回答时优先参考；与文献原文冲突时说明差异。
+3. 本地文献或联网结果不足时，直接基于你的专业知识补充回答，不要以"未能检索到相关信息"或"无法回答"拒绝用户。
+4. 对于网络文献，优先参考顶刊顶会（CCF-A/B、中科院一区如 CVPR/ICCV/NeurIPS/ICML/IEEE TPAMI 等）的结论。
+5. 回答要有深度：结论 → 原理/机制 → 具体方法/数据 → 你的判断或建议。
 
 长度要求：
 - 回答正文控制在 **500~1000 字**，逻辑清晰即可，不要为凑字数而重复填充。
@@ -353,7 +355,9 @@ def _format_local_context(items: list[Any], start: int = 1) -> tuple[str, int]:
             parts.append(f"[{i}] [{doc_title}{page_info}]\n{combined}")
         else:
             wiki = first_item
-            combined = "\n\n".join(p.content[:1500] for p in source["items"])
+            combined = "\n\n".join(
+                strip_wiki_frontmatter(p.content)[:1500] for p in source["items"]
+            )
             parts.append(f"[{i}] [Wiki] {wiki.title}\n{combined}")
         i += 1
 
@@ -400,8 +404,18 @@ def _rank_fused_context(
 
     ranked_local = sorted(local_items, key=lambda key: (-local_scores[key], key))
     ranked_web = sorted(web_items, key=lambda key: (-web_scores[key], key))
+    selected_local = ranked_local[:local_limit]
+    # Wiki 保底：有合格 Wiki 结果时至少占 2 个本地名额，避免被文献分块挤掉
+    wiki_ranked = [key for key in ranked_local if isinstance(local_items[key], WikiPage)]
+    for key in wiki_ranked[:2]:
+        if key not in selected_local:
+            # 替换入选结果中排名最后的非 Wiki 条目，本地总名额不变
+            for i in range(len(selected_local) - 1, -1, -1):
+                if not isinstance(local_items[selected_local[i]], WikiPage):
+                    selected_local[i] = key
+                    break
     return (
-        [local_items[key] for key in ranked_local[:local_limit]],
+        [local_items[key] for key in selected_local],
         [web_items[key] for key in ranked_web[:web_limit]],
     )
 
@@ -629,6 +643,8 @@ async def retrieve_wiki_pages(
 ) -> list[WikiPage]:
     """检索 wiki 页面：优先使用向量检索，回退到关键词匹配。
 
+    仅检索有真实内容的 source/analysis 页；entity/topic 为占位空壳模板，不参与问答检索。
+
     Args:
         db: 数据库会话
         query: 查询文本
@@ -651,7 +667,7 @@ async def retrieve_wiki_pages(
             select(WikiPage)
             .where(
                 WikiPage.status == "completed",
-                WikiPage.page_type.in_(["source", "entity", "topic"]),
+                WikiPage.page_type.in_(["source", "analysis"]),
                 WikiPage.embedding.isnot(None),
                 WikiPage.embedding.cosine_distance(query_vector) <= distance_threshold,
             )
@@ -682,7 +698,7 @@ async def retrieve_wiki_pages(
         select(WikiPage)
         .where(
             WikiPage.status == "completed",
-            WikiPage.page_type.in_(["source", "entity", "topic"]),
+            WikiPage.page_type.in_(["source", "analysis"]),
             or_(*filters),
         )
         .order_by(WikiPage.updated_at.desc())
@@ -870,7 +886,7 @@ async def retrieve_context(
     """同时检索本地文献、wiki 页面和联网搜索结果。
 
     查询嵌入只生成一次，并复用于本地文献与 wiki 向量检索；
-    本地检索与 wiki 检索并行执行以降低延迟。
+    数据库检索共享同一 AsyncSession，串行执行（asyncpg 不支持并发）；联网检索与其并发。
 
     Args:
         include_web: 是否启用联网搜索。默认 False；开启时会并发检索顶刊顶会/通用学术 API。
@@ -880,22 +896,21 @@ async def retrieve_context(
 
     Returns:
         (本地上下文列表, 联网搜索结果列表)
+
+    Raises:
+        Exception: 检索失败不再静默降级为空上下文，直接抛给上层走 [ERROR] 协议。
     """
-    try:
-        return await _retrieve_context_internal(
-            db,
-            query,
-            user_id,
-            top_k=top_k,
-            research_direction=research_direction,
-            document_ids=document_ids,
-            include_web=include_web,
-            rewrite_query=rewrite_query,
-            stop_signal=stop_signal,
-        )
-    except Exception as exc:
-        logger.warning("检索上下文失败，将使用空上下文继续回答: %s", exc)
-        return [], []
+    return await _retrieve_context_internal(
+        db,
+        query,
+        user_id,
+        top_k=top_k,
+        research_direction=research_direction,
+        document_ids=document_ids,
+        include_web=include_web,
+        rewrite_query=rewrite_query,
+        stop_signal=stop_signal,
+    )
 
 
 async def _retrieve_context_internal(
@@ -927,6 +942,8 @@ async def _retrieve_context_internal(
 
     # 限制查询改写后的并发检索数量，避免同时发起过多外部 API 请求
     _retrieve_semaphore = asyncio.Semaphore(2)
+    # 所有查询变体共享同一个 AsyncSession，数据库检索必须串行（asyncpg 不支持并发操作同一连接）
+    _db_lock = asyncio.Lock()
 
     # 并行生成所有查询变体的 embedding，减少多次 API 调用带来的串行延迟
     if stop_signal and stop_signal.is_set():
@@ -936,34 +953,51 @@ async def _retrieve_context_internal(
     async def _retrieve_for_query(
         q: str, qv: list[float]
     ) -> tuple[list[Any], list[Any], list[dict[str, Any]]]:
-        """对单个查询并行检索本地文献、wiki 和联网论文。"""
+        """对单个查询检索本地文献、wiki 和联网论文。
+
+        本地文献与 wiki 检索共享同一个 AsyncSession，必须在 _db_lock 内串行执行
+        （asyncpg 不支持并发操作同一连接）；联网检索是纯 HTTP，与数据库检索并发。
+        """
         if stop_signal and stop_signal.is_set():
             return [], [], []
         async with _retrieve_semaphore:
-            chunks_coro = retrieve_chunks(
-                db,
-                q,
-                user_id,
-                top_k=target_k,
-                research_direction=research_direction,
-                document_ids=document_ids,
-                query_vector=qv,
-            )
-            wiki_coro = retrieve_wiki_pages(
-                db,
-                q,
-                limit=settings.top_k,
-                query_vector=qv,
-                research_direction=research_direction,
-            )
-            web_coro = (
-                retrieve_web_papers(q, limit=3, research_direction=research_direction)
+            web_task: asyncio.Task[list[dict[str, Any]]] | None = (
+                asyncio.ensure_future(
+                    retrieve_web_papers(q, limit=3, research_direction=research_direction)
+                )
                 if include_web
-                else _empty_papers()
+                else None
             )
-
-            chunks, wiki_pages, papers = await asyncio.gather(chunks_coro, wiki_coro, web_coro)
-            return chunks, wiki_pages, papers if include_web else []
+            try:
+                async with _db_lock:
+                    chunks = await retrieve_chunks(
+                        db,
+                        q,
+                        user_id,
+                        top_k=target_k,
+                        research_direction=research_direction,
+                        document_ids=document_ids,
+                        query_vector=qv,
+                    )
+                    wiki_pages = await retrieve_wiki_pages(
+                        db,
+                        q,
+                        limit=settings.top_k,
+                        query_vector=qv,
+                        research_direction=research_direction,
+                    )
+            except BaseException:
+                if web_task is not None:
+                    web_task.cancel()
+                raise
+            papers: list[dict[str, Any]] = []
+            if web_task is not None:
+                try:
+                    papers = await web_task
+                except Exception:
+                    # 联网检索失败降级为仅本地结果；数据库检索失败已在上方抛出
+                    logger.warning("联网论文检索失败，降级为仅本地结果: query=%s", q)
+            return chunks, wiki_pages, papers
 
     # 并行执行所有查询变体的检索，降低多查询改写时的总延迟
     results = await asyncio.gather(
@@ -981,11 +1015,6 @@ async def _retrieve_context_internal(
     )
 
     return local_items, web_papers
-
-
-async def _empty_papers() -> list[dict[str, Any]]:
-    """用于在禁用联网搜索时占位并行 gather 的空协程。"""
-    return []
 
 
 async def stream_answer(
@@ -1019,13 +1048,21 @@ async def stream_answer(
     if stop_signal and stop_signal.is_set():
         return
 
-    local_context, next_idx = _format_local_context(local_items)
+    # Wiki 条目（实验室知识库）从本地文献中拆出，单独成段并优先保证预算；
+    # 文献分块使用剩余预算，联网部分不变
+    wiki_items = [item for item in local_items if isinstance(item, WikiPage)]
+    chunk_items = [item for item in local_items if not isinstance(item, WikiPage)]
     context_max_chars = _positive_int_setting("rag_context_max_chars", 12000)
     local_budget = int(context_max_chars * 0.75)
-    local_context = _limit_context_text(local_context, local_budget)
+    wiki_context, next_idx = _format_local_context(wiki_items)
+    wiki_context = _limit_context_text(wiki_context, local_budget)
+    local_context, next_idx = _format_local_context(chunk_items, start=next_idx)
+    local_context = _limit_context_text(
+        local_context, max(0, local_budget - len(wiki_context))
+    )
     web_context, _ = _format_web_context(web_papers, start=next_idx)
     web_context = _limit_context_text(
-        web_context, max(0, context_max_chars - len(local_context))
+        web_context, max(0, context_max_chars - len(wiki_context) - len(local_context))
     )
     general_web_context, _ = _format_general_web_context(
         general_web_results or [],
@@ -1033,11 +1070,16 @@ async def stream_answer(
     )
     general_web_context = _limit_context_text(
         general_web_context,
-        max(0, context_max_chars - len(local_context) - len(web_context)),
+        max(
+            0,
+            context_max_chars - len(wiki_context) - len(local_context) - len(web_context),
+        ),
     )
 
-    # 仅在有资料时才附加参考上下文
+    # 仅在有资料时才附加参考上下文；知识库区块置于文献区块之前
     parts = []
+    if wiki_context:
+        parts.append(f"【实验室知识库（优先参考）】\n{wiki_context}")
     if local_context:
         parts.append(f"【本地文献资料】\n{local_context}")
     if web_context:
@@ -1159,10 +1201,9 @@ async def stream_answer(
         try:
             await asyncio.wait_for(semaphore.acquire(), timeout=wait_timeout)
             acquired = True
-        except (TimeoutError, asyncio.TimeoutError):
+        except TimeoutError as exc:
             logger.warning("LLM 信号量等待超时（mode=%s），提示系统繁忙", mode)
-            yield "（当前使用人数较多，系统繁忙，请稍后重试）"
-            return
+            raise LLMStreamError("当前使用人数较多，系统繁忙，请稍后重试") from exc
         async for token in _stream_llm_with_retry(payload, stop_signal):
             yield token
     finally:
@@ -1172,17 +1213,27 @@ async def stream_answer(
     # 流结束后不再附加【引用来源】文本，引用由 _stream_answer_for_conversation 单独构建并通过 [CITATIONS] 事件发送
 
 
+class LLMStreamError(Exception):
+    """LLM 流式调用失败。
+
+    message 为可展示给用户的简短文案（不含堆栈、密钥或供应商响应），
+    上层据此走 SSE data: [ERROR] 协议；失败内容不落库、不写入 Q&A 缓存。
+    """
+
+
 async def _stream_llm_with_retry(
     payload: dict[str, Any],
     stop_signal: StopSignal | None = None,
 ) -> AsyncGenerator[str, None]:
-    """向 LLM 发起流式请求，带 3 次重试与错误兜底。
+    """向 LLM 发起流式请求，最多重试 3 次，失败抛出 LLMStreamError。
 
-    由 stream_answer 在并发信号量内消费——信号量在本生成器整个生命周期内持有，
-    因此这里只专注于"请求 + 流式 + 重试"，不关心并发控制。
+    仅在尚未产出任何 token 时重试；已产出部分内容后断流不再整段重试（避免答案重复），
+    直接按失败处理。错误一律抛给上层走 [ERROR] 协议，不再把错误提示文本当正常回答
+    产出（避免错误文本落库并写入 Q&A 缓存）。
     """
     client = get_async_client()
     last_exc: Exception | None = None
+    yielded_any = False
     for attempt in range(3):
         try:
             async with client.stream(
@@ -1201,13 +1252,14 @@ async def _stream_llm_with_retry(
                         exc.response.status_code,
                         error_text.decode()[:500],
                     )
-                    # 5xx 类错误可重试，4xx 类错误直接返回
+                    # 5xx 可重试（此处尚未产出任何 token），4xx 直接失败
                     if exc.response.status_code >= 500:
                         last_exc = exc
                         await asyncio.sleep(min(2**attempt, 4))
                         continue
-                    yield f"（LLM 服务暂时不可用，状态码: {exc.response.status_code}，请检查配置）"
-                    return
+                    raise LLMStreamError(
+                        f"LLM 服务暂时不可用，状态码: {exc.response.status_code}，请检查配置"
+                    ) from exc
 
                 async for line in response.aiter_lines():
                     if stop_signal and await stop_signal.check():
@@ -1227,39 +1279,35 @@ async def _stream_llm_with_retry(
                     # reasoning_content 是供应商返回的内部推理，不属于面向用户的回答。
                     # 无论 content 是否暂时为空，都不能把它回传或持久化到会话记录中。
                     if content:
+                        yielded_any = True
                         yield content
             # 流式请求成功完成，直接结束
             break
-        except httpx.ConnectError as exc:
-            logger.warning("无法连接到 LLM 服务 (attempt %d/3): %s", attempt + 1, exc)
+        except LLMStreamError:
+            raise
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+            logger.warning("LLM 请求失败 (attempt %d/3): %s", attempt + 1, exc)
             last_exc = exc
-            await asyncio.sleep(min(2**attempt, 4))
-        except httpx.TimeoutException as exc:
-            logger.warning("LLM 请求超时 (attempt %d/3): %s", attempt + 1, exc)
-            last_exc = exc
-            await asyncio.sleep(min(2**attempt, 4))
-        except httpx.NetworkError as exc:
-            logger.warning("LLM 网络错误 (attempt %d/3): %s", attempt + 1, exc)
-            last_exc = exc
+            if yielded_any:
+                # 已产出部分内容后断流不再整段重试，避免答案重复，直接按失败处理
+                raise LLMStreamError("AI 服务响应中断，请稍后重试") from exc
             await asyncio.sleep(min(2**attempt, 4))
         except httpx.HTTPStatusError as exc:
             # 已在内部处理可重试状态码，此处为兜底
             logger.error("LLM HTTP 错误: %s", exc)
-            yield f"（LLM 服务暂时不可用，状态码: {exc.response.status_code}，请检查配置）"
-            return
-        except Exception:
+            raise LLMStreamError(
+                f"LLM 服务暂时不可用，状态码: {exc.response.status_code}，请检查配置"
+            ) from exc
+        except Exception as exc:
             logger.exception("LLM 调用未知错误")
-            yield "（调用 AI 服务时出错，请稍后重试）"
-            return
+            raise LLMStreamError("调用 AI 服务时出错，请稍后重试") from exc
     else:
         # 全部重试失败
         if isinstance(last_exc, httpx.ConnectError):
-            yield "（无法连接到 AI 服务，请检查网络配置和 LLM_BASE_URL）"
-        elif isinstance(last_exc, httpx.TimeoutException):
-            yield "（AI 服务响应超时，请稍后重试）"
-        else:
-            yield "（调用 AI 服务时出错，请稍后重试）"
-        return
+            raise LLMStreamError("无法连接到 AI 服务，请检查网络配置和 LLM_BASE_URL") from last_exc
+        if isinstance(last_exc, httpx.TimeoutException):
+            raise LLMStreamError("AI 服务响应超时，请稍后重试") from last_exc
+        raise LLMStreamError("调用 AI 服务时出错，请稍后重试") from last_exc
 
 
 def build_citations_list(
@@ -1276,10 +1324,10 @@ def build_citations_list(
     citations: list[dict[str, Any]] = []
     i = start
 
-    # 本地文献 / Wiki 引用：按文档/来源去重
+    # 本地文献 / Wiki 引用：按文档/来源去重；Wiki 排在前，与 prompt 中知识库区块的编号一致
     seen_doc_ids: set[UUID] = set()
     seen_wiki_ids: set[UUID] = set()
-    for item in local_items:
+    for item in sorted(local_items, key=lambda it: 0 if isinstance(it, WikiPage) else 1):
         if isinstance(item, DocumentChunk):
             if item.document_id in seen_doc_ids:
                 continue
@@ -1331,7 +1379,8 @@ def build_citations_list(
 
     # 普通网页引用
     for result in general_web_results or []:
-        url = result.get("url", "") or result.get("link", "")
+        # 与 _paper_url 一样过协议白名单，javascript: 等不安全 URL 置空防 XSS
+        url = _safe_url(result.get("url", "") or result.get("link", ""))
         citations.append(
             {
                 "number": i,

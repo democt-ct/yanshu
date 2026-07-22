@@ -257,19 +257,30 @@ async def library_insights_stream(
     use_knowledge_base = await needs_knowledge_base(query)
 
     # 检索上下文：不限制 document_ids，检索整个文献库
+    retrieval_failed = False
     if use_knowledge_base:
-        local_items, web_papers = await retrieve_context(
-            db,
-            query,
-            user_id=current_user.id,
-            research_direction=current_user.research_direction,
-            document_ids=None,
-            include_web=False,
-        )
+        try:
+            local_items, web_papers = await retrieve_context(
+                db,
+                query,
+                user_id=current_user.id,
+                research_direction=current_user.research_direction,
+                document_ids=None,
+                include_web=False,
+            )
+        except Exception:
+            # 检索失败不再静默降级为"无上下文照常回答"，走 [ERROR] 协议告知用户
+            logger.exception("文献库洞察检索失败")
+            local_items, web_papers = [], []
+            retrieval_failed = True
     else:
         local_items, web_papers = [], []
 
     async def _stream() -> AsyncGenerator[str, None]:
+        if retrieval_failed:
+            yield "data: [ERROR] 检索失败，请稍后重试\n\n"
+            yield "data: [DONE]\n\n"
+            return
         full_answer = ""
         citations: list[str] = []
         try:

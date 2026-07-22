@@ -77,3 +77,15 @@ backup.sql
 .claude/
 .reasonix/
 data-gym-cache/
+
+# Windows junk / accident files
+nul
+[!]
+
+# Tunnel tooling (contains credentials)
+.cloudflared/
+
+# AI agent scratch notes
+findings.md
+progress.md
+task_plan.md

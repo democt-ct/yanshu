@@ -1,5 +1,6 @@
 """AI 智能问答路由测试。"""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -365,9 +366,14 @@ class TestDeleteConversation:
     async def test_delete_conversation_redirects(self, authenticated_client, mock_user):
         """删除成功后应重定向到 /chat。"""
         conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.user_id = mock_user.id
 
-        with patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete, \
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock) as mock_get, \
+             patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete, \
              patch("app.services.document_service.delete_temp_docs_for_conversation", new_callable=AsyncMock) as mock_temp:
+            mock_get.return_value = mock_conv
             mock_delete.return_value = True
             mock_temp.return_value = 0
             response = authenticated_client.delete(
@@ -376,18 +382,38 @@ class TestDeleteConversation:
             )
             assert response.status_code == 303
             assert response.headers["location"] == "/chat"
+            mock_temp.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_delete_nonexistent_conversation_returns_404(self, authenticated_client, mock_user):
         """删除不存在的会话应返回 404。"""
         conv_id = uuid4()
 
-        with patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete, \
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock) as mock_get, \
+             patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete, \
              patch("app.services.document_service.delete_temp_docs_for_conversation", new_callable=AsyncMock) as mock_temp:
+            mock_get.return_value = None
             mock_delete.return_value = False
             mock_temp.return_value = 0
             response = authenticated_client.delete(f"/chat/conversations/{conv_id}")
             assert response.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_delete_unowned_conversation_skips_temp_doc_cleanup(
+        self, authenticated_client, mock_user
+    ):
+        """删除他人会话：归属校验失败时不应触发临时文档/磁盘文件删除。"""
+        conv_id = uuid4()
+
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock) as mock_get, \
+             patch("app.routers.chat.delete_conversation", new_callable=AsyncMock) as mock_delete, \
+             patch("app.services.document_service.delete_temp_docs_for_conversation", new_callable=AsyncMock) as mock_temp:
+            # 会话不属于当前用户时 get_conversation 返回 None
+            mock_get.return_value = None
+            response = authenticated_client.delete(f"/chat/conversations/{conv_id}")
+            assert response.status_code == 404
+            mock_temp.assert_not_awaited()
+            mock_delete.assert_not_awaited()
 
 
 class TestStopSignalService:
@@ -425,3 +451,167 @@ class TestStopSignalService:
         assert _is_redis_stop_payload_stopped('{"stopped": false}') is False
         assert _is_redis_stop_payload_stopped('{"stopped": true}') is True
         assert _is_redis_stop_payload_stopped("true") is True
+
+
+class TestRetrievalFailureSSE:
+    """检索失败时的 SSE 错误协议（不再静默降级为空上下文回答）。"""
+
+    @pytest.mark.asyncio
+    async def test_retrieval_failure_yields_sse_error(self, authenticated_client, mock_user):
+        """数据库检索抛异常时，问答流应产生 [ERROR]，且不进入回答生成。"""
+        from app.services.intent_service import IntentDecision
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create,              patch("app.routers.chat.add_message", new_callable=AsyncMock),              patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream,              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+            mock_create.return_value = mock_conv
+            mock_route.return_value = IntentDecision(
+                "knowledge", "default", True, False, False, "test"
+            )
+            mock_context.side_effect = RuntimeError("db down")
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            response = authenticated_client.get(
+                "/chat/stream?query=hello",
+                headers={"Accept": "text/event-stream"},
+            )
+
+        assert response.status_code == 200
+        assert "data: [ERROR] 检索失败" in response.text
+        mock_stream.assert_not_called()
+
+
+class TestLLMStreamFailureHandling:
+    """LLM 调用失败时的 SSE 错误协议与持久化边界。"""
+
+    @pytest.mark.asyncio
+    async def test_llm_failure_yields_error_and_skips_persistence(self):
+        """LLM 全程失败：前端收到 [ERROR]，错误文本不落库、不写缓存。"""
+        from app.routers.chat import _stream_answer_for_conversation
+        from app.services.rag_service import LLMStreamError
+
+        async def fake_stream_answer(*args, **kwargs):
+            raise LLMStreamError("当前使用人数较多，系统繁忙，请稍后重试")
+            yield  # pragma: no cover - 使其成为异步生成器
+
+        mock_cache = MagicMock()
+        mock_cache.set_json = AsyncMock()
+        with patch("app.routers.chat.stream_answer", fake_stream_answer), patch(
+            "app.routers.chat.add_message", new_callable=AsyncMock
+        ) as mock_add, patch(
+            "app.routers.chat.get_search_cache", return_value=mock_cache
+        ):
+            events = [
+                event
+                async for event in _stream_answer_for_conversation(
+                    uuid4(), "question", [], [], cache_key="qa:test"
+                )
+            ]
+
+        assert any(
+            event.startswith("data: [ERROR] 当前使用人数较多") for event in events
+        )
+        mock_add.assert_not_awaited()
+        mock_cache.set_json.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_partial_answer_not_saved_when_generation_fails(self):
+        """已产出部分 token 后失败：部分内容不落库、不写缓存。"""
+        from app.routers.chat import _stream_answer_for_conversation
+        from app.services.rag_service import LLMStreamError
+
+        async def fake_stream_answer(*args, **kwargs):
+            yield "部分内容"
+            raise LLMStreamError("AI 服务响应中断，请稍后重试")
+
+        mock_cache = MagicMock()
+        mock_cache.set_json = AsyncMock()
+        with patch("app.routers.chat.stream_answer", fake_stream_answer), patch(
+            "app.routers.chat.add_message", new_callable=AsyncMock
+        ) as mock_add, patch(
+            "app.routers.chat.get_search_cache", return_value=mock_cache
+        ):
+            events = [
+                event
+                async for event in _stream_answer_for_conversation(
+                    uuid4(), "question", [], [], cache_key="qa:test"
+                )
+            ]
+
+        token_events = [e for e in events if e.startswith('data: "')]
+        assert token_events == ['data: "部分内容"\n\n']
+        assert any(event.startswith("data: [ERROR]") for event in events)
+        mock_add.assert_not_awaited()
+        mock_cache.set_json.assert_not_called()
+
+
+class TestCancellationSafety:
+    """客户端断连/停止导致的取消不能阻止部分回答落库与信号清理。"""
+
+    @pytest.mark.asyncio
+    async def test_complete_despite_cancellation_finishes_and_reraises(self):
+        """取消后内部任务仍完成，且 CancelledError 不被吞掉。"""
+        from app.routers.chat import _complete_despite_cancellation
+
+        completed = False
+
+        async def work():
+            nonlocal completed
+            await asyncio.sleep(0.05)
+            completed = True
+            return "done"
+
+        task = asyncio.ensure_future(_complete_despite_cancellation(work()))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert completed
+
+    @pytest.mark.asyncio
+    async def test_cancellation_persists_stopped_partial_answer(self):
+        """生成中途取消：带"（生成已停止）"标记的部分回答仍完整落库。"""
+        from app.routers.chat import _stream_answer_for_conversation
+
+        async def fake_stream_answer(*args, **kwargs):
+            yield "partial"
+
+        saved: dict[str, str] = {}
+        persist_started = asyncio.Event()
+
+        async def fake_add_message(session, conv_id, role, content, citations=None):
+            persist_started.set()
+            await asyncio.sleep(0.05)  # 模拟数据库写入耗时；取消后仍应完成
+            saved["content"] = content
+            return MagicMock(id=uuid4())
+
+        stop_signal = MagicMock()
+        stop_signal.check = AsyncMock(side_effect=[False, True])
+
+        with patch("app.routers.chat.stream_answer", fake_stream_answer), patch(
+            "app.routers.chat.AsyncSessionLocal"
+        ) as mock_session_factory, patch(
+            "app.routers.chat.add_message", side_effect=fake_add_message
+        ):
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            async def consume():
+                async for _ in _stream_answer_for_conversation(
+                    uuid4(), "question", [], [], stop_signal=stop_signal
+                ):
+                    pass
+
+            task = asyncio.ensure_future(consume())
+            await persist_started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert saved["content"] == "partial\n\n（生成已停止）"

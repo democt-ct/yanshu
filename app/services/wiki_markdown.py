@@ -21,6 +21,21 @@ def slugify(text: str) -> str:
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n.*?\n---\s*\n", re.DOTALL)
 
+_BASIC_INFO_SECTION_RE = re.compile(r"^## 基本信息\s*\n.*?(?=^## |\Z)", re.DOTALL | re.MULTILINE)
+
+
+def strip_wiki_frontmatter(content: str) -> str:
+    """剥离 Wiki 页的 YAML frontmatter 与元数据型"基本信息"节，只保留正文知识部分。
+
+    进 prompt 或向量化前调用，避免 source_path、日期等噪声被编码进向量或注入上下文。
+    "基本信息"节仅当其内容是来源类型/原文位置等元数据罗列时才移除。
+    """
+    stripped = _FRONTMATTER_RE.sub("", content, count=1)
+    match = _BASIC_INFO_SECTION_RE.search(stripped)
+    if match and ("原文位置" in match.group(0) or "来源类型" in match.group(0)):
+        stripped = stripped[: match.start()] + stripped[match.end() :]
+    return stripped.strip()
+
 
 def render_markdown_html(content: str) -> str:
     """将 Markdown 渲染为 HTML，使用 python-markdown 库。

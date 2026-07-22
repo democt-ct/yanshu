@@ -70,6 +70,7 @@ NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
 
 SEARCH_MODES = {"structured", "redirect"}
 ACADEMIC_TIME_RANGES = {"2y", "5y", "all"}
+ACADEMIC_SEARCH_CACHE_VERSION = "v2"
 
 # Backward-compatible alias for templates and callers added before the navigation registry.
 PUBLIC_ACADEMIC_SOURCES = NAVIGATION_ACADEMIC_SOURCES
@@ -251,12 +252,15 @@ async def _run_source(
     if await cache.get_json(cooldown_key):
         return [], status("cooldown")
     try:
-        result = await asyncio.wait_for(
-            operation,
-            timeout=timeout or max(1.0, settings.search_result_budget_seconds - 2),
+        # 结果预算约束整次页面检索的响应时间；单来源超时是它的上限。
+        # 为重试和响应组装预留少量时间，避免一个慢来源拖住所有已完成来源。
+        default_timeout = max(
+            1.0,
+            min(settings.search_timeout_seconds, settings.search_result_budget_seconds) - 2,
         )
+        result = await asyncio.wait_for(operation, timeout=timeout or default_timeout)
         return result, status("searched", len(result))
-    except (TimeoutError, asyncio.TimeoutError, SearchApiError, httpx.HTTPError) as exc:
+    except (TimeoutError, SearchApiError, httpx.HTTPError) as exc:
         # A short Redis marker prevents one rate-limited source from delaying every request.
         await cache.set_json(
             cooldown_key,
@@ -608,6 +612,22 @@ async def search_crossref(keyword: str, limit: int = 10) -> list[dict[str, Any]]
     return papers
 
 
+def _normalize_dblp_authors(authors_field: Any) -> str:
+    """DBLP 作者字段标准化：单作者为 dict、多作者为 list，统一为逗号分隔字符串。"""
+    if not isinstance(authors_field, dict):
+        return ""
+    entries = authors_field.get("author", [])
+    if isinstance(entries, dict):
+        entries = [entries]
+    if not isinstance(entries, list):
+        return str(entries) if entries else ""
+    names = [
+        (entry.get("text") if isinstance(entry, dict) else str(entry)) or ""
+        for entry in entries
+    ]
+    return ", ".join(name for name in names if name)
+
+
 async def search_dblp(keyword: str, limit: int = 10) -> list[dict[str, Any]]:
     """Search DBLP's public API for computer-science publication metadata."""
     client = get_async_client()
@@ -624,7 +644,7 @@ async def search_dblp(keyword: str, limit: int = 10) -> list[dict[str, Any]]:
         key = info.get("key", "")
         papers.append({
             "source": "dblp", "paper_id": key, "title": title,
-            "authors": info.get("authors", {}).get("author", "") if isinstance(info.get("authors"), dict) else "",
+            "authors": _normalize_dblp_authors(info.get("authors")),
             "abstract": "", "url": info.get("url") or (f"https://dblp.org/rec/{key}" if key else ""),
             "published_date": str(info.get("year") or ""), "venue": info.get("venue") or info.get("booktitle") or "",
             "cited_by_count": 0,
@@ -654,8 +674,13 @@ async def search_papers(
     Returns:
         包含 papers、total、arxiv_count、semantic_count、openalex_count 的搜索结果
     """
+    # 候选池大小会影响后续顶刊过滤，不能让小请求的缓存截断大请求。
     cache_key = build_search_cache_key(
-        f"academic:{int(prefer_recent)}:{from_publication_year or 'all'}", keyword
+        (
+            f"academic:{ACADEMIC_SEARCH_CACHE_VERSION}:limit{limit}:"
+            f"recent{int(prefer_recent)}:{from_publication_year or 'all'}"
+        ),
+        keyword,
     )
     cached = await get_search_cache().get_json(cache_key)
     if cached and isinstance(cached.get("papers"), list):
@@ -685,11 +710,19 @@ async def search_papers(
     ss_results = [p for p in ss_results if "arxiv.org" not in (p.get("url") or "")]
     all_raw = openalex_results + ss_results + crossref_results + dblp_results
 
-    # 关键词相关性过滤
-    all_papers = filter_papers_by_keywords(all_raw, keyword, min_match_count=2)
-    if not all_papers and all_raw:
-        logger.debug("关键词过滤后结果为空，回退到原始搜索结果")
-        all_papers = all_raw
+    # 在排序和截断前跨来源合并。否则同一论文会反复占用候选池，顶刊筛选
+    # 可能因候选被重复记录挤占而误报为空。
+    merged_papers = _merge_academic_papers(all_raw)
+    query_groups = _query_terms(build_academic_queries(keyword))
+    all_papers: list[dict[str, Any]] = []
+    for paper in merged_papers:
+        relevance = score_paper_relevance(paper, query_groups)
+        # 已能解析出主题术语时，坚持严格匹配；没有可靠的本地术语规则时
+        # 才保留来源原始排序，避免未知中文查询被规则误伤。
+        if query_groups and relevance <= 0:
+            continue
+        paper["relevance_score"] = relevance or paper.get("relevance_score", 1)
+        all_papers.append(paper)
 
     # 构建通用顶刊顶会白名单（所有方向的并集），让顶刊顶会优先展示
     common_top_venues = set()
@@ -712,7 +745,11 @@ async def search_papers(
         "source_statuses": [openalex_status, ss_status, crossref_status, dblp_status],
     }
     if ranked:
-        await get_search_cache().set_json(cache_key, result, ttl=86400)
+        await get_search_cache().set_json(
+            cache_key,
+            result,
+            ttl=settings.search_cache_ttl_seconds,
+        )
     return result
 
 
@@ -1463,7 +1500,12 @@ def _paper_identity(paper: dict[str, Any]) -> str:
 def _paper_title_identity(paper: dict[str, Any]) -> str:
     """使用题名、首作者和年份构造 DOI 缺失时的去重键。"""
     title = re.sub(r"\W+", "", (paper.get("title") or "").lower())
-    author = re.sub(r"\W+", "", (paper.get("authors") or "").split(",")[0].lower())
+    authors_value = paper.get("authors") or ""
+    if isinstance(authors_value, list):
+        authors_value = ", ".join(str(a) for a in authors_value)
+    elif not isinstance(authors_value, str):
+        authors_value = str(authors_value)
+    author = re.sub(r"\W+", "", authors_value.split(",")[0].lower())
     year_match = re.search(r"\d{4}", str(paper.get("published_date") or ""))
     return f"{title}:{author}:{year_match.group(0) if year_match else ''}"
 
@@ -1497,6 +1539,26 @@ def _merge_academic_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]
             paper.get("cited_by_count", 0) or 0,
         )
     return list(merged.values())
+
+
+def _filter_and_score_academic_papers(
+    papers: list[dict[str, Any]],
+    query_groups: list[tuple[str, ...]],
+    from_year: int | None,
+) -> list[dict[str, Any]]:
+    """Merge, time-filter, and strictly score candidates for the final result list."""
+    relevant: list[dict[str, Any]] = []
+    merged_papers = _filter_papers_by_from_year(_merge_academic_papers(papers), from_year)
+    for paper in merged_papers:
+        relevance = score_paper_relevance(paper, query_groups)
+        if query_groups and relevance <= 0:
+            continue
+        paper["relevance_score"] = relevance or paper.get("relevance_score", 1)
+        paper["match_reasons"] = _match_reasons(paper, query_groups)
+        if paper.get("abstract"):
+            add_paper_insight(paper)
+        relevant.append(paper)
+    return relevant
 
 
 async def search_academic(
@@ -1544,16 +1606,9 @@ async def search_academic(
         prefer_recent=from_year is not None,
         from_publication_year=from_year,
     )
+    # 浏览器检索是高成本、易受页面变动影响的补充能力。先使用稳定的结构化
+    # 元数据来源；只有普通检索的有效候选不足时才启动 Chromium。
     use_x_mol_browser = "x_mol" in selected_sources and browser_search_enabled_for("x_mol")
-    browser_task = (
-        search_browser_academic_sources(
-            academic_query,
-            source_ids=selected_sources,
-            limit=min(limit, 8),
-        )
-        if use_x_mol_browser
-        else _empty_browser_search_outcomes()
-    )
     web_tasks = [
         _search_public_academic_source(source_id, academic_query, limit=2)
         for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items()
@@ -1568,15 +1623,9 @@ async def search_academic(
         and source_id in selected_sources
         and not (source_id == "x_mol" and use_x_mol_browser)
     ]
-    outcomes = await asyncio.gather(
-        api_task,
-        browser_task,
-        *web_tasks,
-        return_exceptions=True,
-    )
+    outcomes = await asyncio.gather(api_task, *web_tasks, return_exceptions=True)
 
     api_result = outcomes[0]
-    browser_outcomes = outcomes[1]
     all_papers: list[dict[str, Any]] = []
     source_statuses: list[dict[str, Any]] = []
     if isinstance(api_result, Exception):
@@ -1591,16 +1640,7 @@ async def search_academic(
             source_statuses.append(
                 _source_state("openalex", status="searched", count=len(api_result.get("papers", [])))
             )
-    if isinstance(browser_outcomes, Exception):
-        logger.warning("浏览器学术来源检索失败: %s", browser_outcomes)
-        source_statuses.append(_source_state("x_mol", status="failed"))
-    else:
-        for outcome in browser_outcomes:
-            all_papers.extend(outcome.papers)
-            source_statuses.append(
-                _source_state(outcome.source_id, status=outcome.status, count=len(outcome.papers))
-            )
-    for source_id, outcome in zip(web_source_ids, outcomes[2:], strict=True):
+    for source_id, outcome in zip(web_source_ids, outcomes[1:], strict=True):
         if isinstance(outcome, Exception):
             logger.exception("统一学术搜索来源 %s 失败", source_id, exc_info=outcome)
             source_statuses.append(_source_state(source_id, status="failed"))
@@ -1608,29 +1648,41 @@ async def search_academic(
             all_papers.extend(outcome)
             source_statuses.append(_source_state(source_id, status="searched", count=len(outcome)))
 
+    query_groups = _query_terms(build_academic_queries(query))
+    relevant = _filter_and_score_academic_papers(all_papers, query_groups, from_year)
+
+    # X-MOL 记录通常没有可用于顶刊判定的 venue，因此顶刊模式下不会增加
+    # 可信候选；普通模式只有在结构化结果不足时才触发浏览器补位。
+    if use_x_mol_browser and not only_top_venues and len(relevant) < limit:
+        try:
+            browser_outcomes = await search_browser_academic_sources(
+                academic_query,
+                source_ids=selected_sources,
+                limit=min(limit - len(relevant), 8),
+            )
+        except Exception as exc:
+            logger.warning("浏览器学术来源检索失败: %s", exc)
+            source_statuses.append(_source_state("x_mol", status="failed"))
+        else:
+            browser_papers: list[dict[str, Any]] = []
+            for outcome in browser_outcomes:
+                browser_papers.extend(outcome.papers)
+                source_statuses.append(
+                    _source_state(outcome.source_id, status=outcome.status, count=len(outcome.papers))
+                )
+            if browser_papers:
+                relevant = _filter_and_score_academic_papers(
+                    [*all_papers, *browser_papers], query_groups, from_year
+                )
+    elif use_x_mol_browser:
+        source_statuses.append(_source_state("x_mol", status="not_needed"))
+
     for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items():
         if source_id not in selected_sources or any(item["id"] == source_id for item in source_statuses):
             continue
         source_statuses.append(
             _source_state(source_id, status="continue_in_source" if source["mode"] in {"restricted", "navigation"} else "not_selected")
         )
-
-    query_groups = _query_terms(build_academic_queries(query))
-    relevant: list[dict[str, Any]] = []
-    merged_papers = _filter_papers_by_from_year(_merge_academic_papers(all_papers), from_year)
-    for paper in merged_papers:
-        relevance = score_paper_relevance(paper, query_groups)
-        # 结构化 API 的召回范围也可能偏宽。只要可解析出查询术语，就要求
-        # 标题或摘要完整命中一个术语组，避免将泛化主题论文混入推荐列表。
-        # 无法解析术语（例如纯中文且没有预置别名）时保留 API 原始结果，
-        # 以免因本地规则造成整页空结果。
-        if query_groups and relevance <= 0:
-            continue
-        paper["relevance_score"] = relevance or paper.get("relevance_score", 1)
-        paper["match_reasons"] = _match_reasons(paper, query_groups)
-        if paper.get("abstract"):
-            add_paper_insight(paper)
-        relevant.append(paper)
 
     top_venues = STRICT_TOP_VENUES.get(direction or "", [])
     if not top_venues:

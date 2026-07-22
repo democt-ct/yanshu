@@ -1,10 +1,11 @@
 """RAG 问答路由（支持会话持久化）。"""
 
+import asyncio
 import json
 import logging
 import re as _re
 import uuid as _uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Coroutine
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path as _Path
@@ -33,6 +34,7 @@ from app.dependencies import get_current_user
 from app.models.recommendation import RecommendedPaper
 from app.models.user import User
 from app.schemas.chat import ConversationCreate
+from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.conversation_service import (
     add_message,
     create_conversation,
@@ -49,13 +51,13 @@ from app.services.intent_service import (
     should_show_citations,
 )
 from app.services.rag_service import (
+    LLMStreamError,
     build_citations_list,
     retrieve_context,
     retrieve_full_document,
     retrieve_general_web_results,
     stream_answer,
 )
-from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.rate_limit_service import (
     check_stop_rate_limit,
     check_stream_rate_limit,
@@ -380,6 +382,26 @@ async def get_conversation_messages_fragment(
     )
 
 
+async def _complete_despite_cancellation(coro: Coroutine[Any, Any, Any]) -> Any:
+    """等待协程完成，即使当前任务被取消（用于停止/断连后的落库与清理）。
+
+    asyncio.shield 保证内部任务在取消后继续运行；取消请求被记住，
+    待协程完成后重新抛出 CancelledError，不吞掉取消语义。
+    """
+    task = asyncio.ensure_future(coro)
+    was_cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # 当前任务被取消：内部任务仍在运行，继续等待其完成
+            was_cancelled = True
+    result = task.result()
+    if was_cancelled:
+        raise asyncio.CancelledError
+    return result
+
+
 async def _stream_answer_for_conversation(
     conversation_id: UUID,
     query: str,
@@ -443,6 +465,12 @@ async def _stream_answer_for_conversation(
             local_items or web_papers or general_web_results
         ):
             citations = build_citations_list(local_items, web_papers, general_web_results)
+    except LLMStreamError as exc:
+        # LLM 调用失败：exc 文案是面向用户的安全提示，不含堆栈或供应商响应；
+        # 错误文本不产出为正常 token，因此不会落库、不会写入 Q&A 缓存
+        generation_failed = True
+        logger.warning("流式生成失败（LLM）: %s", exc)
+        yield f"data: [ERROR] {exc}\n\n"
     except Exception:
         generation_failed = True
         logger.exception("流式生成失败")
@@ -454,15 +482,20 @@ async def _stream_answer_for_conversation(
         if stopped_by_user and answer_to_save.strip():
             answer_to_save += "\n\n（生成已停止）"
         if answer_to_save.strip():
-            try:
+            async def _persist_answer() -> Any:
                 async with AsyncSessionLocal() as session:
-                    saved_msg = await add_message(
+                    return await add_message(
                         session,
                         conversation_id,
                         "assistant",
                         answer_to_save,
                         citations=citations,
                     )
+
+            try:
+                # 客户端断连/用户停止会取消当前生成器；屏蔽取消，保证带
+                # "（生成已停止）"标记的部分回答一定落库，落库完成后取消语义继续向上传递
+                saved_msg = await _complete_despite_cancellation(_persist_answer())
                 # 精读模式：发送 ANALYSIS_DONE 事件，前端渲染"保存到 Wiki"按钮
                 if (
                     mode == "deep_reading"
@@ -929,7 +962,10 @@ async def chat_stream_with_history(
             ):
                 yield chunk
         finally:
-            await stop_signal_service.unregister(effective_request_id)
+            # 断连/停止导致的取消不能阻止停止信号清理；屏蔽取消等待清理完成
+            await _complete_despite_cancellation(
+                stop_signal_service.unregister(effective_request_id)
+            )
 
     return _build_sse_response(_stream_with_retrieval(), effective_request_id)
 
@@ -1126,7 +1162,10 @@ async def chat_stream(
             ):
                 yield chunk
         finally:
-            await stop_signal_service.unregister(effective_request_id)
+            # 断连/停止导致的取消不能阻止停止信号清理；屏蔽取消等待清理完成
+            await _complete_despite_cancellation(
+                stop_signal_service.unregister(effective_request_id)
+            )
 
     return _build_sse_response(_stream_with_retrieval(), effective_request_id)
 
@@ -1164,8 +1203,13 @@ async def delete_chat_conversation(
     """删除指定会话及其消息，并清理该会话绑定的临时文档。"""
     from app.services.document_service import delete_temp_docs_for_conversation
 
-    # 先清理临时文档（CASCADE 也会处理，但主动清理可以删除磁盘文件）
-    # 即使会话不存在，清理操作也是幂等的，不会报错
+    # 先校验会话归属，再清理临时文档：删除临时文档会删除磁盘文件，
+    # 未通过归属校验前不能触发任何删除动作
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    # 清理临时文档（CASCADE 也会处理记录，但主动清理可以删除磁盘文件）
     try:
         await delete_temp_docs_for_conversation(db, conversation_id)
     except Exception:
