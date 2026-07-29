@@ -1,0 +1,125 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: lab-caddy
+    env_file:
+      - .env
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+    networks:
+      - lab-network
+    restart: unless-stopped
+
+  app:
+    build: .
+    container_name: lab-app
+    env_file:
+      - .env
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - lab-network
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    restart: unless-stopped
+
+  celery-worker:
+    build: .
+    container_name: lab-celery
+    env_file:
+      - .env
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - lab-network
+    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--concurrency=1"]
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
+  celery-beat:
+    build: .
+    container_name: lab-celery-beat
+    env_file:
+      - .env
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - lab-network
+    command: ["celery", "-A", "app.tasks.celery_app", "beat", "--loglevel=info"]
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: lab-postgres
+    environment:
+      POSTGRES_DB: lab_management
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lab -d lab_management"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lab-network
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: lab-redis
+    volumes:
+      - redisdata:/data
+    networks:
+      - lab-network
+    restart: unless-stopped
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: lab-searxng
+    environment:
+      - SEARXNG_BASE_URL=http://searxng:8080/
+      - SEARXNG_LIMITER=false
+    volumes:
+      - searxngdata:/etc/searxng
+      - ./searxng-settings.yml:/etc/searxng/settings.yml:ro
+    networks:
+      - lab-network
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pgdata:
+  redisdata:
+  searxngdata:
+  uploads:
+
+networks:
+  lab-network:
+    driver: bridge
