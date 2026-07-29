@@ -1002,7 +1002,15 @@ def _match_top_venue(venue: str, top_venues: list[str]) -> str | None:
             return top
 
         # CCF 会议等短缩写可作为独立 token 出现在 OpenAlex 的正式名称中。
-        if len(top_key) <= 10 and re.search(rf"(?<!\w){re.escape(top_key)}(?!\w)", venue_key):
+        # 仅限纯缩写（CVPR、KDD 这类全大写形式）可用 token 匹配；普通单词型刊名
+        # （如 Science、Nature）不走此规则，否则任何含该单词的 venue（如
+        # Measurement Science and Technology）都会被误判为顶刊。
+        top_alpha = re.sub(r"[^A-Za-z]", "", top)
+        if (
+            len(top_key) <= 10
+            and top_alpha.isupper()
+            and re.search(rf"(?<!\w){re.escape(top_key)}(?!\w)", venue_key)
+        ):
             return top
     return None
 

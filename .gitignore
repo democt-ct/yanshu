@@ -84,8 +84,17 @@ nul
 
 # Tunnel tooling (contains credentials)
 .cloudflared/
+tunnel*.bat
 
 # AI agent scratch notes
 findings.md
 progress.md
 task_plan.md
+
+# pip temporary files (build trackers, wheel caches, install/unpack dirs)
+pip-*
+tmp*
+
+# Playwright browsers (本地下载，体量大)
+.playwright-browsers/
+.pw-tmp/

@@ -1,5 +1,39 @@
 # 项目修改日志
 
+## 2026-07-27 期刊浏览器新增 OpenAlex 实时检索
+
+- 期刊浏览器（/library/journals）顶部新增“实时检索期刊类型（OpenAlex）”区域：输入期刊/会议英文名，实时查询 OpenAlex Sources API，表格展示名称、类型（期刊/会议/丛书等中文徽标）、发文量、近两年篇均被引、ISSN、DOAJ 标记与官网链接。
+- 实现：`journal_service.search_journals_live`（共享 HTTP client、mailto+api_key 礼貌池参数、Redis 缓存 24 小时），端点 `/library/journals/live`（HTMX 片段），外部失败降级为友好提示。
+- 实时期刊检索支持简写与 ISSN：内置常见简写表（eswa、tip、tnnls 等 18 个），OpenAlex 直查无结果时按简写扩展重查并在结果顶部提示“已按简写展开检索”；ISSN 输入（1057-7149 格式）走 filter 精确查询。仅在直查为空时启用扩展，避免劫持 tip、ins 等普通单词查询。
+- 新增 tests/test_journal_live.py 12 个用例（标准化、类型标签、缓存读写、空查询、简写回退、ISSN）；全量 pytest 314 passed / 1 skipped。
+
+## 2026-07-27 AI 问答生成后校验
+
+- 知识类回答在流式生成完毕后增加一次轻量非流式 LLM 核对：将检索资料压缩为“标题：摘要”清单（总长 ≤4000 字符），要求模型只输出 `{"pass", "issues"}` JSON；发现问题时在回答末尾追加 Markdown 引用块格式的“⚠️ 校验提示”（普通 token，前端零改动），随回答一并落库与写入问答缓存；无问题则静默结束。
+- 只在有检索上下文时校验；NO_CONTEXT 分支、缓存命中的假流式路径不校验；校验调用异常或返回非法 JSON 一律视为通过，绝不打断正常回答；用户停止后不追加。
+- 新增配置开关 `QA_VALIDATION_ENABLED`（默认 true，`.env.example` 已带中文注释）；校验不通过时 logger.info 记录 query 摘要与 issues。
+- 成本：每个知识类问题多一次非流式调用，输入约 1~2K token（上下文摘要 ≤4000 字符 + 回答 ≤1000 字），输出限制 300 token。
+- 验证：`pytest -q` 323 passed / 1 skipped（新增 9 个用例：通过与失败、非法 JSON/HTTP 异常静默、无上下文不调用、配置关闭不调用、落库与缓存含提示文本）；`ruff check` 本次改动文件全过。
+
+## 2026-07-27 问答可观测链路与在线指标
+
+- 新增 `qa_runs` 表（迁移 b5c7d9e1f3a5）：记录每次 RAG 问答的 request_id、用户/会话、意图与模式、检索命中计数（分块/Wiki/论文/网页）、实际上下文科目标题（去重前 10 条）、检索/首 token/总耗时、生成后校验结果与状态（completed/stopped/failed/retrieval_failed/cached）。
+- 埋点位于问答 SSE 双端点的检索→生成→落库链路：独立 session 写入并复用取消安全模式（`_complete_despite_cancellation`），停止、失败、检索失败、缓存命中各分支均落记录；写库失败只记日志；推荐类路径不记录；校验结果由 `stream_answer` 新增 `validation_out` 参数传出，不解析提示文本。
+- 新增「问答观测」页面（侧边栏入口，登录即可见）：`/qa-runs` 列表（方向/状态/仅校验失败筛选、20 条分页、HTMX 片段刷新）、`/qa-runs/{id}` 详情（完整问题、实际使用资料清单、校验问题、耗时分解、错误文案）、`/qa-runs/metrics` 近 7 天指标（总请求、缓存命中率、无资料率、校验不通过率、停止率、P50/P95、状态/方向分布）。
+- 验证：`alembic upgrade head` 已在 Docker postgres 实跑通过（单 head）；`pytest -q` 340 passed / 1 skipped（新增 17 个用例）；`ruff check` 本次改动文件全过。
+
+## 2026-07-27 观测入口下沉到每条 AI 回答
+
+- SSE 在 [DONE] 前新增 `data: [RUN] {…}` 事件（run_id、status、total_ms、retrieve_ms、chunks/wiki/web 命中数、cache_hit、validation_passed）；正常完成、用户停止、生成失败、检索失败、缓存命中各分支均下发。前端 chat.js 解析后在回答气泡下方渲染灰色小字指标条（耗时、命中数、缓存/校验徽标）与「查看观测」链接（/qa-runs/{run_id}，新标签），全部走 textContent 防 XSS；chat.js 版本号升至 v=43。
+- `messages` 表新增 `request_id` 列（迁移 c6d8e0f2a4b6）：助手消息落库时写入当次 request_id（含缓存命中路径），历史消息渲染时对带 request_id 的回答显示「查看观测」链接，指向新端点 `GET /qa-runs/by-request/{request_id}`（查到 303 到详情，查不到回列表页并提示）。
+- 验证：`alembic upgrade head` 实跑通过（单 head c6d8e0f2a4b6）；`pytest -q` 347 passed / 1 skipped（新增 7 个用例：[RUN] 事件 completed/stopped、缓存路径事件与 request_id 落库、by-request 303/提示分支、历史消息链接渲染）；`ruff check` 本次改动文件全过。
+
+## 2026-07-23 顶刊顶会误判修复
+
+- 根因：`_match_top_venue` 的短词 token 匹配对单词型刊名同样生效，任何 venue 只要含 science/nature 单词（如 Measurement Science and Technology、Procedia Computer Science）就被误判为 Science/Nature 顶刊。
+- 修复：token 匹配仅限全大写缩写型条目（CVPR、KDD 等）；单词型刊名只接受精确/别名匹配。补 3 个回归测试（误判 venue 不匹配、Science 精确匹配仍有效、WACV 缩写 token 匹配仍有效）。
+- 实测：此前顶刊模式错标的两篇不再出现；普通模式结果正常展示期刊名（结果页本就有 venue 展示）。验证：相关 77 个测试全过。
+
 ## 2026-07-22 学术检索跨源合并崩溃修复
 
 - 文献检索全部来源报 failed、返回 0 结果的根因：DBLP 多作者记录的作者字段是 list/dict，跨来源去重 `_paper_title_identity` 对其调用 `.split()` 抛 AttributeError，导致整个合并流程崩溃。

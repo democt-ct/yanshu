@@ -81,14 +81,16 @@ async def add_message(
     content: str,
     citations: list[dict[str, Any]] | None = None,
     attachments: list[dict[str, Any]] | None = None,
+    request_id: str | None = None,
 ) -> Message:
-    """向会话添加一条消息。"""
+    """向会话添加一条消息。request_id 用于助手消息关联问答观测记录。"""
     message = Message(
         conversation_id=conversation_id,
         role=role,
         content=content,
         citations=list(citations) if citations else [],
         attachments=list(attachments) if attachments else [],
+        request_id=request_id,
     )
     db.add(message)
     await db.commit()

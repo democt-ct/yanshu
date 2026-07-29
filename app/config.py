@@ -125,6 +125,8 @@ class Settings(BaseSettings):
     # 普通知识问答结果缓存：同方向高重复率问题直接命中缓存，省一次 LLM 调用
     qa_cache_enabled: bool = Field(default=True, alias="QA_CACHE_ENABLED")
     qa_cache_ttl_seconds: int = Field(default=7200, alias="QA_CACHE_TTL_SECONDS")
+    # 生成后校验：回答生成完毕后用一次轻量非流式 LLM 调用核对与检索资料的一致性
+    qa_validation_enabled: bool = Field(default=True, alias="QA_VALIDATION_ENABLED")
 
     # Wiki
     wiki_generation_enabled: bool = Field(default=True, alias="WIKI_GENERATION_ENABLED")

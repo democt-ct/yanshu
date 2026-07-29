@@ -394,6 +394,22 @@ class TestClassifyPaperTier:
         paper = {"venue": "Pattern Recognition Letters", "cited_by_count": 1}
         assert classify_paper_tier(paper, top_venues=["Pattern Recognition"]) == "其他"
 
+    def test_word_venue_does_not_token_match(self):
+        """普通单词型刊名（Science/Nature）不得 token 匹配含该词的 venue。"""
+        for venue in ("Measurement Science and Technology", "Procedia Computer Science"):
+            paper = {"venue": venue, "cited_by_count": 1}
+            assert classify_paper_tier(paper, top_venues=["Science"]) == "其他", venue
+
+    def test_word_venue_exact_match_still_works(self):
+        """普通单词型刊名精确匹配仍然有效。"""
+        paper = {"venue": "Science", "cited_by_count": 1}
+        assert classify_paper_tier(paper, top_venues=["Science"]) == "顶刊/顶会"
+
+    def test_acronym_token_match_still_works(self):
+        """缩写型会议仍可作为独立 token 匹配正式名称。"""
+        paper = {"venue": "2025 IEEE/CVF Winter Conference on Applications of Computer Vision", "cited_by_count": 1}
+        assert classify_paper_tier(paper, top_venues=["WACV"]) == "顶刊/顶会"
+
 
 class TestRankPapersDiverse:
     """测试多样性排序。"""

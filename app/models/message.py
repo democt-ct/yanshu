@@ -25,6 +25,8 @@ class Message(BaseModel):
     citations = Column(JSONB, nullable=False, default=list)
     # 用户消息随附的文献信息（问答区上传的临时文献），每项含 document_id/file_name/file_type
     attachments = Column(JSONB, nullable=False, default=list)
+    # 生成本条助手回答的问答请求 ID，用于关联问答观测记录（QaRun）
+    request_id = Column(String(64), nullable=True)
 
     __table_args__ = (
         CheckConstraint(

@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+
+{% block title %}运行详情 - 问答观测 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('运行详情', [('问答观测', '/qa-runs'), ('运行详情', '')]) }}
+{% endblock %}
+
+{% block content %}
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <h5 class="fw-bold mb-3">完整问题</h5>
+        <p class="mb-0" style="white-space: pre-wrap;">{{ run.query }}</p>
+    </div>
+</div>
+
+<div class="row g-4 mb-4">
+    <div class="col-md-6">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body">
+                <h6 class="fw-bold mb-3">基本信息</h6>
+                <dl class="row mb-0 small">
+                    <dt class="col-5 text-muted">时间</dt>
+                    <dd class="col-7">{{ run.created_at.strftime('%Y-%m-%d %H:%M:%S') if run.created_at else '-' }}</dd>
+                    <dt class="col-5 text-muted">状态</dt>
+                    <dd class="col-7">{{ status_labels.get(run.status, run.status) }}</dd>
+                    <dt class="col-5 text-muted">研究方向</dt>
+                    <dd class="col-7">{{ direction_labels.get(run.research_direction, run.research_direction or '-') }}</dd>
+                    <dt class="col-5 text-muted">意图 / 模式</dt>
+                    <dd class="col-7">{{ run.intent_category or '-' }} / {{ run.answer_mode or '-' }}</dd>
+                    <dt class="col-5 text-muted">联网搜索</dt>
+                    <dd class="col-7">{{ '开启' if run.include_web else '关闭' }}</dd>
+                    <dt class="col-5 text-muted">缓存命中</dt>
+                    <dd class="col-7">{{ '是' if run.cache_hit else '否' }}</dd>
+                    <dt class="col-5 text-muted">request_id</dt>
+                    <dd class="col-7 text-break">{{ run.request_id }}</dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body">
+                <h6 class="fw-bold mb-3">耗时分解</h6>
+                <dl class="row mb-0 small">
+                    <dt class="col-5 text-muted">检索耗时</dt>
+                    <dd class="col-7">{{ run.retrieve_ms ~ ' ms' if run.retrieve_ms is not none else '-' }}</dd>
+                    <dt class="col-5 text-muted">首 token 耗时</dt>
+                    <dd class="col-7">{{ run.first_token_ms ~ ' ms' if run.first_token_ms is not none else '-' }}</dd>
+                    <dt class="col-5 text-muted">总耗时</dt>
+                    <dd class="col-7">{{ run.total_ms ~ ' ms' if run.total_ms is not none else '-' }}</dd>
+                    <dt class="col-5 text-muted">检索命中</dt>
+                    <dd class="col-7">分块 {{ run.chunks_count }} / Wiki {{ run.wiki_count }} / 论文 {{ run.web_papers_count }} / 网页 {{ run.general_web_count }}</dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <h6 class="fw-bold mb-3">本次回答使用的资料（{{ run.context_titles | length }} 条）</h6>
+        {% if run.context_titles %}
+        <ul class="mb-0">
+            {% for title in run.context_titles %}
+            <li>{{ title }}</li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p class="text-muted mb-0">未使用检索资料（或无命中）。</p>
+        {% endif %}
+    </div>
+</div>
+
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <h6 class="fw-bold mb-3">生成后校验</h6>
+        {% if run.validation_passed is sameas true %}
+        <p class="text-success mb-0">✓ 校验通过</p>
+        {% elif run.validation_passed is sameas false %}
+        <p class="text-danger">✗ 校验未通过，发现 {{ (run.validation_issues or []) | length }} 个问题：</p>
+        <ul class="mb-0">
+            {% for issue in run.validation_issues or [] %}
+            <li>{{ issue }}</li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p class="text-muted mb-0">本次未执行校验（无检索上下文、已停止或校验开关关闭）。</p>
+        {% endif %}
+    </div>
+</div>
+
+{% if run.error %}
+<div class="card border-0 shadow-sm mb-4 border-danger">
+    <div class="card-body">
+        <h6 class="fw-bold mb-2 text-danger">错误信息</h6>
+        <p class="mb-0">{{ run.error }}</p>
+    </div>
+</div>
+{% endif %}
+
+<a href="/qa-runs" class="btn btn-outline-secondary btn-sm">返回列表</a>
+{% endblock %}

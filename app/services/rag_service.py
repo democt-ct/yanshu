@@ -1028,6 +1028,7 @@ async def stream_answer(
     mode: str = "default",
     deep_reading_context: str | None = None,
     research_direction: str | None = None,
+    validation_out: dict[str, Any] | None = None,
 ) -> AsyncGenerator[str, None]:
     """流式生成回答。
 
@@ -1044,6 +1045,8 @@ async def stream_answer(
         mode: 回答模式：default / deep_reading / survey / writing
         deep_reading_context: 精读专用——完整文档全文字符串（由 retrieve_full_document 提供）。
             提供时直接作为分析依据，不再使用向量检索结果。
+        validation_out: 可选的输出字典，用于把生成后校验结果带给上层（问答观测记录）：
+            写入 "validated"（是否实际执行校验）与 "issues"（问题列表）。
     """
     if stop_signal and stop_signal.is_set():
         return
@@ -1204,8 +1207,23 @@ async def stream_answer(
         except TimeoutError as exc:
             logger.warning("LLM 信号量等待超时（mode=%s），提示系统繁忙", mode)
             raise LLMStreamError("当前使用人数较多，系统繁忙，请稍后重试") from exc
+        answer_parts: list[str] = []
         async for token in _stream_llm_with_retry(payload, stop_signal):
+            answer_parts.append(token)
             yield token
+
+        # 生成后校验：仅在有检索上下文（知识类回答）且未被用户停止时核对；
+        # 校验提示作为普通 token 追加，随回答一并落库与写入缓存；
+        # 校验自身失败一律静默通过，不影响正常回答
+        if has_context_sources and not (stop_signal and stop_signal.is_set()):
+            issues = await validate_answer_with_context(
+                query, "".join(answer_parts), local_items, web_papers, general_web_results
+            )
+            if validation_out is not None:
+                validation_out["validated"] = bool(settings.qa_validation_enabled)
+                validation_out["issues"] = issues
+            if issues:
+                yield _format_validation_notice(issues)
     finally:
         if acquired:
             semaphore.release()
@@ -1308,6 +1326,127 @@ async def _stream_llm_with_retry(
         if isinstance(last_exc, httpx.TimeoutException):
             raise LLMStreamError("AI 服务响应超时，请稍后重试") from last_exc
         raise LLMStreamError("调用 AI 服务时出错，请稍后重试") from last_exc
+
+
+QA_VALIDATION_PROMPT = """你是事实核对员。请核对下面的【回答】是否与【参考资料】一致。
+
+核对要点：
+- 回答中提及的文献、作者、数据来源是否真实存在于参考资料中（不得编造）。
+- 回答的关键论断是否与参考资料明显矛盾。
+- 参考资料未覆盖的内容（模型基于自身知识的补充）不算问题。
+
+只输出 JSON，不要输出任何其他内容：
+{{"pass": true, "issues": []}}
+发现问题时：
+{{"pass": false, "issues": ["问题1", "问题2"]}}
+issues 最多 3 条，每条一句话，用面向用户的中文描述。
+
+【参考资料】
+{context}
+
+【回答】
+{answer}"""
+
+
+def _build_validation_context_digest(
+    local_items: list[Any],
+    web_papers: list[dict[str, Any]],
+    general_web_results: list[dict[str, Any]] | None,
+    max_chars: int = 4000,
+) -> str:
+    """将检索资料压缩为"标题：摘要"清单供生成后校验核对，截断控制总长度避免成本失控。"""
+    entries: list[str] = []
+    for item in local_items or []:
+        if isinstance(item, DocumentChunk):
+            meta = item.chunk_metadata or {}
+            entries.append(f"- 文献《{meta.get('doc_title', '未知文献')}》：{item.content[:400]}")
+        elif isinstance(item, WikiPage):
+            digest = strip_wiki_frontmatter(item.content)[:400]
+            entries.append(f"- 知识库《{item.title}》：{digest}")
+    for paper in web_papers or []:
+        entries.append(f"- 论文《{paper.get('title', '')}》：{(paper.get('abstract') or '')[:400]}")
+    for result in general_web_results or []:
+        snippet = result.get("snippet") or ""
+        entries.append(f"- 网页《{result.get('title', '')}》：{snippet[:400]}")
+    return "\n".join(entries)[:max_chars]
+
+
+def _parse_validation_result(content: str) -> list[str]:
+    """解析校验模型输出的 JSON 结论；解析失败一律视为通过（返回空列表）。"""
+    match = re.search(r"\{.*\}", content, re.DOTALL)
+    if not match:
+        return []
+    try:
+        data = json.loads(match.group(0))
+    except Exception:
+        return []
+    if data.get("pass", True):
+        return []
+    issues = data.get("issues") or []
+    return [str(issue).strip() for issue in issues if str(issue).strip()][:3]
+
+
+async def validate_answer_with_context(
+    query: str,
+    answer: str,
+    local_items: list[Any],
+    web_papers: list[dict[str, Any]],
+    general_web_results: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    """生成后校验：核对回答与检索资料的一致性、是否有编造的来源。
+
+    用一次轻量非流式 LLM 调用完成；任何调用异常或解析失败都视为通过（静默），
+    绝不因校验本身出错而打断正常回答。
+
+    Returns:
+        发现的问题列表（面向用户的中文，最多 3 条）；空列表表示通过。
+    """
+    if not settings.qa_validation_enabled:
+        return []
+    try:
+        digest = _build_validation_context_digest(
+            local_items, web_papers, general_web_results
+        )
+        if not digest.strip():
+            return []
+        client = get_async_client()
+        response = await client.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+            json={
+                "model": settings.llm_model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": QA_VALIDATION_PROMPT.format(context=digest, answer=answer),
+                    }
+                ],
+                "stream": False,
+                "temperature": 0,
+                "max_tokens": 300,
+            },
+        )
+        response.raise_for_status()
+        content = (
+            response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+        )
+        issues = _parse_validation_result(content)
+        if issues:
+            logger.info("问答校验未通过：query=%s issues=%s", query[:50], issues)
+        return issues
+    except Exception:
+        logger.warning("问答校验调用失败，按通过处理", exc_info=True)
+        return []
+
+
+def _format_validation_notice(issues: list[str]) -> str:
+    """将校验发现的问题格式化为追加在回答末尾的校验提示（Markdown 引用块）。"""
+    lines = "\n".join(f"> {i}. {issue}" for i, issue in enumerate(issues, start=1))
+    return (
+        "\n\n---\n\n> ⚠️ **校验提示**：以下论断可能与检索到的资料不一致，建议核对原文：\n"
+        f"{lines}"
+    )
+
 
 
 def build_citations_list(

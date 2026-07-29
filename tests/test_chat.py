@@ -584,7 +584,7 @@ class TestCancellationSafety:
         saved: dict[str, str] = {}
         persist_started = asyncio.Event()
 
-        async def fake_add_message(session, conv_id, role, content, citations=None):
+        async def fake_add_message(session, conv_id, role, content, citations=None, request_id=None):
             persist_started.set()
             await asyncio.sleep(0.05)  # 模拟数据库写入耗时；取消后仍应完成
             saved["content"] = content
@@ -615,3 +615,41 @@ class TestCancellationSafety:
                 await task
 
         assert saved["content"] == "partial\n\n（生成已停止）"
+
+
+class TestValidationNoticePersistence:
+    """校验提示作为普通 token 计入落库与缓存。"""
+
+    @pytest.mark.asyncio
+    async def test_notice_included_in_saved_and_cached_answer(self):
+        """含校验提示的最终回答一并落库、写入 Q&A 缓存。"""
+        from app.routers.chat import _stream_answer_for_conversation
+
+        async def fake_stream_answer(*args, **kwargs):
+            yield "回答正文"
+            yield "\n\n---\n\n> ⚠️ **校验提示**：编造了文献来源"
+
+        mock_cache = MagicMock()
+        mock_cache.set_json = AsyncMock()
+        with patch("app.routers.chat.stream_answer", fake_stream_answer), patch(
+            "app.routers.chat.AsyncSessionLocal"
+        ) as mock_session_factory, patch(
+            "app.routers.chat.add_message", new_callable=AsyncMock
+        ) as mock_add, patch(
+            "app.routers.chat.get_search_cache", return_value=mock_cache
+        ):
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+            events = [
+                event
+                async for event in _stream_answer_for_conversation(
+                    uuid4(), "问题", [], [], cache_key="qa:test-validation"
+                )
+            ]
+
+        saved_content = mock_add.await_args.args[3]
+        assert "校验提示" in saved_content
+        cached_payload = mock_cache.set_json.await_args.args[1]
+        assert "校验提示" in cached_payload["answer"]
+        assert any("[DONE]" in event for event in events)

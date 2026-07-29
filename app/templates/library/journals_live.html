@@ -1,0 +1,61 @@
+{# OpenAlex 实时期刊检索结果片段 #}
+{% from "macros/ui.html" import empty_state %}
+
+{% if error %}
+<div class="alert alert-warning mb-0" role="alert">
+    <i class="bi bi-exclamation-triangle me-2"></i>{{ error }}
+</div>
+{% elif not results %}
+{{ empty_state('journal-x', '未检索到匹配期刊', '换个关键词试试，支持期刊、会议、丛书等来源的英文名称。') }}
+{% else %}
+{% if expanded_query %}
+<div class="alert alert-info py-2 small" role="alert">
+    <i class="bi bi-lightbulb me-1"></i>已按简写展开检索：<strong>{{ expanded_query }}</strong>
+</div>
+{% endif %}
+<div class="table-responsive">
+    <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+            <tr>
+                <th>名称</th>
+                <th style="width: 6rem;">类型</th>
+                <th style="width: 7rem;" class="text-end">发文量</th>
+                <th style="width: 8rem;" class="text-end">年均被引</th>
+                <th>ISSN</th>
+                <th style="width: 4rem;"></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for j in results %}
+            <tr>
+                <td>
+                    <span class="fw-semibold">{{ j.name }}</span>
+                    {% if j.is_in_doaj %}
+                    <span class="badge bg-success bg-opacity-10 text-success border border-success-subtle ms-1">DOAJ</span>
+                    {% endif %}
+                </td>
+                <td>
+                    <span class="badge {% if j.type == 'journal' %}bg-primary{% elif j.type == 'conference' %}bg-info text-dark{% else %}bg-secondary{% endif %} bg-opacity-75">
+                        {{ j.type_label }}
+                    </span>
+                </td>
+                <td class="text-end">{{ "{:,}".format(j.works_count) }}</td>
+                <td class="text-end">{{ j.mean_citedness if j.mean_citedness is not none else '—' }}</td>
+                <td class="text-muted small">{{ j.issn | join(', ') }}</td>
+                <td class="text-end">
+                    {% if j.homepage_url %}
+                    <a href="{{ j.homepage_url }}" target="_blank" rel="noopener noreferrer"
+                       class="btn btn-outline-secondary btn-sm" title="访问官网" aria-label="访问官网">
+                        <i class="bi bi-box-arrow-up-right"></i>
+                    </a>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+<div class="text-muted small mt-2">
+    <i class="bi bi-info-circle me-1"></i>数据来源：OpenAlex Sources（实时检索，结果缓存 24 小时）；"年均被引"为该来源近两年篇均被引次数。
+</div>
+{% endif %}

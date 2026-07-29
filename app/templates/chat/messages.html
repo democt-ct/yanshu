@@ -45,6 +45,9 @@
             {% endif %}
             <div class="msg-actions">
                 <button type="button" class="copy-btn">复制</button>
+                {% if message.role == 'assistant' and message.request_id %}
+                <a href="/qa-runs/by-request/{{ message.request_id }}" target="_blank" rel="noopener" class="qa-run-link small text-muted ms-2">查看观测</a>
+                {% endif %}
             </div>
         </div>
     </div>

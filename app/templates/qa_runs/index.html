@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block title %}问答观测 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('问答观测', [('问答观测', '/qa-runs')], action='<a href="/qa-runs/metrics" class="btn btn-outline-primary btn-sm">在线指标</a>') }}
+{% endblock %}
+
+{% block content %}
+{% if notice %}
+<div class="alert alert-warning py-2 small" role="alert">{{ notice }}</div>
+{% endif %}
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <form class="row g-3 align-items-end"
+              hx-get="/qa-runs/htmx"
+              hx-target="#qa-runs-list"
+              hx-trigger="submit, change"
+              hx-indicator="#qa-runs-indicator"
+              hx-push-url="false">
+            <div class="col-md-4">
+                <label class="form-label small text-muted">研究方向</label>
+                <select name="direction" class="form-select">
+                    <option value="">全部方向</option>
+                    {% for key, label in directions.items() %}
+                    <option value="{{ key }}" {% if current_direction == key %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label small text-muted">状态</label>
+                <select name="status" class="form-select">
+                    <option value="">全部状态</option>
+                    {% for s in statuses %}
+                    <option value="{{ s }}" {% if current_status == s %}selected{% endif %}>{{ status_labels.get(s, s) }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-4">
+                <div class="form-check mb-2">
+                    <input class="form-check-input" type="checkbox" name="validation_failed" value="true"
+                           id="validation-failed-check" {% if current_validation_failed %}checked{% endif %}>
+                    <label class="form-check-label small text-muted" for="validation-failed-check">
+                        仅看校验未通过
+                    </label>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">筛选</button>
+            </div>
+        </form>
+        <div id="qa-runs-indicator" class="htmx-indicator text-center py-3">
+            <div class="spinner-border spinner-border-sm text-primary" role="status">
+                <span class="visually-hidden">加载中...</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="qa-runs-list">
+    {% include "qa_runs/list.html" %}
+</div>
+{% endblock %}

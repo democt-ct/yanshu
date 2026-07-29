@@ -25,6 +25,7 @@ from app.services.rag_service import (
     retrieve_web_papers,
     rewrite_query_for_rag,
     stream_answer,
+    validate_answer_with_context,
 )
 
 
@@ -976,3 +977,176 @@ class TestBuildCitationsWikiFirst:
         assert result[0]["number"] == 1
         assert result[1]["type"] == "local"
         assert result[1]["number"] == 2
+
+
+class TestValidateAnswerWithContext:
+    """生成后校验：结论解析与容错。"""
+
+    @staticmethod
+    def _mock_response(content: str) -> MagicMock:
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        resp.json.return_value = {"choices": [{"message": {"content": content}}]}
+        return resp
+
+    @staticmethod
+    def _settings(mock_settings, enabled=True):
+        mock_settings.qa_validation_enabled = enabled
+        mock_settings.llm_api_key = "test-key"
+        mock_settings.llm_base_url = "https://api.example.com"
+        mock_settings.llm_model = "test-model"
+
+    @pytest.mark.asyncio
+    async def test_pass_returns_empty(self):
+        chunk = _make_chunk("内容", {"doc_title": "文献A", "document_id": "doc-1"})
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(
+            return_value=self._mock_response('{"pass": true, "issues": []}')
+        )
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            self._settings(mock_settings)
+            issues = await validate_answer_with_context("问题", "回答", [chunk], [])
+
+        assert issues == []
+
+    @pytest.mark.asyncio
+    async def test_failure_returns_issues_limited_to_three(self):
+        chunk = _make_chunk("内容", {"doc_title": "文献A", "document_id": "doc-1"})
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(
+            return_value=self._mock_response(
+                '{"pass": false, "issues": ["编造了来源", "与资料矛盾", "问题三", "问题四"]}'
+            )
+        )
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            self._settings(mock_settings)
+            issues = await validate_answer_with_context("问题", "回答", [chunk], [])
+
+        assert issues == ["编造了来源", "与资料矛盾", "问题三"]
+
+    @pytest.mark.asyncio
+    async def test_invalid_json_silent_pass(self):
+        chunk = _make_chunk("内容", {"doc_title": "文献A", "document_id": "doc-1"})
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(
+            return_value=self._mock_response("模型输出了非 JSON 内容")
+        )
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            self._settings(mock_settings)
+            issues = await validate_answer_with_context("问题", "回答", [chunk], [])
+
+        assert issues == []
+
+    @pytest.mark.asyncio
+    async def test_http_error_silent_pass(self):
+        chunk = _make_chunk("内容", {"doc_title": "文献A", "document_id": "doc-1"})
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(side_effect=httpx.ConnectError("down"))
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            self._settings(mock_settings)
+            issues = await validate_answer_with_context("问题", "回答", [chunk], [])
+
+        assert issues == []
+
+    @pytest.mark.asyncio
+    async def test_disabled_by_config_no_http_call(self):
+        chunk = _make_chunk("内容", {"doc_title": "文献A", "document_id": "doc-1"})
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock()
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            self._settings(mock_settings, enabled=False)
+            issues = await validate_answer_with_context("问题", "回答", [chunk], [])
+
+        assert issues == []
+        fake_client.post.assert_not_called()
+
+
+class TestStreamAnswerPostValidation:
+    """stream_answer 生成后校验接入。"""
+
+    @staticmethod
+    def _make_fake_client(validation_content: str) -> MagicMock:
+        class FakeStreamResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"回答正文"}}]}'
+                yield "data: [DONE]"
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            yield FakeStreamResponse()
+
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.json.return_value = {
+            "choices": [{"message": {"content": validation_content}}]
+        }
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        fake_client.post = AsyncMock(return_value=mock_resp)
+        return fake_client
+
+    @staticmethod
+    def _settings(mock_settings, enabled=True):
+        mock_settings.llm_api_key = "test-key"
+        mock_settings.llm_base_url = "https://api.example.com"
+        mock_settings.llm_model = "test-model"
+        mock_settings.rag_max_tokens = 100
+        mock_settings.qa_validation_enabled = enabled
+
+    @pytest.mark.asyncio
+    async def test_issues_appended_as_notice(self):
+        """校验不通过：回答末尾追加校验提示，issues 出现在最终文本。"""
+        chunk = _make_chunk("内容", {"doc_title": "文献A", "document_id": "doc-1"})
+        fake_client = self._make_fake_client(
+            '{"pass": false, "issues": ["编造了文献来源"]}'
+        )
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            self._settings(mock_settings)
+            tokens = [token async for token in stream_answer("问题", [chunk], [])]
+
+        full_text = "".join(tokens)
+        assert tokens[0] == "回答正文"
+        assert "校验提示" in full_text
+        assert "编造了文献来源" in full_text
+
+    @pytest.mark.asyncio
+    async def test_pass_no_notice(self):
+        """校验通过：回答末尾无追加。"""
+        chunk = _make_chunk("内容", {"doc_title": "文献A", "document_id": "doc-1"})
+        fake_client = self._make_fake_client('{"pass": true, "issues": []}')
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            self._settings(mock_settings)
+            tokens = [token async for token in stream_answer("问题", [chunk], [])]
+
+        assert tokens == ["回答正文"]
+
+    @pytest.mark.asyncio
+    async def test_no_context_skips_validation_call(self):
+        """无检索上下文：不发起校验调用。"""
+        fake_client = self._make_fake_client('{"pass": false, "issues": ["问题"]}')
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            self._settings(mock_settings)
+            tokens = [token async for token in stream_answer("问题", [], [])]
+
+        assert tokens == ["回答正文"]
+        fake_client.post.assert_not_called()

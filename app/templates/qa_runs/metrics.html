@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block title %}在线指标 - 问答观测 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('在线指标', [('问答观测', '/qa-runs'), ('在线指标', '')], action='<a href="/qa-runs" class="btn btn-outline-secondary btn-sm">返回列表</a>') }}
+{% endblock %}
+
+{% block content %}
+{% macro metric_card(title, value, subtitle='') %}
+<div class="col-md-3 col-sm-6 mb-4">
+    <div class="card border-0 shadow-sm h-100">
+        <div class="card-body text-center">
+            <div class="text-muted small mb-1">{{ title }}</div>
+            <div class="fs-3 fw-bold">{{ value }}</div>
+            {% if subtitle %}<div class="text-muted small">{{ subtitle }}</div>{% endif %}
+        </div>
+    </div>
+</div>
+{% endmacro %}
+
+{% macro rate_card(title, rate, subtitle='') %}
+<div class="col-md-3 col-sm-6 mb-4">
+    <div class="card border-0 shadow-sm h-100">
+        <div class="card-body">
+            <div class="text-muted small mb-1 text-center">{{ title }}</div>
+            <div class="fs-3 fw-bold text-center">{{ '%.1f' % (rate * 100) }}%</div>
+            <div class="progress" style="height: 6px;">
+                <div class="progress-bar" role="progressbar" style="width: {{ (rate * 100) | round(1) }}%"></div>
+            </div>
+            {% if subtitle %}<div class="text-muted small text-center mt-1">{{ subtitle }}</div>{% endif %}
+        </div>
+    </div>
+</div>
+{% endmacro %}
+
+<p class="text-muted">统计范围：近 {{ metrics.days }} 天</p>
+
+<div class="row">
+    {{ metric_card('总请求数', metrics.total) }}
+    {{ rate_card('缓存命中率', metrics.cache_hit_rate) }}
+    {{ rate_card('无资料率', metrics.no_context_rate) }}
+    {{ rate_card('校验不通过率', metrics.validation_failure_rate, '共校验 ' ~ metrics.validated_count ~ ' 次') }}
+</div>
+<div class="row">
+    {{ rate_card('停止率', metrics.stop_rate) }}
+    {{ metric_card('P50 延迟', (metrics.p50_ms ~ ' ms') if metrics.p50_ms is not none else '-') }}
+    {{ metric_card('P95 延迟', (metrics.p95_ms ~ ' ms') if metrics.p95_ms is not none else '-') }}
+</div>
+
+<div class="row g-4">
+    <div class="col-md-6">
+        <div class="card border-0 shadow-sm">
+            <div class="card-body">
+                <h6 class="fw-bold mb-3">按状态分布</h6>
+                {% if metrics.status_dist %}
+                    {% for status, count in metrics.status_dist.items() %}
+                    <div class="mb-2">
+                        <div class="d-flex justify-content-between small">
+                            <span>{{ metrics.status_labels.get(status, status) }}</span>
+                            <span class="text-muted">{{ count }}（{{ '%.1f' % (count / metrics.total * 100) }}%）</span>
+                        </div>
+                        <div class="progress" style="height: 6px;">
+                            <div class="progress-bar" role="progressbar" style="width: {{ (count / metrics.total * 100) | round(1) }}%"></div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                {% else %}
+                <p class="text-muted mb-0">暂无数据。</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6">
+        <div class="card border-0 shadow-sm">
+            <div class="card-body">
+                <h6 class="fw-bold mb-3">按方向分布</h6>
+                {% if metrics.direction_dist %}
+                    {% for direction, count in metrics.direction_dist.items() %}
+                    <div class="mb-2">
+                        <div class="d-flex justify-content-between small">
+                            <span>{{ direction_labels.get(direction, direction) }}</span>
+                            <span class="text-muted">{{ count }}（{{ '%.1f' % (count / metrics.total * 100) }}%）</span>
+                        </div>
+                        <div class="progress" style="height: 6px;">
+                            <div class="progress-bar bg-info" role="progressbar" style="width: {{ (count / metrics.total * 100) | round(1) }}%"></div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                {% else %}
+                <p class="text-muted mb-0">暂无数据。</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

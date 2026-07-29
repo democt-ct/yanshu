@@ -21,6 +21,7 @@ from app.routers import (
     documents,
     library,
     notes,
+    qa_runs,
     resources,
     search,
     teacher,
@@ -195,6 +196,7 @@ app.include_router(dashboard.router)
 app.include_router(documents.router)
 app.include_router(library.router)
 app.include_router(chat.router)
+app.include_router(qa_runs.router)
 app.include_router(wiki.router)
 app.include_router(search.router)
 app.include_router(bookmarks.router)

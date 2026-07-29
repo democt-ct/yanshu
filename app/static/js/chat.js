@@ -119,6 +119,36 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     /**
+     * 回答完成后，在消息气泡下方渲染问答观测指标条：
+     * 耗时、检索命中数、缓存/校验徽标与"查看观测"链接（全部走 textContent，防 XSS）。
+     */
+    function appendRunMetrics(msgDiv, run) {
+        var bubble = msgDiv.querySelector('.msg-bubble');
+        if (!bubble || !run) return;
+        var bar = document.createElement('div');
+        bar.className = 'qa-run-bar text-muted small mt-1';
+        var parts = [];
+        if (run.total_ms != null) parts.push('耗时 ' + (run.total_ms / 1000).toFixed(1) + 's');
+        parts.push('检索 ' + (run.chunks_count || 0) + '/' + (run.wiki_count || 0) + '/' + (run.web_papers_count || 0));
+        if (run.cache_hit) parts.push('缓存命中');
+        if (run.status === 'stopped') parts.push('已停止');
+        if (run.status === 'failed' || run.status === 'retrieval_failed') parts.push('失败');
+        if (run.validation_passed === true) parts.push('校验通过');
+        else if (run.validation_passed === false) parts.push('校验未通过');
+        bar.textContent = parts.join(' · ') + ' ';
+        if (run.run_id) {
+            var a = document.createElement('a');
+            a.href = '/qa-runs/' + encodeURIComponent(run.run_id);
+            a.target = '_blank';
+            a.rel = 'noopener';
+            a.className = 'ms-1';
+            a.textContent = '查看观测';
+            bar.appendChild(a);
+        }
+        bubble.parentNode.insertBefore(bar, bubble.nextSibling);
+    }
+
+    /**
      * 精读分析完成后，在消息气泡下方渲染"保存到 Wiki"按钮。
      * 点击后调用 /wiki/analysis/from-message，成功则按钮变为"已保存 · 查看"链接。
      */
@@ -733,6 +763,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var assistant = null;
         var answerText = '';
         var pendingCitations = [];
+        var pendingRun = null;
         var hasReceivedData = false;
         var errorHandled = false;
         var retryCount = 0;
@@ -814,6 +845,9 @@ document.addEventListener('DOMContentLoaded', function () {
                         if (pendingCitations.length > 0) {
                             appendCitations(assistant.msgDiv, pendingCitations);
                         }
+                        if (pendingRun) {
+                            appendRunMetrics(assistant.msgDiv, pendingRun);
+                        }
                     }
                     finishStream();
                     evtSource.close();
@@ -825,6 +859,15 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (!assistant) assistant = appendAssistantMessage();
                     assistant.content.innerHTML = '<span class="chat-error">' + escapeHtml(event.data.substring(7)) + '</span>';
                     scrollToBottom();
+                    return;
+                }
+                if (event.data.startsWith('[RUN]')) {
+                    try {
+                        pendingRun = JSON.parse(event.data.substring(5));
+                    } catch (e) {
+                        console.error('解析运行指标失败:', e);
+                        pendingRun = null;
+                    }
                     return;
                 }
                 if (event.data.startsWith('[CITATIONS]')) {

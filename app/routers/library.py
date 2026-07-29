@@ -18,6 +18,7 @@ from app.models.user import User
 from app.services.journal_service import (
     get_journals,
     list_distinct_tiers,
+    search_journals_live,
     seed_journals_from_constants,
 )
 from app.services.recommendation_service import (
@@ -121,6 +122,30 @@ async def journals_htmx_fragment(
             "current_tier": tier,
             "current_q": q,
         },
+    )
+
+
+@router.get("/journals/live", response_class=HTMLResponse)
+async def journals_live_htmx_fragment(
+    request: Request,
+    q: str = Query(..., min_length=1, max_length=200),
+    current_user: User = Depends(get_current_user),
+) -> HTMLResponse:
+    """通过 OpenAlex 实时检索期刊/会议元数据（HTMX 片段）。"""
+    error: str | None = None
+    results: list[dict] = []
+    expanded_query: str | None = None
+    try:
+        outcome = await search_journals_live(q, limit=10)
+        results = outcome["results"]
+        expanded_query = outcome["expanded_query"]
+    except Exception:
+        logger.warning("OpenAlex 期刊实时检索失败 query=%s", q, exc_info=True)
+        error = "实时检索暂时不可用，请稍后重试"
+    return templates.TemplateResponse(
+        request,
+        "library/journals_live.html",
+        {"results": results, "error": error, "current_q": q, "expanded_query": expanded_query},
     )
 
 

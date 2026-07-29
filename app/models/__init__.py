@@ -7,6 +7,7 @@ from app.models.document_chunk import DocumentChunk
 from app.models.journal import JournalProfile
 from app.models.message import Message
 from app.models.note import Note
+from app.models.qa_run import QaRun
 from app.models.recommendation import DirectionProfile, RecommendedPaper, VenueAlias
 from app.models.resource import Resource
 from app.models.user import User
@@ -22,6 +23,7 @@ __all__ = [
     "Message",
     "Note",
     "PaperBookmark",
+    "QaRun",
     "RecommendedPaper",
     "Resource",
     "User",

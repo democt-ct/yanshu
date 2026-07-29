@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re as _re
+import time
 import uuid as _uuid
 from collections.abc import AsyncGenerator, Coroutine
 from dataclasses import replace
@@ -49,6 +50,16 @@ from app.services.intent_service import (
     is_recent_request,
     is_recommendation_request,
     should_show_citations,
+)
+from app.services.qa_run_service import (
+    STATUS_CACHED,
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    STATUS_RETRIEVAL_FAILED,
+    STATUS_STOPPED,
+    build_context_titles,
+    count_local_items,
+    record_qa_run,
 )
 from app.services.rag_service import (
     LLMStreamError,
@@ -402,6 +413,90 @@ async def _complete_despite_cancellation(coro: Coroutine[Any, Any, Any]) -> Any:
     return result
 
 
+async def _new_qa_run_info(
+    effective_request_id: str,
+    conversation_id: UUID,
+    query: str,
+    include_web: bool,
+    current_user: User,
+) -> dict[str, Any]:
+    """构造问答运行记录的基础字段（t0 供耗时计算，写库前剔除）。"""
+    return {
+        "t0": time.perf_counter(),
+        "request_id": effective_request_id,
+        "user_id": current_user.id,
+        "conversation_id": conversation_id,
+        "research_direction": current_user.research_direction,
+        "query": query,
+        "include_web": include_web,
+        "cache_hit": False,
+        "no_context": False,
+    }
+
+
+async def _finalize_qa_run(
+    run_info: dict[str, Any],
+    final_status: str,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """汇总运行信息并写入问答运行记录（写库失败不影响回答）。
+
+    Returns:
+        SSE [RUN] 事件负载（run_id 与关键指标），在 [DONE] 前下发给前端。
+    """
+    t0 = run_info.pop("t0", None)
+    validated = bool(run_info.pop("validated", False))
+    issues = run_info.pop("issues", None)
+    total_ms = int((time.perf_counter() - t0) * 1000) if t0 else None
+    run_id = uuid4()
+    fields = {
+        **run_info,
+        "id": run_id,
+        "status": final_status,
+        "error": error,
+        "total_ms": total_ms,
+        "validation_passed": (not issues) if validated else None,
+        "validation_issues": issues or None,
+    }
+    await record_qa_run(fields)
+    return {
+        "run_id": str(run_id),
+        "status": final_status,
+        "total_ms": total_ms,
+        "retrieve_ms": fields.get("retrieve_ms"),
+        "chunks_count": fields.get("chunks_count", 0),
+        "wiki_count": fields.get("wiki_count", 0),
+        "web_papers_count": fields.get("web_papers_count", 0),
+        "cache_hit": bool(fields.get("cache_hit")),
+        "validation_passed": fields["validation_passed"],
+    }
+
+
+def _fill_retrieval_stats(
+    run_info: dict[str, Any],
+    local_items: list[Any],
+    web_papers: list[dict[str, Any]],
+    general_web_results: list[dict[str, Any]],
+    *,
+    use_knowledge_base: bool,
+    deep_reading_context: str | None,
+) -> None:
+    """检索完成后回填命中计数、上下文标题与 no_context 标记。"""
+    chunks_n, wiki_n = count_local_items(local_items)
+    run_info.update(
+        chunks_count=chunks_n,
+        wiki_count=wiki_n,
+        web_papers_count=len(web_papers),
+        general_web_count=len(general_web_results),
+        context_titles=build_context_titles(local_items, web_papers, general_web_results),
+    )
+    run_info["no_context"] = bool(
+        use_knowledge_base
+        and not (local_items or web_papers or general_web_results)
+        and not deep_reading_context
+    )
+
+
 async def _stream_answer_for_conversation(
     conversation_id: UUID,
     query: str,
@@ -418,22 +513,33 @@ async def _stream_answer_for_conversation(
     doc_title: str | None = None,
     show_citations: bool = False,
     cache_key: str | None = None,
+    run_info: dict[str, Any] | None = None,
 ) -> AsyncGenerator[str, None]:
     """为指定会话流式生成回答并持久化助手消息。
 
     注意：流式生成不持有数据库连接，仅在最后保存消息时新建会话，避免长时间占用连接。
 
     cache_key 非空时，普通知识问答成功生成后将答案写入 Redis 缓存，供同方向重复提问命中。
+    run_info 非空时回填首 token 耗时、停止/失败状态、校验结果，并在结束时写入问答运行记录。
     """
     full_answer = ""
     citations: list[dict[str, Any]] = []
     stopped_by_user = False
     generation_failed = False
+
+    def _mark_first_token() -> None:
+        if run_info is None or run_info.get("first_token_ms") is not None:
+            return
+        t0 = run_info.get("t0")
+        if t0:
+            run_info["first_token_ms"] = int((time.perf_counter() - t0) * 1000)
+
     try:
         # 精读模式：在回答正文前插入来源标注行（随消息一起持久化，不产生编号引用）
         if mode == "deep_reading" and doc_title:
             source_line = f"**分析来源：《{doc_title}》**\n\n"
             full_answer += source_line
+            _mark_first_token()
             yield f"data: {json.dumps(source_line, ensure_ascii=False)}\n\n"
 
         async for token in stream_answer(
@@ -447,10 +553,12 @@ async def _stream_answer_for_conversation(
             mode=mode,
             deep_reading_context=deep_reading_context,
             research_direction=research_direction,
+            validation_out=run_info,
         ):
             if stop_signal and await stop_signal.check():
                 stopped_by_user = True
                 break
+            _mark_first_token()
             full_answer += token
             yield f"data: {json.dumps(token, ensure_ascii=False)}\n\n"
 
@@ -469,10 +577,14 @@ async def _stream_answer_for_conversation(
         # LLM 调用失败：exc 文案是面向用户的安全提示，不含堆栈或供应商响应；
         # 错误文本不产出为正常 token，因此不会落库、不会写入 Q&A 缓存
         generation_failed = True
+        if run_info is not None:
+            run_info["error"] = str(exc)
         logger.warning("流式生成失败（LLM）: %s", exc)
         yield f"data: [ERROR] {exc}\n\n"
     except Exception:
         generation_failed = True
+        if run_info is not None:
+            run_info["error"] = "生成回答时出现错误，请稍后重试"
         logger.exception("流式生成失败")
         yield "data: [ERROR] 生成回答时出现错误，请稍后重试\n\n"
     finally:
@@ -490,6 +602,7 @@ async def _stream_answer_for_conversation(
                         "assistant",
                         answer_to_save,
                         citations=citations,
+                        request_id=run_info.get("request_id") if run_info else None,
                     )
 
             try:
@@ -524,6 +637,19 @@ async def _stream_answer_for_conversation(
                 )
             except Exception:
                 logger.exception("写入 Q&A 缓存失败")
+        # 写入问答运行记录（取消安全：断连/停止也必须落记录），并下发 [RUN] 事件
+        if run_info is not None:
+            final_status = (
+                STATUS_STOPPED
+                if stopped_by_user
+                else STATUS_FAILED
+                if generation_failed
+                else STATUS_COMPLETED
+            )
+            run_payload = await _complete_despite_cancellation(
+                _finalize_qa_run(run_info, final_status, error=run_info.get("error"))
+            )
+            yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
         if citations:
             yield f"data: [CITATIONS] {json.dumps(citations, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
@@ -832,6 +958,10 @@ async def chat_stream_with_history(
 
     # RAG 类请求：先完成检索，再流式输出
     async def _stream_with_retrieval():
+        # 问答观测：贯穿检索→生成→落库的运行记录字段
+        run_info = await _new_qa_run_info(
+            effective_request_id, conversation_id, query, include_web, current_user
+        )
         async with AsyncSessionLocal() as db:
             conversation = await get_conversation(db, conversation_id, current_user.id)
             if conversation is None:
@@ -867,6 +997,9 @@ async def chat_stream_with_history(
                     reason=intent.reason + " + 挂载文献强制精读",
                 )
 
+            run_info["intent_category"] = intent.category
+            run_info["answer_mode"] = intent.answer_mode
+
             use_knowledge_base = (
                 intent.use_local_docs
                 or intent.use_academic_search
@@ -894,6 +1027,7 @@ async def chat_stream_with_history(
                         yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
                     else:
                         yield "data: [STATUS] 正在检索本地文档...\n\n"
+                    retrieve_start = time.perf_counter()
                     local_items, web_papers = await retrieve_context(
                         db,
                         query,
@@ -904,8 +1038,15 @@ async def chat_stream_with_history(
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
                     )
+                    run_info["retrieve_ms"] = int((time.perf_counter() - retrieve_start) * 1000)
                 except Exception:
                     yield "data: [ERROR] 检索失败，请稍后重试\n\n"
+                    run_payload = await _complete_despite_cancellation(
+                        _finalize_qa_run(
+                            run_info, STATUS_RETRIEVAL_FAILED, error="检索失败，请稍后重试"
+                        )
+                    )
+                    yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
                     await stop_signal_service.unregister(effective_request_id)
                     return
@@ -917,6 +1058,14 @@ async def chat_stream_with_history(
             # 联网网页检索到结果时始终展示来源，避免用户只看到生成回答、
             # 却无法确认网页搜索是否实际返回了内容。
             show_citations = should_show_citations(query, intent) or bool(general_web_results)
+            _fill_retrieval_stats(
+                run_info,
+                local_items,
+                web_papers,
+                general_web_results,
+                use_knowledge_base=use_knowledge_base,
+                deep_reading_context=deep_reading_context,
+            )
             # 仅对 knowledge 类且无历史对话的独立问答做缓存；上下文相关问题不缓存
             cache_key: str | None = None
             if (
@@ -938,9 +1087,20 @@ async def chat_stream_with_history(
                         yield f"data: {json.dumps(cached_answer_text[i:i+8], ensure_ascii=False)}\n\n"
                     try:
                         async with AsyncSessionLocal() as _cache_db:
-                            await add_message(_cache_db, conversation_id, "assistant", cached_answer_text)
+                            await add_message(
+                                _cache_db,
+                                conversation_id,
+                                "assistant",
+                                cached_answer_text,
+                                request_id=effective_request_id,
+                            )
                     except Exception:
                         logger.exception("保存缓存回答失败")
+                    run_info["cache_hit"] = True
+                    run_payload = await _complete_despite_cancellation(
+                        _finalize_qa_run(run_info, STATUS_CACHED)
+                    )
+                    yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
                     return
             async for chunk in _stream_answer_for_conversation(
@@ -959,6 +1119,7 @@ async def chat_stream_with_history(
                 doc_title=doc_title,
                 show_citations=show_citations,
                 cache_key=cache_key,
+                run_info=run_info,
             ):
                 yield chunk
         finally:
@@ -1049,6 +1210,10 @@ async def chat_stream(
                 title=query[:500],
                 document_ids=document_ids,
             )
+            # 问答观测：贯穿检索→生成→落库的运行记录字段
+            run_info = await _new_qa_run_info(
+                effective_request_id, conversation.id, query, include_web, current_user
+            )
             if not skip_user_message:
                 attachments = await _build_message_attachments(
                     db, document_ids, current_user.id
@@ -1071,6 +1236,9 @@ async def chat_stream(
                     use_general_web=False,
                     reason=route_decision.reason + " + 挂载文献强制精读",
                 )
+
+            run_info["intent_category"] = route_decision.category
+            run_info["answer_mode"] = route_decision.answer_mode
 
             use_knowledge_base = (
                 route_decision.use_local_docs
@@ -1098,6 +1266,7 @@ async def chat_stream(
                         yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
                     else:
                         yield "data: [STATUS] 正在检索本地文档...\n\n"
+                    retrieve_start = time.perf_counter()
                     local_items, web_papers = await retrieve_context(
                         db,
                         query,
@@ -1108,8 +1277,15 @@ async def chat_stream(
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
                     )
+                    run_info["retrieve_ms"] = int((time.perf_counter() - retrieve_start) * 1000)
                 except Exception:
                     yield "data: [ERROR] 检索失败，请稍后重试\n\n"
+                    run_payload = await _complete_despite_cancellation(
+                        _finalize_qa_run(
+                            run_info, STATUS_RETRIEVAL_FAILED, error="检索失败，请稍后重试"
+                        )
+                    )
+                    yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
                     await stop_signal_service.unregister(effective_request_id)
                     return
@@ -1121,6 +1297,14 @@ async def chat_stream(
             # 联网网页检索到结果时始终展示来源，避免用户只看到生成回答、
             # 却无法确认网页搜索是否实际返回了内容。
             show_citations = should_show_citations(query, route_decision) or bool(general_web_results)
+            _fill_retrieval_stats(
+                run_info,
+                local_items,
+                web_papers,
+                general_web_results,
+                use_knowledge_base=use_knowledge_base,
+                deep_reading_context=deep_reading_context,
+            )
             # 仅对 knowledge 类做缓存（此端点新建会话，无历史对话，条件天然满足）
             cache_key2: str | None = None
             if settings.qa_cache_enabled and route_decision.category == "knowledge":
@@ -1138,9 +1322,20 @@ async def chat_stream(
                         yield f"data: {json.dumps(cached_text2[i:i+8], ensure_ascii=False)}\n\n"
                     try:
                         async with AsyncSessionLocal() as _cdb2:
-                            await add_message(_cdb2, conversation.id, "assistant", cached_text2)
+                            await add_message(
+                                _cdb2,
+                                conversation.id,
+                                "assistant",
+                                cached_text2,
+                                request_id=effective_request_id,
+                            )
                     except Exception:
                         logger.exception("保存缓存回答失败")
+                    run_info["cache_hit"] = True
+                    run_payload = await _complete_despite_cancellation(
+                        _finalize_qa_run(run_info, STATUS_CACHED)
+                    )
+                    yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
                     return
             async for chunk in _stream_answer_for_conversation(
@@ -1159,6 +1354,7 @@ async def chat_stream(
                 doc_title=doc_title,
                 show_citations=show_citations,
                 cache_key=cache_key2,
+                run_info=run_info,
             ):
                 yield chunk
         finally:

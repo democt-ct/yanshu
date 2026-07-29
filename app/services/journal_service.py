@@ -4,16 +4,134 @@
 """
 
 import logging
+import re
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy import cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.constants import TOP_VENUES, VENUE_ALIASES
 from app.models.journal import JournalProfile
+from app.services.cache_service import build_search_cache_key, get_search_cache
+from app.services.http_client import get_async_client
 
 logger = logging.getLogger(__name__)
+
+_OPENALEX_SOURCES_URL = "https://api.openalex.org/sources"
+_LIVE_SEARCH_CACHE_TTL = 24 * 3600  # 实时检索结果缓存 24 小时
+
+# OpenAlex source type → 中文期刊类型标签
+_SOURCE_TYPE_LABELS: dict[str, str] = {
+    "journal": "期刊",
+    "conference": "会议",
+    "book series": "丛书",
+    "repository": "知识库",
+    "ebook platform": "电子书平台",
+}
+
+# 常见期刊简写 → 全称。OpenAlex 只索引部分官方缩写（tpami、cvpr 等），
+#  initials 型简写（eswa、tip 这类）查不到，本地兜底扩展后重查。
+# 仅在 OpenAlex 直查无结果时启用，避免劫持 tip、ins 等普通单词查询。
+_JOURNAL_ABBREVIATIONS: dict[str, str] = {
+    "eswa": "Expert Systems with Applications",
+    "kbs": "Knowledge-Based Systems",
+    "ins": "Information Sciences",
+    "tip": "IEEE Transactions on Image Processing",
+    "pami": "IEEE Transactions on Pattern Analysis and Machine Intelligence",
+    "tpami": "IEEE Transactions on Pattern Analysis and Machine Intelligence",
+    "tcsvt": "IEEE Transactions on Circuits and Systems for Video Technology",
+    "tmm": "IEEE Transactions on Multimedia",
+    "tnnls": "IEEE Transactions on Neural Networks and Learning Systems",
+    "tmi": "IEEE Transactions on Medical Imaging",
+    "media": "Medical Image Analysis",
+    "jbhi": "IEEE Journal of Biomedical and Health Informatics",
+    "pr": "Pattern Recognition",
+    "nca": "Neural Computing and Applications",
+    "cviu": "Computer Vision and Image Understanding",
+    "ivc": "Image and Vision Computing",
+    "jvcir": "Journal of Visual Communication and Image Representation",
+    "mva": "Machine Vision and Applications",
+}
+
+_ISSN_PATTERN = re.compile(r"^\d{4}-\d{3}[\dXx]$")
+
+
+def _normalize_openalex_source(item: dict[str, Any]) -> dict[str, Any]:
+    """把 OpenAlex source 记录标准化为实时检索结果条目。"""
+    stats = item.get("summary_stats") or {}
+    citedness = stats.get("2yr_mean_citedness")
+    source_type = item.get("type") or ""
+    return {
+        "name": item.get("display_name") or "",
+        "type": source_type,
+        "type_label": _SOURCE_TYPE_LABELS.get(source_type, source_type or "未知"),
+        "issn": item.get("issn") or [],
+        "works_count": item.get("works_count") or 0,
+        "mean_citedness": round(citedness, 2) if isinstance(citedness, int | float) else None,
+        "homepage_url": item.get("homepage_url") or "",
+        "is_in_doaj": bool(item.get("is_in_doaj")),
+    }
+
+
+async def search_journals_live(query: str, limit: int = 10) -> dict[str, Any]:
+    """通过 OpenAlex Sources API 实时检索期刊/会议元数据。
+
+    支持三种输入：期刊/会议名称、ISSN（如 1057-7149）、常见简写（如 eswa，
+    直查无结果时按本地简写表扩展后重查）。结果按查询缓存 24 小时；
+    外部 API 失败时抛出异常，由调用方降级处理。
+
+    Returns:
+        {"results": [...], "expanded_query": 简写扩展后的查询或 None}
+    """
+    query = query.strip()
+    if not query:
+        return {"results": [], "expanded_query": None}
+
+    cache_key = build_search_cache_key("journal_live:v2", query.lower())
+    cached = await get_search_cache().get_json(cache_key)
+    if cached and isinstance(cached.get("results"), list):
+        return {"results": cached["results"], "expanded_query": cached.get("expanded_query")}
+
+    results = await _query_openalex_sources(query, limit)
+    expanded_query: str | None = None
+    if not results:
+        expansion = _JOURNAL_ABBREVIATIONS.get(query.lower())
+        if expansion:
+            results = await _query_openalex_sources(expansion, limit)
+            if results:
+                expanded_query = expansion
+
+    await get_search_cache().set_json(
+        cache_key,
+        {"results": results, "expanded_query": expanded_query},
+        ttl=_LIVE_SEARCH_CACHE_TTL,
+    )
+    return {"results": results, "expanded_query": expanded_query}
+
+
+async def _query_openalex_sources(query: str, limit: int) -> list[dict[str, Any]]:
+    """查询 OpenAlex Sources API 并标准化结果。"""
+    params: dict[str, Any] = {
+        "per-page": max(1, min(limit, 25)),
+        "mailto": "admin@example.com",
+    }
+    if _ISSN_PATTERN.match(query):
+        params["filter"] = f"issn:{query.upper()}"
+    else:
+        params["search"] = query
+    settings = get_settings()
+    if settings.openalex_api_key:
+        params["api_key"] = settings.openalex_api_key
+
+    client = get_async_client()
+    response = await client.get(_OPENALEX_SOURCES_URL, params=params)
+    response.raise_for_status()
+    return [
+        _normalize_openalex_source(item)
+        for item in response.json().get("results", [])
+    ]
 
 # 内置的期刊元数据（第一版从 constants.py 初始化，后续可扩展）
 # CCF 等级映射：从 venue 名称推断

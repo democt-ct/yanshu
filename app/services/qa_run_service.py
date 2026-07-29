@@ -1,0 +1,184 @@
+"""问答运行记录服务：RAG 问答可观测链路的写入与查询。"""
+
+import logging
+import math
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import AsyncSessionLocal
+from app.models.document_chunk import DocumentChunk
+from app.models.qa_run import QaRun
+from app.models.wiki_page import WikiPage
+
+logger = logging.getLogger(__name__)
+
+# 运行状态
+STATUS_COMPLETED = "completed"
+STATUS_STOPPED = "stopped"
+STATUS_FAILED = "failed"
+STATUS_RETRIEVAL_FAILED = "retrieval_failed"
+STATUS_CACHED = "cached"
+
+ALL_STATUSES = [
+    STATUS_COMPLETED,
+    STATUS_STOPPED,
+    STATUS_FAILED,
+    STATUS_RETRIEVAL_FAILED,
+    STATUS_CACHED,
+]
+
+STATUS_LABELS = {
+    STATUS_COMPLETED: "已完成",
+    STATUS_STOPPED: "已停止",
+    STATUS_FAILED: "失败",
+    STATUS_RETRIEVAL_FAILED: "检索失败",
+    STATUS_CACHED: "缓存命中",
+}
+
+
+def count_local_items(local_items: list[Any]) -> tuple[int, int]:
+    """统计本地检索结果中文献分块与 Wiki 页数量。"""
+    chunks = sum(1 for it in local_items or [] if isinstance(it, DocumentChunk))
+    wikis = sum(1 for it in local_items or [] if isinstance(it, WikiPage))
+    return chunks, wikis
+
+
+def build_context_titles(
+    local_items: list[Any],
+    web_papers: list[dict[str, Any]],
+    general_web_results: list[dict[str, Any]] | None = None,
+    limit: int = 10,
+) -> list[str]:
+    """汇总本次回答实际使用的上下文条目标题（去重、截断到前 limit 条）。"""
+    titles: list[str] = []
+    for item in local_items or []:
+        if isinstance(item, DocumentChunk):
+            meta = item.chunk_metadata or {}
+            titles.append(f"文献《{meta.get('doc_title', '未知文献')}》")
+        elif isinstance(item, WikiPage):
+            titles.append(f"知识库《{item.title}》")
+    for paper in web_papers or []:
+        titles.append(f"论文《{paper.get('title', '')}》")
+    for result in general_web_results or []:
+        titles.append(f"网页《{result.get('title', '')}》")
+
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for title in titles:
+        if title not in seen:
+            seen.add(title)
+            deduped.append(title)
+    return deduped[:limit]
+
+
+async def record_qa_run(fields: dict[str, Any]) -> None:
+    """写入一条问答运行记录（独立 session）；失败只记日志，不影响回答。"""
+    try:
+        async with AsyncSessionLocal() as session:
+            session.add(QaRun(**fields))
+            await session.commit()
+    except Exception:
+        logger.exception("写入问答运行记录失败 request_id=%s", fields.get("request_id"))
+
+
+async def list_qa_runs(
+    db: AsyncSession,
+    *,
+    direction: str | None = None,
+    status: str | None = None,
+    validation_failed: bool = False,
+    page: int = 1,
+    per_page: int = 20,
+) -> tuple[list[QaRun], int]:
+    """分页查询问答运行记录，按创建时间倒序。"""
+    stmt = select(QaRun)
+    count_stmt = select(func.count()).select_from(QaRun)
+    filters = []
+    if direction:
+        filters.append(QaRun.research_direction == direction)
+    if status:
+        filters.append(QaRun.status == status)
+    if validation_failed:
+        filters.append(QaRun.validation_passed.is_(False))
+    for condition in filters:
+        stmt = stmt.where(condition)
+        count_stmt = count_stmt.where(condition)
+
+    total = await db.scalar(count_stmt) or 0
+    result = await db.execute(
+        stmt.order_by(QaRun.created_at.desc()).offset((page - 1) * per_page).limit(per_page)
+    )
+    return list(result.scalars().all()), total
+
+
+async def get_qa_run(db: AsyncSession, run_id: UUID) -> QaRun | None:
+    """按 ID 查询单条运行记录。"""
+    result = await db.execute(select(QaRun).where(QaRun.id == run_id))
+    return result.scalar_one_or_none()
+
+
+async def get_qa_run_by_request_id(db: AsyncSession, request_id: str) -> QaRun | None:
+    """按问答请求 ID 查询最新一条运行记录（历史消息"查看观测"入口）。"""
+    result = await db.execute(
+        select(QaRun)
+        .where(QaRun.request_id == request_id)
+        .order_by(QaRun.created_at.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+def _percentile(sorted_values: list[int], ratio: float) -> int | None:
+    """计算分位数（最近秩法），空列表返回 None。"""
+    if not sorted_values:
+        return None
+    index = max(0, math.ceil(ratio * len(sorted_values)) - 1)
+    return sorted_values[index]
+
+
+async def compute_qa_metrics(db: AsyncSession, days: int = 7) -> dict[str, Any]:
+    """聚合近 N 天的问答运行指标。"""
+    since = datetime.now(UTC) - timedelta(days=days)
+    result = await db.execute(
+        select(QaRun).where(QaRun.created_at >= since).order_by(QaRun.created_at.desc())
+    )
+    runs = list(result.scalars().all())
+
+    total = len(runs)
+    cached = sum(1 for r in runs if r.cache_hit)
+    no_context = sum(1 for r in runs if r.no_context)
+    validated = [r for r in runs if r.validation_passed is not None]
+    validation_failed = sum(1 for r in runs if r.validation_passed is False)
+    stopped = sum(1 for r in runs if r.status == STATUS_STOPPED)
+
+    latencies = sorted(r.total_ms for r in runs if r.total_ms is not None)
+
+    status_dist: dict[str, int] = {}
+    for r in runs:
+        status_dist[r.status] = status_dist.get(r.status, 0) + 1
+
+    direction_dist: dict[str, int] = {}
+    for r in runs:
+        key = r.research_direction or "未设置"
+        direction_dist[key] = direction_dist.get(key, 0) + 1
+
+    return {
+        "days": days,
+        "total": total,
+        "cache_hit_rate": cached / total if total else 0.0,
+        "no_context_rate": no_context / total if total else 0.0,
+        "validated_count": len(validated),
+        "validation_failure_rate": (
+            validation_failed / len(validated) if validated else 0.0
+        ),
+        "stop_rate": stopped / total if total else 0.0,
+        "p50_ms": _percentile(latencies, 0.50),
+        "p95_ms": _percentile(latencies, 0.95),
+        "status_dist": status_dist,
+        "direction_dist": direction_dist,
+        "status_labels": STATUS_LABELS,
+    }
