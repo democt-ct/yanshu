@@ -46,7 +46,8 @@
             <div class="msg-actions">
                 <button type="button" class="copy-btn">复制</button>
                 {% if message.role == 'assistant' and message.request_id %}
-                <a href="/qa-runs/by-request/{{ message.request_id }}" target="_blank" rel="noopener" class="qa-run-link small text-muted ms-2">查看观测</a>
+                <button type="button" class="qa-run-open-btn btn btn-link btn-sm p-0 text-muted ms-2"
+                        data-request-id="{{ message.request_id }}">查看观测</button>
                 {% endif %}
             </div>
         </div>

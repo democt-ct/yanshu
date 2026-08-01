@@ -1,5 +1,36 @@
 # 项目修改日志
 
+## 2026-08-01 常规知识问答默认不检索 + 无来源展示优化
+
+- 意图分流调整：`knowledge` 类（概念/原理/方法）默认不再触发通用网页检索，直接由模型自身知识回答；仅当问题命中时效/版本/事实核验信号（最新、年份、版本、价格、官网、教程、"是真的吗"等）或 LLM 分类输出 `need_web=true` 时才联网。文献类（literature）行为不变。
+- 无来源展示优化：删除 `NO_CONTEXT_PROMPT` 中"必须在回答开头明确说明「未检索到可核验来源」"的强制指令；knowledge 类检索无结果时直接走 `GENERAL_PROMPT` 正常回答，不再声明检索失败；literature 类无结果时改为在回答末尾用一句简短提示（"本次未检索到直接相关的文献，以上基于领域知识整理"）。
+- 常规知识问答不再显示"正在联网检索资料…"状态、不再调用网页检索，延迟与成本下降；有检索结果时仍照常展示来源卡片。
+- Q&A 缓存 key 增加"是否联网"维度（`qa:{方向}:{plain|web}:{md5}`），避免联网与纯知识答案互相污染；意图 LLM 分类新增 `need_web` 输出并随缓存持久化（旧缓存无该字段时按不联网处理）。
+- 验证：`ruff check`（因 venv ruff.exe 在原路径 DLL 初始化失败，改在临时目录运行）通过；`pytest tests/test_intent_service.py tests/test_rag_service.py tests/test_chat.py tests/test_cache_service.py` 135 passed（新增 knowledge 默认不联网、时效/核验信号、LLM need_web、无上下文 prompt 选择、缓存 key 隔离等用例）；完整 `pytest -q` 352 passed / 1 skipped，7 failed + 7 errors 仍为已知环境问题（tmp_path 权限 WinError 5、embedding 联网被沙箱禁用、文档解析依赖缺失），与本次改动无关；Docker 未验证（daemon 权限拒绝）。
+
+## 2026-08-01 问答观测改为消息旁小弹窗展示
+
+- 体验调整：单条 AI 回答的「查看观测」不再跳转新标签页，改为在消息旁打开 Bootstrap 小弹窗；弹窗通过 `GET /qa-runs/{run_id}/json` 与 `GET /qa-runs/by-request/{request_id}/json` 拉取完整运行记录，展示完整问题、时间/状态/研究方向/意图/回答模式/联网/缓存/无上下文、检索与首 token 与总耗时、分块/Wiki/论文/网页命中数、实际使用资料清单、生成后校验与问题明细、错误文案、request_id。
+- 移除侧边栏「问答观测」入口；`/qa-runs` 列表与 `/qa-runs/metrics` 聚合页保留为深层链接（监控视图），不再作为单条观测的入口。
+- 新增的两个 JSON 接口仅返回本人运行记录（`user_id` 校验，非本人/不存在一律 404），堵住此前任意登录用户可查看他人问答记录的口子；列表/详情 HTML 页暂未收敛权限，建议后续按角色处理。
+- 前端：chat.js 新增弹窗渲染（全部走 textContent 防 XSS）与历史消息按钮事件委托，版本号升至 v=44；`messages.html` 的「查看观测」链接改为按钮。
+- 验证：`pytest tests/test_chat.py tests/test_qa_runs.py` 58 passed（新增 6 个 JSON 接口与权限用例）；完整 `pytest -q` 339 passed / 1 skipped，7 failed + 7 errors 均为环境问题（pytest tmp_path 临时目录权限 WinError 5、embedding 联网被沙箱禁用、文档解析依赖缺失），与本次改动无关；本机 venv 的 `_ssl`/ruff DLL 初始化失败（0xC0000142）、Docker daemon 权限拒绝，ruff 未能运行，改为 AST 语法/行宽(≤100)/未使用导入手工检查通过，`node --check chat.js` 通过；未在 Docker 中验证。
+
+## 2026-07-31 学习文档整理：面试手册补齐 + 自测题库
+
+- 新增 `docs/学习记录.md`：把原始聊天记录整理为结构化学习过程记录（时间线 + 关键决策 + 待补强清单）。
+- 更新 `docs/面试学习文档.md`：新增认证与会话安全、数据库模型设计、上传与文件安全、缓存一致性、多实例并发边界、QaRun 可观测性、真实踩坑章节；修正多轮对话截断参数与"规则 90%"表述（规则层命中比例是设计意图，非实测）。
+- 新增 `docs/面试自测题库.md`：模块复述题 + 深挖追问 + 三套模拟面试 + 自评标准。
+- 学习定位调整为「AI 应用开发为主、后端了解即可」：面试手册新增第四章「AI 应用开发扩展视野」（检索演进/评估/成本优化/幻觉治理），模块标注 ★★★/★★/★ 深度分级；自测题库新增第 10 组扩展视野题并分级。
+- 原始聊天导出保留在仓库外（`D:\zhuomian\420 - 学习当前项目.md`），确认后可自行归档。
+
+## 2026-07-31 本地数据迁移至生产服务器
+
+- 将本地 Docker 库（`420` 项目）数据迁移到阿里云生产库：users 12 / documents 13 / document_chunks 852 / conversations 86 / messages 202 / wiki_pages 175 / wiki_links 253 / qa_runs 4 / recommended_papers 17；两边 alembic 版本均为 `c6d8e0f2a4b6`。
+- 方式：本地 `pg_dump`（custom 格式）→ 服务器 `pg_restore --data-only --disable-triggers`（两边 schema 一致，不做 DDL）；本地上传卷 `420_uploads` 的 13 个 PDF（133MB）同步复制进生产 `lab-management_uploads` 卷。
+- 验证：生产库各表行数与本地一致；卷内文件与 `documents.file_path` 逐一比对（diff）一致；7 个容器全部运行且 app/postgres healthy；`https://313070.xyz` 返回 200。
+- 说明：生产库导入前为空库，导入为 data-only + 临时禁用外键触发器（数据源为一致快照）；本地备份保留在 `D:\zhuomian\420\lab_backup.dump`（未提交，确认无误后可删除）。
+
 ## 2026-07-27 期刊浏览器新增 OpenAlex 实时检索
 
 - 期刊浏览器（/library/journals）顶部新增“实时检索期刊类型（OpenAlex）”区域：输入期刊/会议英文名，实时查询 OpenAlex Sources API，表格展示名称、类型（期刊/会议/丛书等中文徽标）、发文量、近两年篇均被引、ISSN、DOAJ 标记与官网链接。

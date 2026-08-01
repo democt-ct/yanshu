@@ -674,7 +674,7 @@ class TestQaRunByRequest:
 
 
 class TestHistoryMessageRunLink:
-    """历史消息渲染"查看观测"链接。"""
+    """历史消息渲染"查看观测"按钮（点击打开观测弹窗）。"""
 
     @pytest.mark.asyncio
     async def test_assistant_message_with_request_id_shows_link(
@@ -696,7 +696,10 @@ class TestHistoryMessageRunLink:
             response = authenticated_client.get(f"/chat/conversations/{conv_id}")
 
         assert response.status_code == 200
-        assert "/qa-runs/by-request/req-history-1" in response.text
+        assert 'data-request-id="req-history-1"' in response.text
+        assert "qa-run-open-btn" in response.text
+        # 不再渲染跳转新标签页的链接
+        assert "/qa-runs/by-request/req-history-1" not in response.text
 
     @pytest.mark.asyncio
     async def test_assistant_message_without_request_id_hides_link(
@@ -718,4 +721,91 @@ class TestHistoryMessageRunLink:
             response = authenticated_client.get(f"/chat/conversations/{conv_id}")
 
         assert response.status_code == 200
-        assert "/qa-runs/by-request/" not in response.text
+        assert "qa-run-open-btn" not in response.text
+
+
+class TestQaRunJsonEndpoints:
+    """观测弹窗 JSON 接口：完整字段与本人可见隔离。"""
+
+    @pytest.mark.asyncio
+    async def test_detail_json_owner_gets_full_data(self, authenticated_client, mock_user):
+        run = _make_run(
+            user_id=mock_user.id,
+            validation_passed=False,
+            validation_issues=["编造了来源"],
+            error="检索失败，请稍后重试",
+        )
+        with patch(
+            "app.routers.qa_runs.get_qa_run", new_callable=AsyncMock
+        ) as mock_get:
+            mock_get.return_value = run
+            response = authenticated_client.get(f"/qa-runs/{run.id}/json")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["id"] == str(run.id)
+        assert data["request_id"] == "req-1"
+        assert data["query"] == "什么是 YOLO？"
+        assert data["status"] == "completed"
+        assert data["direction_label"]
+        assert data["context_titles"] == run.context_titles
+        assert data["validation_passed"] is False
+        assert data["validation_issues"] == ["编造了来源"]
+        assert data["error"] == "检索失败，请稍后重试"
+        assert data["total_ms"] == 3200
+
+    @pytest.mark.asyncio
+    async def test_detail_json_other_user_forbidden(self, authenticated_client):
+        run = _make_run(user_id=uuid4())
+        with patch(
+            "app.routers.qa_runs.get_qa_run", new_callable=AsyncMock
+        ) as mock_get:
+            mock_get.return_value = run
+            response = authenticated_client.get(f"/qa-runs/{run.id}/json")
+
+        assert response.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_detail_json_missing_returns_404(self, authenticated_client):
+        with patch(
+            "app.routers.qa_runs.get_qa_run", new_callable=AsyncMock
+        ) as mock_get:
+            mock_get.return_value = None
+            response = authenticated_client.get(f"/qa-runs/{uuid4()}/json")
+
+        assert response.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_by_request_json_owner_gets_full_data(
+        self, authenticated_client, mock_user
+    ):
+        run = _make_run(user_id=mock_user.id)
+        with patch(
+            "app.routers.qa_runs.get_qa_run_by_request_id", new_callable=AsyncMock
+        ) as mock_get:
+            mock_get.return_value = run
+            response = authenticated_client.get("/qa-runs/by-request/req-1/json")
+
+        assert response.status_code == 200
+        assert response.json()["id"] == str(run.id)
+
+    @pytest.mark.asyncio
+    async def test_by_request_json_other_user_forbidden(self, authenticated_client):
+        run = _make_run(user_id=uuid4())
+        with patch(
+            "app.routers.qa_runs.get_qa_run_by_request_id", new_callable=AsyncMock
+        ) as mock_get:
+            mock_get.return_value = run
+            response = authenticated_client.get("/qa-runs/by-request/req-1/json")
+
+        assert response.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_by_request_json_missing_returns_404(self, authenticated_client):
+        with patch(
+            "app.routers.qa_runs.get_qa_run_by_request_id", new_callable=AsyncMock
+        ) as mock_get:
+            mock_get.return_value = None
+            response = authenticated_client.get("/qa-runs/by-request/req-x/json")
+
+        assert response.status_code == 404

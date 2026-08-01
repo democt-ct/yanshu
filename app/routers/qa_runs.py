@@ -18,6 +18,7 @@ from app.services.qa_run_service import (
     get_qa_run,
     get_qa_run_by_request_id,
     list_qa_runs,
+    serialize_qa_run,
 )
 from app.templating import templates
 
@@ -124,6 +125,32 @@ async def qa_run_by_request(
             url="/qa-runs?notice=未找到对应的观测记录", status_code=303
         )
     return RedirectResponse(url=f"/qa-runs/{run.id}", status_code=303)
+
+
+@router.get("/by-request/{request_id}/json")
+async def qa_run_by_request_json(
+    request_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """按问答请求 ID 返回观测详情 JSON（弹窗用）；仅本人可见。"""
+    run = await get_qa_run_by_request_id(db, request_id)
+    if run is None or run.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="观测记录不存在")
+    return serialize_qa_run(run)
+
+
+@router.get("/{run_id}/json")
+async def qa_run_detail_json(
+    run_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """按运行 ID 返回观测详情 JSON（弹窗用）；仅本人可见。"""
+    run = await get_qa_run(db, run_id)
+    if run is None or run.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="观测记录不存在")
+    return serialize_qa_run(run)
 
 
 @router.get("/{run_id}", response_class=HTMLResponse)

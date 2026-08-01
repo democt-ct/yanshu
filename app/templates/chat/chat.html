@@ -989,6 +989,50 @@
     .chat-theme .quick-question-card { flex: 1 1 100%; }
     .chat-theme .chat-input-area { padding: 0.75rem 0.75rem 1rem; }
 }
+
+/* ===== 问答观测弹窗 ===== */
+#qa-run-modal .modal-body { max-height: min(70vh, 640px); overflow-y: auto; }
+.qa-run-section { margin-bottom: 0.875rem; }
+.qa-run-section-title {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #6b7280;
+    margin-bottom: 0.375rem;
+    letter-spacing: 0.02em;
+}
+.qa-run-query {
+    background: #f8f9fa;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    padding: 0.625rem 0.75rem;
+    font-size: 0.8125rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.qa-run-row {
+    display: flex;
+    gap: 0.75rem;
+    padding: 0.2rem 0;
+    font-size: 0.8125rem;
+    border-bottom: 1px dashed #f0f0f0;
+}
+.qa-run-row:last-child { border-bottom: none; }
+.qa-run-label { flex: 0 0 7.5rem; }
+.qa-run-value { flex: 1; min-width: 0; word-break: break-all; }
+.qa-run-list { padding-left: 1.25rem; font-size: 0.8125rem; }
+.qa-run-list li { margin-bottom: 0.2rem; }
+.qa-run-error {
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #b91c1c;
+    border-radius: 0.5rem;
+    padding: 0.625rem 0.75rem;
+    font-size: 0.8125rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.qa-run-open-btn { text-decoration: none; }
+.qa-run-open-btn:hover { text-decoration: underline; }
 </style>
 {% endblock %}
 
@@ -1157,8 +1201,23 @@
         </aside>
     </div><!-- /.chat-layout -->
 </div><!-- /.chat-page -->
+
+<!-- 问答观测弹窗：单条回答的完整运行记录，直接小弹窗展示 -->
+<div class="modal fade" id="qa-run-modal" tabindex="-1" aria-labelledby="qa-run-modal-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content">
+            <div class="modal-header py-2">
+                <h6 class="modal-title fw-bold" id="qa-run-modal-title">
+                    <i class="bi bi-activity me-2"></i>问答观测
+                </h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body" id="qa-run-modal-body"></div>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/chat.js?v=43"></script>
+<script src="/static/js/chat.js?v=44"></script>
 {% endblock %}

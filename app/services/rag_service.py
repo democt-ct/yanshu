@@ -121,11 +121,12 @@ GENERAL_PROMPT = """你是实验室管理系统的智能学术助手，性格友
 
 用户问题：{query}"""
 
-NO_CONTEXT_PROMPT = """{domain_line}本次未检索到足够可信的本地文献或联网结果。可以基于专业知识提供帮助，但必须在回答开头明确说明“未检索到可核验来源”，不得把未验证内容表述为已联网查证的事实。
+NO_CONTEXT_PROMPT = """{domain_line}本次未能检索到直接相关的本地文献或联网结果。请基于你的专业知识直接回答，不要用“未找到相关资料”之类的话拒绝用户。
 
 回答策略：
 - 综合你掌握的专业知识给出完整、有深度的回答，不要以"未找到相关资料"拒绝。
 - 不要编造引用或虚构文献来源；如需举例可说"例如……"而非虚构作者和标题。
+- 如确需说明检索情况，在回答末尾用一句简短提示即可（例如「本次未检索到直接相关的文献，以上基于领域知识整理」），不要在回答开头声明检索失败。
 - 如果问题确实超出你的知识范围，说明局限并给出可能的解决思路。
 
 长度要求：回答控制在 **500~1000 字**，逻辑清晰，不要填充冗余内容。
@@ -1029,6 +1030,7 @@ async def stream_answer(
     deep_reading_context: str | None = None,
     research_direction: str | None = None,
     validation_out: dict[str, Any] | None = None,
+    intent_category: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """流式生成回答。
 
@@ -1047,6 +1049,9 @@ async def stream_answer(
             提供时直接作为分析依据，不再使用向量检索结果。
         validation_out: 可选的输出字典，用于把生成后校验结果带给上层（问答观测记录）：
             写入 "validated"（是否实际执行校验）与 "issues"（问题列表）。
+        intent_category: 意图类别（casual/knowledge/literature）。knowledge 类在
+            无检索上下文时直接用自身知识回答，不声明检索失败；其余类别走
+            NO_CONTEXT_PROMPT 并在末尾说明检索情况。
     """
     if stop_signal and stop_signal.is_set():
         return
@@ -1155,8 +1160,12 @@ async def stream_answer(
             query=query,
         )
     elif use_knowledge_base:
-        # 需要检索但无本地/联网资料：基于专业知识回答，不拒绝
-        prompt = NO_CONTEXT_PROMPT.format(domain_line=domain_line, query=query)
+        if intent_category == "knowledge":
+            # 常规知识问答无上下文：直接用模型自身知识回答，不声明检索情况
+            prompt = GENERAL_PROMPT.format(query=query)
+        else:
+            # 文献类无上下文：基于专业知识回答，仅在末尾说明检索情况，不拒绝
+            prompt = NO_CONTEXT_PROMPT.format(domain_line=domain_line, query=query)
     else:
         prompt = GENERAL_PROMPT.format(query=query)
 

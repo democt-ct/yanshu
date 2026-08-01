@@ -389,6 +389,11 @@ users ──1:N── documents ──1:N── document_chunks
 | POST   | `/chat/conversations/{id}/stop`   | 204 No Content          | 按 request_id 停止正在进行的生成              |
 | DELETE | `/chat/conversations/{id}`        | HTML (HTMX)             | 删除对话                                      |
 
+问答观测：每次 RAG 问答写入 `qa_runs`，回答旁的观测弹窗通过 `GET /qa-runs/{run_id}/json` 或
+`GET /qa-runs/by-request/{request_id}/json` 拉取完整运行记录；两个 JSON 接口均校验 `user_id`，
+非本人或不存在一律 404。列表与指标聚合页 `/qa-runs`、`/qa-runs/metrics` 保留为深层链接，
+不再作为侧边栏入口。字段与序列化见 `app/services/qa_run_service.serialize_qa_run`。
+
 ### 5.5 联网文献搜索 `/search`
 
 | 方法 | 路径                  | 响应        | 说明                    |

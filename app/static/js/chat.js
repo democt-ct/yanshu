@@ -120,7 +120,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     /**
      * 回答完成后，在消息气泡下方渲染问答观测指标条：
-     * 耗时、检索命中数、缓存/校验徽标与"查看观测"链接（全部走 textContent，防 XSS）。
+     * 耗时、检索命中数、缓存/校验徽标与"查看观测"按钮（点击打开观测弹窗；全部走 textContent，防 XSS）。
      */
     function appendRunMetrics(msgDiv, run) {
         var bubble = msgDiv.querySelector('.msg-bubble');
@@ -137,16 +137,184 @@ document.addEventListener('DOMContentLoaded', function () {
         else if (run.validation_passed === false) parts.push('校验未通过');
         bar.textContent = parts.join(' · ') + ' ';
         if (run.run_id) {
-            var a = document.createElement('a');
-            a.href = '/qa-runs/' + encodeURIComponent(run.run_id);
-            a.target = '_blank';
-            a.rel = 'noopener';
-            a.className = 'ms-1';
-            a.textContent = '查看观测';
-            bar.appendChild(a);
+            var openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'qa-run-open-btn btn btn-link btn-sm p-0 ms-1 align-baseline';
+            openBtn.textContent = '查看观测';
+            openBtn.addEventListener('click', function () {
+                window.openQaRunModal(run.run_id);
+            });
+            bar.appendChild(openBtn);
         }
         bubble.parentNode.insertBefore(bar, bubble.nextSibling);
     }
+
+    // ===== 问答观测弹窗：小弹窗展示单次回答的完整运行记录 =====
+    var qaRunModalEl = document.getElementById('qa-run-modal');
+    var qaRunModalBody = document.getElementById('qa-run-modal-body');
+    var qaRunModal = qaRunModalEl ? new bootstrap.Modal(qaRunModalEl) : null;
+
+    function qaRunFieldRow(label, value) {
+        var row = document.createElement('div');
+        row.className = 'qa-run-row';
+        var dt = document.createElement('span');
+        dt.className = 'qa-run-label text-muted';
+        dt.textContent = label;
+        var dd = document.createElement('span');
+        dd.className = 'qa-run-value';
+        dd.textContent = (value === null || value === undefined || value === '') ? '-' : String(value);
+        if (dd.textContent === '-') dd.classList.add('text-muted');
+        row.appendChild(dt);
+        row.appendChild(dd);
+        return row;
+    }
+
+    function qaRunSection(title) {
+        var section = document.createElement('div');
+        section.className = 'qa-run-section';
+        var head = document.createElement('div');
+        head.className = 'qa-run-section-title';
+        head.textContent = title;
+        section.appendChild(head);
+        return section;
+    }
+
+    function renderQaRunDetail(run) {
+        qaRunModalBody.innerHTML = '';
+
+        // 完整问题
+        var querySec = qaRunSection('完整问题');
+        var queryDiv = document.createElement('div');
+        queryDiv.className = 'qa-run-query';
+        queryDiv.textContent = run.query || '-';
+        querySec.appendChild(queryDiv);
+        qaRunModalBody.appendChild(querySec);
+
+        // 基本信息
+        var infoSec = qaRunSection('基本信息');
+        infoSec.appendChild(qaRunFieldRow('时间', run.created_at));
+        infoSec.appendChild(qaRunFieldRow('状态', run.status_label));
+        infoSec.appendChild(qaRunFieldRow('研究方向', run.direction_label));
+        infoSec.appendChild(qaRunFieldRow('意图分类', run.intent_category));
+        infoSec.appendChild(qaRunFieldRow('回答模式', run.answer_mode));
+        infoSec.appendChild(qaRunFieldRow('联网搜索', run.include_web ? '开启' : '关闭'));
+        infoSec.appendChild(qaRunFieldRow('缓存命中', run.cache_hit ? '是' : '否'));
+        infoSec.appendChild(qaRunFieldRow('无上下文', run.no_context ? '是' : '否'));
+        infoSec.appendChild(qaRunFieldRow('request_id', run.request_id));
+        qaRunModalBody.appendChild(infoSec);
+
+        // 耗时与命中
+        var perfSec = qaRunSection('耗时与命中');
+        perfSec.appendChild(qaRunFieldRow('检索耗时', run.retrieve_ms != null ? run.retrieve_ms + ' ms' : null));
+        perfSec.appendChild(qaRunFieldRow('首 token 耗时', run.first_token_ms != null ? run.first_token_ms + ' ms' : null));
+        perfSec.appendChild(qaRunFieldRow('总耗时', run.total_ms != null ? run.total_ms + ' ms' : null));
+        perfSec.appendChild(qaRunFieldRow('分块命中', run.chunks_count || 0));
+        perfSec.appendChild(qaRunFieldRow('Wiki 命中', run.wiki_count || 0));
+        perfSec.appendChild(qaRunFieldRow('论文命中', run.web_papers_count || 0));
+        perfSec.appendChild(qaRunFieldRow('网页命中', run.general_web_count || 0));
+        if (run.prompt_tokens != null || run.completion_tokens != null) {
+            perfSec.appendChild(qaRunFieldRow('Token 用量', (run.prompt_tokens || 0) + ' / ' + (run.completion_tokens || 0)));
+        }
+        qaRunModalBody.appendChild(perfSec);
+
+        // 实际使用的资料
+        var ctxSec = qaRunSection('本次回答使用的资料（' + (run.context_titles ? run.context_titles.length : 0) + ' 条）');
+        if (run.context_titles && run.context_titles.length > 0) {
+            var ctxList = document.createElement('ul');
+            ctxList.className = 'qa-run-list mb-0';
+            run.context_titles.forEach(function (title) {
+                var li = document.createElement('li');
+                li.textContent = title;
+                ctxList.appendChild(li);
+            });
+            ctxSec.appendChild(ctxList);
+        } else {
+            var ctxEmpty = document.createElement('p');
+            ctxEmpty.className = 'text-muted small mb-0';
+            ctxEmpty.textContent = '未使用检索资料（或无命中）。';
+            ctxSec.appendChild(ctxEmpty);
+        }
+        qaRunModalBody.appendChild(ctxSec);
+
+        // 生成后校验
+        var valSec = qaRunSection('生成后校验');
+        if (run.validation_passed === true) {
+            var okP = document.createElement('p');
+            okP.className = 'text-success small mb-0';
+            okP.textContent = '✓ 校验通过';
+            valSec.appendChild(okP);
+        } else if (run.validation_passed === false) {
+            var badP = document.createElement('p');
+            badP.className = 'text-danger small mb-1';
+            badP.textContent = '✗ 校验未通过，发现 ' + (run.validation_issues ? run.validation_issues.length : 0) + ' 个问题：';
+            valSec.appendChild(badP);
+            var issueList = document.createElement('ul');
+            issueList.className = 'qa-run-list mb-0';
+            (run.validation_issues || []).forEach(function (issue) {
+                var li = document.createElement('li');
+                li.textContent = issue;
+                issueList.appendChild(li);
+            });
+            valSec.appendChild(issueList);
+        } else {
+            var naP = document.createElement('p');
+            naP.className = 'text-muted small mb-0';
+            naP.textContent = '本次未执行校验（无检索上下文、已停止或校验开关关闭）。';
+            valSec.appendChild(naP);
+        }
+        qaRunModalBody.appendChild(valSec);
+
+        // 错误信息
+        if (run.error) {
+            var errSec = qaRunSection('错误信息');
+            var errDiv = document.createElement('div');
+            errDiv.className = 'qa-run-error';
+            errDiv.textContent = run.error;
+            errSec.appendChild(errDiv);
+            qaRunModalBody.appendChild(errSec);
+        }
+    }
+
+    function openQaRunModalByUrl(url) {
+        if (!qaRunModal || !qaRunModalBody) return;
+        qaRunModalBody.innerHTML = '';
+        var loading = document.createElement('div');
+        loading.className = 'qa-run-loading text-center text-muted py-4';
+        loading.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status"></span>正在加载观测数据…';
+        qaRunModalBody.appendChild(loading);
+        qaRunModal.show();
+        fetch(url, { headers: { 'Accept': 'application/json' } })
+            .then(function (resp) {
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                return resp.json();
+            })
+            .then(function (run) {
+                renderQaRunDetail(run);
+            })
+            .catch(function () {
+                qaRunModalBody.innerHTML = '';
+                var errBox = document.createElement('div');
+                errBox.className = 'alert alert-danger small mb-0';
+                errBox.textContent = '观测数据加载失败，请稍后重试。';
+                qaRunModalBody.appendChild(errBox);
+            });
+    }
+
+    window.openQaRunModal = function (runId) {
+        openQaRunModalByUrl('/qa-runs/' + encodeURIComponent(runId) + '/json');
+    };
+    window.openQaRunModalByRequest = function (requestId) {
+        openQaRunModalByUrl('/qa-runs/by-request/' + encodeURIComponent(requestId) + '/json');
+    };
+
+    // 历史消息里的"查看观测"按钮（消息区可能经 HTMX 局部刷新，用事件委托）
+    document.addEventListener('click', function (e) {
+        var target = e.target;
+        var btn = target && target.closest ? target.closest('.qa-run-open-btn') : null;
+        if (btn && btn.dataset && btn.dataset.requestId) {
+            window.openQaRunModalByRequest(btn.dataset.requestId);
+        }
+    });
 
     /**
      * 精读分析完成后，在消息气泡下方渲染"保存到 Wiki"按钮。

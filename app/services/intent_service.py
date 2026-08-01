@@ -2,7 +2,8 @@
 
 三种意图：
   casual     — 寒暄/闲聊/系统功能询问，不检索任何资料
-  knowledge  — 普通知识问答，联网搜索+模型本身知识，不需要给出论文引用
+  knowledge  — 普通知识问答，默认直接用模型自身知识回答；仅有时效/版本/事实核验
+               信号时才联网搜索，不需要给出论文引用
   literature — 文献类，需要检索学术论文，给出引用
 
 literature 子模式（answer_mode）：
@@ -14,7 +15,7 @@ literature 子模式（answer_mode）：
 
 分流策略（三层）：
   Layer 1（~0ms）：高精度规则，只覆盖确定性场景
-  Layer 2（cached）：LLM 返回 {category, mode} JSON
+  Layer 2（cached）：LLM 返回 {category, mode, need_web} JSON
                     Redis 缓存 TTL=1h，超时/失败回退 knowledge
 """
 
@@ -226,6 +227,37 @@ def is_classic_request(query: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# 常规知识问答的联网触发信号
+# ---------------------------------------------------------------------------
+_WEB_RETRIEVAL_KEYWORDS = [
+    # 时效/版本
+    "最新", "最近", "新发布", "新版", "新版本", "刚发布", "新出的",
+    "版本", "价格", "多少钱", "官网", "教程", "用法", "配置",
+    "趋势", "前沿", "进展", "现状", "热点", "sota",
+    "state of the art", "state-of-the-art",
+    "latest", "recent", "newest", "current",
+    # 事实核验
+    "是真的吗", "对不对", "是否正确", "靠谱吗", "有依据吗",
+    "来源", "出处", "数据来源", "citation", "reference",
+]
+
+_YEAR_PATTERN = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+
+
+def _needs_web_retrieval(query: str) -> bool:
+    """判断常规知识问答是否需要联网检索（时效/版本/事实核验信号）。"""
+    lower = query.strip().lower()
+    if not lower:
+        return False
+    # 综述/文献倾向的问题交给 LLM 意图分类，不当作普通知识问答触发联网
+    if any(term in lower for term in ("综述", "survey", "review")):
+        return False
+    if any(kw in lower for kw in _WEB_RETRIEVAL_KEYWORDS):
+        return True
+    return bool(_YEAR_PATTERN.search(lower))
+
+
+# ---------------------------------------------------------------------------
 # 统一意图决策（新架构）
 # ---------------------------------------------------------------------------
 
@@ -235,7 +267,8 @@ class IntentDecision:
 
     category:
         casual     — 寒暄/闲聊，不检索
-        knowledge  — 普通知识问答，联网搜索，无论文引用
+        knowledge  — 普通知识问答，默认不联网；仅命中时效/版本/事实核验信号时
+                     才启用通用网页检索，无论文引用
         literature — 文献类，检索学术论文，给出引用
 
     answer_mode（仅 literature 有意义，knowledge/casual 均为 default）:
@@ -288,6 +321,17 @@ def _fast_classify(query: str, include_web: bool) -> "IntentDecision | None":
     if is_writing_request(stripped):
         return IntentDecision("literature", "writing", True, True, False, "写作辅助意图")
 
+    # 常规知识问答：命中明确时效/版本/事实核验信号时才走通用网页检索
+    if _needs_web_retrieval(stripped):
+        return IntentDecision(
+            "knowledge",
+            "default",
+            False,
+            False,
+            include_web,
+            "时效/版本/事实核验信号，需要联网",
+        )
+
     # 灰色地带 → LLM
     return None
 
@@ -297,7 +341,8 @@ _LLM_INTENT_PROMPT = """你在帮助科研实验室的学生使用学术管理�
 
 类别：
 - casual    ：寒暄/闲聊/问系统功能，完全不需要检索
-- knowledge ：问概念/原理/方法，用联网知识回答，不需要给出论文引用
+- knowledge ：问概念/原理/方法，直接用自身知识回答，不需要检索；只有问到最新版本、
+              年份、数字、价格、趋势等时效性事实时才需要联网搜索
 - literature：要查/找/了解相关论文，需要给出论文引用
 
 literature 子类型（mode）：
@@ -306,15 +351,17 @@ literature 子类型（mode）：
 - recommendation ：推荐论文列表
 
 判断原则：
-- "YOLO是什么" / "Transformer原理如何" → knowledge（概念，无需引用）
-- "目标检测有哪些主流方法" → knowledge（除非明确说要找文献）
+- "YOLO是什么" / "Transformer原理如何" → knowledge，need_web=false（概念，直接回答）
+- "目标检测有哪些主流方法" → knowledge，need_web=false（除非明确说要找文献）
+- "当前 FastAPI 最新版本是什么" → knowledge，need_web=true（时效事实）
+- "2024 年目标检测有哪些新进展" → knowledge，need_web=true（年份+时效）
 - "有没有相关文献" / "帮我找论文" → literature/default
 - "推荐顶刊顶会论文" → literature/recommendation
 - "梳理一下目标检测研究现状" → literature/survey
 - "你好" / "谢谢" / "你是什么" → casual
 
-只输出 JSON，禁止解释（casual/knowledge 的 mode 填 "default"）：
-{{"category": "casual|knowledge|literature", "mode": "default|survey|recommendation"}}
+只输出 JSON，禁止解释（casual/knowledge 的 mode 填 "default"，literature 的 need_web 填 false）：
+{{"category": "casual|knowledge|literature", "mode": "default|survey|recommendation", "need_web": true|false}}
 
 问题：{query}"""
 
@@ -330,12 +377,13 @@ async def _llm_classify(query: str, include_web: bool) -> IntentDecision:
         try:
             cat = cached.get("category", "knowledge")
             mode = cached.get("mode", "default")
-            return _build_decision(cat, mode, include_web, "LLM缓存命中")
+            need_web = bool(cached.get("need_web", False))
+            return _build_decision(cat, mode, include_web, "LLM缓存命中", need_web)
         except Exception:
             pass
 
     if not settings.llm_api_key:
-        return _knowledge_default(include_web, "无LLM，默认knowledge")
+        return _knowledge_default("无LLM，默认knowledge")
 
     prompt = _LLM_INTENT_PROMPT.format(query=query)
     try:
@@ -363,27 +411,36 @@ async def _llm_classify(query: str, include_web: bool) -> IntentDecision:
         parsed = json.loads(content)
         cat = parsed.get("category", "knowledge")
         mode = parsed.get("mode", "default")
+        need_web = bool(parsed.get("need_web", False))
         if cat not in ("casual", "knowledge", "literature"):
             cat = "knowledge"
         if mode not in ("default", "survey", "recommendation", "deep_reading", "writing"):
             mode = "default"
 
-        await cache.set_json(cache_key, {"category": cat, "mode": mode}, ttl=3600)
-        logger.debug("意图LLM分类 query=%r → %s/%s", query[:50], cat, mode)
-        return _build_decision(cat, mode, include_web, "LLM分类")
+        await cache.set_json(
+            cache_key, {"category": cat, "mode": mode, "need_web": need_web}, ttl=3600
+        )
+        logger.debug("意图LLM分类 query=%r → %s/%s need_web=%s", query[:50], cat, mode, need_web)
+        return _build_decision(cat, mode, include_web, "LLM分类", need_web)
 
     except Exception as exc:
         logger.warning("意图LLM分类失败，回退knowledge: %s", exc)
-        return _knowledge_default(include_web, f"LLM失败回退: {exc}")
+        return _knowledge_default(f"LLM失败回退: {exc}")
 
 
-def _knowledge_default(include_web: bool, reason: str) -> IntentDecision:
-    """knowledge 类别的默认回退，联网开关决定是否搜索。"""
-    return IntentDecision("knowledge", "default", False, False, include_web, reason)
+def _knowledge_default(reason: str) -> IntentDecision:
+    """knowledge 类别兜底：LLM 不可用或分类失败时直接按自身知识回答，不联网。"""
+    return IntentDecision("knowledge", "default", False, False, False, reason)
 
 
-def _build_decision(cat: str, mode: str, include_web: bool, reason: str) -> IntentDecision:
-    """根据 category + mode 构建完整 IntentDecision。"""
+def _build_decision(
+    cat: str,
+    mode: str,
+    include_web: bool,
+    reason: str,
+    need_web: bool = False,
+) -> IntentDecision:
+    """根据 category + mode + need_web 构建完整 IntentDecision。"""
     if cat == "casual":
         return IntentDecision("casual", "default", False, False, False, reason)
     if cat == "literature":
@@ -392,7 +449,14 @@ def _build_decision(cat: str, mode: str, include_web: bool, reason: str) -> Inte
         use_academic = mode in ("default", "survey", "writing", "recommendation")
         return IntentDecision("literature", mode, use_local, use_academic, False, reason)
     # knowledge
-    return IntentDecision("knowledge", "default", False, False, include_web, reason)
+    return IntentDecision(
+        "knowledge",
+        "default",
+        False,
+        False,
+        bool(include_web and need_web),
+        reason,
+    )
 
 
 async def classify_intent(query: str, include_web: bool = True) -> IntentDecision:
@@ -499,7 +563,8 @@ def should_use_web_search_for_chat(query: str, include_web: bool) -> bool:
     # 明确文献检索意图走学术路径，不走普通网页
     if _has_retrieval_intent(query.strip().lower()):
         return False
-    return True
+    # 常规知识问答只有命中时效/版本/事实核验信号才联网
+    return _needs_web_retrieval(query)
 
 
 def force_web_search(query: str) -> bool:
@@ -577,4 +642,3 @@ def _rule_classify_recommendation_intent(query: str) -> dict[str, Any]:
     if is_classic_request(query):
         return {"intent": "recommend_classic", "confidence": 1.0}
     return {"intent": "recommend_balanced", "confidence": 1.0}
-

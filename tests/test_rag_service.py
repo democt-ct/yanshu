@@ -966,6 +966,103 @@ class TestStreamAnswerWikiSection:
         assert "【本地文献资料】" in prompt
 
 
+class TestStreamAnswerNoContextPrompt:
+    """无检索上下文时的 prompt 选择：knowledge 直接回答，literature 柔和说明。"""
+
+    @staticmethod
+    def _capture() -> tuple[dict, MagicMock]:
+        captured: dict = {}
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"ok"}}]}'
+                yield "data: [DONE]"
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            captured["payload"] = kwargs.get("json", {})
+            yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        return captured, fake_client
+
+    @pytest.mark.asyncio
+    async def test_knowledge_no_context_uses_general_prompt_without_disclaimer(self):
+        """knowledge 类检索无结果时，直接基于模型知识回答，不声明"未检索到来源"。"""
+        captured, fake_client = self._capture()
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            mock_settings.llm_api_key = "test-key"
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_max_tokens = 100
+            tokens = [
+                token
+                async for token in stream_answer(
+                    "什么是 YOLO",
+                    [],
+                    [],
+                    use_knowledge_base=True,
+                    intent_category="knowledge",
+                )
+            ]
+
+        assert tokens == ["ok"]
+        prompt = captured["payload"]["messages"][-1]["content"]
+        assert "直接回答用户的问题" in prompt
+        assert "未检索到" not in prompt
+
+    @pytest.mark.asyncio
+    async def test_literature_no_context_uses_soft_no_context_prompt(self):
+        """literature 类检索无结果时，用柔和提示，不再强制开头声明。"""
+        captured, fake_client = self._capture()
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            mock_settings.llm_api_key = "test-key"
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_max_tokens = 100
+            tokens = [
+                token
+                async for token in stream_answer(
+                    "帮我找相关文献",
+                    [],
+                    [],
+                    use_knowledge_base=True,
+                    intent_category="literature",
+                )
+            ]
+
+        assert tokens == ["ok"]
+        prompt = captured["payload"]["messages"][-1]["content"]
+        assert "本次未能检索到直接相关的本地文献或联网结果" in prompt
+        assert "不要在回答开头" in prompt
+        assert "必须在回答开头" not in prompt
+
+    @pytest.mark.asyncio
+    async def test_default_category_keeps_literature_behavior(self):
+        """未传 intent_category（旧调用方）保持原降级行为：走 NO_CONTEXT_PROMPT。"""
+        captured, fake_client = self._capture()
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            mock_settings.llm_api_key = "test-key"
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_max_tokens = 100
+            async for _ in stream_answer("问题", [], [], use_knowledge_base=True):
+                break
+
+        prompt = captured["payload"]["messages"][-1]["content"]
+        assert "本次未能检索到直接相关的本地文献或联网结果" in prompt
+
+
 class TestBuildCitationsWikiFirst:
     """Wiki 引用编号与 prompt 中知识库区块顺序一致（排在文献前）。"""
 

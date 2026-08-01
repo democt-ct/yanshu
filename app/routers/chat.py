@@ -514,6 +514,7 @@ async def _stream_answer_for_conversation(
     show_citations: bool = False,
     cache_key: str | None = None,
     run_info: dict[str, Any] | None = None,
+    intent_category: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """为指定会话流式生成回答并持久化助手消息。
 
@@ -554,6 +555,7 @@ async def _stream_answer_for_conversation(
             deep_reading_context=deep_reading_context,
             research_direction=research_direction,
             validation_out=run_info,
+            intent_category=intent_category,
         ):
             if stop_signal and await stop_signal.check():
                 stopped_by_user = True
@@ -1073,7 +1075,9 @@ async def chat_stream_with_history(
                 and intent.category == "knowledge"
                 and not previous_messages
             ):
-                cache_key = build_qa_cache_key(current_user.research_direction, query)
+                cache_key = build_qa_cache_key(
+                    current_user.research_direction, query, web=intent.use_general_web
+                )
 
         # 数据库会话关闭后，开始流式输出
         try:
@@ -1120,6 +1124,7 @@ async def chat_stream_with_history(
                 show_citations=show_citations,
                 cache_key=cache_key,
                 run_info=run_info,
+                intent_category=intent.category,
             ):
                 yield chunk
         finally:
@@ -1308,7 +1313,9 @@ async def chat_stream(
             # 仅对 knowledge 类做缓存（此端点新建会话，无历史对话，条件天然满足）
             cache_key2: str | None = None
             if settings.qa_cache_enabled and route_decision.category == "knowledge":
-                cache_key2 = build_qa_cache_key(current_user.research_direction, query)
+                cache_key2 = build_qa_cache_key(
+                    current_user.research_direction, query, web=route_decision.use_general_web
+                )
 
         # 开始流式输出
         try:
@@ -1355,6 +1362,7 @@ async def chat_stream(
                 show_citations=show_citations,
                 cache_key=cache_key2,
                 run_info=run_info,
+                intent_category=route_decision.category,
             ):
                 yield chunk
         finally:

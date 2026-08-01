@@ -254,6 +254,53 @@ class TestStreamChat:
         assert mock_stream.call_args.kwargs["general_web_results"] == web_results
         assert mock_stream.call_args.kwargs["use_knowledge_base"] is True
 
+    @pytest.mark.asyncio
+    async def test_plain_knowledge_route_skips_web_retrieval(
+        self,
+        authenticated_client,
+        mock_user,
+    ):
+        """常规知识问答不触发联网检索：无检索状态、无网页调用，直接进入流式生成。"""
+        from app.services.intent_service import IntentDecision
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.add_message", new_callable=AsyncMock), \
+             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.retrieve_general_web_results", new_callable=AsyncMock) as mock_web, \
+             patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
+             patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
+             patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+            mock_create.return_value = mock_conv
+            mock_route.return_value = IntentDecision(
+                "knowledge", "default", False, False, False, "test"
+            )
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            async def _fake_stream():
+                yield "data: \"hello\"\n\n"
+                yield "data: [DONE]\n\n"
+
+            mock_stream.return_value = _fake_stream()
+
+            response = authenticated_client.get(
+                "/chat/stream?query=什么是YOLO&include_web=true",
+                headers={"Accept": "text/event-stream"},
+            )
+
+        assert response.status_code == 200
+        assert "正在联网检索资料" not in response.text
+        mock_web.assert_not_awaited()
+        mock_context.assert_not_awaited()
+        assert mock_stream.call_args.kwargs["use_knowledge_base"] is False
+        assert mock_stream.call_args.kwargs["intent_category"] == "knowledge"
+
 
 class TestConversationStreamPersistence:
     """自动重试与用户主动停止的会话持久化边界。"""

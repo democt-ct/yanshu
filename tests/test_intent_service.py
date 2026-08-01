@@ -81,10 +81,11 @@ class TestChatRouteDecision:
         assert decision.use_academic_search is False
 
     @pytest.mark.asyncio
-    async def test_plain_knowledge_uses_general_web_when_enabled(self):
+    async def test_plain_knowledge_answers_without_web_by_default(self):
+        """常规概念问答默认不联网，直接由模型自身知识回答。"""
         decision = await classify_chat_route("什么是 YOLO", include_web=True)
-        assert decision.mode == "general_web"
-        assert decision.use_general_web is True
+        assert decision.mode == "general_llm"
+        assert decision.use_general_web is False
         assert decision.use_academic_search is False
 
     @pytest.mark.asyncio
@@ -110,7 +111,8 @@ class TestChatRouteDecision:
         assert decision.use_academic_search is True
 
     def test_general_web_rule_excludes_academic_requests(self):
-        assert should_use_web_search_for_chat("什么是 YOLO", include_web=True) is True
+        assert should_use_web_search_for_chat("什么是 YOLO", include_web=True) is False
+        assert should_use_web_search_for_chat("YOLO 最新版本是什么", include_web=True) is True
         assert should_use_web_search_for_chat("有没有相关的文献", include_web=True) is False
         assert should_use_web_search_for_chat("推荐几篇目标检测论文", include_web=True) is False
         assert should_use_web_search_for_chat("你好", include_web=True) is False
@@ -137,11 +139,11 @@ class TestClassifyIntent:
     # ── knowledge ─────────────────────────────────────────────────────────────
 
     @pytest.mark.asyncio
-    async def test_concept_question_is_knowledge_with_web(self):
-        """纯概念问题 → knowledge，启用联网搜索但不检索论文。"""
+    async def test_concept_question_is_knowledge_without_web(self):
+        """纯概念问题 → knowledge，默认不联网检索。"""
         d = await classify_intent("什么是 YOLO", include_web=True)
         assert d.category == "knowledge"
-        assert d.use_general_web is True
+        assert d.use_general_web is False
         assert d.use_academic_search is False
         assert d.use_local_docs is False
 
@@ -149,6 +151,105 @@ class TestClassifyIntent:
     async def test_concept_question_no_web_when_disabled(self):
         """关闭联网时，知识类问题不联网检索。"""
         d = await classify_intent("什么是 YOLO", include_web=False)
+        assert d.category == "knowledge"
+        assert d.use_general_web is False
+
+    @pytest.mark.asyncio
+    async def test_freshness_question_uses_general_web(self):
+        """命中时效/版本信号的常规问答才启用联网检索。"""
+        d = await classify_intent("YOLO 最新版本是什么", include_web=True)
+        assert d.category == "knowledge"
+        assert d.use_general_web is True
+        assert d.use_academic_search is False
+
+    @pytest.mark.asyncio
+    async def test_verification_question_uses_general_web(self):
+        """命中事实核验信号（"是真的吗"）的常规问答启用联网检索。"""
+        d = await classify_intent("YOLOv8 比 YOLOv5 快很多，是真的吗", include_web=True)
+        assert d.category == "knowledge"
+        assert d.use_general_web is True
+
+    @pytest.mark.asyncio
+    async def test_freshness_question_respects_web_toggle_off(self):
+        """用户关闭联网开关时，即使命中时效信号也不检索。"""
+        d = await classify_intent("YOLO 最新版本是什么", include_web=False)
+        assert d.category == "knowledge"
+        assert d.use_general_web is False
+
+    @pytest.mark.asyncio
+    async def test_year_signal_uses_general_web(self):
+        """包含年份的常规问答视为时效性问题。"""
+        d = await classify_intent("2024 年目标检测有哪些新模型", include_web=True)
+        assert d.category == "knowledge"
+        assert d.use_general_web is True
+
+    @pytest.mark.asyncio
+    async def test_llm_need_web_true_enables_general_web(self):
+        """LLM 分类输出 need_web=true 时，knowledge 类启用联网检索。"""
+        from unittest.mock import patch
+
+        class _FakeResponse:
+            def __init__(self, content):
+                self._content = content
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"choices": [{"message": {"content": self._content}}]}
+
+        class _FakeClient:
+            def __init__(self, content):
+                self._content = content
+
+            async def post(self, *args, **kwargs):
+                return _FakeResponse(self._content)
+
+        with patch(
+            "app.services.intent_service.settings.llm_api_key", "test-key"
+        ), patch(
+            "app.services.intent_service.get_async_client",
+            return_value=_FakeClient(
+                '{"category": "knowledge", "mode": "default", "need_web": true}'
+            ),
+        ):
+            d = await classify_intent("某时效性冷门问题", include_web=True)
+
+        assert d.category == "knowledge"
+        assert d.use_general_web is True
+
+    @pytest.mark.asyncio
+    async def test_llm_need_web_false_keeps_general_web_off(self):
+        """LLM 分类输出 need_web=false 时，knowledge 类不联网。"""
+        from unittest.mock import patch
+
+        class _FakeResponse:
+            def __init__(self, content):
+                self._content = content
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"choices": [{"message": {"content": self._content}}]}
+
+        class _FakeClient:
+            def __init__(self, content):
+                self._content = content
+
+            async def post(self, *args, **kwargs):
+                return _FakeResponse(self._content)
+
+        with patch(
+            "app.services.intent_service.settings.llm_api_key", "test-key"
+        ), patch(
+            "app.services.intent_service.get_async_client",
+            return_value=_FakeClient(
+                '{"category": "knowledge", "mode": "default", "need_web": false}'
+            ),
+        ):
+            d = await classify_intent("某概念性冷门问题", include_web=True)
+
         assert d.category == "knowledge"
         assert d.use_general_web is False
 

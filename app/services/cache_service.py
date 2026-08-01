@@ -13,15 +13,17 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 
-def build_qa_cache_key(direction: str | None, query: str) -> str:
-    """构造普通知识问答的缓存 key，按研究方向隔离。
+def build_qa_cache_key(direction: str | None, query: str, web: bool = False) -> str:
+    """构造普通知识问答的缓存 key，按研究方向与是否联网检索隔离。
 
     同方向内相同问题命中同一缓存；不同方向即使问法相同也互不干扰，
-    避免跨方向答案污染。query 归一化（小写去空白）后取 md5 前缀。
+    避免跨方向答案污染。是否联网会改变答案内容（网页上下文 vs 纯模型知识），
+    因此作为独立维度写入 key。query 归一化（小写去空白）后取 md5 前缀。
     """
     normalized = " ".join(query.strip().lower().split())
     digest = hashlib.md5(normalized.encode("utf-8")).hexdigest()[:16]
-    return f"qa:{direction or 'none'}:{digest}"
+    scope = "web" if web else "plain"
+    return f"qa:{direction or 'none'}:{scope}:{digest}"
 
 
 def build_search_cache_key(kind: str, query: str, direction: str | None = None) -> str:

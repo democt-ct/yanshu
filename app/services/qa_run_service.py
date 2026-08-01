@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.constants import DIRECTION_LABELS
 from app.database import AsyncSessionLocal
 from app.models.document_chunk import DocumentChunk
 from app.models.qa_run import QaRun
@@ -38,6 +39,42 @@ STATUS_LABELS = {
     STATUS_RETRIEVAL_FAILED: "检索失败",
     STATUS_CACHED: "缓存命中",
 }
+
+
+def serialize_qa_run(run: QaRun) -> dict[str, Any]:
+    """将单条问答运行记录序列化为前端弹窗/API 使用的完整字典。"""
+    return {
+        "id": str(run.id),
+        "request_id": run.request_id,
+        "created_at": (
+            run.created_at.strftime("%Y-%m-%d %H:%M:%S") if run.created_at else None
+        ),
+        "status": run.status,
+        "status_label": STATUS_LABELS.get(run.status, run.status),
+        "research_direction": run.research_direction,
+        "direction_label": DIRECTION_LABELS.get(
+            run.research_direction, run.research_direction or "未设置"
+        ),
+        "query": run.query,
+        "intent_category": run.intent_category,
+        "answer_mode": run.answer_mode,
+        "include_web": run.include_web,
+        "chunks_count": run.chunks_count,
+        "wiki_count": run.wiki_count,
+        "web_papers_count": run.web_papers_count,
+        "general_web_count": run.general_web_count,
+        "context_titles": run.context_titles or [],
+        "cache_hit": run.cache_hit,
+        "no_context": run.no_context,
+        "retrieve_ms": run.retrieve_ms,
+        "first_token_ms": run.first_token_ms,
+        "total_ms": run.total_ms,
+        "prompt_tokens": run.prompt_tokens,
+        "completion_tokens": run.completion_tokens,
+        "validation_passed": run.validation_passed,
+        "validation_issues": run.validation_issues or [],
+        "error": run.error,
+    }
 
 
 def count_local_items(local_items: list[Any]) -> tuple[int, int]:

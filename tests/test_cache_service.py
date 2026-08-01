@@ -5,7 +5,29 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from redis.asyncio import Redis
 
-from app.services.cache_service import SearchCache
+from app.services.cache_service import SearchCache, build_qa_cache_key
+
+
+class TestBuildQaCacheKey:
+    """普通知识问答缓存 key 的隔离规则。"""
+
+    def test_key_isolated_by_research_direction(self):
+        a = build_qa_cache_key("object_detection", "什么是YOLO")
+        b = build_qa_cache_key("medical_segmentation", "什么是YOLO")
+        assert a != b
+
+    def test_key_differs_by_web_flag(self):
+        """是否联网检索会影响答案内容，key 必须隔离。"""
+        plain = build_qa_cache_key("object_detection", "YOLO 最新版本")
+        web = build_qa_cache_key("object_detection", "YOLO 最新版本", web=True)
+        assert plain != web
+        assert "plain" in plain
+        assert "web" in web
+
+    def test_key_normalizes_query_whitespace_and_case(self):
+        a = build_qa_cache_key("object_detection", "  什么是 YOLO  ")
+        b = build_qa_cache_key("object_detection", "什么是 yolo")
+        assert a == b
 
 
 class TestSearchCache:
