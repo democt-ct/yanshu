@@ -394,6 +394,21 @@ users ──1:N── documents ──1:N── document_chunks
 非本人或不存在一律 404。列表与指标聚合页 `/qa-runs`、`/qa-runs/metrics` 保留为深层链接，
 不再作为侧边栏入口。字段与序列化见 `app/services/qa_run_service.serialize_qa_run`。
 
+### 5.10 系统评测 `/eval`
+
+评测子系统用于量化 RAG 问答质量与 Wiki 知识库的贡献对比：
+
+| 方法 | 路径 | 说明 |
+| ---- | ---- | ---- |
+| GET | `/eval` | 评测首页：评测集概览 + 触发表单 + 运行记录 |
+| POST | `/eval/runs` | 创建评测运行（HTMX 表单），投递 Celery 任务 |
+| GET | `/eval/runs/htmx` | 运行记录列表片段（有活动任务时前端轮询） |
+| GET | `/eval/runs/{id}` | 运行详情：Wiki 使用对比指标表 + 逐题明细 |
+| GET | `/eval/runs/{id}/json` | 完整评测报告 JSON（导出/简历口径核对） |
+
+评测数据集位于 `eval/datasets/`（JSONL），指标与 runner 位于 `eval/` 包；
+运行记录持久化在 `eval_runs` 表（迁移 `d1e2f3a4b5c6`）。详见 `eval/README.md`。
+
 ### 5.5 联网文献搜索 `/search`
 
 | 方法 | 路径                  | 响应        | 说明                    |

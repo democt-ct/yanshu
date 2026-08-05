@@ -19,6 +19,7 @@ from app.routers import (
     chat,
     dashboard,
     documents,
+    eval,
     library,
     notes,
     qa_runs,
@@ -194,6 +195,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 app.include_router(auth.router)
 app.include_router(dashboard.router)
 app.include_router(documents.router)
+app.include_router(eval.router)
 app.include_router(library.router)
 app.include_router(chat.router)
 app.include_router(qa_runs.router)

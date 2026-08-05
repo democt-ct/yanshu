@@ -21,7 +21,11 @@ celery_app = Celery(
     "lab_management",
     broker=settings.redis_url,
     backend=settings.redis_url,
-    include=["app.tasks.document_tasks", "app.tasks.recommendation_tasks"],
+    include=[
+        "app.tasks.document_tasks",
+        "app.tasks.recommendation_tasks",
+        "app.tasks.eval_tasks",
+    ],
 )
 
 # Celery 配置

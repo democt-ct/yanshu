@@ -164,6 +164,10 @@
                 <span class="sidebar-icon"><i class="bi bi-speedometer2"></i></span>
                 <span class="sidebar-text">仪表盘</span>
             </a>
+            <a href="/eval" class="sidebar-link {% if request.url.path.startswith('/eval') %}active{% endif %}" data-title="系统评测">
+                <span class="sidebar-icon"><i class="bi bi-clipboard-data"></i></span>
+                <span class="sidebar-text">系统评测</span>
+            </a>
         </div>
 
         <!-- 快捷键提示 -->

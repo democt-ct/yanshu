@@ -1,5 +1,65 @@
 # 项目修改日志
 
+## 2026-08-05 新增评测子系统：评测集 + 评测界面 + Wiki 使用对比
+
+- 新增 `eval/` 评测包：JSONL 评测集（`retrieval_seed.jsonl` 每方向 5 题共 25 题，
+  本地黄金集放 `eval/datasets/local/`，gitignore）、指标纯函数（Recall@k/MRR@k/NDCG@k/
+  Precision@k/分类报告）、检索 runner（每题「无 Wiki / 有 Wiki」双模式跑生产
+  `retrieve_context`）、可选问答 runner（复用 `stream_answer` 生成 + LLM-as-judge
+  忠实度/相关性评审，结果落盘缓存 `eval/cache/` 防重复计费）。
+- `retrieve_context` 新增 `include_wiki` 参数（默认 True，向后兼容），关闭后仅检索
+  文献分块，作为 Wiki 对比基线。
+- 新增 `eval_runs` 表（迁移 `d1e2f3a4b5c6`）：评测名称/数据集/状态/进度/完整指标报告。
+- 新增 `/eval` 评测界面（侧边栏「系统评测」）：评测集概览、触发评测（Celery 异步执行、
+  HTMX 3s 轮询进度）、详情页展示「检索质量：Wiki 使用对比」「答案质量：Wiki 使用对比」
+  两张对比表与逐题明细，支持导出 JSON 报告；路由仅登录可见。
+- compose 增加 `./eval` 与 `./tests` 只读挂载（app/celery-worker），`celery_app` 注册
+  `eval_tasks`。
+- 验证：容器内 `ruff check` 全过；`pytest -q` 394 passed / 1 skipped（新增
+  test_eval_metrics / test_eval_runners / test_eval_runs 共 40 个用例 + rag_service
+  include_wiki 回归）；`alembic upgrade head` 实跑通过（本机库补跑了 b5c7d9e1f3a5、
+  c6d8e0f2a4b6 后到 d1e2f3a4b5c6）；真实端到端冒烟：种子集 25 题检索评测 completed，
+  pgvector + DashScope embedding 正常，Wiki 使用率 8%，平均上下文条目 0.88→1.04。
+- 备注：镜像重建被阿里云 Debian 源 502 中断（requirements 已含 markdown==3.7，
+  验证时为容器内临时 pip 安装）；网络恢复后需 `docker compose build app` 固化依赖。
+
+## 2026-08-05 黄金评测集实测 + 评审解析排障
+
+- 新增 `eval/build_golden_dataset.py`：从真实文献分块与 Wiki 源页用 LLM 自动生成
+  「只能依据该片段回答」的问题，问题来源片段即黄金标注（chunk ± 邻居 / wiki 页 id），
+  避免用检索结果当黄金造成循环评测；支持空值重试、归一化去重（修复重复 Wiki 源页
+  导致的重复题）。已生成 `eval/datasets/local/golden_seed.jsonl`（25 题：15 分块题 +
+  10 Wiki 题，全黄金标注，gitignore 不入库）。
+- 评测 runner 升级：分块级指标只在含 expected_chunk_ids 的条目上算、Wiki 级只在含
+  expected_wiki_page_ids 的条目上算，并新增「文献级命中率」（expected_doc_ids），
+  避免两类题目互相稀释。
+- 实测（golden_seed，真实 pgvector + DashScope embedding + deepseek-v4-flash）：
+  25 题检索评测 completed；Wiki 使用率 84%；分块 Recall@5 0.378 / MRR@5 0.500 /
+  NDCG@5 0.386（15 题）；Wiki Recall@5 0.600（10 题）；文献级命中率 1.0（25 题）；
+  综合上下文覆盖率 0.227 → 0.467（+0.24）。问答评测 25/25 双模式全部完成评审：
+  忠实度均分 3.0（两种模式持平）、相关性均分 3.6、无依据断言率 64%——说明本语料下
+  Wiki 的贡献主要体现在召回覆盖（+24%）而非答案质量分（可能与题目偏细节、源页为
+  摘要有关，待后续扩充语料复测）。
+- 排障：评审大量解析失败根因是推理型模型把输出预算全消耗在 reasoning_content 上
+  （finish_reason=length、content 空），调大 max_tokens 无效（8000 也被思考吃满）；
+  修复为请求带 `reasoning_effort=low`（思考降到约 250 token）+ 花括号配对 JSON 提取
+  + 不支持的网关自动降级重试。详见 `docs/LEARNING.md`。重跑后 unparsed=0，
+  `pytest -q` 394 passed / 1 skipped 保持全绿。
+
+## 2026-08-05 评测支持检索参数调优 + 基线/调优对比
+
+- `retrieve_context` 新增 `max_chunks_per_doc` 透传（默认 3，向后兼容），Wiki 检索
+  limit 跟随 top_k；评测 runner 支持自定义 top_k / max_chunks_per_doc，问答缓存
+  key 纳入这两个参数避免误用旧缓存。
+- `eval_runs` 表新增 `top_k` / `max_chunks_per_doc` 列（迁移 `d2e3f4a5b6c7`）；
+  /eval 触发表单增加两个检索参数输入（带范围校验），详情页展示本次参数。
+- 实测对比（golden_seed 25 题）：基线 top_k=5/每篇3 分块 Recall@5 0.378、
+  MRR@5 0.500、NDCG@5 0.386、覆盖率 0.227→0.467；调优 top_k=8/每篇5 分块
+  Recall@8 0.489、MRR@8 0.513、NDCG@8 0.447、覆盖率 0.320→0.533、Wiki 使用率
+  保持 84%。说明瓶颈在候选截断与每篇去重，而非 embedding 质量（原始排序 15/15
+  黄金分块进 top-15）。最终上下文仍受 rag_context_max_items=6 截断，调参改善
+  融合阶段候选质量。验证：ruff 全过、相关 pytest 93 passed。
+
 ## 2026-08-01 常规知识问答默认不检索 + 无来源展示优化
 
 - 意图分流调整：`knowledge` 类（概念/原理/方法）默认不再触发通用网页检索，直接由模型自身知识回答；仅当问题命中时效/版本/事实核验信号（最新、年份、版本、价格、官网、教程、"是真的吗"等）或 LLM 分类输出 `need_web=true` 时才联网。文献类（literature）行为不变。

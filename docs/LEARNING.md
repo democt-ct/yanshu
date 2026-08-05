@@ -529,6 +529,21 @@ OpenAlex 默认 `search=keyword` + `cited_by_count:desc` 是全文模糊匹配�
 网页来源返回的候选在进入结果页前需要和 API 结果按 DOI、题名、首作者和年份合并。排序仍应以用户主题贴合度为第一优先级，再比较顶刊顶会、年份和引用量，避免来源数量掩盖相关性。
 ## 2026-07-13 Academic retrieval source boundaries
 
+## 2026-08-05 推理型 LLM 评审返回空 content 的排障
+
+现象：评测 LLM-as-judge 时大量「评审输出无法解析」，日志显示响应 `content` 为空。
+
+根因：配置的模型（deepseek-v4-flash）是推理型模型，评审长输入时会先在
+`reasoning_content` 里做大量思考，`max_tokens` 输出预算全部被思考消耗
+（实测 `finish_reason=length`、`reasoning_tokens=max_tokens`、`content=""`）。
+只调大 `max_tokens` 无效——实测 8000 上限仍被思考吃满，纯浪费 token。
+
+修复：请求显式带 `reasoning_effort=low`，思考从数千 token 降到约 250 token，
+`content` 正常输出 JSON；不支持的网关（400/422）自动去掉该参数重试。
+
+次要坑：模型偶发输出「合法 JSON + 尾部杂文本」，用 `rfind("}")` 截取会被尾部
+花括号干扰，应改为花括号配对（跳过字符串内字符）提取第一个完整 JSON 对象。
+
 - Navigation portals are not paper metadata sources: `ac.ruanmao.net` and `yanweb.top` remain public continuation links, not stable title/abstract feeds.
 - X-MOL public detail pages can verify or enrich a known paper's metadata and abstract, but anonymous advanced search redirects to login.
 - Semantic Scholar may return 429 for anonymous traffic. Ignore a non-ASCII configured key so it cannot cause HTTP header encoding failures; production should use a valid key and retain OpenAlex fallback.

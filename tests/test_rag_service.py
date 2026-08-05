@@ -521,6 +521,37 @@ class TestRetrieveContextWithRewrite:
         mock_web.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_retrieve_context_include_wiki_false_skips_wiki(self):
+        """include_wiki=False 时跳过知识库 Wiki 检索（评测对比用）。"""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.top_k = 5
+            with patch(
+                "app.services.rag_service.embed_texts", new_callable=AsyncMock
+            ) as mock_embed:
+                mock_embed.return_value = [[0.1] * 1024]
+                with patch(
+                    "app.services.rag_service.retrieve_wiki_pages",
+                    new_callable=AsyncMock,
+                ) as mock_wiki:
+                    local_items, web_papers = await retrieve_context(
+                        mock_db,
+                        query="test",
+                        user_id="550e8400-e29b-41d4-a716-446655440000",
+                        include_web=False,
+                        include_wiki=False,
+                        rewrite_query=False,
+                    )
+
+        assert local_items == []
+        assert web_papers == []
+        mock_wiki.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_retrieve_context_filters_dangerous_web_urls(self):
         """build_citations_list 应对危险 URL 进行过滤，防止 XSS。"""
         unsafe_papers = [

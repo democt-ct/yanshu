@@ -102,3 +102,8 @@ tmp*
 # 数据库备份文件（不入库）
 lab_backup.dump
 *.dump
+
+# 评测数据与结果（个人数据，不入库）
+eval/datasets/local/
+eval/cache/
+eval/reports/

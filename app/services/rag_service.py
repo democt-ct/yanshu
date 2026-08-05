@@ -878,9 +878,11 @@ async def retrieve_context(
     query: str,
     user_id: UUID,
     top_k: int | None = None,
+    max_chunks_per_doc: int = 3,
     research_direction: str | None = None,
     document_ids: list[UUID] | None = None,
     include_web: bool = False,
+    include_wiki: bool = True,
     rewrite_query: bool = False,
     stop_signal: StopSignal | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
@@ -892,6 +894,10 @@ async def retrieve_context(
     Args:
         include_web: 是否启用联网搜索。默认 False；开启时会并发检索顶刊顶会/通用学术 API。
                      知识库检索结果仅作为辅助参考，不应因本地资料不足而拒绝回答。
+        include_wiki: 是否启用知识库 Wiki 检索。默认 True；评测 Wiki 对问答质量的影响时
+                     可关闭（关闭后上下文只含文献分块，与纯文献 RAG 行为一致）。
+        max_chunks_per_doc: 单篇文献最多保留的分块数（去重上限）。调大可提升
+                           片段级召回，代价是同一篇文献占据更多上下文名额。
         rewrite_query: 是否启用查询改写。默认 False；开启时会生成多个检索变体并合并结果。
         stop_signal: 可选的取消信号，设置后提前终止检索。
 
@@ -906,9 +912,11 @@ async def retrieve_context(
         query,
         user_id,
         top_k=top_k,
+        max_chunks_per_doc=max_chunks_per_doc,
         research_direction=research_direction,
         document_ids=document_ids,
         include_web=include_web,
+        include_wiki=include_wiki,
         rewrite_query=rewrite_query,
         stop_signal=stop_signal,
     )
@@ -919,9 +927,11 @@ async def _retrieve_context_internal(
     query: str,
     user_id: UUID,
     top_k: int | None = None,
+    max_chunks_per_doc: int = 3,
     research_direction: str | None = None,
     document_ids: list[UUID] | None = None,
     include_web: bool = False,
+    include_wiki: bool = True,
     rewrite_query: bool = False,
     stop_signal: StopSignal | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
@@ -976,17 +986,20 @@ async def _retrieve_context_internal(
                         q,
                         user_id,
                         top_k=target_k,
+                        max_chunks_per_doc=max_chunks_per_doc,
                         research_direction=research_direction,
                         document_ids=document_ids,
                         query_vector=qv,
                     )
-                    wiki_pages = await retrieve_wiki_pages(
-                        db,
-                        q,
-                        limit=settings.top_k,
-                        query_vector=qv,
-                        research_direction=research_direction,
-                    )
+                    wiki_pages: list[Any] = []
+                    if include_wiki:
+                        wiki_pages = await retrieve_wiki_pages(
+                            db,
+                            q,
+                            limit=target_k,
+                            query_vector=qv,
+                            research_direction=research_direction,
+                        )
             except BaseException:
                 if web_task is not None:
                     web_task.cancel()

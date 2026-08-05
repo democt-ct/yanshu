@@ -24,6 +24,8 @@ services:
       - ./app/templates:/app/app/templates:ro
       - ./alembic:/app/alembic:ro
       - ./alembic.ini:/app/alembic.ini:ro
+      - ./tests:/app/tests:ro
+      - ./eval:/app/eval
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -47,6 +49,8 @@ services:
       - ./app/templates:/app/app/templates:ro
       - ./alembic:/app/alembic:ro
       - ./alembic.ini:/app/alembic.ini:ro
+      - ./tests:/app/tests:ro
+      - ./eval:/app/eval
     depends_on:
       postgres:
         condition: service_healthy

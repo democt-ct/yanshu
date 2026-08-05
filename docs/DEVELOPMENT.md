@@ -285,6 +285,18 @@ pytest tests/test_documents.py
 pytest --cov=app --cov-report=html
 ```
 
+### 7.5 系统评测（eval）
+
+评测集与评测界面（`/eval`）用于量化 RAG 问答质量，特别是 Wiki 知识库的贡献对比：
+
+- 评测集：`eval/datasets/*.jsonl`（种子集）+ `eval/datasets/local/`（本地黄金集，gitignore）。
+- 指标：Recall@k / MRR@k / NDCG@k、综合上下文覆盖率、Wiki 使用率、LLM-as-judge
+  忠实度/相关性（可选）。
+- 运行：登录后访问 `/eval` 触发，任务在 Celery worker 中执行，结果写入 `eval_runs` 表。
+- 文档与格式：见 `eval/README.md`。
+
+注意：评测需要数据库有文献分块 / Wiki 页数据；问答评测需要配置 `LLM_API_KEY`。
+
 ---
 
 ## 8. 调试与排错
