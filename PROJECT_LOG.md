@@ -1,5 +1,13 @@
 # 项目修改日志
 
+## 2026-08-07 服务器迁移：旧实例到期，新实例部署上线
+
+- 旧实例 `47.121.192.204`（河源 2C2G）到期下线，迁移到新实例 `47.116.106.3`（`i-uf67klvsq4tc340g8nz5`，Ubuntu 22.04，2C2G/40G）。
+- 新机部署：安装 Docker 29.7.2 + Compose v5.4.0（阿里云 apt/pip 源 + Docker 镜像加速）；git clone 最新代码（含评测子系统 `cb742cc`）；重建生产 `.env`（DeepSeek LLM + DashScope `text-embedding-v4` 1024 维，SECRET_KEY/JWT/DB 密码重新生成，密钥未入库）。
+- 数据迁移：从本地备份 `lab_backup.dump` 恢复（schema-only + data-only + `--disable-triggers`），`alembic upgrade head` 至 `d2e3f4a5b6c7`（含 eval_runs 两个新迁移）；13 个上传 PDF（133MB）复制进 `lab-management_uploads` 卷。
+- 验证：users 12 / documents 13 / document_chunks 852 / conversations 86 / messages 202 / wiki_pages 175 / wiki_links 253 / qa_runs 4 / recommended_papers 17；卷内文件与 `documents.file_path` 逐一比对一致；7 个容器全部运行且 app/postgres healthy；Caddy 已为 `313070.xyz` 签发新 Let's Encrypt 证书，HTTPS 与 `/health` 均 200。
+- 说明：Cloudflare A 记录（`@` 与 `www`）已切到新 IP；新实例安全组已放行 80/443；本地备份 `lab_backup.dump` 保留（已加入 .gitignore）。
+
 ## 2026-08-05 新增评测子系统：评测集 + 评测界面 + Wiki 使用对比
 
 - 新增 `eval/` 评测包：JSONL 评测集（`retrieval_seed.jsonl` 每方向 5 题共 25 题，
@@ -59,7 +67,6 @@
   保持 84%。说明瓶颈在候选截断与每篇去重，而非 embedding 质量（原始排序 15/15
   黄金分块进 top-15）。最终上下文仍受 rag_context_max_items=6 截断，调参改善
   融合阶段候选质量。验证：ruff 全过、相关 pytest 93 passed。
-
 ## 2026-08-01 常规知识问答默认不检索 + 无来源展示优化
 
 - 意图分流调整：`knowledge` 类（概念/原理/方法）默认不再触发通用网页检索，直接由模型自身知识回答；仅当问题命中时效/版本/事实核验信号（最新、年份、版本、价格、官网、教程、"是真的吗"等）或 LLM 分类输出 `need_web=true` 时才联网。文献类（literature）行为不变。
