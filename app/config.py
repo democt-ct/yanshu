@@ -64,6 +64,21 @@ class Settings(BaseSettings):
     search_source_cooldown_seconds: int = Field(
         default=300, alias="SEARCH_SOURCE_COOLDOWN_SECONDS"
     )
+    # 非限流失败（超时 / 网络错误 / HTTP 5xx）的软冷却：一次瞬态失败不该把
+    # 该来源全局封禁 5 分钟；但也不能太短，否则对持续挂起的慢源（如本机到
+    # dblp.org）会形成“重试-超时-重试”风暴，拖慢每次请求。
+    search_source_soft_cooldown_seconds: int = Field(
+        default=120, alias="SEARCH_SOURCE_SOFT_COOLDOWN_SECONDS"
+    )
+    # 限流（429）冷却下限：服务端 Retry-After 若很小也不能压到极短，避免 429 风暴。
+    search_source_cooldown_min_seconds: int = Field(
+        default=30, alias="SEARCH_SOURCE_COOLDOWN_MIN_SECONDS"
+    )
+    # 降级结果（任一来源 failed/cooldown）的缓存 TTL：缩短到 60s，来源恢复后
+    # 能尽快重取新结果，杜绝“冷却恢复但缓存继续吐旧降级结果”。
+    search_cache_degraded_ttl_seconds: int = Field(
+        default=60, alias="SEARCH_CACHE_DEGRADED_TTL_SECONDS"
+    )
     search_max_retries: int = Field(default=2, alias="SEARCH_MAX_RETRIES")
     search_retry_base_wait: float = Field(default=2.0, alias="SEARCH_RETRY_BASE_WAIT")
     search_retry_max_wait: float = Field(default=15.0, alias="SEARCH_RETRY_MAX_WAIT")

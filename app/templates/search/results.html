@@ -33,13 +33,45 @@
 </div>
 {% endif %}
 {% if source_statuses %}
-<div class="small text-muted mb-3">
-    来源状态：
+<div class="small mb-3 d-flex align-items-center flex-wrap gap-1">
+    <span class="text-muted me-1">来源状态：</span>
     {% for source in source_statuses %}
-    <span class="badge bg-light text-dark border me-1">{{ source.label }}：{{ source.status }}{% if source.result_count %} {{ source.result_count }}{% endif %}</span>
+        {% if source.id == 'cache' %}
+            <span class="badge rounded-pill bg-light text-muted border me-1">缓存命中 {{ source.result_count }}</span>
+        {% else %}
+            {% set is_ok = source.status == 'searched' %}
+            {% set status_label = {'searched': '已获取', 'cooldown': '冷却中', 'failed': '暂不可用'}.get(source.status, source.status) %}
+            <span class="badge rounded-pill {% if is_ok %}bg-success-subtle text-success-emphasis border border-success-subtle{% else %}bg-warning-subtle text-warning-emphasis border border-warning-subtle{% endif %} me-1">
+                {{ source.label }}{% if source.result_count %} {{ source.result_count }}{% endif %}<span class="opacity-75"> · {{ status_label }}</span>
+            </span>
+        {% endif %}
     {% endfor %}
 </div>
+{# 缓存命中不视为降级；只有真实来源未就绪才提示 #}
+{% set _degraded = source_statuses | rejectattr('status', 'equalto', 'searched') | rejectattr('id', 'equalto', 'cache') | list %}
+{% if _degraded %}
+<div class="alert alert-light border small py-2 mb-3">
+    <i class="bi bi-info-circle me-2 text-muted"></i>部分来源暂时不可用，已展示其余来源的检索结果；稍后重试可补全。
+</div>
 {% endif %}
+{% endif %}
+{% if top_venue_fallback %}
+<div class="alert alert-light border small py-2 mb-2">
+    <i class="bi bi-info-circle me-2 text-primary"></i>未找到<strong>顶刊顶会</strong>结果，已为你展示其余相关论文。取消勾选「仅顶刊顶会」可查看全部。
+</div>
+{% endif %}
+<div class="d-flex justify-content-end align-items-center mb-2">
+    <span class="small text-muted me-2">结果不满意？</span>
+    <button class="btn btn-sm btn-outline-primary rounded-pill"
+            hx-get="/search/htmx"
+            hx-target="#search-results"
+            hx-include="#search-form"
+            hx-vals='{"fresh": "true"}'
+            hx-swap="outerHTML"
+            hx-indicator="#search-indicator">
+        <i class="bi bi-arrow-clockwise me-1"></i>重新检索
+    </button>
+</div>
 <div class="mb-3 d-flex align-items-center">
     <span class="text-muted">找到 <strong class="text-dark">{{ total }}</strong> 篇相关论文</span>
     <span class="badge bg-primary-subtle text-primary-emphasis ms-2">
@@ -145,12 +177,27 @@
 </div>
 {% else %}
 {% if source_statuses %}
-<div class="small text-muted mb-3">
-    来源状态：
+<div class="small mb-3 d-flex align-items-center flex-wrap gap-1">
+    <span class="text-muted me-1">来源状态：</span>
     {% for source in source_statuses %}
-    <span class="badge bg-light text-dark border me-1">{{ source.label }}：{{ source.status }}{% if source.result_count %} {{ source.result_count }}{% endif %}</span>
+        {% if source.id == 'cache' %}
+            <span class="badge rounded-pill bg-light text-muted border me-1">缓存命中 {{ source.result_count }}</span>
+        {% else %}
+            {% set is_ok = source.status == 'searched' %}
+            {% set status_label = {'searched': '已获取', 'cooldown': '冷却中', 'failed': '暂不可用'}.get(source.status, source.status) %}
+            <span class="badge rounded-pill {% if is_ok %}bg-success-subtle text-success-emphasis border border-success-subtle{% else %}bg-warning-subtle text-warning-emphasis border border-warning-subtle{% endif %} me-1">
+                {{ source.label }}{% if source.result_count %} {{ source.result_count }}{% endif %}<span class="opacity-75"> · {{ status_label }}</span>
+            </span>
+        {% endif %}
     {% endfor %}
 </div>
+{# 缓存命中不视为降级；只有真实来源未就绪才提示 #}
+{% set _degraded = source_statuses | rejectattr('status', 'equalto', 'searched') | rejectattr('id', 'equalto', 'cache') | list %}
+{% if _degraded %}
+<div class="alert alert-light border small py-2 mb-3">
+    <i class="bi bi-info-circle me-2 text-muted"></i>部分来源暂时不可用，已展示其余来源的检索结果；稍后重试可补全。
+</div>
+{% endif %}
 {% endif %}
 {% if error %}
 <div class="alert alert-warning small py-2">{{ error }}</div>
@@ -163,6 +210,18 @@
     {% endfor %}
 </div>
 {% endif %}
+<div class="d-flex justify-content-end align-items-center mb-2">
+    <span class="small text-muted me-2">可能是来源暂时不可用：</span>
+    <button class="btn btn-sm btn-outline-primary rounded-pill"
+            hx-get="/search/htmx"
+            hx-target="#search-results"
+            hx-include="#search-form"
+            hx-vals='{"fresh": "true"}'
+            hx-swap="outerHTML"
+            hx-indicator="#search-indicator">
+        <i class="bi bi-arrow-clockwise me-1"></i>重新检索
+    </button>
+</div>
 <div class="empty-state">
     <div class="empty-icon"><i class="bi bi-search fs-1"></i></div>
     <div class="empty-title">未找到相关论文</div>

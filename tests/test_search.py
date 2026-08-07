@@ -88,7 +88,7 @@ async def test_search_papers_mock():
     assert results["papers"][0]["sources"] == ["openalex", "semantic_scholar"]
     assert results["papers"][0]["cited_by_count"] == 12
     cache_key = cache.set_json.await_args.args[0]
-    assert "academic:v2:limit2" in cache_key
+    assert "academic:v3:limit2" in cache_key
 
 
 @pytest.mark.asyncio

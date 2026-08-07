@@ -1611,6 +1611,19 @@ html, body { background: #f7f6f3; color: #292522; }
     margin-left: 0.5rem;
 }
 
+/* 学术搜索结果区链接 —— 改用主题橙棕色（同色系），避免默认蓝色突兀 */
+#search-results a:not(.btn) {
+    color: var(--primary-color);
+}
+#search-results a:not(.btn):hover {
+    color: var(--primary-dark);
+    text-decoration: underline;
+}
+/* 论文标题链接保持不加下划线，hover 时才提示可点 */
+#search-results .list-group-item h5 a {
+    text-decoration: none;
+}
+
 /* 快捷问题按钮 */
 .quick-questions {
     display: flex;

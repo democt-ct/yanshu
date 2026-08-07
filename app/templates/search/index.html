@@ -71,7 +71,7 @@
                     </select>
                 </label>
                 <label class="form-check mb-0">
-                    <input class="form-check-input" type="checkbox" name="only_top_venues" value="true" {% if request.query_params.get('only_top_venues') != 'false' %}checked{% endif %}>
+                    <input class="form-check-input" type="checkbox" name="only_top_venues" value="true" id="only-top-venues-cb" {% if request.query_params.get('only_top_venues') != 'false' %}checked{% endif %}>
                     <span class="form-check-label">仅顶刊顶会</span>
                 </label>
                 <div class="btn-group btn-group-sm" role="group" aria-label="论文发表时间范围">
@@ -249,6 +249,16 @@
         }
     });
 })();
+
+// “仅顶刊顶会”复选框：未勾选时浏览器默认不提交该字段，路由 default=True 会误判
+// 为“仍勾选”。每次检索请求发出前据复选框状态显式注入 true/false，取消勾选才能真正
+// 放宽到全部文献。对所有 htmx 检索请求（表单提交 / “重新检索”按钮）统一生效。
+document.body.addEventListener('htmx:configRequest', function(event) {
+    const cb = document.getElementById('only-top-venues-cb');
+    if (cb) {
+        event.detail.parameters['only_top_venues'] = cb.checked ? 'true' : 'false';
+    }
+});
 
 // 全局快速搜索函数
 window.quickSearch = function(query) {

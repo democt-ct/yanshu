@@ -70,7 +70,7 @@ NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
 
 SEARCH_MODES = {"structured", "redirect"}
 ACADEMIC_TIME_RANGES = {"2y", "5y", "all"}
-ACADEMIC_SEARCH_CACHE_VERSION = "v2"
+ACADEMIC_SEARCH_CACHE_VERSION = "v3"
 
 # Backward-compatible alias for templates and callers added before the navigation registry.
 PUBLIC_ACADEMIC_SOURCES = NAVIGATION_ACADEMIC_SOURCES
@@ -143,9 +143,12 @@ class SearchApiError(Exception):
         message: str,
         *,
         is_rate_limit: bool = False,
+        retry_after: float | None = None,
     ) -> None:
         self.source = source
         self.is_rate_limit = is_rate_limit
+        # 429 时服务端建议的等待秒数（若有），供 _run_source 决定冷却 TTL。
+        self.retry_after = retry_after
         super().__init__(f"{source}: {message}")
 
 
@@ -179,6 +182,8 @@ async def _fetch_with_retry(
 ) -> httpx.Response:
     """带 429/网络错误重试的通用请求封装。"""
     last_exc: Exception | None = None
+    # 仅当真正命中过 429 时才视为限流；纯网络/超时错误不应被当成限流而长冷却。
+    last_retry_after: float | None = None
     for attempt in range(settings.search_max_retries + 1):
         try:
             response = await client.get(url, params=params, headers=headers)
@@ -188,6 +193,7 @@ async def _fetch_with_retry(
                     settings.search_retry_max_wait,
                 )
                 wait = _extract_retry_after(response, default_wait)
+                last_retry_after = wait
                 logger.warning(
                     "%s 返回 429，等待 %.1fs 后重试（attempt %d/%d）",
                     source,
@@ -214,10 +220,13 @@ async def _fetch_with_retry(
             if exc.response.status_code != 429:
                 raise SearchApiError(source, f"HTTP {exc.response.status_code}") from exc
             last_exc = exc
+    # is_rate_limit 仅在真正命中过 429 时为 True；纯超时/网络错误为 False，
+    # 让 _run_source 走软冷却而非 5 分钟长冷却。
     raise SearchApiError(
         source,
         "请求过于频繁或服务暂时不可用，请稍后再试",
-        is_rate_limit=True,
+        is_rate_limit=last_retry_after is not None,
+        retry_after=last_retry_after,
     ) from last_exc
 
 
@@ -236,6 +245,7 @@ async def _run_source(
     operation: Any,
     *,
     timeout: float | None = None,
+    fresh: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run one source within the shared search budget and return safe status."""
     cache = get_search_cache()
@@ -249,7 +259,14 @@ async def _run_source(
             "result_count": count,
         }
 
-    if await cache.get_json(cooldown_key):
+    # fresh=True（用户主动“重新检索”）时跳过冷却读，强制全部来源重来。
+    # 这是用户显式、低频的操作，不会像自动重试那样形成风暴；失败后仍会照常
+    # 写冷却标记，保护后续自动请求。
+    if not fresh and await cache.get_json(cooldown_key):
+        # 命中冷却时不再 await 传入的协程：显式关闭，杜绝
+        # "coroutine ... was never awaited" 警告与潜在资源泄漏。
+        if asyncio.iscoroutine(operation):
+            operation.close()
         return [], status("cooldown")
     try:
         # 结果预算约束整次页面检索的响应时间；单来源超时是它的上限。
@@ -260,17 +277,37 @@ async def _run_source(
         )
         result = await asyncio.wait_for(operation, timeout=timeout or default_timeout)
         return result, status("searched", len(result))
-    except (TimeoutError, SearchApiError, httpx.HTTPError) as exc:
-        # A short Redis marker prevents one rate-limited source from delaying every request.
+    except SearchApiError as exc:
+        if exc.is_rate_limit:
+            # 真正的 429 限流：尊重服务端 Retry-After，并以 [min, max] 上下限约束，
+            # 避免 Retry-After 过小引发 429 风暴、过大又长封禁。
+            ttl = min(
+                max(
+                    exc.retry_after or settings.search_source_cooldown_min_seconds,
+                    settings.search_source_cooldown_min_seconds,
+                ),
+                settings.search_source_cooldown_seconds,
+            )
+            reason = "rate_limit"
+        else:
+            # 非限流（HTTP 5xx 等）：软冷却，避免一次瞬态失败长封禁。
+            ttl = settings.search_source_soft_cooldown_seconds
+            reason = type(exc).__name__
+        await cache.set_json(cooldown_key, {"reason": reason}, ttl=int(ttl))
+        logger.warning("search_source_failed source=%s error=%s: %s", source, type(exc).__name__, exc)
+        return [], status("failed")
+    except (TimeoutError, httpx.HTTPError) as exc:
+        # 超时/网络错误多为瞬态：软冷却给上游喘息，但不再 5 分钟长封禁，
+        # 一次 dblp 超时不再让所有用户 5 分钟拿不到结果。
         await cache.set_json(
             cooldown_key,
             {"reason": type(exc).__name__},
-            ttl=settings.search_source_cooldown_seconds,
+            ttl=settings.search_source_soft_cooldown_seconds,
         )
-        logger.warning("search_source_failed source=%s error=%s", source, exc)
+        logger.warning("search_source_failed source=%s error=%s: %s", source, type(exc).__name__, exc)
         return [], status("failed")
     except Exception as exc:
-        logger.warning("search_source_failed source=%s error=%s", source, exc)
+        logger.warning("search_source_failed source=%s error=%s: %s", source, type(exc).__name__, exc)
         return [], status("failed")
 
 
@@ -469,15 +506,29 @@ async def _search_openalex_multi_strategy_raw(
     all_papers: list[dict[str, Any]] = []
     errors: list[str] = []
     semaphore = asyncio.Semaphore(2)
+    # 单策略超时：某策略命中 429 触发重试睡眠（约 6s）会被在此截断丢弃，
+    # 其余策略照常返回，避免“一个慢策略拖垮整个 multi-strategy 被 _run_source
+    # 的 wait_for 整体掐死 → openalex 返回 0”的级联。正常策略多在 1-3s 内完成。
+    # 取 per-source 预算的一半，保证 semaphore=2 下最坏两批策略总时长 ≤ 外层 wrapper，
+    # 正常策略（多 1-3s）不受影响。
+    per_source_budget = max(1.0, min(settings.search_timeout_seconds, settings.search_result_budget_seconds) - 2)
+    strategy_timeout = max(3.0, per_source_budget / 2)
 
     async def _search_with_strategy(sort: str) -> list[dict[str, Any]]:
         async with semaphore:
-            return await search_openalex(
-                keyword,
-                limit=limit,
-                sort=sort,
-                from_publication_year=from_publication_year,
-            )
+            try:
+                return await asyncio.wait_for(
+                    search_openalex(
+                        keyword,
+                        limit=limit,
+                        sort=sort,
+                        from_publication_year=from_publication_year,
+                    ),
+                    timeout=strategy_timeout,
+                )
+            except TimeoutError:
+                errors.append(f"OpenAlex 策略 {sort} 超时跳过")
+                return []
 
     outcomes = await asyncio.gather(
         *(_search_with_strategy(sort) for sort in strategies),
@@ -658,6 +709,7 @@ async def search_papers(
     *,
     prefer_recent: bool = False,
     from_publication_year: int | None = None,
+    fresh: bool = False,
 ) -> dict[str, Any]:
     """统一联网学术搜索入口。
 
@@ -668,8 +720,9 @@ async def search_papers(
     Args:
         keyword: 搜索关键词
         limit: 返回最大数量
-        prefer_recent: 是否优先获取最新发表的论文
+        prefer_recent: 是否优先获取最新的发表的论文
         from_publication_year: 年份下限（仅返回该年份及之后的论文）
+        fresh: 为 True 时跳过缓存读、强制重新抓取（供“重新检索”入口）
 
     Returns:
         包含 papers、total、arxiv_count、semantic_count、openalex_count 的搜索结果
@@ -682,26 +735,62 @@ async def search_papers(
         ),
         keyword,
     )
-    cached = await get_search_cache().get_json(cache_key)
-    if cached and isinstance(cached.get("papers"), list):
-        cached["source_statuses"] = [
-            {"id": "cache", "label": "cache", "status": "cached", "result_count": len(cached["papers"])}
-        ]
-        return cached
+    # fresh=True 时跳过缓存读，强制重新抓取最新结果；抓取后仍会写入缓存，
+    # 让后续普通检索受益。空结果不写缓存，避免一次失败污染缓存。
+    if not fresh:
+        cached = await get_search_cache().get_json(cache_key)
+        if cached and isinstance(cached.get("papers"), list):
+            cached["source_statuses"] = [
+                {"id": "cache", "label": "cache", "status": "cached", "result_count": len(cached["papers"])}
+            ]
+            return cached
 
     # Concurrent, budgeted official metadata sources. A slow source must not
     # cancel results already obtained from the others.
-    openalex_task = _run_source("openalex", search_openalex_multi_strategy(
+    per_source_budget = max(1.0, min(settings.search_timeout_seconds, settings.search_result_budget_seconds) - 2)
+    openalex_task = asyncio.ensure_future(_run_source("openalex", search_openalex_multi_strategy(
         keyword,
         limit=max(limit * 2, 20),          # 从 limit*3 降到 limit*2，由 SS 补充剩余
         prefer_recent=prefer_recent,
         from_publication_year=from_publication_year,
-    ))
-    ss_task = _run_source("semantic_scholar", search_semantic_scholar(keyword, limit=min(limit + 5, 15)))
-    crossref_task = _run_source("crossref", search_crossref(keyword, limit=limit))
-    dblp_task = _run_source("dblp", search_dblp(keyword, limit=limit))
-    outcomes = await asyncio.gather(openalex_task, ss_task, crossref_task, dblp_task)
-    (openalex_results, openalex_status), (ss_results, ss_status), (crossref_results, crossref_status), (dblp_results, dblp_status) = outcomes
+    ), fresh=fresh))
+    ss_task = asyncio.ensure_future(
+        _run_source(
+            "semantic_scholar",
+            search_semantic_scholar(keyword, limit=min(limit + 5, 15)),
+            fresh=fresh,
+            # S2 为补充来源，且无 API Key 时恒被 429；给它比主力来源更短的超时，
+            # 让它快速失败，避免其重试睡眠（2s+4s+8s）占满预算拖慢整页。
+            timeout=max(3.0, per_source_budget * 0.6),
+        )
+    )
+    crossref_task = asyncio.ensure_future(_run_source("crossref", search_crossref(keyword, limit=limit), fresh=fresh))
+    dblp_task = asyncio.ensure_future(_run_source("dblp", search_dblp(keyword, limit=limit), fresh=fresh))
+
+    # 页面级硬截止：即使某来源的 wait_for 因故未及时返回，整页也不会超过预算。
+    # 超时后取消未完成任务，取已完成来源的结果——慢源不再拖垮整页响应。
+    page_budget = max(1.0, settings.search_result_budget_seconds)
+    done, pending = await asyncio.wait(
+        [openalex_task, ss_task, crossref_task, dblp_task],
+        timeout=page_budget,
+    )
+    for task in pending:
+        task.cancel()
+    # _run_source 内部已兜底所有异常，正常不会抛；这里仍防御性取值。
+    def _outcome(
+        task: asyncio.Future, label: str
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        if task in done and not task.cancelled():
+            try:
+                return task.result()  # type: ignore[no-any-return]
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("search_source_unexpected source=%s error=%s", label, exc)
+        return [], {"id": label, "label": label, "status": "failed", "result_count": 0}
+
+    openalex_results, openalex_status = _outcome(openalex_task, "openalex")
+    ss_results, ss_status = _outcome(ss_task, "semantic_scholar")
+    crossref_results, crossref_status = _outcome(crossref_task, "crossref")
+    dblp_results, dblp_status = _outcome(dblp_task, "dblp")
 
     # 过滤掉 arxiv 链接
     openalex_results = [p for p in openalex_results if "arxiv.org" not in (p.get("url") or "")]
@@ -734,6 +823,10 @@ async def search_papers(
         all_papers, keyword, limit=limit, top_venues=list(common_top_venues)
     )
 
+    source_statuses = [openalex_status, ss_status, crossref_status, dblp_status]
+    # 降级判定：任一来源未正常返回（failed/cooldown）即视为降级。降级结果只缓存
+    # 短 TTL，来源恢复后能尽快重取新结果，杜绝“冷却恢复但缓存继续吐旧降级结果”。
+    degraded = any(s["status"] != "searched" for s in source_statuses)
     result = {
         "papers": ranked,
         "total": len(ranked),
@@ -742,14 +835,16 @@ async def search_papers(
         "openalex_count": len(openalex_results),
         "crossref_count": len(crossref_results),
         "dblp_count": len(dblp_results),
-        "source_statuses": [openalex_status, ss_status, crossref_status, dblp_status],
+        "source_statuses": source_statuses,
+        "degraded": degraded,
     }
     if ranked:
-        await get_search_cache().set_json(
-            cache_key,
-            result,
-            ttl=settings.search_cache_ttl_seconds,
+        ttl = (
+            settings.search_cache_degraded_ttl_seconds
+            if degraded
+            else settings.search_cache_ttl_seconds
         )
+        await get_search_cache().set_json(cache_key, result, ttl=ttl)
     return result
 
 
@@ -1409,10 +1504,17 @@ async def search_web_general(query: str, limit: int = 5) -> list[dict[str, Any]]
         if len(results) >= limit:
             break
     if results:
+        # 降级结果（任一来源 failed/cooldown）只缓存短 TTL，避免来源恢复后继续吐旧结果。
+        degraded = any(s["status"] != "searched" for s in [searx_status, ddg_status])
+        ttl = (
+            settings.search_cache_degraded_ttl_seconds
+            if degraded
+            else settings.search_cache_ttl_seconds
+        )
         await cache.set_json(
             cache_key,
             {"results": results, "source_statuses": [searx_status, ddg_status]},
-            ttl=3600,
+            ttl=ttl,
         )
     logger.info("web_search_complete results=%d statuses=%s", len(results), [searx_status, ddg_status])
     return results
@@ -1578,6 +1680,7 @@ async def search_academic(
     sources: list[str] | None = None,
     search_mode: str = "structured",
     time_range: str = "2y",
+    fresh: bool = False,
 ) -> dict[str, Any]:
     """统一学术搜索：返回结构化结果，或仅生成外部检索跳转入口。"""
     academic_query = build_academic_queries(query)[0]
@@ -1613,6 +1716,7 @@ async def search_academic(
         limit=candidate_limit,
         prefer_recent=from_year is not None,
         from_publication_year=from_year,
+        fresh=fresh,
     )
     # 浏览器检索是高成本、易受页面变动影响的补充能力。先使用稳定的结构化
     # 元数据来源；只有普通检索的有效候选不足时才启动 Chromium。
@@ -1697,8 +1801,16 @@ async def search_academic(
         top_venues = list({venue for venues in STRICT_TOP_VENUES.values() for venue in venues})
     for paper in relevant:
         paper["journal_tier"] = classify_paper_tier(paper, top_venues)
+    # 顶刊顶会过滤是偏好而非硬性要求：过滤后为 0 但存在相关候选时，回退展示其余
+    # 相关论文，避免“一个都没有”的空结果体验（常见于 openalex 偶发超时、其余
+    # 来源的论文多不在顶刊白名单时）。
+    top_venue_fallback = False
     if only_top_venues:
-        relevant = [paper for paper in relevant if paper.get("journal_tier") == "顶刊/顶会"]
+        filtered = [paper for paper in relevant if paper.get("journal_tier") == "顶刊/顶会"]
+        if not filtered and relevant:
+            top_venue_fallback = True
+        else:
+            relevant = filtered
 
     relevant.sort(key=_recommendation_sort_key, reverse=True)
     return {
@@ -1708,6 +1820,7 @@ async def search_academic(
         "external_links": external_links,
         "source_statuses": source_statuses,
         "only_top_venues": only_top_venues,
+        "top_venue_fallback": top_venue_fallback,
         "search_mode": search_mode,
         "time_range": time_range,
     }
