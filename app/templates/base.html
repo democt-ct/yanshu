@@ -94,6 +94,11 @@
                 <span class="sidebar-text">AI 智能问答</span>
             </a>
 
+            <a href="/research-agent" class="sidebar-link {% if request.url.path.startswith('/research-agent') %}active{% endif %}" data-title="文献研究 Agent">
+                <span class="sidebar-icon"><i class="bi bi-diagram-3"></i></span>
+                <span class="sidebar-text">文献研究 Agent</span>
+            </a>
+
             <a href="/search" class="sidebar-link {% if request.url.path.startswith('/search') %}active{% endif %}" data-title="学术搜索">
                 <span class="sidebar-icon"><i class="bi bi-search"></i></span>
                 <span class="sidebar-text">学术搜索</span>

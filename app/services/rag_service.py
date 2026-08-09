@@ -422,13 +422,15 @@ def _rank_fused_context(
 
 
 def _paper_url(paper: dict[str, Any]) -> str:
-    """为论文构造可点击 URL；优先使用已有 url 字段，否则按来源拼接。
+    """为论文构造可点击 URL；优先跳转 DOI 对应的出版商落地页。
 
     仅返回 http/https 或相对路径形式的安全 URL，避免 XSS。
     """
-    url = paper.get("url")
+    url = search_service.canonical_publication_url(paper)
     if url:
         return _safe_url(url)
+    if paper.get("url"):
+        return _safe_url(str(paper["url"]))
     source = paper.get("source", "")
     pid = paper.get("paper_id", "")
     if source == "arxiv" and pid:
@@ -1214,6 +1216,9 @@ async def stream_answer(
         "stream": True,
         "temperature": 0.3,
         "max_tokens": max_tokens,
+        # 推理型模型在长检索上下文下可能把输出预算全部消耗在 reasoning_content，
+        # 最终 content 为空。降低推理强度，优先保证面向用户的正文输出。
+        "reasoning_effort": "low",
     }
 
     # 并发控制：按模式取信号量，满则排队等待；超时提示繁忙而非报错。
@@ -1274,13 +1279,15 @@ async def _stream_llm_with_retry(
     client = get_async_client()
     last_exc: Exception | None = None
     yielded_any = False
+    request_payload = dict(payload)
     for attempt in range(3):
+        attempt_yielded = False
         try:
             async with client.stream(
                 "POST",
                 f"{settings.llm_base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {settings.llm_api_key}"},
-                json=payload,
+                json=request_payload,
                 follow_redirects=True,
             ) as response:
                 try:
@@ -1292,7 +1299,16 @@ async def _stream_llm_with_retry(
                         exc.response.status_code,
                         error_text.decode()[:500],
                     )
-                    # 5xx 可重试（此处尚未产出任何 token），4xx 直接失败
+                    # 不支持 reasoning_effort 的兼容网关通常返回 400/404/422；
+                    # 移除该可选参数后重试一次，保留对其他 OpenAI 兼容服务的支持。
+                    if (
+                        exc.response.status_code in (400, 404, 422)
+                        and "reasoning_effort" in request_payload
+                    ):
+                        request_payload.pop("reasoning_effort", None)
+                        last_exc = exc
+                        continue
+                    # 5xx 可重试（此处尚未产出任何 token），其余 4xx 直接失败
                     if exc.response.status_code >= 500:
                         last_exc = exc
                         await asyncio.sleep(min(2**attempt, 4))
@@ -1320,9 +1336,14 @@ async def _stream_llm_with_retry(
                     # 无论 content 是否暂时为空，都不能把它回传或持久化到会话记录中。
                     if content:
                         yielded_any = True
+                        attempt_yielded = True
                         yield content
-            # 流式请求成功完成，直接结束
-            break
+            if attempt_yielded:
+                # 流式请求成功且产出正文，正常结束。
+                break
+            last_exc = RuntimeError("LLM stream completed without content")
+            logger.warning("LLM 流正常结束但 content 为空 (attempt %d/3)", attempt + 1)
+            await asyncio.sleep(min(2**attempt, 4))
         except LLMStreamError:
             raise
         except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
@@ -1347,6 +1368,8 @@ async def _stream_llm_with_retry(
             raise LLMStreamError("无法连接到 AI 服务，请检查网络配置和 LLM_BASE_URL") from last_exc
         if isinstance(last_exc, httpx.TimeoutException):
             raise LLMStreamError("AI 服务响应超时，请稍后重试") from last_exc
+        if isinstance(last_exc, RuntimeError):
+            raise LLMStreamError("AI 服务未返回正文，请稍后重试") from last_exc
         raise LLMStreamError("调用 AI 服务时出错，请稍后重试") from last_exc
 
 
@@ -1500,6 +1523,7 @@ def build_citations_list(
                 {
                     "number": i,
                     "type": "local",
+                    "evidence_level": "full_text",
                     "title": doc_title,
                     "url": f"/documents/{item.document_id}",
                     "page": page,
@@ -1515,6 +1539,7 @@ def build_citations_list(
                 {
                     "number": i,
                     "type": "wiki",
+                    "evidence_level": "curated_summary",
                     "title": item.title,
                     "url": f"/wiki/{item.page_type}/{item.slug}",
                     "page": None,
@@ -1531,6 +1556,9 @@ def build_citations_list(
             {
                 "number": i,
                 "type": "web",
+                "evidence_level": (
+                    "abstract" if str(paper.get("abstract") or "").strip() else "metadata"
+                ),
                 "title": paper.get("title", ""),
                 "url": url,
                 "page": None,

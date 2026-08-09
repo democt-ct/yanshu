@@ -268,7 +268,7 @@ class TestParseOpenalexResults:
         assert len(papers) == 1
         assert papers[0]["abstract"] == ""
 
-    def test_prefers_article_landing_page_over_openalex_record(self):
+    def test_prefers_doi_resolver_over_openalex_locations(self):
         data = {
             "results": [
                 {
@@ -290,7 +290,8 @@ class TestParseOpenalexResults:
 
         paper = _parse_openalex_results(data)[0]
 
-        assert paper["url"] == "https://publisher.example/article/123"
+        assert paper["doi"] == "10.1000/example"
+        assert paper["url"] == "https://doi.org/10.1000/example"
         assert paper["open_access_url"] == "https://repository.example/record/123"
 
     def test_uses_doi_when_openalex_has_no_article_landing_page(self):

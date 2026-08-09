@@ -10,6 +10,7 @@ from app.models.message import Message
 from app.models.note import Note
 from app.models.qa_run import QaRun
 from app.models.recommendation import DirectionProfile, RecommendedPaper, VenueAlias
+from app.models.research_run import ResearchRun
 from app.models.resource import Resource
 from app.models.user import User
 from app.models.wiki_link import WikiLink
@@ -26,6 +27,7 @@ __all__ = [
     "Note",
     "PaperBookmark",
     "QaRun",
+    "ResearchRun",
     "RecommendedPaper",
     "Resource",
     "User",

@@ -23,6 +23,7 @@ from app.routers import (
     library,
     notes,
     qa_runs,
+    research_agent,
     resources,
     search,
     teacher,
@@ -40,6 +41,10 @@ logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+# httpx 的 INFO 请求日志会包含完整查询串；部分学术来源把 API key 放在
+# query parameter 中，因此生产与本地日志都只保留 warning 以上级别。
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
@@ -199,6 +204,7 @@ app.include_router(eval.router)
 app.include_router(library.router)
 app.include_router(chat.router)
 app.include_router(qa_runs.router)
+app.include_router(research_agent.router)
 app.include_router(wiki.router)
 app.include_router(search.router)
 app.include_router(bookmarks.router)

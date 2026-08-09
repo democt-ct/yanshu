@@ -134,6 +134,7 @@ class TestBuildCitationsList:
         result = build_citations_list([chunk])
         assert len(result) == 1
         assert result[0]["type"] == "local"
+        assert result[0]["evidence_level"] == "full_text"
         assert result[0]["title"] == "文献A"
         assert result[0]["page"] == 1
         assert result[0]["number"] == 1
@@ -150,6 +151,7 @@ class TestBuildCitationsList:
         result = build_citations_list([page])
         assert len(result) == 1
         assert result[0]["type"] == "wiki"
+        assert result[0]["evidence_level"] == "curated_summary"
         assert result[0]["title"] == "深度学习"
 
     def test_web_paper_citations(self):
@@ -160,6 +162,7 @@ class TestBuildCitationsList:
         result = build_citations_list([], [paper])
         assert len(result) == 1
         assert result[0]["type"] == "web"
+        assert result[0]["evidence_level"] == "metadata"
         assert result[0]["title"] == "Web Paper"
         assert result[0]["url"] == "http://example.com"
 
@@ -594,6 +597,10 @@ class TestSafeUrl:
 
     def test_paper_url_uses_safe_url_and_fallbacks(self):
         assert _paper_url({"url": "javascript:alert(1)"}) == ""
+        assert _paper_url({
+            "doi": "10.1000/example",
+            "url": "https://openalex.org/works/W123",
+        }) == "https://doi.org/10.1000/example"
         assert _paper_url({"source": "arxiv", "paper_id": "123"}) == "https://arxiv.org/abs/123"
         assert _paper_url({"source": "semantic_scholar", "paper_id": "456"}) == "https://www.semanticscholar.org/paper/456"
         assert _paper_url({"source": "openalex", "paper_id": "W123"}) == "https://openalex.org/works/W123"
@@ -793,6 +800,38 @@ class TestStreamLlmWithRetry:
                 pass
 
         assert call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_empty_content_retries_then_raises(self):
+        """只有 reasoning、没有正文时必须重试，不能被当作成功回答。"""
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}'
+                yield "data: [DONE]"
+
+        call_count = 0
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        with patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ), patch(
+            "app.services.rag_service.asyncio.sleep", new_callable=AsyncMock
+        ), pytest.raises(LLMStreamError, match="未返回正文"):
+            async for _ in _stream_llm_with_retry(self._payload()):
+                pass
+
+        assert call_count == 3
 
 
 class TestRetrieveContextFailure:

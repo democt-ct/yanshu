@@ -22,6 +22,33 @@
 
 ## 1. 项目概述
 
+### 1.3 文献综述 Agent（第一期）
+
+`POST /research-agent/run` 提供受控、只读的研究工作流。后端固定白名单工具和 2--4 步预算，模型只在最后依据检索证据撰写综述，不具备任意工具、URL、SQL 或命令执行权限。
+
+```text
+topic → local_retrieve + academic_search → write_report → research_runs
+```
+
+- `local_retrieve` 复用 `retrieve_context`，始终传入当前用户 ID，确保私有文献隔离。
+- `academic_search` 复用统一学术搜索服务，只返回公开元数据。
+- 公开论文链接由统一规范化策略生成：优先 DOI 对应的出版商/期刊落地页，其次使用出版商、开放获取或预印本页面，最后才回退到学术聚合记录页；学术搜索、RAG 和 Research Agent 共用该策略。
+- `write_report` 复用 `stream_answer(mode="survey")`，不能调用额外工具。
+- `research_runs` 记录计划、步骤、来源、耗时和结果；取消、重试和评测可在此基础上继续扩展。
+
+#### 分层证据与充足度
+
+研究 Agent 不把所有搜索结果视为同等证据：
+
+| evidence_level | 来源 | 是否进入结论生成 |
+| --- | --- | --- |
+| `full_text` | 用户可访问文献的正文分块 | 是 |
+| `curated_summary` | 实验室 Wiki | 是 |
+| `abstract` | 公开论文摘要 | 是 |
+| `metadata` | 只有标题、作者、DOI 等元数据 | 否，仅用于论文发现 |
+
+每次运行根据独立全文数、Wiki 数、公开摘要数、可用来源总量和来源多样性计算 `high / medium / low`，结果持久化在 `research_runs.evidence_assessment`。报告顶部固定展示证据等级和资料缺口；当检索结果全部为元数据时，不生成研究结论。
+
 ### 1.1 目标
 
 构建一个面向高校实验室的综合管理系统，提供以下核心能力：

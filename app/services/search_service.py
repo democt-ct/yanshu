@@ -70,7 +70,7 @@ NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
 
 SEARCH_MODES = {"structured", "redirect"}
 ACADEMIC_TIME_RANGES = {"2y", "5y", "all"}
-ACADEMIC_SEARCH_CACHE_VERSION = "v3"
+ACADEMIC_SEARCH_CACHE_VERSION = "v4"
 
 # Backward-compatible alias for templates and callers added before the navigation registry.
 PUBLIC_ACADEMIC_SOURCES = NAVIGATION_ACADEMIC_SOURCES
@@ -464,6 +464,7 @@ async def search_semantic_scholar(keyword: str, limit: int = 10) -> list[dict[st
                 "title": item.get("title", ""),
                 "authors": ", ".join(authors) if authors else "",
                 "abstract": item.get("abstract", ""),
+                "doi": _normalize_doi(external_ids.get("DOI")),
                 # Semantic Scholar 的 url 通常是其聚合页。优先交给 DOI/arXiv
                 # 落地页，方便用户直接阅读原文或进入出版商页面。
                 "url": _preferred_semantic_scholar_url(item, external_ids),
@@ -656,6 +657,7 @@ async def search_crossref(keyword: str, limit: int = 10) -> list[dict[str, Any]]
         papers.append({
             "source": "crossref", "paper_id": doi, "title": title, "authors": authors,
             "abstract": re.sub(r"<[^>]+>", "", item.get("abstract") or ""),
+            "doi": _normalize_doi(doi),
             "url": _doi_resolver_url(doi) or item.get("URL", ""), "published_date": year,
             "venue": (item.get("container-title") or [""])[0],
             "cited_by_count": item.get("is-referenced-by-count", 0) or 0,
@@ -693,10 +695,12 @@ async def search_dblp(keyword: str, limit: int = 10) -> list[dict[str, Any]]:
         info = hit.get("info", {})
         title = info.get("title", "")
         key = info.get("key", "")
+        article_url, doi = _dblp_article_url(info)
         papers.append({
             "source": "dblp", "paper_id": key, "title": title,
             "authors": _normalize_dblp_authors(info.get("authors")),
-            "abstract": "", "url": info.get("url") or (f"https://dblp.org/rec/{key}" if key else ""),
+            "abstract": "", "doi": doi,
+            "url": article_url or info.get("url") or (f"https://dblp.org/rec/{key}" if key else ""),
             "published_date": str(info.get("year") or ""), "venue": info.get("venue") or info.get("booktitle") or "",
             "cited_by_count": 0,
         })
@@ -925,9 +929,10 @@ def _parse_openalex_results(data: dict[str, Any]) -> list[dict[str, Any]]:
         primary_landing_url = _location_landing_url(primary_location)
         best_oa_location = item.get("best_oa_location") or {}
         open_access_url = _location_landing_url(best_oa_location)
+        doi = _normalize_doi(item.get("doi"))
         url = (
-            primary_landing_url
-            or _doi_resolver_url(item.get("doi"))
+            _doi_resolver_url(doi)
+            or primary_landing_url
             or open_access_url
             or (f"https://openalex.org/works/{oa_id}" if oa_id else "")
         )
@@ -945,6 +950,7 @@ def _parse_openalex_results(data: dict[str, Any]) -> list[dict[str, Any]]:
                 "title": item.get("title") or "",
                 "authors": ", ".join(authors) if authors else "",
                 "abstract": abstract,
+                "doi": doi,
                 "url": url,
                 "published_date": str(item.get("publication_year") or ""),
                 "venue": venue_name,
@@ -969,8 +975,69 @@ def _doi_resolver_url(doi: Any) -> str:
     """Normalize a DOI value into its stable article landing URL."""
     if not isinstance(doi, str):
         return ""
-    normalized = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", doi.strip(), flags=re.I)
+    normalized = _normalize_doi(doi)
     return f"https://doi.org/{normalized}" if normalized else ""
+
+
+def _normalize_doi(doi: Any) -> str:
+    """Return a bare DOI from either a DOI value or a doi.org resolver URL."""
+    if not isinstance(doi, str):
+        return ""
+    normalized = re.sub(
+        r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)",
+        "",
+        doi.strip(),
+        flags=re.I,
+    )
+    return normalized if re.match(r"^10\.\d{4,9}/\S+$", normalized, flags=re.I) else ""
+
+
+def _dblp_article_url(info: dict[str, Any]) -> tuple[str, str]:
+    """Prefer DBLP's electronic-edition link over its metadata record page."""
+    electronic_editions = info.get("ee") or []
+    if isinstance(electronic_editions, str):
+        electronic_editions = [electronic_editions]
+    if not isinstance(electronic_editions, list):
+        return "", ""
+    safe_urls = [
+        value.strip()
+        for value in electronic_editions
+        if isinstance(value, str) and value.strip().startswith(("https://", "http://"))
+    ]
+    for url in safe_urls:
+        doi = _normalize_doi(url)
+        if doi:
+            return _doi_resolver_url(doi), doi
+    return (safe_urls[0], "") if safe_urls else ("", "")
+
+
+def canonical_publication_url(paper: dict[str, Any]) -> str:
+    """Resolve a user-facing publication URL, preferring DOI publisher landing pages."""
+    doi = _normalize_doi(paper.get("doi"))
+    if not doi:
+        doi = _normalize_doi(paper.get("paper_id"))
+    if doi:
+        return _doi_resolver_url(doi)
+    url = paper.get("url")
+    if isinstance(url, str) and url.strip().startswith(("https://", "http://")):
+        return url.strip()
+    return ""
+
+
+def _publication_url_priority(url: str) -> int:
+    """Rank article links above metadata-aggregator record pages."""
+    if not url:
+        return 0
+    lower = url.lower()
+    if "doi.org/" in lower:
+        return 100
+    if any(domain in lower for domain in ("openalex.org/", "semanticscholar.org/", "dblp.org/")):
+        return 10
+    if "arxiv.org/" in lower:
+        return 40
+    if "pubmed.ncbi.nlm.nih.gov/" in lower:
+        return 50
+    return 70
 
 
 def _preferred_semantic_scholar_url(item: dict[str, Any], external_ids: dict[str, Any]) -> str:
@@ -1632,6 +1699,7 @@ def _merge_academic_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]
             continue
         if key not in merged:
             item = dict(paper)
+            item["url"] = canonical_publication_url(item)
             item["sources"] = [paper.get("source", "unknown")]
             merged[key] = item
             title_keys[title_key] = key
@@ -1641,9 +1709,14 @@ def _merge_academic_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]
         if source not in current["sources"]:
             current["sources"].append(source)
         # 优先保留有摘要、期刊、引用量的结构化记录。
-        for field in ("abstract", "authors", "venue", "published_date", "url"):
+        for field in ("abstract", "authors", "venue", "published_date", "doi"):
             if not current.get(field) and paper.get(field):
                 current[field] = paper[field]
+        current_url = canonical_publication_url(current)
+        candidate_url = canonical_publication_url(paper)
+        if _publication_url_priority(candidate_url) > _publication_url_priority(current_url):
+            current_url = candidate_url
+        current["url"] = current_url
         current["cited_by_count"] = max(
             current.get("cited_by_count", 0) or 0,
             paper.get("cited_by_count", 0) or 0,

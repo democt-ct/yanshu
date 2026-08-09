@@ -85,9 +85,13 @@
         <div class="d-flex w-100 justify-content-between align-items-start">
             <div class="flex-grow-1">
                 <h5 class="mb-2 fw-bold">
-                    <a href="{{ paper.url }}" target="_blank" class="text-decoration-none">
+                    {% if paper.url %}
+                    <a href="{{ paper.url }}" target="_blank" rel="noopener noreferrer" class="text-decoration-none">
                         {{ paper.title }}
                     </a>
+                    {% else %}
+                    {{ paper.title }}
+                    {% endif %}
                     <span class="badge bg-secondary ms-1">{{ paper.source }}</span>
                     {% if paper.sources and paper.sources|length > 1 %}
                     <span class="badge bg-light text-dark border ms-1">{{ paper.sources|length }} 个来源</span>
@@ -132,6 +136,11 @@
                 {% endif %}
             </div>
             <div class="ms-3 text-nowrap d-flex flex-column gap-2">
+                {% if paper.url %}
+                <a href="{{ paper.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+                    <i class="bi bi-box-arrow-up-right me-1"></i>期刊/原文
+                </a>
+                {% endif %}
                 <form action="/library/quality" method="post" class="d-inline">
                     <input type="hidden" name="source" value="{{ paper.source }}">
                     <input type="hidden" name="paper_id" value="{{ paper.paper_id }}">

@@ -88,7 +88,7 @@ async def test_search_papers_mock():
     assert results["papers"][0]["sources"] == ["openalex", "semantic_scholar"]
     assert results["papers"][0]["cited_by_count"] == 12
     cache_key = cache.set_json.await_args.args[0]
-    assert "academic:v3:limit2" in cache_key
+    assert "academic:v4:limit2" in cache_key
 
 
 @pytest.mark.asyncio
@@ -157,6 +157,7 @@ async def test_search_dblp_normalizes_structured_record():
             "year": "2024",
             "venue": "TestConf",
             "url": "https://dblp.org/rec/conf/test/Example",
+            "ee": "https://doi.org/10.1000/dblp-example",
         }}]}}
     }
     client = MagicMock()
@@ -166,6 +167,8 @@ async def test_search_dblp_normalizes_structured_record():
 
     assert papers[0]["source"] == "dblp"
     assert papers[0]["title"] == "DBLP paper"
+    assert papers[0]["doi"] == "10.1000/dblp-example"
+    assert papers[0]["url"] == "https://doi.org/10.1000/dblp-example"
 
 
 @pytest.mark.asyncio
@@ -204,3 +207,30 @@ def test_merge_academic_papers_tolerates_list_authors():
     merged = _merge_academic_papers(papers)
     assert len(merged) == 1
     assert set(merged[0]["sources"]) == {"dblp", "openalex"}
+
+
+def test_merge_academic_papers_prefers_doi_over_aggregator_url():
+    papers = [
+        {
+            "source": "openalex",
+            "paper_id": "W123",
+            "title": "Some Paper",
+            "authors": "Alice Zhang",
+            "published_date": "2024",
+            "url": "https://openalex.org/works/W123",
+        },
+        {
+            "source": "crossref",
+            "paper_id": "10.1000/example",
+            "doi": "10.1000/example",
+            "title": "Some Paper",
+            "authors": "Alice Zhang",
+            "published_date": "2024",
+            "url": "https://doi.org/10.1000/example",
+        },
+    ]
+
+    merged = _merge_academic_papers(papers)
+
+    assert len(merged) == 1
+    assert merged[0]["url"] == "https://doi.org/10.1000/example"

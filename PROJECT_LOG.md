@@ -1,5 +1,40 @@
 # 项目修改日志
 
+## 2026-08-09 Research Agent 生产部署
+
+- 通过 SSH 将 Research Agent、分层证据、学术论文期刊落地页及两条 Alembic 迁移发布到新阿里云 ECS `47.116.106.3`；远端部署前 Git 工作区干净，并保留 `/tmp/lab-management-pre-agent-20260809.tar` 作为回滚备份。
+- 生产镜像构建后，在一次性容器中执行本次相关 Ruff 与测试：Ruff 通过，Agent/RAG/学术搜索 `135 passed`；本地隔离真实密钥并准备 tiktoken 缓存后，完整测试 `406 passed`。
+- 数据库由 `d2e3f4a5b6c7` 升级至 `f4a5b6c7d8e9 (head)`；app、Celery worker 与 beat 使用新镜像重建，容器和 PostgreSQL 健康检查通过，公网 `/health/ready` 返回 200，Research Agent 静态脚本返回 200。
+- 部署日志发现生产环境把 `EMBEDDING_PROVIDER=dashscope` 与 OpenAI 兼容地址 `/compatible-mode/v1` 混用，导致 Celery 文档向量化返回 404；已改为 `EMBEDDING_PROVIDER=openai` 并重建服务，真实冒烟请求与文档批处理均确认返回 1024 维向量。
+- 因错误配置失败的两篇文档及一篇历史卡住文档已重新投递；首篇确认完成并生成 126 个 chunks，其余任务已由单并发 worker 接收，最终状态需在 SSH 连接恢复后复核。
+
+## 2026-08-09 学术论文期刊落地页统一
+
+- 统一论文点击链接优先级：DOI 解析页（跳转出版商/期刊）→ 出版商或开放获取落地页 → 预印本页 → OpenAlex、Semantic Scholar、DBLP 聚合记录页兜底。
+- OpenAlex 与 Semantic Scholar 结果保留标准 DOI；Crossref 直接使用 DOI；DBLP 新增 `ee` 电子出版页解析，避免默认跳到 DBLP 元数据记录。
+- 跨源去重合并时会用 DOI/出版页替换低优先级聚合页；RAG 和 Research Agent 引用复用同一链接规则。
+- 学术搜索结果增加“期刊/原文”按钮，无有效链接时不再生成空链接；缓存版本升级为 `v4`，避免命中旧链接结果。
+- 验证：`ruff check` 通过；搜索、RAG 与 Agent 相关回归测试 `135 passed`；`git diff --check` 通过。
+
+## 2026-08-08 文献综述 Agent（第一期）
+
+- 新增受限的 `POST /research-agent/run`：只允许调用本地文献检索、公开学术检索和基于证据的综述生成，不接受客户端指定任意工具、URL、SQL 或命令。
+- 新增 `/research-agent` 演示页与侧边栏入口：展示执行计划、工具轨迹、来源和最终综述，并提供加载态、失败态和重复提交保护。
+- 新增 `research_runs` 与迁移 `e3f4a5b6c7d8`，持久化用户边界、固定执行计划、每步工具结果、来源列表、总耗时、最终报告和失败原因，便于后续观测与评测。
+- 工作流受 `max_steps`（2--4）约束；普通聊天仍复用既有 RAG 链路，只有显式调用该 API 时才进入研究 Agent。
+- Agent 工具失败改为独立降级：保留本地检索/学术搜索的失败轨迹；当两者均无可用证据时，页面展示网络或模型配置诊断，而非丢失上下文的通用 502 错误。
+- 修复推理型模型在长上下文下只返回 `reasoning_content`、正文 `content` 为空却被误判成功的问题：生成请求使用低推理强度，不支持该参数的兼容网关自动移除后重试；空正文最多重试 3 次，Agent 侧再次校验并降级为资料清单，禁止持久化空报告。
+- 将 `httpx/httpcore` 请求日志收紧到 WARNING，避免 OpenAlex 等把 API key 放在查询参数中的来源将完整密钥写入 INFO 日志。
+- 真实端到端验收：DashScope Embedding 返回 1024 维向量，LLM 流式输出正常；通过真实 JWT 请求 `/research-agent/run` 返回 HTTP 200，`local_retrieve / academic_search / write_report` 均 completed，12 条来源、最终报告 1759 字符、错误为空。
+- 验证：本地 `ruff check` 与 JavaScript 语法检查通过；`pytest tests/test_rag_service.py tests/test_research_agent.py -q` 为 69 passed（pytest cache 目录权限告警不影响用例）。
+
+## 2026-08-09 Agent 分层证据与充足度判断
+
+- 将检索资料划分为本地全文、实验室 Wiki、公开摘要与仅元数据四级；引用记录新增 `evidence_level`，页面展示各层数量和高/中/低证据等级。
+- 新增确定性证据评估：按独立全文数、Wiki、可用摘要、来源多样性与可用来源总量判断充足度，并持久化到 `research_runs.evidence_assessment`（迁移 `f4a5b6c7d8e9`）。
+- 只有标题/DOI 的联网记录只用于发现，不再进入 LLM 结论生成上下文；证据不足时报告顶部明确列出资料缺口，全部只有元数据时拒绝生成结论。
+- 真实 HTTP 验收：三步均 completed；证据等级 high，本地全文 4 篇、Wiki 2 页、公开摘要 4 篇、仅元数据 2 篇，12 条来源，报告 2039 字符；相关测试 70 passed。
+
 ## 2026-08-07 服务器迁移：旧实例到期，新实例部署上线
 
 - 旧实例 `47.121.192.204`（河源 2C2G）到期下线，迁移到新实例 `47.116.106.3`（`i-uf67klvsq4tc340g8nz5`，Ubuntu 22.04，2C2G/40G）。
