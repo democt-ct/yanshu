@@ -106,7 +106,7 @@ class Settings(BaseSettings):
     # RAG
     chunk_size: int = Field(default=300, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(default=60, alias="CHUNK_OVERLAP")
-    top_k: int = Field(default=5, alias="TOP_K")
+    top_k: int = Field(default=8, alias="TOP_K")
     max_chunks_per_doc: int = Field(default=200, alias="MAX_CHUNKS_PER_DOC")
     rag_query_rewrite_enabled: bool = Field(default=False, alias="RAG_QUERY_REWRITE_ENABLED")
     rag_rewrite_variants: int = Field(default=3, alias="RAG_REWRITE_VARIANTS")
@@ -127,6 +127,21 @@ class Settings(BaseSettings):
     rag_context_chunk_max_chars: int = Field(
         default=1600, alias="RAG_CONTEXT_CHUNK_MAX_CHARS"
     )
+    # 混合检索：向量 + 关键词双通道，RRF 融合（v2 仅对向量候选 boost）。
+    # 默认关闭：rerank 开启后关键词 boost 对排序净贡献为负（实测见 docs/LEARNING.md）
+    rag_hybrid_keyword_enabled: bool = Field(
+        default=False, alias="RAG_HYBRID_KEYWORD_ENABLED"
+    )
+    rag_hybrid_keyword_candidates: int = Field(
+        default=10, alias="RAG_HYBRID_KEYWORD_CANDIDATES"
+    )
+    # Rerank 精排：向量检索取大候选池后交叉编码器精排，把排名靠后的黄金顶进上下文
+    rag_rerank_enabled: bool = Field(default=True, alias="RAG_RERANK_ENABLED")
+    rag_rerank_model: str = Field(
+        default="BAAI/bge-reranker-v2-m3", alias="RAG_RERANK_MODEL"
+    )
+    rag_rerank_candidates: int = Field(default=15, alias="RAG_RERANK_CANDIDATES")
+    rag_rerank_top_n: int = Field(default=6, alias="RAG_RERANK_TOP_N")
     # LLM 并发控制：精读上下文重（约普通问答 10 倍 token），单独限更小并发；
     # 信号量满时请求排队等待而非报错，保护 DeepSeek 调用与服务器资源。
     llm_deep_reading_concurrency: int = Field(

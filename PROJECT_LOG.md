@@ -1,5 +1,63 @@
 # 项目修改日志
 
+## 2026-08-20 混合检索：向量 + 关键词双通道（RRF 融合）
+
+- 新增 `retrieve_chunks_keyword`：复用查询词提取（含中文边缘停用字清理），
+  ILIKE 命中计数打分 + 逐篇去重，无需 query embedding、零外部 API 成本。
+- `_rank_fused_context` 支持关键词结果按同 key RRF 融合：双通道同时命中的分块
+  排位更前；Wiki 保底与条目上限逻辑不变。
+- `retrieve_context` / `_retrieve_context_internal` 新增 `hybrid_keyword` 参数，
+  默认跟随 `RAG_HYBRID_KEYWORD_ENABLED`（默认 true），可显式关闭做 A/B。
+- 关键词打分：命中计数 × 候选池 IDF 加权（稀有术语权重更高），并在去掉分块
+  `[标题]` 重复前缀的正文上计数，避免论文标题词主导。
+- 验证：ruff 通过；`pytest` 相关 6 模块 138 passed（新增关键词排序/去重/停用字
+  清理/双通道融合单测）；伪嵌入端到端冒烟确认关键词通道与融合链路可用。
+- 实测结论（详见 `docs/LEARNING.md`）：关键词通道独立命中 3/15；融合后 A/B 显示
+  v1 在 6 条上下文窗口下为负贡献/中性，需 v2 重构（关键词改作向量候选重排的
+  boost，而非注入新候选），默认开关待 v2 落地后再评估。
+
+## 2026-08-20 Embedding 模型切换实测：免费模型不及 DashScope
+
+- 本地 DashScope 账户欠费后接入 SiliconFlow 免费 embedding（BAAI/bge-m3、
+  BAAI/bge-large-zh-v1.5，1024 维免迁移），全库重嵌入（676 分块 + 11 Wiki 页，
+  幂等脚本）后跑 golden_seed A/B。
+- 实测：DashScope text-embedding-v4 8/5 为 Recall 0.533 / NDCG 0.517 /
+  覆盖率 0.68；bge-m3 0.422 / 0.409 / 0.63；bge-large-zh-v1.5 0.400 / 0.372 /
+  0.61（均需截断 512 token 上限）。免费模型全面落后，结论记入
+  `docs/LEARNING.md`。
+- 当前 `.env` 指向 SiliconFlow bge-large-zh-v1.5（免费可用）；待用户决定：
+  充值 DashScope 恢复 text-embedding-v4（约 ¥0.5/百万 tokens）或保持免费模型。
+
+## 2026-08-20 设计驱动的检索优化：rerank 精排 + 混合 v2（免费模型）
+
+- 用户定调"坚持免费，指标提升靠设计而非换模型"。在 bge-m3 上逐设计项消融：
+  rerank（bge-reranker-v2-m3，SiliconFlow）MRR 0.628→0.767（+22%）、
+  NDCG 0.409→0.455（+11%）；混合检索 v2（关键词仅 boost 不注入）修复 v1 负贡献
+  但收益小；查询改写与放宽上下文窗口实测无益未采纳。详见 `docs/LEARNING.md`。
+- 新增 `app/services/rerank_service.py`（交叉编码器精排，失败降级原顺序）与
+  `RAG_RERANK_*` 配置；默认发货配置：RAG_RERANK_ENABLED=true、TOP_N=6、
+  RAG_HYBRID_KEYWORD_ENABLED=false（8/5/6 参数不变）。
+- 验证：ruff 通过；`pytest` 相关 7 模块 142 passed（新增 rerank 排序/截断/降级
+  单测）；golden_seed 发货配置确认 Recall 0.400 / MRR 0.767 / NDCG 0.453 /
+  覆盖率 0.627 / 文档命中 1.0。
+
+## 2026-08-20 检索参数调优：默认 top_k 5→8、每篇分块 3→5
+
+- 重建本地黄金评测集 `eval/datasets/local/golden_seed.jsonl`（25 题：15 分块 +
+  10 Wiki，方法与 08-05 一致，gitignore 不入库）。
+- 四组消融实测（真实 pgvector + DashScope embedding，25 题 × 无/有 Wiki 双模式）：
+  基线 5/3/6：分块 Recall 0.467 / MRR 0.750 / NDCG 0.492，覆盖率 0.28→0.43；
+  调优 8/5/6：Recall 0.533 / MRR 0.717 / NDCG 0.517，覆盖率 0.32→0.68（+25pp）；
+  8/5/10 覆盖率回落到 0.48（Wiki 被挤到窗口外 + 字符预算截断，详见
+  `docs/LEARNING.md`）。
+- 采纳 8/5 为默认：`TOP_K`（config 与 .env）5→8，`retrieve_chunks` /
+  `retrieve_context` / `_retrieve_context_internal` 默认每篇分块 3→5；
+  评测 runner 默认与 `/eval` 表单同步（Top-K 8、每篇 5 块）；上下文条目数保持 6，
+  成本不变。
+- 验证：`ruff check app tests eval` 通过；`pytest tests/test_eval_runners.py
+  tests/test_rag_service.py -q` 通过；黄金集为本地重建，指标与 08-05 旧黄金集
+  不直接可比，新基线可本地复现。
+
 ## 2026-08-09 Research Agent 生产部署
 
 - 通过 SSH 将 Research Agent、分层证据、学术论文期刊落地页及两条 Alembic 迁移发布到新阿里云 ECS `47.116.106.3`；远端部署前 Git 工作区干净，并保留 `/tmp/lab-management-pre-agent-20260809.tar` 作为回滚备份。

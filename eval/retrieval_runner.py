@@ -20,8 +20,8 @@ from eval.metrics import mean, mrr_at_k, ndcg_at_k, recall_at_k, safe_div
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TOP_K = 5
-DEFAULT_MAX_CHUNKS_PER_DOC = 3
+DEFAULT_TOP_K = 8
+DEFAULT_MAX_CHUNKS_PER_DOC = 5
 
 
 def _item_id(item: Any) -> str:

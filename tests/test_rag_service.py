@@ -20,6 +20,7 @@ from app.services.rag_service import (
     _stream_llm_with_retry,
     build_citations_list,
     retrieve_chunks,
+    retrieve_chunks_keyword,
     retrieve_context,
     retrieve_general_web_results,
     retrieve_web_papers,
@@ -102,6 +103,86 @@ class TestRankFusedContext:
 
         assert local_items == [first]
         assert web_papers == []
+
+    def test_dual_channel_chunk_prioritized(self):
+        """同时命中向量与关键词通道的分块获得更高融合分。"""
+        first = _make_chunk("first", {"document_id": "doc-1"})
+        second = _make_chunk("second", {"document_id": "doc-2"})
+        first.id = "chunk-1"
+        second.id = "chunk-2"
+
+        local_items, _ = _rank_fused_context(
+            [([first, second], [], [])],
+            keyword_results=[[second]],
+            local_limit=2,
+            web_limit=1,
+        )
+        # second 在向量第 2、关键词第 1：融合分高于只在向量第 1 的 first
+        assert local_items == [second, first]
+
+    def test_keyword_only_chunk_not_injected(self):
+        """v2：关键词独有（向量未召回）的条目不注入最终上下文。"""
+        first = _make_chunk("first", {"document_id": "doc-1"})
+        kw_only = _make_chunk("keyword-only", {"document_id": "doc-9"})
+        first.id = "chunk-1"
+        kw_only.id = "chunk-9"
+
+        local_items, _ = _rank_fused_context(
+            [([first], [], [])],
+            keyword_results=[[kw_only, first]],
+            local_limit=2,
+            web_limit=1,
+        )
+
+        assert local_items == [first]
+
+
+class TestRetrieveChunksKeyword:
+    """关键词检索通道：边缘停用字清理、命中计数排序、逐篇去重。"""
+
+    @staticmethod
+    def _make_chunk(content: str, document_id: str, chunk_index: int) -> MagicMock:
+        chunk = _make_chunk(content, {"document_id": document_id})
+        chunk.id = f"{document_id}-{chunk_index}"
+        chunk.chunk_index = chunk_index
+        return chunk
+
+    @pytest.mark.asyncio
+    async def test_no_keywords_returns_empty(self):
+        db = AsyncMock()
+        result = await retrieve_chunks_keyword(db, "hi")
+        assert result == []
+        db.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_edge_stop_words_stripped_from_chinese_keyword(self):
+        """'的消融实验中' 应清理为 '消融实验' 参与匹配。"""
+        db = AsyncMock()
+        hit = self._make_chunk("本文在DCM-RTDETR消融实验中的FPS计算如下", "doc-1", 0)
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = [hit]
+        db.execute.return_value = mock_result
+
+        result = await retrieve_chunks_keyword(
+            db, "在DCM-RTDETR的消融实验中，FPS是如何计算的？"
+        )
+        assert result == [hit]
+
+    @pytest.mark.asyncio
+    async def test_ranks_by_hit_count_and_dedupes_per_doc(self):
+        db = AsyncMock()
+        c1 = self._make_chunk("消融实验 消融实验 消融实验 FPS FPS", "doc-1", 0)
+        c2 = self._make_chunk("消融实验 FPS", "doc-1", 1)
+        c3 = self._make_chunk("消融实验 消融实验 FPS", "doc-2", 0)
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = [c1, c2, c3]
+        db.execute.return_value = mock_result
+
+        result = await retrieve_chunks_keyword(
+            db, "消融实验 FPS", top_k=5, max_chunks_per_doc=1
+        )
+
+        assert result == [c1, c3]
 
 
 class TestFormatWebContext:

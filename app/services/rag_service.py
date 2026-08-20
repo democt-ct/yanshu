@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import math
 import re
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -18,6 +19,7 @@ from app.models.wiki_page import WikiPage
 from app.services import search_service
 from app.services.embedding_service import embed_text, embed_texts
 from app.services.http_client import get_async_client
+from app.services.rerank_service import rerank_chunks
 from app.services.stop_signal_service import StopSignal
 from app.services.wiki_markdown import strip_wiki_frontmatter
 
@@ -375,6 +377,7 @@ def _limit_context_text(text: str, max_chars: int) -> str:
 
 def _rank_fused_context(
     results: list[tuple[list[Any], list[Any], list[dict[str, Any]]]],
+    keyword_results: list[list[Any]] | None = None,
     *,
     local_limit: int,
     web_limit: int,
@@ -383,6 +386,10 @@ def _rank_fused_context(
 
     查询改写会带来多个候选排序。直接拼接会放大低相关资料；RRF 会优先保留
     在原始查询和改写查询中都排名靠前的条目，且不依赖数据库返回额外评分字段。
+    keyword_results 为每路查询的关键词检索分块列表（v2：仅作 boost）。
+    关键词只对"已入选向量候选"的分块加分——双通道同时命中排得更前；
+    关键词独有（向量未召回）的条目不注入最终上下文，避免低精度关键词
+    挤占向量命中的名额（v1 实测负贡献，见 docs/LEARNING.md）。
     """
     rrf_k = 60
     local_scores: dict[str, float] = {}
@@ -390,7 +397,9 @@ def _rank_fused_context(
     web_scores: dict[str, float] = {}
     web_items: dict[str, dict[str, Any]] = {}
 
-    for chunks, wiki_pages, papers in results:
+    for entry in results:
+        chunks, wiki_pages = entry[0], entry[1]
+        papers = entry[-1]
         for rank, item in enumerate([*chunks, *wiki_pages], start=1):
             key = f"{type(item).__name__}:{item.id}"
             local_items.setdefault(key, item)
@@ -402,6 +411,13 @@ def _rank_fused_context(
                 continue
             web_items.setdefault(key, paper)
             web_scores[key] = web_scores.get(key, 0.0) + 1 / (rrf_k + rank)
+
+    if keyword_results:
+        for keyword_chunks in keyword_results:
+            for rank, item in enumerate(keyword_chunks, start=1):
+                key = f"{type(item).__name__}:{item.id}"
+                if key in local_scores:
+                    local_scores[key] += 1 / (rrf_k + rank)
 
     ranked_local = sorted(local_items, key=lambda key: (-local_scores[key], key))
     ranked_web = sorted(web_items, key=lambda key: (-web_scores[key], key))
@@ -554,6 +570,30 @@ def _extract_search_keywords(query: str) -> list[str]:
     return keywords
 
 
+# 中文关键词边缘停用字：提取到的连续中文串常带"的/中/是"等前后缀，
+# 去掉后子串匹配更稳（"的消融实验中" → "消融实验"）
+_CHINESE_EDGE_STOPS = frozenset("的了吗在中是和与及等或但而上下里")
+
+
+def _clean_keyword(keyword: str) -> str:
+    """去掉中文关键词首尾的常见停用字，短于 2 字返回空串。"""
+    keyword = keyword.strip()
+    while keyword and keyword[0] in _CHINESE_EDGE_STOPS:
+        keyword = keyword[1:]
+    while keyword and keyword[-1] in _CHINESE_EDGE_STOPS:
+        keyword = keyword[:-1]
+    return keyword if len(keyword) >= 2 else ""
+
+
+def _chunk_body(content: str) -> str:
+    """去掉分块开头的 [标题] 前缀（每块重复，会稀释正文关键词权重）。"""
+    if content.startswith("["):
+        end = content.find("]")
+        if end != -1:
+            return content[end + 1 :]
+    return content
+
+
 async def retrieve_chunks(
     db: AsyncSession,
     query: str,
@@ -563,7 +603,7 @@ async def retrieve_chunks(
     document_ids: list[UUID] | None = None,
     similarity_threshold: float = 0.3,
     query_vector: list[float] | None = None,
-    max_chunks_per_doc: int = 3,
+    max_chunks_per_doc: int = 5,
 ) -> list[DocumentChunk]:
     """检索与查询最相关的文献分块。
 
@@ -633,6 +673,93 @@ async def retrieve_chunks(
             break
 
     return deduped_chunks
+
+
+async def retrieve_chunks_keyword(
+    db: AsyncSession,
+    query: str,
+    *,
+    top_k: int = 5,
+    max_chunks_per_doc: int = 3,
+    research_direction: str | None = None,
+    document_ids: list[UUID] | None = None,
+    user_id: UUID | None = None,
+) -> list[DocumentChunk]:
+    """关键词检索文献分块：按查询词 ILIKE 命中数打分，与向量检索互补。
+
+    中文/英文关键词由 _extract_search_keywords 提取（含边缘停用字清理）；
+    命中计数在去掉 [标题] 前缀的正文上按候选池 IDF 加权（稀有术语权重更高，
+    论文标题高频词权重被压低），逐篇去重后取前 top_k。无需 query embedding，
+    对方法名/术语/数值类细节题是向量通道的有效补充。
+
+    Returns:
+        按命中分排序、逐篇去重后的分块列表；无可提取关键词或无命中时返回空列表。
+    """
+    from app.models.document import Document
+
+    keywords: list[str] = []
+    seen: set[str] = set()
+    for raw in _extract_search_keywords(query):
+        cleaned = _clean_keyword(raw)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            keywords.append(cleaned)
+    if not keywords:
+        return []
+
+    candidate_limit = min(max(top_k * 3, len(keywords)), 200)
+    stmt = (
+        select(DocumentChunk)
+        .join(Document)
+        .where(or_(*[DocumentChunk.content.ilike(f"%{kw}%") for kw in keywords]))
+        .limit(candidate_limit)
+    )
+    if document_ids:
+        stmt = stmt.where(Document.id.in_(document_ids))
+    else:
+        stmt = stmt.where(Document.is_temporary.is_(False))
+        if research_direction:
+            stmt = stmt.where(Document.research_direction == research_direction)
+        elif user_id is not None:
+            stmt = stmt.where(Document.user_id == user_id)
+
+    result = await db.execute(stmt)
+    candidates = list(result.scalars().all())
+
+    lowered = [kw.lower() for kw in keywords]
+    # 候选池内 IDF 加权：避免"标题重复词"（如每块都带论文名）主导打分
+    total_candidates = max(len(candidates), 1)
+    doc_freq = dict.fromkeys(lowered, 0)
+    for chunk in candidates:
+        low = _chunk_body(chunk.content or "").lower()
+        for kw in lowered:
+            if kw in low:
+                doc_freq[kw] += 1
+    idf = {
+        kw: math.log((total_candidates + 1) / (doc_freq[kw] + 1)) + 1
+        for kw in lowered
+    }
+
+    scored: list[tuple[float, int, DocumentChunk]] = []
+    for chunk in candidates:
+        content_lower = _chunk_body(chunk.content or "").lower()
+        hits = sum(content_lower.count(kw) * idf[kw] for kw in lowered)
+        if hits > 0:
+            scored.append((hits, int(getattr(chunk, "chunk_index", 0) or 0), chunk))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+
+    # 逐篇去重，与向量通道口径一致
+    doc_counts: dict[UUID, int] = {}
+    deduped: list[DocumentChunk] = []
+    for _hits, _index, chunk in scored:
+        count = doc_counts.get(chunk.document_id, 0)
+        if count >= max_chunks_per_doc:
+            continue
+        doc_counts[chunk.document_id] = count + 1
+        deduped.append(chunk)
+        if len(deduped) >= top_k:
+            break
+    return deduped
 
 
 async def retrieve_wiki_pages(
@@ -880,13 +1007,14 @@ async def retrieve_context(
     query: str,
     user_id: UUID,
     top_k: int | None = None,
-    max_chunks_per_doc: int = 3,
+    max_chunks_per_doc: int = 5,
     research_direction: str | None = None,
     document_ids: list[UUID] | None = None,
     include_web: bool = False,
     include_wiki: bool = True,
     rewrite_query: bool = False,
     stop_signal: StopSignal | None = None,
+    hybrid_keyword: bool | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """同时检索本地文献、wiki 页面和联网搜索结果。
 
@@ -902,6 +1030,8 @@ async def retrieve_context(
                            片段级召回，代价是同一篇文献占据更多上下文名额。
         rewrite_query: 是否启用查询改写。默认 False；开启时会生成多个检索变体并合并结果。
         stop_signal: 可选的取消信号，设置后提前终止检索。
+        hybrid_keyword: 是否启用关键词互补检索。默认 None 表示跟随
+                       RAG_HYBRID_KEYWORD_ENABLED；显式指定可覆盖（评测对比用）。
 
     Returns:
         (本地上下文列表, 联网搜索结果列表)
@@ -921,6 +1051,7 @@ async def retrieve_context(
         include_wiki=include_wiki,
         rewrite_query=rewrite_query,
         stop_signal=stop_signal,
+        hybrid_keyword=hybrid_keyword,
     )
 
 
@@ -929,17 +1060,24 @@ async def _retrieve_context_internal(
     query: str,
     user_id: UUID,
     top_k: int | None = None,
-    max_chunks_per_doc: int = 3,
+    max_chunks_per_doc: int = 5,
     research_direction: str | None = None,
     document_ids: list[UUID] | None = None,
     include_web: bool = False,
     include_wiki: bool = True,
     rewrite_query: bool = False,
     stop_signal: StopSignal | None = None,
+    hybrid_keyword: bool | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """retrieve_context 的内部实现，负责实际的检索逻辑。"""
     if stop_signal and stop_signal.is_set():
         return [], []
+
+    hybrid_keyword = (
+        settings.rag_hybrid_keyword_enabled
+        if hybrid_keyword is None
+        else hybrid_keyword
+    )
 
     queries = [query]
     if rewrite_query and settings.rag_query_rewrite_enabled:
@@ -953,6 +1091,13 @@ async def _retrieve_context_internal(
     web_papers: list[dict[str, Any]] = []
     target_k = top_k or settings.top_k
 
+    # Rerank 精排：向量检索取大候选池后精排截断（测试替换 settings 时安全回退）
+    _rerank_flag = getattr(settings, "rag_rerank_enabled", False)
+    rerank_enabled = isinstance(_rerank_flag, bool) and _rerank_flag
+    rerank_candidates = _positive_int_setting("rag_rerank_candidates", 15)
+    rerank_top_n = _positive_int_setting("rag_rerank_top_n", 6)
+    chunk_candidate_k = max(target_k, rerank_candidates) if rerank_enabled else target_k
+
     # 限制查询改写后的并发检索数量，避免同时发起过多外部 API 请求
     _retrieve_semaphore = asyncio.Semaphore(2)
     # 所有查询变体共享同一个 AsyncSession，数据库检索必须串行（asyncpg 不支持并发操作同一连接）
@@ -965,7 +1110,7 @@ async def _retrieve_context_internal(
 
     async def _retrieve_for_query(
         q: str, qv: list[float]
-    ) -> tuple[list[Any], list[Any], list[dict[str, Any]]]:
+    ) -> tuple[list[Any], list[Any], list[Any], list[dict[str, Any]]]:
         """对单个查询检索本地文献、wiki 和联网论文。
 
         本地文献与 wiki 检索共享同一个 AsyncSession，必须在 _db_lock 内串行执行
@@ -987,12 +1132,16 @@ async def _retrieve_context_internal(
                         db,
                         q,
                         user_id,
-                        top_k=target_k,
+                        top_k=chunk_candidate_k,
                         max_chunks_per_doc=max_chunks_per_doc,
                         research_direction=research_direction,
                         document_ids=document_ids,
                         query_vector=qv,
                     )
+                    if rerank_enabled:
+                        chunks = await rerank_chunks(
+                            q, chunks, top_n=rerank_top_n
+                        )
                     wiki_pages: list[Any] = []
                     if include_wiki:
                         wiki_pages = await retrieve_wiki_pages(
@@ -1001,6 +1150,17 @@ async def _retrieve_context_internal(
                             limit=target_k,
                             query_vector=qv,
                             research_direction=research_direction,
+                        )
+                    keyword_chunks: list[Any] = []
+                    if hybrid_keyword:
+                        keyword_chunks = await retrieve_chunks_keyword(
+                            db,
+                            q,
+                            top_k=target_k,
+                            max_chunks_per_doc=max_chunks_per_doc,
+                            research_direction=research_direction,
+                            document_ids=document_ids,
+                            user_id=user_id,
                         )
             except BaseException:
                 if web_task is not None:
@@ -1013,7 +1173,7 @@ async def _retrieve_context_internal(
                 except Exception:
                     # 联网检索失败降级为仅本地结果；数据库检索失败已在上方抛出
                     logger.warning("联网论文检索失败，降级为仅本地结果: query=%s", q)
-            return chunks, wiki_pages, papers
+            return chunks, wiki_pages, keyword_chunks, papers
 
     # 并行执行所有查询变体的检索，降低多查询改写时的总延迟
     results = await asyncio.gather(
@@ -1024,8 +1184,10 @@ async def _retrieve_context_internal(
         return [], []
 
     context_item_limit = _positive_int_setting("rag_context_max_items", target_k)
+    keyword_results = [r[2] for r in results] if hybrid_keyword else None
     local_items, web_papers = _rank_fused_context(
         results,
+        keyword_results,
         local_limit=context_item_limit,
         web_limit=min(context_item_limit, 4),
     )

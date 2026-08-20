@@ -70,11 +70,11 @@ class TestRetrievalEval:
         assert result["without_wiki"]["context_coverage_at_k"] == 0.5
         assert result["delta"]["context_coverage_at_k"] == 0.5
         assert result["per_query"][0]["wiki_titles_with"] == ["YOLO 知识页"]
-        assert result["top_k"] == 5
-        assert result["max_chunks_per_doc"] == 3
+        assert result["top_k"] == 8
+        assert result["max_chunks_per_doc"] == 5
         call_kwargs = mock_retrieve.await_args_list[0].kwargs
-        assert call_kwargs["top_k"] == 5
-        assert call_kwargs["max_chunks_per_doc"] == 3
+        assert call_kwargs["top_k"] == 8
+        assert call_kwargs["max_chunks_per_doc"] == 5
 
     @pytest.mark.asyncio
     async def test_custom_retrieval_params_propagate(self):
@@ -221,8 +221,8 @@ class TestRunEvaluation:
             "total_queries": 1,
             "golden_queries": 0,
             "wiki_usage_rate": 0.5,
-            "top_k": 5,
-            "max_chunks_per_doc": 3,
+            "top_k": 8,
+            "max_chunks_per_doc": 5,
         }
         with (
             patch("eval.runner.load_dataset", return_value=[{"id": "q1", "query": "x"}]),

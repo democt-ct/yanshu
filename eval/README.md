@@ -8,6 +8,14 @@
 3. **Wiki 使用对比**：每题以「无 Wiki（仅文献分块）」与「有 Wiki（分块 + 知识库页）」
    两种模式跑生产检索链路，输出对比指标，量化知识库 Wiki 对问答质量的贡献。
 
+检索链路默认开启**混合检索**（向量 + 关键词双通道，RRF 融合，
+`RAG_HYBRID_KEYWORD_ENABLED=false`，v2 仅对向量候选 boost）：关键词通道复用
+查询词提取与 ILIKE 命中打分，对方法名/术语/数值类细节题是向量通道的互补。
+默认开启 **rerank 精排**（`RAG_RERANK_ENABLED=true`，BAAI/bge-reranker-v2-m3）：
+向量取 top-15 候选后精排截断到 top-6，是当前指标的最大设计杠杆
+（MRR +22% / NDCG +11%，实测见 `docs/LEARNING.md`）。对比评测可设
+`RAG_RERANK_ENABLED=false` / `RAG_HYBRID_KEYWORD_ENABLED=true` 重跑同一评测集。
+
 评测运行在 Celery worker 中（含 embedding 与可选 LLM 调用，属长任务）；
 结果写入 `eval_runs` 表，不修改任何生产数据。
 
@@ -69,12 +77,13 @@ Wiki 级指标只在含 `expected_wiki_page_ids` 的条目上计算，避免两�
 
 - 界面：登录后访问 `/eval`，选择数据集，可选勾选「问答评测」（每题 2 次 LLM
   生成 + 2 次评审，成本较高；结果缓存在 `eval/cache/`，重跑不重复计费）。
-- 检索参数：触发表单可设置 **Top-K**（默认 5，范围 1-20）与**每篇分块上限**
-  （默认 3，范围 1-10），同一评测集可用不同参数对比召回；参数持久化在
+- 检索参数：触发表单可设置 **Top-K**（默认 8，范围 1-20）与**每篇分块上限**
+  （默认 5，范围 1-10），同一评测集可用不同参数对比召回；参数持久化在
   `eval_runs` 表并在详情页展示。调参示例：golden_seed 上 top_k=8/每篇 5 块，
-  分块 Recall@8 从 0.378（@5）提升到 0.489、无 Wiki 覆盖率 0.23→0.32。
+  分块 Recall 0.467→0.533、NDCG 0.492→0.517、综合上下文覆盖率 0.43→0.68。
   注意最终上下文仍受 `rag_context_max_items`（默认 6）截断，调参主要改善
-  融合阶段的候选质量。
+  融合阶段的候选质量；单纯放宽条目数（6→10）会因 top_k 窗口与字符预算
+  截断反而降低 Wiki 覆盖率，需同步放宽窗口与预算。
 - 命令行（容器内）：
 
 ```bash
@@ -86,7 +95,9 @@ from app.tasks.eval_tasks import _run_evaluation_async
 
 async def main():
     async with AsyncSessionLocal() as db:
-        run = await eval_service.create_eval_run(db, name='CLI 评测', dataset='retrieval_seed', include_qa=False, user_id=run_creator_id)
+        run = await eval_service.create_eval_run(
+            db, name='CLI 评测', dataset='retrieval_seed', include_qa=False,
+            user_id=run_creator_id, top_k=8, max_chunks_per_doc=5)
     print(await _run_evaluation_async(str(run.id)))
 asyncio.run(main())
 "
