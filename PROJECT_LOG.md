@@ -1,5 +1,34 @@
 # 项目修改日志
 
+## 2026-08-21 PDF 双栏解析修复 + 切分质量修复（P0）
+
+- **双栏检测与阅读顺序**：`_parse_pdf` 不再按 `(y, x)` 坐标直接排序（双栏论文
+  左右栏交错拼接，实测 uploads 8 篇论文全部双栏、全部交错）。新增
+  `_detect_column_gutter`（中央带扫描栏间空白线，两侧各 ≥2 块且跨越块 ≤30%
+  才判定双栏）与 `_order_blocks_reading`（全宽块切段，段内先左栏后右栏）；
+  单栏文档保持原排序不变。
+- **标题检测修复**：原规则只看字号 >1.2 倍页均，实测 Elsevier 版式标题为
+  8.0pt 加粗 vs 页均 7.7pt，355 段检出 0 个标题。新增 `_classify_heading`：
+  保留字号规则，新增"加粗 + 字号不低于页均 + 短行 + 章节形态（编号式/常见
+  章节名）"规则，排除 Fig./Table 图注与纯数字块。实测标题检出 0 → 每篇 9-13 个
+  （1. Introduction … References 完整覆盖）。
+- **句子切分修复**：原正则 `\s*` 可匹配零字符，英文句点全部成为切分点
+  （"0.85"→"0."/"85"，"et al."碎裂）。改为句点仅在后随"空白+大写/引号"时
+  切分，小数与缩写不再碎裂；中文标点行为不变。
+- **标题前缀不进向量**：`Chunk` 新增 `embed_content`（无前缀正文），
+  `document_service` 用其生成向量；`content`（含 `[标题]` 前缀）保持不变，
+  展示、引用与 `_chunk_body` 零影响。300-token 块不再被重复标题稀释 5-8%。
+- 性能顺带修复：标题判定原实现每个文本块调用两次 `page.get_text("dict")`
+  （O(页×块²)），现每页单遍提取（`_extract_page_blocks`）。
+- 验证：ruff（0.14.3，与 requirements-dev 一致）改动文件全部通过；
+  `pytest` 全量 430 passed / 1 skipped（新增双栏检测/阅读序/标题判定/句子
+  切分/embed_content 单测 14 个）；uploads 8 篇真实论文实证：阅读顺序连贯、
+  标题前缀与页码元数据正确。Docker 守护进程本机不可用，容器内全栈验证未做。
+- **后续操作（需 Docker 环境，未执行）**：解析逻辑已变，必须全量重嵌——
+  `python app/management/reprocess_documents.py`，随后
+  `eval/build_golden_dataset.py` 重建黄金集（旧 chunk UUID 全部失效），
+  再跑检索评测对比新基线。
+
 ## 2026-08-20 混合检索：向量 + 关键词双通道（RRF 融合）
 
 - 新增 `retrieve_chunks_keyword`：复用查询词提取（含中文边缘停用字清理），

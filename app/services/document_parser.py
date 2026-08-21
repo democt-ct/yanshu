@@ -115,8 +115,7 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
         metadata["page_count"] = len(doc)
 
         for page_num, page in enumerate(doc, start=1):
-            # 使用 blocks 模式获取文本块，保留阅读顺序
-            blocks = page.get_text("blocks")
+            blocks = _extract_page_blocks(page)
             if not blocks:
                 # 回退到普通文本提取
                 text = page.get_text()
@@ -131,34 +130,37 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
                     )
                 continue
 
-            # 按 y 坐标排序（从上到下），同 y 按 x 排序（从左到右）
-            blocks_sorted = sorted(blocks, key=lambda b: (round(b[1], 1), b[0]))
+            page_height = page.rect.height
 
-            page_texts = []
-            for block in blocks_sorted:
-                # block 格式: (x0, y0, x1, y1, text, block_no, block_type)
-                x0, y0, x1, y1, text, block_no, block_type = block
-                text = text.strip()
-                if not text:
-                    continue
-
-                page_height = page.rect.height
-
-                # 页眉/页脚区域（页面顶部或底部约 50pt 内）
+            # 页眉/页脚区域（页面顶部或底部约 50pt 内）
+            body_blocks = []
+            for block in blocks:
+                x0, y0, x1, y1 = block["bbox"]
                 if y1 < 50 or y0 > page_height - 50:
-                    header_footer_texts.append(text)
-                    continue
+                    header_footer_texts.append(block["text"])
+                else:
+                    body_blocks.append(block)
 
-                # 检测是否为标题（字体较大或加粗）
-                is_heading = _is_likely_heading(page, block)
+            if not body_blocks:
+                continue
 
-                if is_heading:
+            # 页面正文字号（按字符数加权），用于标题判定
+            total_chars = sum(len(b["text"]) for b in body_blocks) or 1
+            page_avg_size = sum(b["avg_size"] * len(b["text"]) for b in body_blocks) / total_chars
+
+            # 双栏检测 + 阅读顺序重排（单栏时保持 y/x 排序）
+            gutter = _detect_column_gutter(body_blocks, page.rect.width)
+            page_texts = []
+            for block in _order_blocks_reading(body_blocks, gutter):
+                text = block["text"]
+
+                if _classify_heading(block, page_avg_size):
                     sections.append(
                         {
                             "type": "heading",
                             "page": page_num,
                             "text": text,
-                            "level": _guess_heading_level(page, block),
+                            "level": _guess_heading_level(block, page_avg_size),
                         }
                     )
                 else:
@@ -191,83 +193,169 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
     )
 
 
-def _is_likely_heading(page, block) -> bool:
-    """根据字体大小判断文本块是否可能为标题。"""
-    try:
-        x0, y0, x1, y1, text, block_no, block_type = block
-        if block_type != 0:  # 0 = text, 1 = image
-            return False
+def _extract_page_blocks(page) -> list[dict[str, Any]]:
+    """单遍提取页面文本块及字体统计（供双栏检测与标题判定复用）。
 
-        # 获取文本块的字体信息
-        spans = []
-        for line in page.get_text("dict")["blocks"]:
-            if line.get("bbox") and _bbox_overlap(line["bbox"], (x0, y0, x1, y1)):
-                for span in line.get("spans", []):
-                    spans.append(span)
-
+    Returns:
+        [{bbox, text, avg_size, max_size, bold_ratio, line_count}]
+        avg_size / bold_ratio 均按字符数加权；bold 取 span flags 第 4 位。
+    """
+    result: list[dict[str, Any]] = []
+    for block in page.get_text("dict")["blocks"]:
+        if block.get("type", 0) != 0:  # 0 = text, 1 = image
+            continue
+        lines = block.get("lines", [])
+        spans = [s for line in lines for s in line.get("spans", [])]
         if not spans:
-            return False
+            continue
+        text = "\n".join(
+            "".join(s["text"] for s in line.get("spans", [])) for line in lines
+        ).strip()
+        if not text:
+            continue
+        total_chars = sum(len(s["text"]) for s in spans) or 1
+        result.append(
+            {
+                "bbox": tuple(block["bbox"]),
+                "text": text,
+                "avg_size": sum(s["size"] * len(s["text"]) for s in spans) / total_chars,
+                "max_size": max(s["size"] for s in spans),
+                "bold_ratio": sum(len(s["text"]) for s in spans if s["flags"] & 16) / total_chars,
+                "line_count": len(lines),
+            }
+        )
+    return result
 
-        # 计算平均字体大小
-        avg_size = sum(s["size"] for s in spans) / len(spans)
-        # 页面平均字体大小
-        all_spans = []
-        for line in page.get_text("dict")["blocks"]:
-            for span in line.get("spans", []):
-                all_spans.append(span)
 
-        if all_spans:
-            page_avg_size = sum(s["size"] for s in all_spans) / len(all_spans)
-            return avg_size > page_avg_size * 1.2
+def _detect_column_gutter(
+    blocks: list[dict[str, Any]],
+    page_width: float,
+    tol: float = 5.0,
+) -> float | None:
+    """检测双栏排版的栏间中线 x 坐标；单栏或证据不足时返回 None。
 
-        return False
-    except Exception:
-        return False
+    在页面宽度 30%-70% 的中央带内扫描候选竖线，取跨越块最少的候选；
+    要求两侧各有至少 2 个块、且跨越块占比不超过 30%（全宽标题/摘要
+    允许少量跨越，由 _order_blocks_reading 分段处理）。
+    """
+    if len(blocks) < 4:
+        return None
+
+    best_x: float | None = None
+    best_cross: int | None = None
+    x = page_width * 0.3
+    hi = page_width * 0.7
+    while x <= hi:
+        cross = sum(1 for b in blocks if b["bbox"][0] < x - tol and b["bbox"][2] > x + tol)
+        left = sum(1 for b in blocks if b["bbox"][2] <= x + tol)
+        right = sum(1 for b in blocks if b["bbox"][0] >= x - tol)
+        if left >= 2 and right >= 2 and (best_cross is None or cross < best_cross):
+            best_cross, best_x = cross, x
+        x += 2.0
+
+    if best_x is None or best_cross is None:
+        return None
+    if best_cross > max(1, int(len(blocks) * 0.3)):
+        return None
+    return best_x
 
 
-def _guess_heading_level(page, block) -> int:
-    """猜测标题层级（1-3）。"""
-    try:
-        x0, y0, x1, y1, text, block_no, block_type = block
-        spans = []
-        for line in page.get_text("dict")["blocks"]:
-            if line.get("bbox") and _bbox_overlap(line["bbox"], (x0, y0, x1, y1)):
-                for span in line.get("spans", []):
-                    spans.append(span)
+def _order_blocks_reading(
+    blocks: list[dict[str, Any]],
+    gutter: float | None,
+    tol: float = 5.0,
+) -> list[dict[str, Any]]:
+    """按阅读顺序重排文本块。
 
-        if not spans:
-            return 2
+    单栏（gutter=None）：保持原来的 (y, x) 排序。
+    双栏：跨越 gutter 的全宽块（标题/摘要）把页面切成纵向段，段内先输出
+    左栏（按 y）再输出右栏（按 y），全宽块按 y 穿插在原位。
+    """
+    if gutter is None:
+        return sorted(blocks, key=lambda b: (round(b["bbox"][1], 1), b["bbox"][0]))
 
-        avg_size = sum(s["size"] for s in spans) / len(spans)
-        all_spans = []
-        for line in page.get_text("dict")["blocks"]:
-            for span in line.get("spans", []):
-                all_spans.append(span)
-
-        if not all_spans:
-            return 2
-
-        page_avg_size = sum(s["size"] for s in all_spans) / len(all_spans)
-        ratio = avg_size / page_avg_size if page_avg_size > 0 else 1
-
-        if ratio > 1.5:
-            return 1
-        elif ratio > 1.3:
-            return 2
+    full: list[dict[str, Any]] = []
+    columns: list[tuple[dict[str, Any], str]] = []  # (block, "left" | "right")
+    for b in blocks:
+        x0, _, x1, _ = b["bbox"]
+        if x0 < gutter - tol and x1 > gutter + tol:
+            full.append(b)
+        elif x1 <= gutter + tol:
+            columns.append((b, "left"))
         else:
-            return 3
-    except Exception:
-        return 2
+            columns.append((b, "right"))
+
+    ordered: list[dict[str, Any]] = []
+    pending = sorted(columns, key=lambda item: item[0]["bbox"][1])
+    for fb in sorted(full, key=lambda b: b["bbox"][1]):
+        fb_y = fb["bbox"][1]
+        band = [item for item in pending if item[0]["bbox"][1] < fb_y - 1]
+        pending = [item for item in pending if item[0]["bbox"][1] >= fb_y - 1]
+        # 左栏优先，栏内按 y；右栏同理
+        band.sort(key=lambda item: (item[1] != "left", item[0]["bbox"][1]))
+        ordered.extend(b for b, _ in band)
+        ordered.append(fb)
+
+    pending.sort(key=lambda item: (item[1] != "left", item[0]["bbox"][1]))
+    ordered.extend(b for b, _ in pending)
+    return ordered
 
 
-def _bbox_overlap(bbox1, bbox2, tolerance: float = 2.0) -> bool:
-    """判断两个 bbox 是否重叠。"""
+# 编号式章节标题："1. Introduction"、"2.1 Related Work"、"3 Method"
+_HEADING_NUMBER_RE = re.compile(r"^\d+(\.\d+)*\.?\s+\S")
+# 常见章节名开头
+_HEADING_WORDS_RE = re.compile(
+    r"^(abstract|introduction|background|related\s+work|preliminar|method|methodology|"
+    r"approach|experiment|evaluation|result|discussion|conclusion|reference|"
+    r"acknowledg|appendix|摘要|引言|背景|相关工作|方法|实验|结果|讨论|结论|参考文献)",
+    re.IGNORECASE,
+)
+# 图注/表注也常是加粗短行，需排除
+_CAPTION_RE = re.compile(
+    r"^(fig\.?|figure|table|algorithm|listing|equation|eq\.|图|表)\s*[\dA-ZIVX]",
+    re.IGNORECASE,
+)
+
+
+def _classify_heading(block: dict[str, Any], page_avg_size: float) -> bool:
+    """判断文本块是否为章节标题。
+
+    规则：
+    A. 字号显著大于页面均值（>1.2 倍）——保留原判定；
+    B. 加粗（bold_ratio ≥ 0.5）、字号不低于页面均值、短行（≤2 行、<100 字符）
+       且形如章节标题（编号式或常见章节名开头）——覆盖"同字号加粗标题"
+       的版式（Elsevier/IEEE 常见）。
+    图注/表注（Fig./Table/Algorithm 开头）始终排除。
+    """
+    text = block["text"]
+    if not text or len(text) > 100:
+        return False
+    if _CAPTION_RE.match(text):
+        return False
+    # 标题必含字母或汉字，排除纯数字块（页码、公式编号、引用标号等）
+    if not re.search(r"[A-Za-z一-鿿]", text):
+        return False
+
+    if page_avg_size > 0 and block["avg_size"] > page_avg_size * 1.2:
+        return True
+
     return (
-        abs(bbox1[0] - bbox2[0]) < tolerance
-        and abs(bbox1[1] - bbox2[1]) < tolerance
-        and abs(bbox1[2] - bbox2[2]) < tolerance
-        and abs(bbox1[3] - bbox2[3]) < tolerance
+        block["bold_ratio"] >= 0.5
+        and page_avg_size > 0
+        and block["avg_size"] >= page_avg_size * 0.95
+        and block["line_count"] <= 2
+        and bool(_HEADING_NUMBER_RE.match(text) or _HEADING_WORDS_RE.match(text))
     )
+
+
+def _guess_heading_level(block: dict[str, Any], page_avg_size: float) -> int:
+    """根据字号比例猜测标题层级（1-3）。目前下游未消费 level，仅作元数据保留。"""
+    ratio = block["avg_size"] / page_avg_size if page_avg_size > 0 else 1
+    if ratio > 1.5:
+        return 1
+    elif ratio > 1.3:
+        return 2
+    return 3
 
 
 def _extract_title_from_text(text: str) -> str:

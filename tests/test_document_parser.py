@@ -57,11 +57,27 @@ class TestDocumentChunker:
     def test_split_text_with_sections_page_metadata(self):
         """测试从 sections 提取段落时，页码元数据正确注入 chunk。"""
         sections = [
-            {"type": "paragraph", "page": 1, "text": "First page paragraph. More text here. Even more text."},
-            {"type": "paragraph", "page": 1, "text": "Another paragraph on page one. More content follows."},
-            {"type": "heading",   "page": 2, "text": "Section Two"},
-            {"type": "paragraph", "page": 2, "text": "Second page paragraph. This is new content. More to say."},
-            {"type": "paragraph", "page": 3, "text": "Third page paragraph. Content on third page. Continues here."},
+            {
+                "type": "paragraph",
+                "page": 1,
+                "text": "First page paragraph. More text here. Even more text.",
+            },
+            {
+                "type": "paragraph",
+                "page": 1,
+                "text": "Another paragraph on page one. More content follows.",
+            },
+            {"type": "heading", "page": 2, "text": "Section Two"},
+            {
+                "type": "paragraph",
+                "page": 2,
+                "text": "Second page paragraph. This is new content. More to say.",
+            },
+            {
+                "type": "paragraph",
+                "page": 3,
+                "text": "Third page paragraph. Content on third page. Continues here.",
+            },
         ]
         text = "\n\n".join(s["text"] for s in sections if s.get("type") == "paragraph")
         chunks = split_text_semantic(text, chunk_size=30, chunk_overlap=5, sections=sections)
@@ -82,10 +98,10 @@ class TestDocumentChunker:
         from app.services.document_chunker import _build_heading_map
 
         sections = [
-            {"type": "heading",   "page": 1, "text": "Intro"},
+            {"type": "heading", "page": 1, "text": "Intro"},
             {"type": "paragraph", "page": 1, "text": "Para A"},
             {"type": "paragraph", "page": 1, "text": "Para B"},
-            {"type": "heading",   "page": 2, "text": "Methods"},
+            {"type": "heading", "page": 2, "text": "Methods"},
             {"type": "paragraph", "page": 2, "text": "Para C"},
         ]
         heading_map, page_map = _build_heading_map(sections)
@@ -97,7 +113,6 @@ class TestDocumentChunker:
         # para 2 → "Para C"（page 2，heading "Methods"）
         assert heading_map[2] == "Methods"
         assert page_map[2] == 2
-
 
     def test_parse_txt(self, tmp_path: Path):
         file_path = tmp_path / "sample.txt"
@@ -122,3 +137,201 @@ class TestDocumentChunker:
         # 作者提取可能因实现细节不同，这里只验证不抛出异常
         author_result = _extract_author_from_text(text)
         assert isinstance(author_result, str)
+
+
+def _make_block(x0, y0, x1, y1, text, size=8.0, bold=0.0, lines=1):
+    """构造 _extract_page_blocks 同构的合成块。"""
+    return {
+        "bbox": (x0, y0, x1, y1),
+        "text": text,
+        "avg_size": size,
+        "max_size": size,
+        "bold_ratio": bold,
+        "line_count": lines,
+    }
+
+
+class TestColumnLayout:
+    """双栏检测与阅读顺序重排。"""
+
+    def test_detect_gutter_two_column(self):
+        from app.services.document_parser import _detect_column_gutter
+
+        # 左栏 x: 40-270，右栏 x: 320-550，页面宽 595（A4）
+        blocks = [
+            _make_block(40, 100, 270, 140, "L1"),
+            _make_block(40, 150, 270, 190, "L2"),
+            _make_block(40, 200, 270, 240, "L3"),
+            _make_block(320, 100, 550, 140, "R1"),
+            _make_block(320, 150, 550, 190, "R2"),
+            _make_block(320, 200, 550, 240, "R3"),
+        ]
+        gutter = _detect_column_gutter(blocks, 595)
+        assert gutter is not None
+        # 容差 5pt 内落在左右栏之间
+        assert 260 < gutter < 320
+
+    def test_detect_gutter_single_column(self):
+        from app.services.document_parser import _detect_column_gutter
+
+        # 单栏：所有块横跨页面中央，任何候选线都被大量跨越
+        blocks = [
+            _make_block(60, y, 540, y + 30, f"P{i}") for i, y in enumerate(range(100, 400, 40))
+        ]
+        assert _detect_column_gutter(blocks, 595) is None
+
+    def test_detect_gutter_tolerates_fullwidth_title(self):
+        from app.services.document_parser import _detect_column_gutter
+
+        blocks = [
+            _make_block(40, 30, 550, 60, "Full Width Paper Title"),  # 全宽标题
+            _make_block(40, 100, 270, 140, "L1"),
+            _make_block(40, 150, 270, 190, "L2"),
+            _make_block(40, 200, 270, 240, "L3"),
+            _make_block(320, 100, 550, 140, "R1"),
+            _make_block(320, 150, 550, 190, "R2"),
+            _make_block(320, 200, 550, 240, "R3"),
+        ]
+        assert _detect_column_gutter(blocks, 595) is not None
+
+    def test_order_reading_two_column(self):
+        from app.services.document_parser import _detect_column_gutter, _order_blocks_reading
+
+        blocks = [
+            _make_block(40, 100, 270, 140, "L1"),
+            _make_block(320, 100, 550, 140, "R1"),
+            _make_block(40, 150, 270, 190, "L2"),
+            _make_block(320, 150, 550, 190, "R2"),
+        ]
+        gutter = _detect_column_gutter(blocks, 595)
+        ordered = [b["text"] for b in _order_blocks_reading(blocks, gutter)]
+        assert ordered == ["L1", "L2", "R1", "R2"]
+
+    def test_order_reading_fullwidth_splits_bands(self):
+        from app.services.document_parser import _order_blocks_reading
+
+        blocks = [
+            _make_block(40, 30, 550, 60, "Title"),
+            _make_block(40, 100, 270, 140, "L1"),
+            _make_block(320, 100, 550, 140, "R1"),
+            _make_block(40, 150, 270, 190, "L2"),
+            _make_block(320, 150, 550, 190, "R2"),
+            _make_block(40, 400, 550, 430, "Full Width Figure Caption Area"),
+        ]
+        ordered = [b["text"] for b in _order_blocks_reading(blocks, gutter=295)]
+        assert ordered == [
+            "Title",
+            "L1",
+            "L2",
+            "R1",
+            "R2",
+            "Full Width Figure Caption Area",
+        ]
+
+    def test_order_reading_single_column_unchanged(self):
+        from app.services.document_parser import _order_blocks_reading
+
+        blocks = [
+            _make_block(60, 200, 540, 230, "P2"),
+            _make_block(60, 100, 540, 130, "P1"),
+        ]
+        ordered = [b["text"] for b in _order_blocks_reading(blocks, gutter=None)]
+        assert ordered == ["P1", "P2"]
+
+
+class TestClassifyHeading:
+    """标题判定：字号规则 + 加粗短行规则 + 图注排除。"""
+
+    def test_large_font_is_heading(self):
+        from app.services.document_parser import _classify_heading
+
+        block = _make_block(40, 50, 300, 70, "Defect detection of printed circuit board", size=13.4)
+        assert _classify_heading(block, page_avg_size=7.7) is True
+
+    def test_bold_numbered_heading_same_size(self):
+        from app.services.document_parser import _classify_heading
+
+        # Elsevier 版式：8.0pt 加粗标题 vs 页均 7.7pt
+        block = _make_block(40, 100, 200, 115, "1. Introduction", size=8.0, bold=1.0)
+        assert _classify_heading(block, page_avg_size=7.7) is True
+
+    def test_bold_named_heading(self):
+        from app.services.document_parser import _classify_heading
+
+        block = _make_block(40, 100, 200, 115, "References", size=8.0, bold=1.0)
+        assert _classify_heading(block, page_avg_size=7.7) is True
+
+    def test_figure_caption_excluded(self):
+        from app.services.document_parser import _classify_heading
+
+        block = _make_block(40, 100, 200, 115, "Fig. 1. Network architecture", size=7.2, bold=1.0)
+        assert _classify_heading(block, page_avg_size=7.7) is False
+
+    def test_body_text_not_heading(self):
+        from app.services.document_parser import _classify_heading
+
+        block = _make_block(40, 100, 270, 140, "The model achieves strong results.", size=7.7)
+        assert _classify_heading(block, page_avg_size=7.7) is False
+
+    def test_long_bold_text_not_heading(self):
+        from app.services.document_parser import _classify_heading
+
+        block = _make_block(40, 100, 270, 140, "x" * 120, size=8.0, bold=1.0)
+        assert _classify_heading(block, page_avg_size=7.7) is False
+
+
+class TestSentenceSplit:
+    """句子切分：小数与缩写不碎裂，正常句界切分。"""
+
+    def test_decimal_not_split(self):
+        from app.services.document_chunker import _split_into_sentences
+
+        parts = _split_into_sentences(
+            "The model achieves 0.85 accuracy on ImageNet. It works well."
+        )
+        assert parts[0] == "The model achieves 0.85 accuracy on ImageNet."
+        assert parts[1] == "It works well."
+
+    def test_abbreviations_not_split(self):
+        from app.services.document_chunker import _split_into_sentences
+
+        parts = _split_into_sentences("Smith et al. proposed a method using e.g. attention layers.")
+        assert parts == ["Smith et al. proposed a method using e.g. attention layers."]
+
+    def test_figure_reference_not_split(self):
+        from app.services.document_chunker import _split_into_sentences
+
+        parts = _split_into_sentences("As shown in Fig. 3, results improve. We conclude here.")
+        assert parts[0] == "As shown in Fig. 3, results improve."
+
+    def test_chinese_sentences_split(self):
+        from app.services.document_chunker import _split_into_sentences
+
+        parts = _split_into_sentences("第一句。第二句！第三句？")
+        assert parts == ["第一句。", "第二句！", "第三句？"]
+
+
+class TestChunkEmbedContent:
+    """embedding 输入不含 [标题] 前缀。"""
+
+    def test_embed_content_excludes_prefix(self):
+        sections = [
+            {"type": "heading", "page": 1, "text": "Introduction"},
+            {
+                "type": "paragraph",
+                "page": 1,
+                "text": "First sentence here. Second sentence follows.",
+            },
+        ]
+        chunks = split_text_semantic(
+            "First sentence here. Second sentence follows.",
+            chunk_size=100,
+            chunk_overlap=10,
+            sections=sections,
+            doc_title="My Paper",
+        )
+        assert chunks
+        for c in chunks:
+            assert c.content.startswith("[My Paper]")
+            assert not c.embed_content.startswith("[My Paper]")
+            assert "First sentence" in c.embed_content

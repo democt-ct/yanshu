@@ -12,8 +12,15 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-# 按句子结束的标点切分
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。\.\!\?\n])\s*")
+# 按句子结束的标点切分。
+# 英文句点只在"后随空白 + 大写字母/引号"时视为句界，避免小数（0.85）、
+# 缩写（et al. / e.g. / Fig. 3 / U.S.）被切碎；")." 结尾的句子同样切分。
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<=[。．！？!?])\s*"
+    r"|(?<=\.)\s+(?=[A-Z\"“‘’])"
+    r"|(?<=\.\))\s+(?=[A-Z\"“‘’])"
+    r"|\n+"
+)
 
 # 按段落切分
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n")
@@ -55,10 +62,19 @@ def _split_into_paragraphs(text: str) -> list[str]:
 
 @dataclass
 class Chunk:
-    """分块结果，包含文本和元数据。"""
+    """分块结果，包含文本和元数据。
+
+    content 含 [标题] 上下文前缀（用于展示与 LLM 上下文）；
+    embed_content 为无前缀正文（用于生成向量，避免重复标题稀释语义）。
+    """
 
     content: str
     metadata: dict[str, Any]
+    embed_content: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.embed_content:
+            self.embed_content = self.content
 
 
 def _build_heading_map(
@@ -186,7 +202,7 @@ def split_text_semantic(
         if current_chunk_paragraph_index in page_map:
             meta["page"] = page_map[current_chunk_paragraph_index]
 
-        chunks.append(Chunk(content=content, metadata=meta))
+        chunks.append(Chunk(content=content, metadata=meta, embed_content=raw))
 
         # 保留 overlap
         overlap_sentences: list[str] = []
@@ -242,6 +258,7 @@ def split_text_semantic(
                         Chunk(
                             content=_heading_prefix(current_heading) + fragment,
                             metadata=meta,
+                            embed_content=fragment,
                         )
                     )
                     start = end

@@ -232,8 +232,8 @@ async def process_and_store_document(
     # 删除旧分块（重试时）
     await delete_document_chunks(db, document.id)
 
-    # 批量 embedding
-    chunk_texts = [c.content for c in chunks]
+    # 批量 embedding（只编码正文，不含 [标题] 前缀，避免重复标题稀释语义）
+    chunk_texts = [c.embed_content for c in chunks]
     batch_size = settings.embedding_batch_size
     total_batches = max(1, (len(chunk_texts) + batch_size - 1) // batch_size)
     embeddings: list[list[float]] = []
