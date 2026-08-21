@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +26,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["documents"])
 settings = get_settings()
 
-ALLOWED_EXTENSIONS = {"pdf", "docx", "txt"}
+ALLOWED_EXTENSIONS = {"pdf", "docx", "txt", "png", "jpg", "jpeg"}
+# 非论文类内容只允许进个人知识库；共享文献库仅 PDF
+PERSONAL_ONLY_EXTENSIONS = {"docx", "txt", "png", "jpg", "jpeg", "html"}
 
 # 文件名中不允许出现的字符（Windows / Unix 通用）
 _FILE_NAME_INVALID_CHARS = re.compile(r'[\\/:*?"<>|]')
@@ -113,8 +115,10 @@ async def list_documents_page(
     if current_user.role == "student" and direction is None:
         direction = current_user.research_direction
 
-    # 同方向内文献共享：学生和教师均按方向查询，不再按个人隔离
-    documents = await document_service.list_documents(db, research_direction=direction)
+    # 同方向内文献共享：方向共享池（已过审）+ 本人全部文档（含个人库）
+    documents = await document_service.list_documents(
+        db, research_direction=direction, viewer_user_id=current_user.id
+    )
     return templates.TemplateResponse(
         request,
         "documents/list.html",
@@ -151,9 +155,13 @@ async def upload_document(
     current_user: User = Depends(get_current_user),
     description: str | None = Form(default=None),
     research_direction: str | None = Form(default=None),
+    visibility: str = Form(default="shared"),
     file: UploadFile = File(...),
 ) -> RedirectResponse:
-    """处理文献上传。"""
+    """处理文献上传。
+
+    共享文献库仅接受 PDF 论文；docx/txt 等只能进个人库（服务端强制）。
+    """
     # 修复中文编码问题
     description = _fix_encoding(description) if description else None
     filename = _fix_encoding(file.filename)
@@ -165,18 +173,35 @@ async def upload_document(
             detail=f"不支持的文件类型，仅允许: {', '.join(ALLOWED_EXTENSIONS)}",
         )
 
+    if visibility not in ("shared", "personal"):
+        visibility = "shared"
+    if visibility == "shared" and file_type != "pdf":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="共享文献库仅支持 PDF 论文，其他类型请以「个人库」上传",
+        )
+    # 非 PDF 一律强制个人库，防止绕过表单
+    if file_type in PERSONAL_ONLY_EXTENSIONS:
+        visibility = "personal"
+
     # 读取内容并校验大小
     # 保存文件
     upload_dir = Path(settings.upload_dir)
     stored_filename = f"{uuid.uuid4()}.{file_type}"
     file_path = upload_dir / stored_filename
+    # 图片收紧到视觉模型可处理的大小；其他类型沿用全局上限
+    max_size = (
+        settings.vision_max_image_mb * 1024 * 1024
+        if file_type in ("png", "jpg", "jpeg")
+        else settings.max_upload_size_bytes
+    )
     try:
         stored_upload = await save_upload_file(
             file,
             file_path,
             file_type=file_type,
             allowed_extensions=ALLOWED_EXTENSIONS,
-            max_size_bytes=settings.max_upload_size_bytes,
+            max_size_bytes=max_size,
         )
     except UploadValidationError as exc:
         status_code = (
@@ -185,15 +210,19 @@ async def upload_document(
             else status.HTTP_400_BAD_REQUEST
         )
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
-    # 自动提取标题和期刊元数据
-    try:
-        extracted = extract_paper_metadata(file_path, file_type)
-    except DocumentParseError as exc:
-        file_path.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The uploaded file could not be parsed.",
-        ) from exc
+    # 图片不在这里提取元数据（视觉解析由 Celery 任务完成），回退到文件名
+    if file_type in ("png", "jpg", "jpeg"):
+        extracted = {"title": None, "journal": None}
+    else:
+        # 自动提取标题和期刊元数据
+        try:
+            extracted = extract_paper_metadata(file_path, file_type)
+        except DocumentParseError as exc:
+            file_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The uploaded file could not be parsed.",
+            ) from exc
     extracted_title = _fix_encoding(extracted.get("title") or "")
     extracted_journal = _fix_encoding(extracted.get("journal") or "")
 
@@ -212,7 +241,10 @@ async def upload_document(
         file_name=display_file_name,
         file_size=stored_upload.size,
         file_type=file_type,
-        research_direction=research_direction or current_user.research_direction or "object_detection",
+        research_direction=research_direction
+        or current_user.research_direction
+        or "object_detection",
+        visibility=visibility,
     )
 
     # 投递异步处理任务
@@ -340,6 +372,150 @@ async def document_chunks_fragment(
         "documents/chunks.html",
         {"chunks": chunks, "document": document},
     )
+
+
+@router.post("/import-url")
+async def import_web_url(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    url: str = Form(...),
+    description: str | None = Form(default=None),
+    research_direction: str | None = Form(default=None),
+) -> RedirectResponse:
+    """导入网页到个人知识库：抓取 HTML → Celery 提取正文 → 切分向量化。
+
+    网页内容一律进个人库（不参与方向共享与审核）。
+    """
+    from app.services import web_import_service
+
+    description = _fix_encoding(description) if description else None
+    try:
+        file_path, size = await web_import_service.fetch_and_store_url(
+            url, Path(settings.upload_dir)
+        )
+    except web_import_service.WebImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    document = await document_service.create_document_record(
+        db,
+        user_id=current_user.id,
+        title=None,  # 标题由 Celery 解析阶段从 HTML 提取
+        journal=None,
+        description=description or url.strip()[:500],
+        file_path=file_path,
+        file_name=url.strip()[:150],
+        file_size=size,
+        file_type="html",
+        research_direction=research_direction
+        or current_user.research_direction
+        or "object_detection",
+        visibility="personal",
+    )
+    process_document.delay(str(document.id))
+    return RedirectResponse(url="/documents", status_code=status.HTTP_302_FOUND)
+
+
+@router.get("/{document_id}/file")
+async def serve_document_file(
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> FileResponse:
+    """按权限返回文献原始文件（图片预览、原文件下载）。"""
+    try:
+        doc_id = uuid.UUID(document_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="无效的文献 ID",
+        ) from exc
+
+    document = await document_service.get_document_by_id(
+        db,
+        doc_id,
+        user_id=current_user.id,
+        role=current_user.role,
+        viewer_research_direction=current_user.research_direction,
+    )
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文献不存在或无权访问",
+        )
+    file_path = Path(document.file_path)
+    if not file_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文件已不存在",
+        )
+    media_types = {
+        "pdf": "application/pdf",
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "html": "text/html",
+        "txt": "text/plain",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    }
+    return FileResponse(
+        file_path,
+        media_type=media_types.get(document.file_type, "application/octet-stream"),
+        filename=document.file_name,
+    )
+
+
+@router.post("/{document_id}/confirm-direction")
+async def confirm_document_direction(
+    request: Request,
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> RedirectResponse:
+    """本人强制确认共享：自动审核判定方向存疑的文档，由上传者确认后进入共享池。
+
+    仅文档所有者可操作；确认后 review_status='confirmed' 并留痕时间，
+    之后参与方向共享检索。wiki 不补生成（已知限制）。
+    """
+    try:
+        doc_id = uuid.UUID(document_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="无效的文献 ID",
+        ) from exc
+
+    document = await document_service.get_document_by_id(db, doc_id)
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文献不存在",
+        )
+    if document.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="只有上传者本人可以确认共享",
+        )
+    if document.visibility != "shared" or document.review_status not in (
+        "pending",
+        "rejected",
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="该文献无需确认",
+        )
+
+    from datetime import UTC, datetime
+
+    document.review_status = "confirmed"
+    document.reviewed_at = datetime.now(UTC)
+    document.review_reason = (document.review_reason or "") + "（上传者已确认共享）"
+    await db.commit()
+
+    return RedirectResponse(url="/documents", status_code=status.HTTP_302_FOUND)
 
 
 @router.delete("/{document_id}", response_class=HTMLResponse)

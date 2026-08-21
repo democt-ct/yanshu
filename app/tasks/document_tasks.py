@@ -114,21 +114,32 @@ async def _process_document_async(document_id: str) -> dict:
                         "note": "temporary document: parsing only, no chunking",
                     }
 
-                # 正式文档：完整流水线（分块+embedding+Wiki）
+                # 正式文档：完整流水线（分块+embedding+审核+Wiki）
                 await document_service.process_and_store_document(db, document)
 
-                # 生成 wiki 页面（同一 session，避免 asyncpg 连接池跨 loop 问题）
-                try:
-                    parsed = parse_document(Path(document.file_path), document.file_type)
-                    await wiki_service.ingest_document(db, document, parsed.text)
-                except Exception:
-                    logger.exception("Wiki 消化失败: %s", document_id)
-                    # wiki 失败不影响主流程
+                # 共享文档：方向自动审核（个人文档跳过，review_status 保持 NULL）
+                from app.services.document_audit_service import audit_document_direction
+
+                await audit_document_direction(db, document)
+                await db.commit()
+
+                # Wiki 是方向共享资产：只有已过审的共享文档才生成 wiki
+                if document.visibility == "shared" and document.review_status in (
+                    "auto_approved",
+                    "confirmed",
+                ):
+                    try:
+                        parsed = parse_document(Path(document.file_path), document.file_type)
+                        await wiki_service.ingest_document(db, document, parsed.text)
+                    except Exception:
+                        logger.exception("Wiki 消化失败: %s", document_id)
+                        # wiki 失败不影响主流程
 
                 return {
                     "document_id": document_id,
                     "status": "completed",
                     "chunk_count": document.chunk_count,
+                    "review_status": document.review_status,
                 }
             except Exception as exc:
                 # 处理失败：立即更新状态，便于前端看到失败原因

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
-from app.services import search_service
+from app.services import document_service, search_service
 from app.services.embedding_service import embed_text, embed_texts
 from app.services.http_client import get_async_client
 from app.services.rerank_service import rerank_chunks
@@ -72,6 +72,7 @@ def _get_llm_semaphore(mode: str) -> asyncio.Semaphore:
         _qa_semaphore = asyncio.Semaphore(limit)
     return _qa_semaphore
 
+
 _DIRECTION_EXPERTISE: dict[str, str] = {
     "object_detection": "计算机视觉与目标检测",
     "medical_segmentation": "深度学习医学图像分析与分割",
@@ -83,9 +84,7 @@ _DIRECTION_EXPERTISE: dict[str, str] = {
 
 def _get_domain_line(research_direction: str | None) -> str:
     """根据研究方向生成助手专业领域介绍行。"""
-    expertise = _DIRECTION_EXPERTISE.get(
-        research_direction or "", "计算机视觉与机器学习"
-    )
+    expertise = _DIRECTION_EXPERTISE.get(research_direction or "", "计算机视觉与机器学习")
     return f"你是实验室管理系统的智能学术助手，专注于{expertise}领域。"
 
 
@@ -527,29 +526,208 @@ def _extract_search_keywords(query: str) -> list[str]:
     """
     # 简单停用词，避免关键词匹配过于宽泛
     stop_words = {
-        "the", "and", "for", "are", "but", "not", "you", "all", "can", "had",
-        "her", "was", "one", "our", "out", "day", "get", "has", "him", "his",
-        "how", "its", "may", "new", "now", "old", "see", "two", "who", "use",
-        "way", "many", "any", "say", "man", "try", "ask", "end", "why", "let",
-        "put", "own", "tell", "very", "when", "much", "would", "there", "their",
-        "what", "your", "about", "could", "other", "after", "first", "never",
-        "these", "think", "where", "being", "every", "great", "might", "shall",
-        "still", "those", "while", "this", "that", "with", "from", "they", "have",
-        "were", "said", "each", "which", "will", "them", "than", "been", "time",
-        "more", "some", "into", "just", "like", "over", "also", "back", "only",
-        "know", "take", "year", "good", "come", "make", "well", "work", "life",
-        "even", "here", "look", "down", "most", "long", "last", "find", "give",
-        "does", "made", "part", "such", "keep", "call", "came", "need", "feel",
-        "seem", "turn", "hand", "high", "sure", "upon", "head", "help", "home",
-        "side", "move", "both", "once", "same", "must", "name", "left", "done",
-        "open", "case", "show", "live", "play", "went", "told", "seen", "hear",
-        "talk", "soon", "read", "stop", "face", "fact", "land", "line", "kind",
-        "next", "word",
+        "the",
+        "and",
+        "for",
+        "are",
+        "but",
+        "not",
+        "you",
+        "all",
+        "can",
+        "had",
+        "her",
+        "was",
+        "one",
+        "our",
+        "out",
+        "day",
+        "get",
+        "has",
+        "him",
+        "his",
+        "how",
+        "its",
+        "may",
+        "new",
+        "now",
+        "old",
+        "see",
+        "two",
+        "who",
+        "use",
+        "way",
+        "many",
+        "any",
+        "say",
+        "man",
+        "try",
+        "ask",
+        "end",
+        "why",
+        "let",
+        "put",
+        "own",
+        "tell",
+        "very",
+        "when",
+        "much",
+        "would",
+        "there",
+        "their",
+        "what",
+        "your",
+        "about",
+        "could",
+        "other",
+        "after",
+        "first",
+        "never",
+        "these",
+        "think",
+        "where",
+        "being",
+        "every",
+        "great",
+        "might",
+        "shall",
+        "still",
+        "those",
+        "while",
+        "this",
+        "that",
+        "with",
+        "from",
+        "they",
+        "have",
+        "were",
+        "said",
+        "each",
+        "which",
+        "will",
+        "them",
+        "than",
+        "been",
+        "time",
+        "more",
+        "some",
+        "into",
+        "just",
+        "like",
+        "over",
+        "also",
+        "back",
+        "only",
+        "know",
+        "take",
+        "year",
+        "good",
+        "come",
+        "make",
+        "well",
+        "work",
+        "life",
+        "even",
+        "here",
+        "look",
+        "down",
+        "most",
+        "long",
+        "last",
+        "find",
+        "give",
+        "does",
+        "made",
+        "part",
+        "such",
+        "keep",
+        "call",
+        "came",
+        "need",
+        "feel",
+        "seem",
+        "turn",
+        "hand",
+        "high",
+        "sure",
+        "upon",
+        "head",
+        "help",
+        "home",
+        "side",
+        "move",
+        "both",
+        "once",
+        "same",
+        "must",
+        "name",
+        "left",
+        "done",
+        "open",
+        "case",
+        "show",
+        "live",
+        "play",
+        "went",
+        "told",
+        "seen",
+        "hear",
+        "talk",
+        "soon",
+        "read",
+        "stop",
+        "face",
+        "fact",
+        "land",
+        "line",
+        "kind",
+        "next",
+        "word",
         # 中文停用词
-        "的", "了", "在", "是", "我", "有", "和", "就", "不", "人", "都", "一",
-        "一个", "上", "也", "很", "到", "说", "要", "去", "你", "会", "着", "没有",
-        "看", "好", "自己", "这", "那", "我们", "你们", "他们", "它们", "之", "与",
-        "及", "等", "或", "但", "而", "因为", "所以", "如果", "虽然",
+        "的",
+        "了",
+        "在",
+        "是",
+        "我",
+        "有",
+        "和",
+        "就",
+        "不",
+        "人",
+        "都",
+        "一",
+        "一个",
+        "上",
+        "也",
+        "很",
+        "到",
+        "说",
+        "要",
+        "去",
+        "你",
+        "会",
+        "着",
+        "没有",
+        "看",
+        "好",
+        "自己",
+        "这",
+        "那",
+        "我们",
+        "你们",
+        "他们",
+        "它们",
+        "之",
+        "与",
+        "及",
+        "等",
+        "或",
+        "但",
+        "而",
+        "因为",
+        "所以",
+        "如果",
+        "虽然",
     }
 
     query_lower = query.lower()
@@ -649,8 +827,8 @@ async def retrieve_chunks(
         # 未指定范围时按方向检索共享文献库；排除临时文档
         stmt = stmt.where(Document.is_temporary.is_(False))
         if research_direction:
-            # 同方向内所有用户的文献都参与检索
-            stmt = stmt.where(Document.research_direction == research_direction)
+            # 方向共享池（已过方向审核）+ 本人全部文档（含个人库与待审文档）
+            stmt = stmt.where(document_service.visibility_gate_clause(research_direction, user_id))
         else:
             # 未提供方向时回退到个人文献（兜底，避免检索到无关方向）
             stmt = stmt.where(Document.user_id == user_id)
@@ -718,8 +896,11 @@ async def retrieve_chunks_keyword(
         stmt = stmt.where(Document.id.in_(document_ids))
     else:
         stmt = stmt.where(Document.is_temporary.is_(False))
-        if research_direction:
-            stmt = stmt.where(Document.research_direction == research_direction)
+        if research_direction and user_id is not None:
+            # 与向量通道同一口径：方向共享池（已过审）+ 本人全部文档
+            stmt = stmt.where(document_service.visibility_gate_clause(research_direction, user_id))
+        elif research_direction:
+            stmt = stmt.where(document_service.shared_pool_clause(research_direction))
         elif user_id is not None:
             stmt = stmt.where(Document.user_id == user_id)
 
@@ -735,10 +916,7 @@ async def retrieve_chunks_keyword(
         for kw in lowered:
             if kw in low:
                 doc_freq[kw] += 1
-    idf = {
-        kw: math.log((total_candidates + 1) / (doc_freq[kw] + 1)) + 1
-        for kw in lowered
-    }
+    idf = {kw: math.log((total_candidates + 1) / (doc_freq[kw] + 1)) + 1 for kw in lowered}
 
     scored: list[tuple[float, int, DocumentChunk]] = []
     for chunk in candidates:
@@ -931,7 +1109,7 @@ async def retrieve_full_document(
         max_chars = _positive_int_setting("rag_deep_reading_max_chars", 30000)
 
     document = None
-    for doc_id in (document_ids or []):
+    for doc_id in document_ids or []:
         result = await db.execute(
             select(Document).where(
                 Document.id == doc_id,
@@ -962,9 +1140,7 @@ async def retrieve_full_document(
     author = parsed.metadata.get("author", "")
 
     # DOCX：利用 heading 结构插入章节标记；PDF/TXT：使用全文
-    if document.file_type == "docx" and any(
-        s.get("type") == "heading" for s in parsed.sections
-    ):
+    if document.file_type == "docx" and any(s.get("type") == "heading" for s in parsed.sections):
         parts: list[str] = []
         pending: list[str] = []
         for section in parsed.sections:
@@ -1001,6 +1177,7 @@ async def _retrieve_academic(
         direction=research_direction,
     )
     return results.get("papers", [])
+
 
 async def retrieve_context(
     db: AsyncSession,
@@ -1074,9 +1251,7 @@ async def _retrieve_context_internal(
         return [], []
 
     hybrid_keyword = (
-        settings.rag_hybrid_keyword_enabled
-        if hybrid_keyword is None
-        else hybrid_keyword
+        settings.rag_hybrid_keyword_enabled if hybrid_keyword is None else hybrid_keyword
     )
 
     queries = [query]
@@ -1139,9 +1314,7 @@ async def _retrieve_context_internal(
                         query_vector=qv,
                     )
                     if rerank_enabled:
-                        chunks = await rerank_chunks(
-                            q, chunks, top_n=rerank_top_n
-                        )
+                        chunks = await rerank_chunks(q, chunks, top_n=rerank_top_n)
                     wiki_pages: list[Any] = []
                     if include_wiki:
                         wiki_pages = await retrieve_wiki_pages(
@@ -1242,9 +1415,7 @@ async def stream_answer(
     wiki_context, next_idx = _format_local_context(wiki_items)
     wiki_context = _limit_context_text(wiki_context, local_budget)
     local_context, next_idx = _format_local_context(chunk_items, start=next_idx)
-    local_context = _limit_context_text(
-        local_context, max(0, local_budget - len(wiki_context))
-    )
+    local_context = _limit_context_text(local_context, max(0, local_budget - len(wiki_context)))
     web_context, _ = _format_web_context(web_papers, start=next_idx)
     web_context = _limit_context_text(
         web_context, max(0, context_max_chars - len(wiki_context) - len(local_context))
@@ -1322,12 +1493,16 @@ async def stream_answer(
             return
     elif mode == "survey":
         prompt = SURVEY_PROMPT.format(
-            context_section=context_section if context_section else "（未检索到相关文献，请基于专业知识生成综述）",
+            context_section=context_section
+            if context_section
+            else "（未检索到相关文献，请基于专业知识生成综述）",
             query=query,
         )
     elif mode == "writing":
         prompt = WRITING_PROMPT.format(
-            context_section=context_section if context_section else "（未检索到相关文献，请基于专业知识协助写作）",
+            context_section=context_section
+            if context_section
+            else "（未检索到相关文献，请基于专业知识协助写作）",
             query=query,
         )
     elif context_section:
@@ -1354,9 +1529,7 @@ async def stream_answer(
 
     # 精读需要逐章展开，输出上限更高；其余模式沿用默认上限
     if mode == "deep_reading":
-        max_tokens = _positive_int_setting(
-            "rag_deep_reading_max_tokens", settings.rag_max_tokens
-        )
+        max_tokens = _positive_int_setting("rag_deep_reading_max_tokens", settings.rag_max_tokens)
     else:
         max_tokens = settings.rag_max_tokens
 
@@ -1611,9 +1784,7 @@ async def validate_answer_with_context(
     if not settings.qa_validation_enabled:
         return []
     try:
-        digest = _build_validation_context_digest(
-            local_items, web_papers, general_web_results
-        )
+        digest = _build_validation_context_digest(local_items, web_papers, general_web_results)
         if not digest.strip():
             return []
         client = get_async_client()
@@ -1634,9 +1805,7 @@ async def validate_answer_with_context(
             },
         )
         response.raise_for_status()
-        content = (
-            response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-        )
+        content = response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
         issues = _parse_validation_result(content)
         if issues:
             logger.info("问答校验未通过：query=%s issues=%s", query[:50], issues)
@@ -1649,11 +1818,7 @@ async def validate_answer_with_context(
 def _format_validation_notice(issues: list[str]) -> str:
     """将校验发现的问题格式化为追加在回答末尾的校验提示（Markdown 引用块）。"""
     lines = "\n".join(f"> {i}. {issue}" for i, issue in enumerate(issues, start=1))
-    return (
-        "\n\n---\n\n> ⚠️ **校验提示**：以下论断可能与检索到的资料不一致，建议核对原文：\n"
-        f"{lines}"
-    )
-
+    return f"\n\n---\n\n> ⚠️ **校验提示**：以下论断可能与检索到的资料不一致，建议核对原文：\n{lines}"
 
 
 def build_citations_list(

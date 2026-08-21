@@ -283,9 +283,21 @@ users ──1:N── documents ──1:N── document_chunks
 | status        | VARCHAR(20)   | DEFAULT 'uploading', CHECK IN ('uploading','processing','ready','failed') |                                   |
 | chunk_count   | INTEGER       | DEFAULT 0                                                                 |                                   |
 | error_message | TEXT          |                                                                           | 处理失败时的错误信息              |
+| visibility    | VARCHAR(20)   | DEFAULT 'shared', CHECK IN ('shared','personal')                          | 共享池 / 个人库                   |
+| review_status | VARCHAR(20)   | NULL 或 IN ('auto_approved','pending','rejected','confirmed')             | 方向审核状态；个人文档为 NULL     |
+| review_reason | TEXT          |                                                                           | 审核理由（含建议的正确方向）      |
+| reviewed_at   | TIMESTAMPTZ   |                                                                           | 审核/确认时间                     |
 | created_at    | TIMESTAMPTZ   | DEFAULT NOW()                                                             |                                   |
 
 > **注：** 上传 PDF 时 PyMuPDF 自动从 `doc.metadata` 提取 title/author。如提取失败，用户可手动填写。
+
+> **可见性与方向审核（2026-08）：** 文献库分为「方向共享池」与「个人知识库」。
+> 共享库仅接受 PDF，上传后由 `document_audit_service` 按标题+摘要做方向自动审核
+> （embedding 相似度 + 边界 LLM 判定），`auto_approved`/`confirmed` 才进入共享检索；
+> `pending`/`rejected` 仅本人可见，本人可一键强制确认（`confirmed`，留痕）。
+> 个人库支持 PDF/DOCX/TXT/PNG/JPG/网页 HTML：图片经视觉模型生成文字描述、
+> 网页经 trafilatura 提取正文后走同一切分/embedding 流水线。
+> 检索与列表的统一闸门：`方向共享池(已过审) OR 本人全部文档`。
 
 #### document_chunks
 
@@ -398,10 +410,13 @@ users ──1:N── documents ──1:N── document_chunks
 
 | 方法   | 路径                       | 响应             | 说明                             |
 | ------ | -------------------------- | ---------------- | -------------------------------- |
-| GET    | `/documents`             | HTML             | 文献列表                         |
+| GET    | `/documents`             | HTML             | 文献列表（共享池已过审 + 本人全部） |
 | GET    | `/documents/upload`      | HTML             | 上传页面                         |
 | POST   | `/documents/upload`      | HTML (HTMX)      | 上传文件，触发异步处理，显示状态 |
+| POST   | `/documents/import-url`  | Redirect         | 导入网页到个人库（抓取+解析+向量化） |
 | GET    | `/documents/{id}`        | HTML             | 文献详情 + 分块预览              |
+| GET    | `/documents/{id}/file`   | File             | 原始文件（图片预览/下载，按权限） |
+| POST   | `/documents/{id}/confirm-direction` | Redirect | 本人强制确认方向存疑的共享文献   |
 | DELETE | `/documents/{id}`        | HTML (HTMX)      | 删除文献及相关分块               |
 | GET    | `/documents/{id}/status` | HTML (HTMX 片段) | HTMX 轮询处理状态                |
 

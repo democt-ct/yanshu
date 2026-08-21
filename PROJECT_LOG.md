@@ -1,5 +1,35 @@
 # 项目修改日志
 
+## 2026-08-21 个人库/共享库分离 + 溯源展示 + 方向自动审核 + 多模态个人库
+
+- **可见性模型**：`documents` 新增 `visibility`（shared/personal）、`review_status`、
+  `review_reason`、`reviewed_at`（迁移 `a1b2c3d4e5f6`，存量共享文献回填
+  `auto_approved`，临时文档不审）。共享库仅接受 PDF（服务端强制，非 PDF 自动
+  降级为个人库）；个人库支持 PDF/DOCX/TXT/PNG/JPG/网页。
+- **方向自动审核**：新服务 `document_audit_service`——提取摘要（Abstract 标题
+  /正则/首段三级回退），标题+摘要 embedding 与各方向审核画像
+  （`DIRECTION_AUDIT_PROFILES`，新增于 constants）算余弦相似度：≥0.62 自动通过、
+  <0.45 判不匹配并建议正确方向、中间地带一次 LLM 判定；任何异常降级 pending，
+  不阻断流水线。Celery 任务在 embedding 后、wiki 前执行；未过审不生成 wiki。
+- **检索闸门**：`retrieve_chunks`/`retrieve_chunks_keyword`/文献列表/详情读取
+  统一为「方向共享池（已过审）OR 本人全部文档」；本人可在列表页对存疑文献
+  一键强制确认共享（`confirmed`，留痕），wiki 不补生成（已知限制）。
+- **溯源展示**：文献卡片显示上传者用户名（selectinload 预加载）与"个人库"徽标，
+  本人文档显示审核状态、理由与确认按钮。
+- **多模态个人库**：网页导入（`POST /documents/import-url`，SSRF 基本防护 +
+  trafilatura 提取正文，新依赖）；图片上传（PNG/JPG ≤10MB，视觉模型
+  Qwen2.5-VL 生成中文描述入向量库，复用 SiliconFlow 接入，`VISION_*` 配置）；
+  新增 `GET /documents/{id}/file` 按权限返回原文件（图片预览）。
+- **配置**：`.env.example` 新增 `AUDIT_*`（开关/双阈值/摘要长度）与 `VISION_*`
+  （接入/模型/图片上限）；`requirements.txt` 新增 trafilatura==2.0.0。
+- 验证：ruff 改动文件全过；`pytest` 全量 466 passed / 1 skipped（新增审核、
+  可见性闸门、网页/图片解析 36 个测试）；Alembic 从空库 upgrade head +
+  downgrade/upgrade 往返通过，本地开发库已升级并验证回填正确
+  （8 篇正式文献 auto_approved，5 篇临时文档保持 NULL）。
+- **部署后续**：另一台机器拉代码后需 `alembic upgrade head`、重建镜像
+  （新增 trafilatura 依赖）；审核阈值（0.62/0.45）为初始值，待真实上传
+  积累判例后按误判情况调优。
+
 ## 2026-08-21 PDF 双栏解析修复 + 切分质量修复（P0）
 
 - **双栏检测与阅读顺序**：`_parse_pdf` 不再按 `(y, x)` 坐标直接排序（双栏论文

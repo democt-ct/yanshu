@@ -525,8 +525,106 @@ def _parse_docx(file_path: Path) -> ParsedDocument:
     )
 
 
+def _parse_html(file_path: Path) -> ParsedDocument:
+    """使用 trafilatura 从网页 HTML 中提取正文（个人知识库网页导入）。"""
+    import trafilatura
+
+    raw = file_path.read_bytes()
+    for encoding in ("utf-8", "gb18030"):
+        try:
+            html = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        html = raw.decode("utf-8", errors="replace")
+
+    text = trafilatura.extract(html, include_comments=False, include_tables=True) or ""
+    text = text.strip()
+    metadata: dict[str, Any] = {"source": "html"}
+    title = trafilatura.extract_metadata(html)
+    if title and title.title:
+        metadata["title"] = title.title.strip()
+
+    if not text:
+        raise DocumentParseError("未能从网页中提取正文内容")
+
+    sections = [{"type": "paragraph", "text": p} for p in re.split(r"\n\s*\n", text) if p.strip()]
+    return ParsedDocument(text=text, metadata=metadata, sections=sections)
+
+
+def _parse_image(file_path: Path) -> ParsedDocument:
+    """调用视觉模型为图片生成文字描述（个人知识库图片导入）。
+
+    描述文本进入正常切分/embedding 流水线，使图片内容可被问答检索。
+    """
+    import base64
+
+    import httpx
+
+    from app.config import get_settings
+
+    settings = get_settings()
+    base_url = settings.vision_base_url or settings.embedding_base_url or settings.llm_base_url
+    api_key = settings.vision_api_key or settings.embedding_api_key or settings.llm_api_key
+    if not base_url or not api_key:
+        raise DocumentParseError("未配置视觉模型接入（VISION_BASE_URL / VISION_API_KEY）")
+
+    suffix = file_path.suffix.lower()
+    mime = "image/png" if suffix == ".png" else "image/jpeg"
+    b64 = base64.b64encode(file_path.read_bytes()).decode()
+
+    response = httpx.post(
+        f"{base_url.rstrip('/')}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": settings.vision_model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "请详细描述这张图片的内容。如果是论文图表（折线图、柱状图、"
+                                "架构图、流程图等），请说明图的类型、坐标轴含义、主要趋势"
+                                "或结构要点；如果是照片或截图，描述主体与关键信息。"
+                                "用中文回答，200-400 字。"
+                            ),
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{mime};base64,{b64}"},
+                        },
+                    ],
+                }
+            ],
+            "max_tokens": 800,
+            "stream": False,
+        },
+        timeout=120.0,
+    )
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise DocumentParseError(f"视觉模型调用失败: HTTP {exc.response.status_code}") from exc
+    text = response.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+    if not text:
+        raise DocumentParseError("视觉模型未返回有效的图片描述")
+
+    return ParsedDocument(
+        text=text,
+        metadata={"source": "image", "vision_model": settings.vision_model},
+        sections=[{"type": "paragraph", "text": text}],
+    )
+
+
 _PARSERS = {
     "pdf": _parse_pdf,
     "docx": _parse_docx,
     "txt": _parse_txt,
+    "html": _parse_html,
+    "png": _parse_image,
+    "jpg": _parse_image,
+    "jpeg": _parse_image,
 }

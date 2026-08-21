@@ -1,6 +1,6 @@
 """文献模型。"""
 
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -57,5 +57,17 @@ class Document(BaseModel):
         nullable=True,
         index=True,
     )
+    # 可见性：shared=方向共享池（需过方向审核），personal=仅本人可见可用
+    visibility = Column(
+        String(20),
+        nullable=False,
+        default="shared",
+        index=True,
+    )
+    # 方向审核状态：auto_approved/pending/rejected/confirmed（本人强制确认）；
+    # NULL 表示无需审核（个人文档）。共享检索只放行 auto_approved/confirmed。
+    review_status = Column(String(20), nullable=True)
+    review_reason = Column(Text, nullable=True)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
 
     user = relationship("User", backref="documents")

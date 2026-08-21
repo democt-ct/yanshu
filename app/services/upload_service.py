@@ -19,6 +19,10 @@ CONTENT_TYPES: dict[str, set[str]] = {
     "zip": {"application/zip", "application/x-zip-compressed"},
     "pptx": {"application/vnd.openxmlformats-officedocument.presentationml.presentation"},
     "xlsx": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+    "png": {"image/png"},
+    "jpg": {"image/jpeg"},
+    "jpeg": {"image/jpeg"},
+    "html": {"text/html"},
 }
 
 OFFICE_PARTS = {
@@ -26,6 +30,8 @@ OFFICE_PARTS = {
     "pptx": "ppt/presentation.xml",
     "xlsx": "xl/workbook.xml",
 }
+
+IMAGE_TYPES = {"png", "jpg", "jpeg"}
 
 
 class UploadValidationError(ValueError):
@@ -59,14 +65,16 @@ def validate_upload_metadata(
     expected_types = CONTENT_TYPES[file_type]
     if upload.content_type not in expected_types:
         allowed_mimes = ", ".join(sorted(expected_types))
-        raise UploadValidationError(f"Invalid MIME type for .{file_type}. Expected: {allowed_mimes}")
+        raise UploadValidationError(
+            f"Invalid MIME type for .{file_type}. Expected: {allowed_mimes}"
+        )
 
 
 def _validate_file_signature(path: Path, file_type: str) -> None:
     """Confirm that the on-disk payload matches its claimed type."""
     with path.open("rb") as payload:
         header = payload.read(8)
-        text_sample = payload.read(65528) if file_type == "txt" else b""
+        text_sample = payload.read(65528) if file_type in ("txt", "html") else b""
 
     if file_type == "pdf":
         if not header.startswith(b"%PDF-"):
@@ -83,6 +91,26 @@ def _validate_file_signature(path: Path, file_type: str) -> None:
                 continue
         raise UploadValidationError("The text file must use UTF-8 or a supported GB encoding.")
 
+    if file_type in IMAGE_TYPES:
+        if header.startswith(b"\x89PNG\r\n\x1a\n") or header.startswith(b"\xff\xd8\xff"):
+            return
+        raise UploadValidationError("The uploaded file is not a valid PNG or JPEG image.")
+
+    if file_type == "html":
+        sample = header + text_sample
+        try:
+            sample.decode("utf-8", errors="strict")
+            return
+        except UnicodeDecodeError:
+            pass
+        try:
+            sample.decode("gb18030")
+            return
+        except UnicodeDecodeError as exc:
+            raise UploadValidationError(
+                "The HTML file must use UTF-8 or a supported GB encoding."
+            ) from exc
+
     if not header.startswith(b"PK\\x03\\x04"):
         raise UploadValidationError(f"The uploaded file is not a valid .{file_type} archive.")
 
@@ -92,7 +120,9 @@ def _validate_file_signature(path: Path, file_type: str) -> None:
                 raise UploadValidationError("The uploaded archive is corrupt.")
             required_part = OFFICE_PARTS.get(file_type)
             if required_part and required_part not in archive.namelist():
-                raise UploadValidationError(f"The uploaded file is not a valid .{file_type} document.")
+                raise UploadValidationError(
+                    f"The uploaded file is not a valid .{file_type} document."
+                )
     except zipfile.BadZipFile as exc:
         raise UploadValidationError("The uploaded archive is corrupt.") from exc
 
@@ -116,7 +146,9 @@ async def save_upload_file(
             while chunk := await upload.read(CHUNK_SIZE):
                 total_size += len(chunk)
                 if total_size > max_size_bytes:
-                    raise UploadValidationError("The uploaded file exceeds the configured size limit.")
+                    raise UploadValidationError(
+                        "The uploaded file exceeds the configured size limit."
+                    )
                 await output.write(chunk)
 
         if total_size == 0:

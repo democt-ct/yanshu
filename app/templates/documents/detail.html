@@ -42,6 +42,16 @@
     </div>
 </div>
 
+{% if document.file_type in ['png', 'jpg', 'jpeg'] %}
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <h5 class="card-title fw-bold mb-3">图片预览</h5>
+        <img src="/documents/{{ document.id }}/file" alt="{{ document.file_name }}"
+             class="img-fluid rounded" style="max-height: 600px;">
+    </div>
+</div>
+{% endif %}
+
 {% if document.description %}
 <div class="card border-0 shadow-sm mb-4">
     <div class="card-body">

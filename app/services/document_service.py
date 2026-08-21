@@ -4,8 +4,10 @@ import logging
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.config import get_settings
 from app.models.document import Document
@@ -31,11 +33,13 @@ async def create_document_record(
     research_direction: str = "object_detection",
     is_temporary: bool = False,
     conversation_id: UUID | None = None,
+    visibility: str = "shared",
 ) -> Document:
     """创建文献数据库记录。
 
     is_temporary=True 时为 AI 问答区上传的临时文档，绑定到 conversation_id，
     不进入文献库列表、不参与全局检索，随对话删除而清理。
+    visibility='shared' 进方向共享池（需过方向审核），'personal' 仅本人可见。
     """
     document = Document(
         user_id=user_id,
@@ -51,6 +55,7 @@ async def create_document_record(
         research_direction=research_direction,
         is_temporary=is_temporary,
         conversation_id=conversation_id,
+        visibility=visibility,
     )
     db.add(document)
     await db.commit()
@@ -69,7 +74,7 @@ async def get_document_by_id(
 
     当提供 user_id 和 role 时，仅允许文档所有者或教师/管理员访问；
     另外，若提供 viewer_research_direction 且与文档方向一致，则允许同方向共享读取
-    （用于详情查看，写操作仍由调用方另行校验所有权）。
+    （仅限已过方向审核的共享文档；写操作仍由调用方另行校验所有权）。
     """
     result = await db.execute(select(Document).where(Document.id == document_id))
     document = result.scalar_one_or_none()
@@ -81,15 +86,44 @@ async def get_document_by_id(
         and document.user_id != user_id
         and role not in {"teacher", "admin"}
     ):
-        # 同方向共享：非临时文档且方向一致时放开读取
+        # 同方向共享读取：非临时、已过审的共享文档才放开
         if (
             viewer_research_direction
             and not document.is_temporary
             and document.research_direction == viewer_research_direction
+            and document.visibility == "shared"
+            and document.review_status in ("auto_approved", "confirmed")
         ):
             return document
         return None
     return document
+
+
+def shared_pool_clause(research_direction: str) -> ColumnElement[bool]:
+    """方向共享池可见条件：已过方向审核的共享文档。"""
+    return and_(
+        Document.research_direction == research_direction,
+        Document.visibility == "shared",
+        Document.review_status.in_(["auto_approved", "confirmed"]),
+    )
+
+
+def visibility_gate_clause(
+    research_direction: str | None,
+    viewer_user_id: UUID,
+) -> ColumnElement[bool]:
+    """检索/列表可见性闸门：方向共享池（已过审）+ 本人全部文档。
+
+    本人的个人文档、待审/被拒文档始终对自己可见可用；
+    他人的个人文档与未过审共享文档不可见。
+    """
+    shared = [
+        Document.visibility == "shared",
+        Document.review_status.in_(["auto_approved", "confirmed"]),
+    ]
+    if research_direction:
+        shared.append(Document.research_direction == research_direction)
+    return or_(and_(*shared), Document.user_id == viewer_user_id)
 
 
 async def list_documents(
@@ -98,19 +132,26 @@ async def list_documents(
     offset: int = 0,
     research_direction: str | None = None,
     user_id: UUID | None = None,
+    viewer_user_id: UUID | None = None,
     include_temp: bool = False,
 ) -> list[Document]:
     """查询文献列表，按创建时间倒序。
 
     默认排除临时文档（问答区上传、仅绑定单次对话），使其不出现在文献库列表中。
+    提供 viewer_user_id 时应用可见性闸门：方向共享池（已过审）+ 本人全部文档，
+    并预加载上传者信息用于溯源展示。
     """
     stmt = select(Document).order_by(Document.created_at.desc())
     if not include_temp:
         stmt = stmt.where(Document.is_temporary.is_(False))
-    if research_direction:
-        stmt = stmt.where(Document.research_direction == research_direction)
-    if user_id:
-        stmt = stmt.where(Document.user_id == user_id)
+    if viewer_user_id is not None:
+        stmt = stmt.where(visibility_gate_clause(research_direction, viewer_user_id))
+        stmt = stmt.options(selectinload(Document.user))
+    else:
+        if research_direction:
+            stmt = stmt.where(Document.research_direction == research_direction)
+        if user_id:
+            stmt = stmt.where(Document.user_id == user_id)
     stmt = stmt.limit(limit).offset(offset)
     result = await db.execute(stmt)
     return list(result.scalars().all())

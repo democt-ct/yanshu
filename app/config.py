@@ -37,9 +37,7 @@ class Settings(BaseSettings):
     llm_api_key: str = Field(default="", alias="LLM_API_KEY")
     llm_model: str = Field(default="deepseek-chat", alias="LLM_MODEL")
     embedding_model: str = Field(default="text-embedding-3-small", alias="EMBEDDING_MODEL")
-    embedding_dimension: int = Field(
-        default=1024, alias="EMBEDDING_DIMENSION"
-    )
+    embedding_dimension: int = Field(default=1024, alias="EMBEDDING_DIMENSION")
     embedding_base_url: str | None = Field(default=None, alias="EMBEDDING_BASE_URL")
     embedding_api_key: str | None = Field(default=None, alias="EMBEDDING_API_KEY")
     # dashscope = 阿里百炼原生 TextEmbedding API，openai = OpenAI 兼容接口
@@ -58,12 +56,8 @@ class Settings(BaseSettings):
 
     # 搜索请求/重试参数
     search_timeout_seconds: float = Field(default=30.0, alias="SEARCH_TIMEOUT_SECONDS")
-    search_result_budget_seconds: float = Field(
-        default=10.0, alias="SEARCH_RESULT_BUDGET_SECONDS"
-    )
-    search_source_cooldown_seconds: int = Field(
-        default=300, alias="SEARCH_SOURCE_COOLDOWN_SECONDS"
-    )
+    search_result_budget_seconds: float = Field(default=10.0, alias="SEARCH_RESULT_BUDGET_SECONDS")
+    search_source_cooldown_seconds: int = Field(default=300, alias="SEARCH_SOURCE_COOLDOWN_SECONDS")
     # 非限流失败（超时 / 网络错误 / HTTP 5xx）的软冷却：一次瞬态失败不该把
     # 该来源全局封禁 5 分钟；但也不能太短，否则对持续挂起的慢源（如本机到
     # dblp.org）会形成“重试-超时-重试”风暴，拖慢每次请求。
@@ -87,9 +81,7 @@ class Settings(BaseSettings):
     academic_browser_search_enabled: bool = Field(
         default=True, alias="ACADEMIC_BROWSER_SEARCH_ENABLED"
     )
-    academic_browser_sources: str = Field(
-        default="x_mol", alias="ACADEMIC_BROWSER_SOURCES"
-    )
+    academic_browser_sources: str = Field(default="x_mol", alias="ACADEMIC_BROWSER_SOURCES")
     academic_browser_timeout_seconds: float = Field(
         default=8.0, alias="ACADEMIC_BROWSER_TIMEOUT_SECONDS"
     )
@@ -113,50 +105,47 @@ class Settings(BaseSettings):
     rag_rewrite_temperature: float = Field(default=0.3, alias="RAG_REWRITE_TEMPERATURE")
     rag_max_tokens: int = Field(default=2048, alias="RAG_MAX_TOKENS")
     # 精读模式专用：全文更长、输出更充分，需要比普通问答更大的预算
-    rag_deep_reading_max_tokens: int = Field(
-        default=4096, alias="RAG_DEEP_READING_MAX_TOKENS"
-    )
-    rag_deep_reading_max_chars: int = Field(
-        default=30000, alias="RAG_DEEP_READING_MAX_CHARS"
-    )
+    rag_deep_reading_max_tokens: int = Field(default=4096, alias="RAG_DEEP_READING_MAX_TOKENS")
+    rag_deep_reading_max_chars: int = Field(default=30000, alias="RAG_DEEP_READING_MAX_CHARS")
     rag_wiki_similarity_threshold: float = Field(
         default=0.35, alias="RAG_WIKI_SIMILARITY_THRESHOLD"
     )
     rag_context_max_items: int = Field(default=6, alias="RAG_CONTEXT_MAX_ITEMS")
     rag_context_max_chars: int = Field(default=12000, alias="RAG_CONTEXT_MAX_CHARS")
-    rag_context_chunk_max_chars: int = Field(
-        default=1600, alias="RAG_CONTEXT_CHUNK_MAX_CHARS"
-    )
+    rag_context_chunk_max_chars: int = Field(default=1600, alias="RAG_CONTEXT_CHUNK_MAX_CHARS")
     # 混合检索：向量 + 关键词双通道，RRF 融合（v2 仅对向量候选 boost）。
     # 默认关闭：rerank 开启后关键词 boost 对排序净贡献为负（实测见 docs/LEARNING.md）
-    rag_hybrid_keyword_enabled: bool = Field(
-        default=False, alias="RAG_HYBRID_KEYWORD_ENABLED"
-    )
-    rag_hybrid_keyword_candidates: int = Field(
-        default=10, alias="RAG_HYBRID_KEYWORD_CANDIDATES"
-    )
+    rag_hybrid_keyword_enabled: bool = Field(default=False, alias="RAG_HYBRID_KEYWORD_ENABLED")
+    rag_hybrid_keyword_candidates: int = Field(default=10, alias="RAG_HYBRID_KEYWORD_CANDIDATES")
     # Rerank 精排：向量检索取大候选池后交叉编码器精排，把排名靠后的黄金顶进上下文
     rag_rerank_enabled: bool = Field(default=True, alias="RAG_RERANK_ENABLED")
-    rag_rerank_model: str = Field(
-        default="BAAI/bge-reranker-v2-m3", alias="RAG_RERANK_MODEL"
-    )
+    rag_rerank_model: str = Field(default="BAAI/bge-reranker-v2-m3", alias="RAG_RERANK_MODEL")
     rag_rerank_candidates: int = Field(default=15, alias="RAG_RERANK_CANDIDATES")
     rag_rerank_top_n: int = Field(default=6, alias="RAG_RERANK_TOP_N")
     # LLM 并发控制：精读上下文重（约普通问答 10 倍 token），单独限更小并发；
     # 信号量满时请求排队等待而非报错，保护 DeepSeek 调用与服务器资源。
-    llm_deep_reading_concurrency: int = Field(
-        default=4, alias="LLM_DEEP_READING_CONCURRENCY"
-    )
+    llm_deep_reading_concurrency: int = Field(default=4, alias="LLM_DEEP_READING_CONCURRENCY")
     llm_qa_concurrency: int = Field(default=8, alias="LLM_QA_CONCURRENCY")
     # 信号量等待超时（秒），超时后提示系统繁忙
-    llm_semaphore_wait_timeout: float = Field(
-        default=60.0, alias="LLM_SEMAPHORE_WAIT_TIMEOUT"
-    )
+    llm_semaphore_wait_timeout: float = Field(default=60.0, alias="LLM_SEMAPHORE_WAIT_TIMEOUT")
     # 普通知识问答结果缓存：同方向高重复率问题直接命中缓存，省一次 LLM 调用
     qa_cache_enabled: bool = Field(default=True, alias="QA_CACHE_ENABLED")
     qa_cache_ttl_seconds: int = Field(default=7200, alias="QA_CACHE_TTL_SECONDS")
     # 生成后校验：回答生成完毕后用一次轻量非流式 LLM 调用核对与检索资料的一致性
     qa_validation_enabled: bool = Field(default=True, alias="QA_VALIDATION_ENABLED")
+
+    # 共享文献方向自动审核：标题+摘要 embedding 与方向画像的余弦相似度阈值。
+    # ≥high 自动通过；<low 判不匹配（本人可强制确认）；中间地带交 LLM 判定。
+    audit_enabled: bool = Field(default=True, alias="AUDIT_ENABLED")
+    audit_sim_high: float = Field(default=0.62, alias="AUDIT_SIM_HIGH")
+    audit_sim_low: float = Field(default=0.45, alias="AUDIT_SIM_LOW")
+    audit_abstract_max_chars: int = Field(default=1500, alias="AUDIT_ABSTRACT_MAX_CHARS")
+
+    # 视觉模型（个人库图片内容理解）：默认复用 embedding 的 SiliconFlow 接入
+    vision_base_url: str | None = Field(default=None, alias="VISION_BASE_URL")
+    vision_api_key: str | None = Field(default=None, alias="VISION_API_KEY")
+    vision_model: str = Field(default="Qwen/Qwen2.5-VL-7B-Instruct", alias="VISION_MODEL")
+    vision_max_image_mb: int = Field(default=10, alias="VISION_MAX_IMAGE_MB")
 
     # Wiki
     wiki_generation_enabled: bool = Field(default=True, alias="WIKI_GENERATION_ENABLED")
