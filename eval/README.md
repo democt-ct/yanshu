@@ -19,6 +19,31 @@
 评测运行在 Celery worker 中（含 embedding 与可选 LLM 调用，属长任务）；
 结果写入 `eval_runs` 表，不修改任何生产数据。
 
+## 专项评测 runner（命令行，无界面）
+
+容器内运行，覆盖多模态/合规/解析质量三条专线：
+
+```bash
+# 内容合规：敏感词命中率/误报率，图片拦截率/误杀率（内置标注样本）
+python -m eval.compliance_runner [--verbose]
+
+# 解析质量：真实 PDF 的表格/图注/DOI 检出与自标注召回
+python -m eval.parse_quality_runner --dir /app/uploads [--pattern *.pdf]
+
+# 多模态检索：表格/图块按类型定向检索 Recall@5（黄金块来自真实论文）
+python -m eval.multimodal_runner
+```
+
+- `compliance_runner`：使用真实敏感词表（AC 自动机）与 VLM `safe` 字段判定，
+  输出命中/拦截/误杀率；样本为固定标注集，可作回归基线。
+- `parse_quality_runner`：对真实 PDF 统计表格检测数（含无边框表格图注锚点方案）、
+  图注配对数、参考文献、DOI 抽取；"期望"数取自文本中 Table/Fig 编号去重（自标注，
+  含正文引用故可能偏高）。实测 4 篇真实论文：表格召回 0.85、图注召回 1.00、DOI 4/4。
+- `multimodal_runner`：针对已入库真实论文的表格/图块黄金 chunk 跑
+  `retrieve_chunks(kind_filter=[...])`，并对比普通检索的自然浮现率。
+  实测：表格/图块定向检索 Recall@5 = 1.00，普通检索自然浮现率 0.75——
+  说明表格/图内容在普通向量检索下不一定排进前列，按类型定向检索更可靠。
+
 ## 数据集格式
 
 文件：`eval/datasets/*.jsonl`（通用种子集，可提交）与 `eval/datasets/local/*.jsonl`

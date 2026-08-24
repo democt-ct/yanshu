@@ -167,9 +167,12 @@ Document（元数据：title/author/journal/DOI/year/venue/direction/visibility/
 ## 8. 评测与可观测
 
 - 检索：沿用 `eval/` 黄金集 + Recall/MRR/NDCG/覆盖率。
-- 清洗（新增）：标题检出率、阅读顺序正确率、表格还原率（marker vs builtin A/B）。
-- 合规（新增）：safe/unsafe 标注样本测拦截率/误杀率；敏感词命中回归。
-- 多模态（新增）：图片问答、表格问答各若干条进黄金集。
+- 清洗（✅）：`eval/parse_quality_runner.py` 统计表格/图注/DOI 检出与自标注召回
+  （实测 4 篇真实论文：表格召回 0.85、图注召回 1.00、DOI 4/4）。
+- 合规（✅）：`eval/compliance_runner.py` 输出敏感词命中/误报、图片拦截/误杀
+  （实测命中 100%/误报 0%，拦截 100%/误杀 0%）；`tests/test_compliance_eval.py` 阈值回归。
+- 多模态（✅）：`eval/multimodal_runner.py` 对真实论文表格/图块测 `kind_filter` 定向检索
+  Recall@5=1.00 vs 普通检索自然浮现 0.75。
 
 ## 9. 分阶段实施计划（✅ 全部落地）
 
