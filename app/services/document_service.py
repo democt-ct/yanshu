@@ -244,8 +244,8 @@ async def process_and_store_document(
 
     await _update_progress(db, document, "parsing", 10)
 
-    # 解析文档（获取结构化结果）
-    parsed = parse_document(file_path, document.file_type)
+    # 解析文档（获取结构化结果）；主流水线对图块做 VLM 描述（best-effort）
+    parsed = parse_document(file_path, document.file_type, describe_figures=True)
     if not parsed.text.strip():
         raise DocumentParseError("文档内容为空")
 

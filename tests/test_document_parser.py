@@ -602,6 +602,33 @@ class TestPdfFigureExtraction:
         assert "Fig. 1" not in plain
         assert "Body text below the figure." in plain
 
+    def test_no_vision_call_by_default(self, tmp_path: Path):
+        """默认（describe_figures=False）不调用视觉模型（外部调用必须 mock）。"""
+        from unittest.mock import patch
+
+        with patch(
+            "app.services.document_parser._describe_figure",
+            side_effect=AssertionError("默认解析不应调用图描述"),
+        ):
+            parsed = parse_document(self._make_figure_pdf(tmp_path), "pdf")
+        figs = [s for s in parsed.sections if s.get("kind") == "figure"]
+        assert figs and "[图片内容]" not in figs[0]["text"]
+
+    def test_figure_description_content_with_mock(self, tmp_path: Path):
+        from unittest.mock import patch
+
+        with patch(
+            "app.services.document_parser._describe_figure",
+            return_value="该图展示了 LGP-DETR 的整体框架，包含主干网络与检测头。",
+        ):
+            parsed = parse_document(
+                self._make_figure_pdf(tmp_path), "pdf", describe_figures=True
+            )
+        figs = [s for s in parsed.sections if s.get("kind") == "figure"]
+        assert figs
+        assert "[图片内容]" in figs[0]["text"]
+        assert "整体框架" in figs[0]["text"]
+
 
 class TestPdfBackendDispatch:
     """PDF_PARSE_BACKEND=marker 时走 sidecar，失败回退 builtin。"""

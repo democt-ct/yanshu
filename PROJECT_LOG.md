@@ -1,5 +1,21 @@
 # 项目修改日志
 
+## 2026-08-24 图块 VLM 描述真实接入 + 真实合规评测
+
+- **共享视觉助手**：抽取 `_call_vision_model`（图片解析 `_parse_image` 与图块描述共用）；
+  `_describe_figure` 为论文内嵌图生成中文描述（best-effort，配置缺失/失败自动降级为仅图注）。
+- **图块描述接入**：`_detect_page_figures(describe_figures=...)` 通过 `get_image_info(xrefs=True)`
+  + `extract_image` 提取内嵌图送 VLM；仅在主流水线（`process_and_store_document`）启用，
+  上传元数据提取/审核/Wiki 重解析保持关闭省开销。图块文本 = 图注 + `[图片内容] VLM 描述`。
+- **真实论文验证**（LGP-DETR 重处理）：**14/14 图块全部含 VLM 描述**（架构图/对比图/曲线/
+  三联照片均准确描述）；多模态检索评测普通检索自然浮现率 **0.75 → 0.88**（图描述让图在
+  普通向量检索下可被命中）。
+- **真实合规评测**（`compliance_runner --real-vlm`）：生成无害合成图（柱状图/界面截图=安全，
+  办证广告/身份证样张=应拦截）送真实 Qwen3-VL 分类，实测**拦截率 2/2、误杀率 0/2**。
+- **multimodal_runner 改进**：黄金块不再硬编码 chunk UUID（重处理后 id 会变），改为运行时
+  按「DOI + kind + 内容关键词」解析，重处理后评测依然有效。
+- 验证：ruff 全过；全量 `pytest` **563 passed**（新增图描述并入/默认不调用 VLM 2 个用例）。
+
 ## 2026-08-24 镜像重建修复：playwright 走 npmmirror 国内镜像
 
 - **根因**：镜像重建失败并非网络"完全不通"，而是 playwright 安装 Chromium 时官方

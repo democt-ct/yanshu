@@ -27,12 +27,19 @@ class ParsedDocument:
     header_footer_text: str = ""
 
 
-def parse_document(file_path: Path, file_type: str) -> ParsedDocument:
+def parse_document(
+    file_path: Path,
+    file_type: str,
+    *,
+    describe_figures: bool = False,
+) -> ParsedDocument:
     """根据文件类型解析文档内容。
 
     Args:
         file_path: 文件路径
         file_type: 文件类型（pdf/docx/txt）
+        describe_figures: PDF 解析时是否对图块调用视觉模型生成描述（仅主流水线启用，
+            上传元数据提取/审核/Wiki 重解析保持关闭以省开销）
 
     Returns:
         解析后的文档结构
@@ -50,6 +57,8 @@ def parse_document(file_path: Path, file_type: str) -> ParsedDocument:
             logger.warning("marker 后端解析失败，回退内置解析: %s", exc)
 
     try:
+        if file_type.lower() == "pdf":
+            return _parse_pdf(file_path, describe_figures=describe_figures)
         return parser(file_path)
     except Exception as exc:
         logger.exception("解析文档失败: %s", file_path)
@@ -286,14 +295,20 @@ def _rect_overlap_ratio(block_bbox: tuple[float, float, float, float], other_bbo
     return inter / block_area if block_area else 0.0
 
 
-def _detect_page_figures(page, blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _detect_page_figures(
+    page,
+    blocks: list[dict[str, Any]],
+    *,
+    describe_figures: bool = False,
+) -> list[dict[str, Any]]:
     """检测页面内嵌图片并为其就近图注配对，产出 kind='figure' 的结构化块。
 
     只有能配到图注（Fig./Figure/图 N）的图片才产出（文本=图注，供检索命中）；
-    无图注的图片跳过（无描述文本价值低，VLM 描述留待后续）。
+    describe_figures=True 时把图片本体送视觉模型生成中文描述一并并入（best-effort，
+    配置缺失或调用失败自动降级为仅图注）。无图注的图片跳过。
     """
     try:
-        images = page.get_image_info()
+        images = page.get_image_info(xrefs=True)
     except Exception:
         logger.debug("图片检测失败 page=%s", getattr(page, "number", None), exc_info=True)
         return []
@@ -332,17 +347,40 @@ def _detect_page_figures(page, blocks: list[dict[str, Any]]) -> list[dict[str, A
         if best is not None:
             cbbox, ctext = best
             used.add(cbbox)
+            caption = f"{ctext} [图片]"
+            # 可选：把图片本体送视觉模型生成中文描述（best-effort）
+            if describe_figures:
+                description = _figure_image_description(page, image)
+                if description:
+                    caption = f"{caption}\n[图片内容] {description}"
             result.append(
                 {
                     "top": min(ib[1], cbbox[1]),
-                    "caption": f"{ctext} [图片]",
+                    "caption": caption,
                     "caption_bbox": cbbox,
                 }
             )
     return result
 
 
-def _parse_pdf(file_path: Path) -> ParsedDocument:
+def _figure_image_description(page, image: dict[str, Any]) -> str | None:
+    """提取页面内嵌图并调用视觉模型生成描述；任何失败返回 None（不影响解析）。"""
+    try:
+        xref = image.get("xref")
+        if not xref:
+            return None
+        extracted = page.parent.extract_image(xref)
+        image_bytes = extracted.get("image")
+        image_ext = extracted.get("ext") or ""
+        if not image_bytes or image_ext not in ("png", "jpeg"):
+            return None
+        return _describe_figure(image_bytes, image_ext)
+    except Exception:
+        logger.debug("图块描述失败", exc_info=True)
+        return None
+
+
+def _parse_pdf(file_path: Path, *, describe_figures: bool = False) -> ParsedDocument:
     """使用 PyMuPDF 解析 PDF，保留版面结构和元数据。"""
     import fitz  # noqa: N813
 
@@ -384,7 +422,9 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
                 eb for t in tables for eb in t["exclude_bboxes"]
             }
             # 结构化图片：内嵌图片 + 就近图注配对为 kind='figure'；图注不再以普通段落输出
-            figures = _detect_page_figures(page, blocks)
+            figures = _detect_page_figures(
+                page, blocks, describe_figures=describe_figures
+            )
             caption_bboxes = {f["caption_bbox"] for f in figures}
 
             # 页眉/页脚区域（页面顶部或底部约 50pt 内）
@@ -882,17 +922,20 @@ _VLM_IMAGE_PROMPT = (
 )
 
 
-def _parse_image(file_path: Path) -> ParsedDocument:
-    """调用视觉模型分析图片，一次调用同时得到合规判定、类型、描述与 OCR 文字。
+def _call_vision_model(
+    image_bytes: bytes,
+    mime: str,
+    prompt: str,
+    *,
+    max_tokens: int = 800,
+    timeout: float = 120.0,
+) -> str | None:
+    """调用视觉模型（OpenAI 兼容 chat/completions）。
 
-    - 视觉模型必须显式配置 VISION_BASE_URL / VISION_API_KEY，不回退 embedding/LLM 配置
-      （embedding 接入本地模型后，其地址无法提供视觉能力）。
-    - 返回的 ParsedDocument.text 由 caption + OCR 文字组成，进入切分/embedding 流水线，
-      使图片的语义与图内文字都可被检索；metadata 携带 safe/category/unsafe_reason 供
-      内容合规判定使用。
+    图片解析与论文内嵌图描述共用；配置缺失或任何调用失败返回 None
+    （调用方自行决定是 fail-closed 还是 best-effort 降级）。
     """
     import base64
-    import json
 
     import httpx
 
@@ -902,39 +945,77 @@ def _parse_image(file_path: Path) -> ParsedDocument:
     base_url = settings.vision_base_url
     api_key = settings.vision_api_key
     if not base_url or not api_key:
+        return None
+    b64 = base64.b64encode(image_bytes).decode()
+    try:
+        response = httpx.post(
+            f"{base_url.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": settings.vision_model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:{mime};base64,{b64}"},
+                            },
+                        ],
+                    }
+                ],
+                "max_tokens": max_tokens,
+                "stream": False,
+            },
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return (
+            response.json()
+            .get("choices", [{}])[0]
+            .get("message", {})
+            .get("content", "")
+            .strip()
+        )
+    except Exception:
+        logger.warning("视觉模型调用失败", exc_info=True)
+        return None
+
+
+_FIGURE_PROMPT = (
+    "这是学术论文中的一张图（图表/架构图/流程图/照片/截图等）。"
+    "请用中文先概括图片类型，再简述内容要点，60-150 字。"
+)
+
+
+def _describe_figure(image_bytes: bytes, image_ext: str) -> str | None:
+    """为论文内嵌图生成中文描述（best-effort，失败返回 None）。"""
+    mime = "image/png" if image_ext == "png" else "image/jpeg"
+    text = _call_vision_model(image_bytes, mime, _FIGURE_PROMPT, max_tokens=300, timeout=60.0)
+    return (text or "").strip() or None
+
+
+def _parse_image(file_path: Path) -> ParsedDocument:
+    """调用视觉模型分析图片，一次调用同时得到合规判定、类型、描述与 OCR 文字。
+
+    - 视觉模型必须显式配置 VISION_BASE_URL / VISION_API_KEY，不回退 embedding/LLM 配置
+      （embedding 接入本地模型后，其地址无法提供视觉能力）。
+    - 返回的 ParsedDocument.text 由 caption + OCR 文字组成，进入切分/embedding 流水线，
+      使图片的语义与图内文字都可被检索；metadata 携带 safe/category/unsafe_reason 供
+      内容合规判定使用。
+    """
+    import json
+
+    from app.config import get_settings
+
+    settings = get_settings()
+    if not settings.vision_base_url or not settings.vision_api_key:
         raise DocumentParseError("未配置视觉模型接入（VISION_BASE_URL / VISION_API_KEY）")
 
     suffix = file_path.suffix.lower()
     mime = "image/png" if suffix == ".png" else "image/jpeg"
-    b64 = base64.b64encode(file_path.read_bytes()).decode()
-
-    response = httpx.post(
-        f"{base_url.rstrip('/')}/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}"},
-        json={
-            "model": settings.vision_model,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": _VLM_IMAGE_PROMPT},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:{mime};base64,{b64}"},
-                        },
-                    ],
-                }
-            ],
-            "max_tokens": 800,
-            "stream": False,
-        },
-        timeout=120.0,
-    )
-    try:
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        raise DocumentParseError(f"视觉模型调用失败: HTTP {exc.response.status_code}") from exc
-    raw = response.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+    raw = _call_vision_model(file_path.read_bytes(), mime, _VLM_IMAGE_PROMPT)
     if not raw:
         raise DocumentParseError("视觉模型未返回有效的图片分析结果")
 
