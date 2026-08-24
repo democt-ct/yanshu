@@ -1,5 +1,19 @@
 # 项目修改日志
 
+## 2026-08-24 镜像重建修复：playwright 走 npmmirror 国内镜像
+
+- **根因**：镜像重建失败并非网络"完全不通"，而是 playwright 安装 Chromium 时官方
+  `cdn.playwright.dev` 在国内网络不可达（三个官方 CDN 均 30s 超时）；apt（阿里云）与
+  pip（阿里云）步骤正常。
+- **修复**：Dockerfile 在 `playwright install` 前加
+  `ENV PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright`
+  （与项目 apt/pip 用国内镜像的取向一致）。
+- **结果**：`docker compose build app` 成功（Chromium/ffmpeg/headless-shell 均从
+  npmmirror 下载）；用新镜像重建容器后 `markdown`/`trafilatura`/`chromium` 全部固化进
+  镜像，不再需要容器内临时补装（此前每次 `up -d --force-recreate` 都会丢依赖）。
+- 验证：全量 `pytest` **561 passed**（含此前因缺依赖失败的 wiki/multimodal 用例）；
+  新容器 vision/rerank 配置读取正常。
+
 ## 2026-08-24 图片解析真实端到端跑通（VLM key 配置 + Qwen3-VL）
 
 - **配置**：`.env` 填入 SiliconFlow key 到 `VISION_BASE_URL/VISION_API_KEY` 与

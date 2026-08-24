@@ -35,6 +35,8 @@ ENV PATH=/root/.local/bin:$PATH
 # Playwright is an optional academic-search enrichment source. Install only
 # Chromium and its runtime dependencies; application code soft-degrades if it
 # is disabled or unavailable.
+# 国内网络下 playwright 官方 CDN 不可达，走 npmmirror 镜像（与 apt/pip 阿里云镜像一致）
+ENV PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
 RUN playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*
 
 # Copy application code.
