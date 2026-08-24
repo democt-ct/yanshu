@@ -1,5 +1,6 @@
 """Wiki 模块测试。"""
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -7,7 +8,7 @@ from sqlalchemy import select
 
 from app.models.wiki_page import WikiPage
 from app.services.wiki_markdown import extract_wiki_links, render_markdown_html, slugify
-from app.services.wiki_service import analyze_document, generate_wiki_pages
+from app.services.wiki_service import analyze_document, generate_wiki_pages, validate_analysis
 
 
 class TestWikiModel:
@@ -58,6 +59,298 @@ class TestWikiService:
         assert "entities" in result
         assert "topics" in result
         assert isinstance(result["entities"], list)
+
+
+class TestValidateAnalysis:
+    """Wiki 分析规则门控：quotes/entities 必须可溯源到原文。"""
+
+    def test_drops_untraceable_quotes_and_entities(self):
+        text = (
+            "We propose a novel transformer for surface defect detection. "
+            "实验表明该方法在钢材缺陷数据集上有效。"
+        )
+        analysis = {
+            "quotes": [
+                "We propose a novel transformer for surface defect detection.",
+                "这句话完全是模型编造的，从未在原文出现。",
+                "太短",
+            ],
+            "entities": [{"name": "transformer"}, {"name": "不存在的概念词"}],
+            "key_points": ["真实要点", "（伪模式）这是占位符内容", "   "],
+        }
+
+        cleaned = validate_analysis(analysis, text)
+
+        assert cleaned["quotes"] == [
+            "We propose a novel transformer for surface defect detection."
+        ]
+        assert [e["name"] for e in cleaned["entities"]] == ["transformer"]
+        assert cleaned["key_points"] == ["真实要点"]
+
+    def test_quote_matching_ignores_whitespace_and_case(self):
+        text = "We propose a NOVEL Transformer for detection."
+        analysis = {
+            "quotes": ["we  propose a novel transformer for detection."],
+            "entities": [],
+            "key_points": [],
+        }
+
+        cleaned = validate_analysis(analysis, text)
+
+        assert cleaned["quotes"] == ["we  propose a novel transformer for detection."]
+
+    def test_empty_fields_stay_empty(self):
+        analysis = {"quotes": [], "entities": [], "key_points": []}
+        cleaned = validate_analysis(analysis, "任意原文")
+        assert cleaned == {"quotes": [], "entities": [], "key_points": []}
+
+    @pytest.mark.asyncio
+    async def test_ingest_document_applies_gate_before_generating_pages(self):
+        from app.services.wiki_service import ingest_document
+
+        mock_document = MagicMock()
+        mock_document.id = "doc-id"
+        mock_document.title = "测试文献"
+        mock_document.research_direction = "object_detection"
+
+        analysis = {
+            "source_summary": "摘要",
+            "entities": [{"name": "原文概念"}],
+            "topics": [],
+            "key_points": [],
+            "quotes": ["编造的摘录，不在原文中。"],
+        }
+
+        with patch(
+            "app.services.wiki_service.analyze_document",
+            new=AsyncMock(return_value=analysis),
+        ), patch(
+            "app.services.wiki_service.generate_wiki_pages",
+            new=AsyncMock(return_value=[]),
+        ) as mock_generate, patch(
+            "app.services.wiki_service.update_index_page", new=AsyncMock()
+        ), patch(
+            "app.services.wiki_service.update_log_page", new=AsyncMock()
+        ), patch(
+            "app.services.wiki_service.rebuild_wiki_links", new=AsyncMock()
+        ):
+            await ingest_document(
+                AsyncMock(),
+                mock_document,
+                "原文概念出现在这段文本里。" * 10,
+            )
+
+        gated_analysis = mock_generate.await_args.args[2]
+        assert gated_analysis["quotes"] == []
+        assert [e["name"] for e in gated_analysis["entities"]] == ["原文概念"]
+
+
+class TestMapReduceAnalysis:
+    """长文献 map-reduce 分层分析测试。"""
+
+    @staticmethod
+    def _long_text(paragraphs: int = 12, para_chars: int = 1000) -> str:
+        para = "实验表明该方法在钢材缺陷数据集上有效，准确率达到百分之九十。" * (
+            para_chars // 30 + 1
+        )
+        return "\n\n".join(f"第{i}部分。{para[:para_chars]}" for i in range(paragraphs))
+
+    @staticmethod
+    def _make_llm_mock(reduce_result: dict, fail_batches: set[int] | None = None):
+        """构造 _llm_completion mock：map 按批返回事实卡片，reduce/单次返回最终结果。"""
+        fail_batches = fail_batches or set()
+        calls = {"map": 0, "reduce": 0}
+
+        async def _fake(prompt: str, **kwargs):
+            if "事实卡片" in prompt:
+                calls["reduce"] += 1
+                return json.dumps(reduce_result, ensure_ascii=False)
+            if "部分内容" in prompt:
+                calls["map"] += 1
+                if calls["map"] in fail_batches:
+                    raise RuntimeError(f"batch {calls['map']} failed")
+                return json.dumps(
+                    {
+                        "facts": [f"事实{calls['map']}"],
+                        "entities": ["钢材缺陷"],
+                        "quotes": ["实验表明该方法在钢材缺陷数据集上有效"],
+                    },
+                    ensure_ascii=False,
+                )
+            # 单次调用（ANALYSIS_PROMPT）直接返回最终结果
+            return json.dumps(reduce_result, ensure_ascii=False)
+
+        return AsyncMock(side_effect=_fake), calls
+
+    _REDUCE_RESULT = {
+        "source_summary": "综述",
+        "entities": [{"name": "钢材缺陷", "type": "concept"}],
+        "topics": [],
+        "key_points": ["要点"],
+        "quotes": ["实验表明该方法在钢材缺陷数据集上有效"],
+    }
+
+    @pytest.mark.asyncio
+    async def test_long_text_uses_mapreduce(self):
+        llm_mock, calls = self._make_llm_mock(self._REDUCE_RESULT)
+        with patch("app.services.wiki_service.settings") as mock_settings:
+            mock_settings.llm_api_key = "k"
+            mock_settings.wiki_mapreduce_min_chars = 8000
+            mock_settings.wiki_map_batch_chars = 3000
+            mock_settings.wiki_map_max_batches = 12
+            mock_settings.wiki_map_concurrency = 3
+            with patch("app.services.wiki_service._llm_completion", llm_mock):
+                result = await analyze_document(self._long_text(), "surface_defect")
+
+        assert calls["map"] >= 2  # 全文被拆成多个批次
+        assert calls["reduce"] == 1
+        assert result["source_summary"] == "综述"
+
+    @pytest.mark.asyncio
+    async def test_short_text_stays_single_pass(self):
+        llm_mock, calls = self._make_llm_mock(self._REDUCE_RESULT)
+        with patch("app.services.wiki_service.settings") as mock_settings:
+            mock_settings.llm_api_key = "k"
+            mock_settings.wiki_mapreduce_min_chars = 8000
+            mock_settings.wiki_max_entities_per_doc = 5
+            mock_settings.wiki_max_topics_per_doc = 3
+            with patch("app.services.wiki_service._llm_completion", llm_mock):
+                result = await analyze_document("短文献内容", "surface_defect")
+
+        # 单次调用直接使用 ANALYSIS_PROMPT（含“文献内容”），不走 map/reduce
+        assert calls["map"] == 0
+        assert calls["reduce"] == 0
+        assert result["source_summary"] == "综述"
+
+    @pytest.mark.asyncio
+    async def test_single_batch_failure_is_tolerated(self):
+        llm_mock, calls = self._make_llm_mock(self._REDUCE_RESULT, fail_batches={1})
+        with patch("app.services.wiki_service.settings") as mock_settings:
+            mock_settings.llm_api_key = "k"
+            mock_settings.wiki_mapreduce_min_chars = 8000
+            mock_settings.wiki_map_batch_chars = 3000
+            mock_settings.wiki_map_max_batches = 12
+            mock_settings.wiki_map_concurrency = 3
+            with patch("app.services.wiki_service._llm_completion", llm_mock):
+                result = await analyze_document(self._long_text(), "surface_defect")
+
+        assert result["source_summary"] == "综述"
+        assert calls["reduce"] == 1
+
+    @pytest.mark.asyncio
+    async def test_reduce_failure_falls_back_to_single_pass(self):
+        async def _fake(prompt: str, **kwargs):
+            if "事实卡片" in prompt:
+                raise RuntimeError("reduce failed")
+            if "第" in prompt and "部分内容" in prompt:
+                return json.dumps({"facts": [], "entities": [], "quotes": []})
+            return json.dumps(self._REDUCE_RESULT, ensure_ascii=False)
+
+        with patch("app.services.wiki_service.settings") as mock_settings:
+            mock_settings.llm_api_key = "k"
+            mock_settings.wiki_mapreduce_min_chars = 8000
+            mock_settings.wiki_map_batch_chars = 3000
+            mock_settings.wiki_map_max_batches = 12
+            mock_settings.wiki_map_concurrency = 3
+            mock_settings.wiki_max_entities_per_doc = 5
+            mock_settings.wiki_max_topics_per_doc = 3
+            with patch(
+                "app.services.wiki_service._llm_completion", AsyncMock(side_effect=_fake)
+            ):
+                result = await analyze_document(self._long_text(), "surface_defect")
+
+        assert result["source_summary"] == "综述"
+
+    @pytest.mark.asyncio
+    async def test_credential_error_falls_back_to_pseudo(self):
+        from app.services.wiki_service import _LLMCredentialError
+
+        with patch("app.services.wiki_service.settings") as mock_settings:
+            mock_settings.llm_api_key = "bad-key"
+            mock_settings.wiki_mapreduce_min_chars = 8000
+            mock_settings.wiki_map_batch_chars = 3000
+            mock_settings.wiki_map_max_batches = 12
+            mock_settings.wiki_map_concurrency = 3
+            mock_settings.wiki_max_entities_per_doc = 5
+            mock_settings.wiki_max_topics_per_doc = 3
+            with patch(
+                "app.services.wiki_service._llm_completion",
+                AsyncMock(side_effect=_LLMCredentialError("401")),
+            ):
+                result = await analyze_document(self._long_text(), "surface_defect")
+
+        assert "伪模式" in result["source_summary"]
+
+
+class TestSplitForMap:
+    """map 批次切分测试。"""
+
+    def test_respects_batch_size_and_paragraph_boundaries(self):
+        from app.services.wiki_service import _split_for_map
+
+        text = "\n\n".join(f"段落{i}。" + "字" * 90 for i in range(10))
+        batches = _split_for_map(text, batch_chars=300, max_batches=12)
+
+        assert len(batches) > 1
+        assert all(len(b) <= 300 for b in batches)
+        # 段落未被截断：合并后覆盖全文
+        assert "".join(batches).replace("\n", "") == text.replace("\n", "")
+
+    def test_oversized_paragraph_is_hard_split(self):
+        from app.services.wiki_service import _split_for_map
+
+        text = "字" * 1000
+        batches = _split_for_map(text, batch_chars=300, max_batches=12)
+
+        assert [len(b) for b in batches] == [300, 300, 300, 100]
+
+    def test_max_batches_truncates(self):
+        from app.services.wiki_service import _split_for_map
+
+        text = "\n\n".join("字" * 200 for _ in range(20))
+        batches = _split_for_map(text, batch_chars=250, max_batches=3)
+
+        assert len(batches) == 3
+
+
+class TestRebuildWikiRoute:
+    """手动重建 Wiki 投递 Celery 任务，不在 HTTP 请求内执行长任务。"""
+
+    @pytest.mark.asyncio
+    async def test_rebuild_enqueues_task(self):
+        from uuid import uuid4
+
+        from app.routers.wiki import rebuild_wiki
+
+        mock_document = MagicMock()
+        mock_document.id = uuid4()
+
+        with patch(
+            "app.routers.wiki.document_service.get_document_by_id",
+            new=AsyncMock(return_value=mock_document),
+        ), patch("app.tasks.document_tasks.regenerate_wiki") as mock_task:
+            result = await rebuild_wiki(
+                str(uuid4()), db=AsyncMock(), current_user=MagicMock()
+            )
+
+        assert result["status"] == "queued"
+        mock_task.delay.assert_called_once_with(str(mock_document.id))
+
+    @pytest.mark.asyncio
+    async def test_rebuild_missing_document_returns_404(self):
+        from uuid import uuid4
+
+        from fastapi import HTTPException
+
+        from app.routers.wiki import rebuild_wiki
+
+        with patch(
+            "app.routers.wiki.document_service.get_document_by_id",
+            new=AsyncMock(return_value=None),
+        ), pytest.raises(HTTPException) as exc_info:
+            await rebuild_wiki(str(uuid4()), db=AsyncMock(), current_user=MagicMock())
+
+        assert exc_info.value.status_code == 404
 
 
 class TestGenerateWikiPages:

@@ -1,5 +1,6 @@
 """Wiki 生成服务：将文献消化为结构化 wiki 页面。"""
 
+import asyncio
 import json
 import logging
 import re
@@ -67,6 +68,7 @@ ANALYSIS_PROMPT = """你是一位知识库整理专家，专注于{direction_lab
 - entities 数量控制在 {max_entities} 个以内，优先选择文献直接提到的关键概念
 - topics 数量控制在 {max_topics} 个以内，代表文献涉及的研究主题
 - confidence 只能是 EXTRACTED、INFERRED、AMBIGUOUS、UNVERIFIED 之一
+- quotes 必须是原文中逐字摘录的句子，不要改写、翻译或概括；找不到值得摘录的句子就留空
 - 用中文输出
 """
 
@@ -130,8 +132,256 @@ def _pseudo_analysis(text: str, max_entities: int, max_topics: int) -> dict[str,
     }
 
 
+_PLACEHOLDER_MARKERS = ("伪模式", "占位符")
+_QUOTE_MIN_CHARS = 8
+
+
+def _normalize_for_trace(text: str) -> str:
+    """归一化文本用于可溯源校验：去空白、统一大小写。"""
+    return re.sub(r"\s+", "", text).casefold()
+
+
+def validate_analysis(analysis: dict[str, Any], text: str) -> dict[str, Any]:
+    """规则门控：丢弃无法溯源到原文的 quotes/entities 与占位符内容。
+
+    LLM 分析结果直接写入 wiki 前必须经过此校验：
+    - quotes 去空白后必须是原文子串（LLM 常改写或杜撰“原文摘录”）；
+    - entities 名称必须出现在原文中；
+    - key_points 丢弃空串与伪模式占位内容。
+    校验只丢弃字段，不抛出异常，保证 wiki 生成流水线不中断。
+    """
+    normalized_source = _normalize_for_trace(text)
+    dropped = {"quotes": 0, "entities": 0, "key_points": 0}
+
+    quotes: list[str] = []
+    for quote in analysis.get("quotes") or []:
+        if not isinstance(quote, str):
+            dropped["quotes"] += 1
+            continue
+        cleaned = _normalize_for_trace(quote.strip().strip('>\"\'“”‘’'))
+        if len(cleaned) >= _QUOTE_MIN_CHARS and cleaned in normalized_source:
+            quotes.append(quote)
+        else:
+            dropped["quotes"] += 1
+    analysis["quotes"] = quotes
+
+    entities: list[dict[str, Any]] = []
+    for entity in analysis.get("entities") or []:
+        name = entity.get("name", "") if isinstance(entity, dict) else ""
+        if name and _normalize_for_trace(str(name)) in normalized_source:
+            entities.append(entity)
+        else:
+            dropped["entities"] += 1
+    analysis["entities"] = entities
+
+    key_points: list[str] = []
+    for point in analysis.get("key_points") or []:
+        if (
+            isinstance(point, str)
+            and point.strip()
+            and not any(marker in point for marker in _PLACEHOLDER_MARKERS)
+        ):
+            key_points.append(point)
+        else:
+            dropped["key_points"] += 1
+    analysis["key_points"] = key_points
+
+    if any(dropped.values()):
+        logger.info("Wiki 分析门控丢弃不可溯源内容 dropped=%s", dropped)
+    return analysis
+
+
+class _LLMCredentialError(Exception):
+    """LLM 凭据无效（401）：调用方回退伪模式。"""
+
+
+async def _llm_completion(prompt: str, *, temperature: float = 0.3, timeout: float = 120.0) -> str:
+    """调用 LLM 并返回文本内容；401 抛 _LLMCredentialError，其余错误原样抛出。"""
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+            json={
+                "model": settings.llm_model,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "你是一个严谨的知识库整理助手，只返回合法 JSON。",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": temperature,
+            },
+        )
+        if response.status_code == 401:
+            raise _LLMCredentialError("LLM API 401 Unauthorized")
+        response.raise_for_status()
+        data = response.json()
+    return data["choices"][0]["message"]["content"]
+
+
+def _extract_json(content: str) -> dict[str, Any]:
+    """剥离可能的 markdown 代码块后解析 JSON。"""
+    content = content.strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```(?:json)?\s*", "", content)
+        content = re.sub(r"\s*```$", "", content)
+    return json.loads(content)
+
+
+MAP_PROMPT = """你是知识库整理助手，专注于{direction_label}领域。以下是一篇文献的第 {index}/{total} 部分内容。只基于这部分内容提取信息，返回严格 JSON（不要包含 markdown 代码块）：
+{{
+  "facts": ["本部分的关键论断、方法、实验结果（保留具体数字与数据集名），每条一句"],
+  "entities": ["本部分直接提到的关键概念/方法/数据集，必须是原文用词"],
+  "quotes": ["本部分值得保留的原文逐字摘录，不要改写、翻译或概括，最多 3 条"]
+}}
+
+没有可提取内容时对应数组留空。
+
+文献内容：
+{batch_text}
+"""
+
+REDUCE_PROMPT = """你是一位知识库整理专家，专注于{direction_label}领域。以下是从同一篇文献各部分提取的事实卡片。请综合全部卡片，返回严格的 JSON（不要包含 markdown 代码块）：
+{{
+  "source_summary": "一句话概括这篇文献的核心观点",
+  "entities": [
+    {{
+      "name": "实体名称",
+      "type": "concept",
+      "relevance": "high",
+      "confidence": "EXTRACTED",
+      "evidence": "来自事实卡片的简短证据"
+    }}
+  ],
+  "topics": [
+    {{
+      "name": "主题名称",
+      "importance": "high"
+    }}
+  ],
+  "connections": [
+    {{
+      "from": "实体A",
+      "to": "实体B",
+      "type": "关系",
+      "confidence": "INFERRED",
+      "evidence": "推理依据"
+    }}
+  ],
+  "contradictions": [],
+  "key_points": ["要点1", "要点2", "要点3"],
+  "quotes": ["原文摘录1", "原文摘录2"]
+}}
+
+要求：
+- entities 数量控制在 {max_entities} 个以内，name 只能来自卡片中的 entities，合并同义实体
+- topics 数量控制在 {max_topics} 个以内，代表文献涉及的研究主题
+- quotes 只能从卡片 quotes 中原样选取，不得改写
+- key_points 必须有卡片 facts 依据，不得杜撰
+- confidence 只能是 EXTRACTED、INFERRED、AMBIGUOUS、UNVERIFIED 之一
+- 用中文输出
+
+事实卡片：
+{cards}
+"""
+
+
+def _split_for_map(text: str, batch_chars: int, max_batches: int) -> list[str]:
+    """把全文按段落边界切成 ≤batch_chars 的批次，最多 max_batches 批（超出截断并记日志）。"""
+    paragraphs = [p.strip() for p in re.split(r"\n{2,}", text) if p.strip()]
+    batches: list[str] = []
+    current: list[str] = []
+    current_len = 0
+
+    def flush() -> None:
+        nonlocal current, current_len
+        if current:
+            batches.append("\n\n".join(current))
+            current, current_len = [], 0
+
+    for para in paragraphs:
+        while len(para) > batch_chars:
+            # 超长段落硬切，避免单个批次超出上下文
+            flush()
+            batches.append(para[:batch_chars])
+            para = para[batch_chars:]
+        if current_len + len(para) > batch_chars:
+            flush()
+        current.append(para)
+        current_len += len(para)
+    flush()
+
+    if len(batches) > max_batches:
+        logger.warning("文献超出 map 批次上限 max_batches=%d，超出部分截断", max_batches)
+        batches = batches[:max_batches]
+    return batches
+
+
+def _format_fact_cards(cards: list[dict[str, Any]]) -> str:
+    """把各批次的事实卡片格式化成 reduce prompt 输入。"""
+    blocks: list[str] = []
+    for i, card in enumerate(cards, start=1):
+        facts = "\n".join(f"- {f}" for f in card.get("facts", [])) or "- （无）"
+        entities = "、".join(card.get("entities", [])) or "（无）"
+        quotes = "\n".join(f"- {q}" for q in card.get("quotes", [])) or "- （无）"
+        blocks.append(f"卡片{i}：\n事实：\n{facts}\n实体：{entities}\n摘录：\n{quotes}")
+    return "\n\n".join(blocks)
+
+
+async def _analyze_document_mapreduce(text: str, direction_label: str) -> dict[str, Any]:
+    """map-reduce 分层分析：全文分批提取事实卡片，再综合为结构化分析。
+
+    解决单次调用 text[:8000] 只覆盖文献开头的问题。单个批次失败只丢弃该批；
+    全部失败或 reduce 失败则抛出，由调用方回退单次分析。
+    """
+    batches = _split_for_map(text, settings.wiki_map_batch_chars, settings.wiki_map_max_batches)
+    if len(batches) <= 1:
+        raise ValueError("文本无需 map-reduce")
+
+    semaphore = asyncio.Semaphore(settings.wiki_map_concurrency)
+
+    async def _map_one(index: int, batch_text: str) -> dict[str, Any]:
+        prompt = MAP_PROMPT.format(
+            direction_label=direction_label,
+            index=index,
+            total=len(batches),
+            batch_text=batch_text,
+        )
+        async with semaphore:
+            content = await _llm_completion(prompt)
+        return _extract_json(content)
+
+    outcomes = await asyncio.gather(
+        *(_map_one(i, batch) for i, batch in enumerate(batches, start=1)),
+        return_exceptions=True,
+    )
+    cards: list[dict[str, Any]] = []
+    for i, outcome in enumerate(outcomes, start=1):
+        if isinstance(outcome, _LLMCredentialError):
+            raise outcome
+        if isinstance(outcome, Exception):
+            logger.warning("Wiki map 批次 %d/%d 失败，跳过: %s", i, len(batches), outcome)
+            continue
+        if isinstance(outcome, dict):
+            cards.append(outcome)
+    if not cards:
+        raise RuntimeError("map 阶段全部批次失败")
+
+    reduce_prompt = REDUCE_PROMPT.format(
+        direction_label=direction_label,
+        max_entities=settings.wiki_max_entities_per_doc,
+        max_topics=settings.wiki_max_topics_per_doc,
+        cards=_format_fact_cards(cards),
+    )
+    return _extract_json(await _llm_completion(reduce_prompt))
+
+
 async def analyze_document(text: str, research_direction: str | None = None) -> dict[str, Any]:
     """对文献文本做结构化分析。
+
+    长文献（> WIKI_MAPREDUCE_MIN_CHARS）走 map-reduce 全文覆盖分析，
+    失败时回退单次调用；短文献直接单次调用（只取前 8000 字符）。
 
     Args:
         text: 文献全文
@@ -149,48 +399,36 @@ async def analyze_document(text: str, research_direction: str | None = None) -> 
             settings.wiki_max_topics_per_doc,
         )
 
-    # 测试模式下如果 API Key 无效（401），回退到伪模式，避免测试失败
-    prompt = ANALYSIS_PROMPT.format(
-        text=text[:8000],
-        direction_label=direction_label,
-        max_entities=settings.wiki_max_entities_per_doc,
-        max_topics=settings.wiki_max_topics_per_doc,
-    )
-
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        response = await client.post(
-            f"{settings.llm_base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
-            json={
-                "model": settings.llm_model,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "你是一个严谨的知识库整理助手，只返回合法 JSON。",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.3,
-            },
-        )
-        if response.status_code == 401:
+    if len(text) > settings.wiki_mapreduce_min_chars:
+        try:
+            return await _analyze_document_mapreduce(text, direction_label)
+        except _LLMCredentialError:
+            # 凭据无效时重试没有意义，直接伪模式
             logger.warning("LLM API 返回 401 Unauthorized，回退到伪模式分析")
             return _pseudo_analysis(
                 text,
                 settings.wiki_max_entities_per_doc,
                 settings.wiki_max_topics_per_doc,
             )
-        response.raise_for_status()
-        data = response.json()
+        except Exception:
+            logger.exception("Wiki map-reduce 分析失败，回退单次调用分析")
 
-    content = data["choices"][0]["message"]["content"]
-    # 去除可能的 markdown 代码块
-    content = content.strip()
-    if content.startswith("```"):
-        content = re.sub(r"^```(?:json)?\s*", "", content)
-        content = re.sub(r"\s*```$", "", content)
-
-    return json.loads(content)
+    prompt = ANALYSIS_PROMPT.format(
+        text=text[:8000],
+        direction_label=direction_label,
+        max_entities=settings.wiki_max_entities_per_doc,
+        max_topics=settings.wiki_max_topics_per_doc,
+    )
+    try:
+        content = await _llm_completion(prompt)
+    except _LLMCredentialError:
+        logger.warning("LLM API 返回 401 Unauthorized，回退到伪模式分析")
+        return _pseudo_analysis(
+            text,
+            settings.wiki_max_entities_per_doc,
+            settings.wiki_max_topics_per_doc,
+        )
+    return _extract_json(content)
 
 
 def _build_source_page(document: Document, analysis: dict[str, Any]) -> str:
@@ -600,6 +838,7 @@ async def ingest_document(db: AsyncSession, document: Document, text: str) -> li
 
     try:
         analysis = await analyze_document(text, research_direction=document.research_direction)
+        analysis = validate_analysis(analysis, text)
         pages = await generate_wiki_pages(db, document, analysis)
         await update_index_page(db, research_direction=document.research_direction)
         await update_log_page(

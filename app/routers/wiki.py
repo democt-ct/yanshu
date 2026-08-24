@@ -1,7 +1,6 @@
 """Wiki 路由。"""
 
 import logging
-from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
@@ -15,7 +14,6 @@ from app.dependencies import get_current_user, require_role
 from app.models.user import User
 from app.models.wiki_page import WikiPage
 from app.services import document_service, wiki_service
-from app.services.document_parser import parse_document
 from app.services.wiki_markdown import render_markdown_html
 from app.templating import templates
 
@@ -133,20 +131,16 @@ async def rebuild_wiki(
             detail="文献不存在",
         )
 
-    try:
-        text = parse_document(Path(document.file_path), document.file_type)
-        pages = await wiki_service.ingest_document(db, document, text)
-        return {
-            "document_id": document_id,
-            "wiki_pages_count": len(pages),
-            "wiki_pages": [{"title": p.title, "slug": p.slug, "type": p.page_type} for p in pages],
-        }
-    except Exception as exc:
-        logger.exception("手动重建 wiki 失败: %s", document_id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"重建失败: {exc}",
-        ) from exc
+    # Wiki 生成（含长文献 map-reduce 分析）是多次 LLM 调用的长任务，
+    # 不能在 HTTP 请求内执行；投递给 Celery worker 异步处理。
+    from app.tasks.document_tasks import regenerate_wiki
+
+    regenerate_wiki.delay(str(document.id))
+    return {
+        "document_id": document_id,
+        "status": "queued",
+        "detail": "Wiki 重建任务已投递，稍后刷新 Wiki 列表查看结果",
+    }
 
 
 @router.post("/analysis")

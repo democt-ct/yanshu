@@ -57,7 +57,7 @@ NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
     "ruanmao": {"label": "学术导航", "domain": "ac.ruanmao.net", "search_url": "https://ac.ruanmao.net/", "mode": "navigation", "abstract": "no", "group": "navigation"},
     "yanweb": {"label": "科研导航", "domain": "www.yanweb.top", "search_url": "https://www.yanweb.top/", "mode": "navigation", "abstract": "no", "group": "navigation"},
     "openalex": {"label": "OpenAlex", "domain": "openalex.org", "search_url": "https://openalex.org/works?search={query}", "mode": "automatic", "abstract": "yes", "group": "global"},
-    "pubmed": {"label": "PubMed", "domain": "pubmed.ncbi.nlm.nih.gov", "search_url": "https://pubmed.ncbi.nlm.nih.gov/?term={query}", "mode": "public_index", "abstract": "yes", "group": "biomedicine"},
+    "pubmed": {"label": "PubMed", "domain": "pubmed.ncbi.nlm.nih.gov", "search_url": "https://pubmed.ncbi.nlm.nih.gov/?term={query}", "mode": "automatic", "abstract": "yes", "group": "biomedicine"},
     "x_mol": {"label": "X-MOL", "domain": "www.x-mol.com", "search_url": "https://www.x-mol.com/paper/search?q={query}", "mode": "verification", "abstract": "yes", "group": "china"},
     "google_scholar": {"label": "Google Scholar", "domain": "scholar.google.com", "search_url": "https://scholar.google.com/scholar?q={query}", "mode": "restricted", "abstract": "unknown", "group": "global"},
     "cnki": {"label": "中国知网", "domain": "kns.cnki.net", "search_url": "https://kns.cnki.net/kns8s/defaultresult/index?kw={query}", "mode": "restricted", "abstract": "unknown", "group": "china"},
@@ -110,13 +110,15 @@ def _filter_papers_by_from_year(
     ]
 
 
-def _recommendation_sort_key(paper: dict[str, Any]) -> tuple[float, bool, int, float]:
+def _recommendation_sort_key(paper: dict[str, Any]) -> tuple[float, bool, bool, int, float]:
     """Favor topical, recent work while normalizing citations for publication age."""
     publication_year = _paper_publication_year(paper) or 0
     age = max(datetime.now(UTC).year - publication_year + 1, 1) if publication_year else 99
     normalized_impact = math.log1p(paper.get("cited_by_count", 0) or 0) / math.sqrt(age)
     return (
         float(paper.get("relevance_score", 0) or 0),
+        # 同等相关性下，结构化 API 记录排在网页快照（weak_source）之前。
+        not paper.get("weak_source"),
         paper.get("journal_tier") == "顶刊/顶会",
         publication_year,
         normalized_impact,
@@ -238,6 +240,8 @@ SEMANTIC_SCHOLAR_API_URL = "https://api.semanticscholar.org/graph/v1/paper/searc
 OPENALEX_API_URL = "https://api.openalex.org/works"
 CROSSREF_API_URL = "https://api.crossref.org/works"
 DBLP_API_URL = "https://dblp.org/search/publ/api"
+PUBMED_ESEARCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+PUBMED_EFETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 
 
 async def _run_source(
@@ -641,7 +645,9 @@ async def search_crossref(keyword: str, limit: int = 10) -> list[dict[str, Any]]
     response = await _fetch_with_retry(
         client,
         CROSSREF_API_URL,
-        params={"query": keyword, "rows": limit, "select": "DOI,title,author,abstract,published,container-title,is-referenced-by-count,URL"},
+        # filter=type:journal-article：排除 Crossref 里的数据集、预印本、
+        # 书章等非期刊记录，避免非论文 DOI 混入候选池。
+        params={"query": keyword, "rows": limit, "filter": "type:journal-article", "select": "DOI,title,author,abstract,published,container-title,is-referenced-by-count,URL"},
         source="Crossref",
     )
     papers: list[dict[str, Any]] = []
@@ -704,6 +710,129 @@ async def search_dblp(keyword: str, limit: int = 10) -> list[dict[str, Any]]:
             "published_date": str(info.get("year") or ""), "venue": info.get("venue") or info.get("booktitle") or "",
             "cited_by_count": 0,
         })
+    return papers
+
+
+async def search_pubmed(
+    keyword: str, limit: int = 10, from_year: int | None = None
+) -> list[dict[str, Any]]:
+    """通过 NCBI E-utilities（esearch + efetch）检索 PubMed，返回结构化元数据。
+
+    取代原先 site: 网页检索的 snippet 结果：PubMed 有官方免费 API，
+    摘要、期刊、年份、DOI 均为结构化字段，不再需要抓取网页快照。
+    """
+    client = get_async_client()
+    esearch_params: dict[str, Any] = {
+        "db": "pubmed",
+        "term": keyword.strip(),
+        "retmax": limit,
+        "retmode": "json",
+        "sort": "relevance",
+        "tool": "lab-kms",
+    }
+    if from_year:
+        current_year = datetime.now(UTC).year
+        esearch_params["datetype"] = "pdat"
+        esearch_params["mindate"] = f"{from_year}/01/01"
+        esearch_params["maxdate"] = f"{current_year}/12/31"
+
+    esearch_response = await _fetch_with_retry(
+        client, PUBMED_ESEARCH_URL, params=esearch_params, source="PubMed"
+    )
+    id_list = esearch_response.json().get("esearchresult", {}).get("idlist") or []
+    id_list = [str(pmid) for pmid in id_list][:limit]
+    if not id_list:
+        return []
+
+    efetch_response = await _fetch_with_retry(
+        client,
+        PUBMED_EFETCH_URL,
+        params={
+            "db": "pubmed",
+            "id": ",".join(id_list),
+            "retmode": "xml",
+            "tool": "lab-kms",
+        },
+        source="PubMed",
+    )
+    return _parse_pubmed_xml(efetch_response.text)
+
+
+def _parse_pubmed_xml(xml_text: str) -> list[dict[str, Any]]:
+    """解析 PubMed efetch XML，输出与其他学术来源一致的论文记录。"""
+    from xml.etree import ElementTree
+
+    papers: list[dict[str, Any]] = []
+    try:
+        root = ElementTree.fromstring(xml_text)
+    except ElementTree.ParseError as exc:
+        logger.warning("PubMed XML 解析失败: %s", exc)
+        return papers
+
+    for record in root.findall(".//PubmedArticle"):
+        medline = record.find("MedlineCitation")
+        article = medline.find("Article") if medline is not None else None
+        if medline is None or article is None:
+            continue
+        pmid = (medline.findtext("PMID") or "").strip()
+        title_el = article.find("ArticleTitle")
+        title = "".join(title_el.itertext()).strip() if title_el is not None else ""
+        if not pmid or not title:
+            continue
+
+        abstract_parts: list[str] = []
+        abstract_el = article.find("Abstract")
+        if abstract_el is not None:
+            for abstract_text in abstract_el.findall("AbstractText"):
+                text = "".join(abstract_text.itertext()).strip()
+                if not text:
+                    continue
+                label = abstract_text.get("Label")
+                abstract_parts.append(f"{label}: {text}" if label else text)
+
+        journal = article.find("Journal")
+        venue = (journal.findtext("Title") or "").strip() if journal is not None else ""
+        year = ""
+        pubdate = journal.find("JournalIssue/PubDate") if journal is not None else None
+        if pubdate is not None:
+            year = (pubdate.findtext("Year") or "").strip()
+            if not year:
+                # MedlineDate 形如 "2025 Jan-Feb"，取第一个四位年份。
+                match = re.search(r"(?:19|20)\d{2}", pubdate.findtext("MedlineDate") or "")
+                year = match.group(0) if match else ""
+
+        authors: list[str] = []
+        for author in article.findall("AuthorList/Author"):
+            collective = author.findtext("CollectiveName")
+            if collective:
+                authors.append(collective.strip())
+                continue
+            last = author.findtext("LastName") or ""
+            fore = author.findtext("ForeName") or author.findtext("Initials") or ""
+            if last:
+                authors.append(f"{last} {fore}".strip())
+
+        doi = ""
+        for id_el in record.findall("PubmedData/ArticleIdList/ArticleId"):
+            if id_el.get("IdType") == "doi" and id_el.text:
+                doi = _normalize_doi(id_el.text)
+                break
+
+        papers.append(
+            {
+                "source": "pubmed",
+                "paper_id": pmid,
+                "title": title,
+                "authors": ", ".join(authors),
+                "abstract": " ".join(abstract_parts),
+                "doi": doi,
+                "url": _doi_resolver_url(doi) or f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+                "published_date": year,
+                "venue": venue,
+                "cited_by_count": 0,
+            }
+        )
+
     return papers
 
 
@@ -1223,7 +1352,8 @@ def score_paper_relevance(
     if not query_groups:
         return 0
     title = (paper.get("title") or "").lower()
-    abstract = (paper.get("abstract") or "").lower()
+    # 网页快照来源没有 abstract，用 snippet 参与相关性判定，否则永远被严格过滤掉。
+    abstract = (paper.get("abstract") or paper.get("snippet") or "").lower()
     best_score = 0
     for group in query_groups:
         title_hits = sum(token in title for token in group)
@@ -1661,6 +1791,9 @@ async def _search_public_academic_source(
                 "source_label": source["label"],
                 "paper_id": hashlib.sha256(f"{source_id}:{url}".encode()).hexdigest()[:32],
                 "external_source": True,
+                # 网页快照来源：只有标题和 snippet，缺少年份/期刊/引用量等元数据，
+                # 可信度低于结构化 API，排序时在同等相关性下让位。
+                "weak_source": True,
             }
         )
     return papers
@@ -1701,6 +1834,7 @@ def _merge_academic_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]
             item = dict(paper)
             item["url"] = canonical_publication_url(item)
             item["sources"] = [paper.get("source", "unknown")]
+            item["weak_source"] = bool(paper.get("weak_source"))
             merged[key] = item
             title_keys[title_key] = key
             continue
@@ -1708,6 +1842,10 @@ def _merge_academic_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]
         source = paper.get("source", "unknown")
         if source not in current["sources"]:
             current["sources"].append(source)
+        # 任一命中来源是结构化 API 记录时，合并结果不再视为弱来源。
+        current["weak_source"] = bool(current.get("weak_source")) and bool(
+            paper.get("weak_source")
+        )
         # 优先保留有摘要、期刊、引用量的结构化记录。
         for field in ("abstract", "authors", "venue", "published_date", "doi"):
             if not current.get(field) and paper.get(field):
@@ -1808,7 +1946,25 @@ async def search_academic(
         and source_id in selected_sources
         and not (source_id == "x_mol" and use_x_mol_browser)
     ]
-    outcomes = await asyncio.gather(api_task, *web_tasks, return_exceptions=True)
+    # PubMed 走官方 E-utilities 结构化 API（不参与网页快照检索），仅医学方向启用。
+    structured_source_tasks: list[tuple[str, Any]] = []
+    if "pubmed" in selected_sources:
+        structured_source_tasks.append(
+            (
+                "pubmed",
+                _run_source(
+                    "pubmed",
+                    search_pubmed(academic_query, limit=max(limit, 10), from_year=from_year),
+                    fresh=fresh,
+                ),
+            )
+        )
+    outcomes = await asyncio.gather(
+        api_task,
+        *web_tasks,
+        *(task for _, task in structured_source_tasks),
+        return_exceptions=True,
+    )
 
     api_result = outcomes[0]
     all_papers: list[dict[str, Any]] = []
@@ -1825,13 +1981,25 @@ async def search_academic(
             source_statuses.append(
                 _source_state("openalex", status="searched", count=len(api_result.get("papers", [])))
             )
-    for source_id, outcome in zip(web_source_ids, outcomes[1:], strict=True):
+    web_outcomes = outcomes[1 : 1 + len(web_source_ids)]
+    for source_id, outcome in zip(web_source_ids, web_outcomes, strict=True):
         if isinstance(outcome, Exception):
             logger.exception("统一学术搜索来源 %s 失败", source_id, exc_info=outcome)
             source_statuses.append(_source_state(source_id, status="failed"))
         else:
             all_papers.extend(outcome)
             source_statuses.append(_source_state(source_id, status="searched", count=len(outcome)))
+    structured_outcomes = outcomes[1 + len(web_source_ids) :]
+    for (source_id, _), outcome in zip(structured_source_tasks, structured_outcomes, strict=True):
+        if isinstance(outcome, Exception):
+            logger.exception("结构化来源 %s 检索失败", source_id, exc_info=outcome)
+            source_statuses.append(_source_state(source_id, status="failed"))
+        else:
+            papers, source_status = outcome
+            all_papers.extend(papers)
+            source_statuses.append(
+                _source_state(source_id, status=source_status["status"], count=source_status["result_count"])
+            )
 
     query_groups = _query_terms(build_academic_queries(query))
     relevant = _filter_and_score_academic_papers(all_papers, query_groups, from_year)
