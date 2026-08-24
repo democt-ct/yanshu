@@ -8,6 +8,19 @@
 
 ---
 
+## 核心能力（多模态解析 + 内容合规 + 可评测）
+
+对 PDF 与图片做完整多模态管线：版式理解（双栏/标题/表格/图注）→ 图片 VLM 中文描述 →
+内容安全双层闸（敏感词 + 图片 VLM 分类 + EXIF 脱敏）→ 块类型入库
+（text/table/figure/formula/ref，支持按类型检索）→ DOI→Crossref 元数据回填。
+配套三个专项评测 runner（合规/解析质量/多模态检索），指标可复现（真实论文实测：
+表格召回 0.85、图注 100%、图块描述 14/14、定向检索 Recall@5=1.00、合规拦截 100%/误杀 0）。
+
+> 详细设计与指标见 [`docs/RESUME_SUMMARY.md`](docs/RESUME_SUMMARY.md)（项目总结/简历要点）、
+> [`docs/DESIGN-multimodal-parsing.md`](docs/DESIGN-multimodal-parsing.md)（设计文档）。
+
+---
+
 ## 技术栈
 
 - **后端**：FastAPI + SQLAlchemy 2.0 + asyncpg + Pydantic
