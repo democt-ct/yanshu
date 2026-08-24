@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.services.document_chunker import split_text, split_text_semantic
-from app.services.document_parser import DocumentParseError, parse_document
+from app.services.document_parser import DocumentParseError, ParsedDocument, parse_document
 
 
 class TestDocumentChunker:
@@ -104,7 +104,7 @@ class TestDocumentChunker:
             {"type": "heading", "page": 2, "text": "Methods"},
             {"type": "paragraph", "page": 2, "text": "Para C"},
         ]
-        heading_map, page_map = _build_heading_map(sections)
+        heading_map, page_map, kind_map = _build_heading_map(sections)
         # para 0 → "Para A"（page 1，heading "Intro"）
         assert heading_map[0] == "Intro"
         assert page_map[0] == 1
@@ -113,6 +113,8 @@ class TestDocumentChunker:
         # para 2 → "Para C"（page 2，heading "Methods"）
         assert heading_map[2] == "Methods"
         assert page_map[2] == 2
+        # kind 默认 text
+        assert kind_map[0] == "text"
 
     def test_parse_txt(self, tmp_path: Path):
         file_path = tmp_path / "sample.txt"
@@ -335,3 +337,289 @@ class TestChunkEmbedContent:
             assert c.content.startswith("[My Paper]")
             assert not c.embed_content.startswith("[My Paper]")
             assert "First sentence" in c.embed_content
+
+
+class TestChunkKinds:
+    """表格/图/公式作为原子块整段成块；参考文献段标记 kind='ref'。"""
+
+    def test_atomic_table_stays_whole(self):
+        table_text = "| col1 | col2 |\n| --- | --- |\n| 1 | 2 |"
+        sections = [
+            {"type": "heading", "page": 1, "text": "Table 1"},
+            {"type": "paragraph", "page": 1, "kind": "table", "text": table_text},
+        ]
+        chunks = split_text_semantic(
+            table_text, chunk_size=5, chunk_overlap=1, sections=sections
+        )
+        assert len(chunks) == 1
+        assert chunks[0].kind == "table"
+        assert chunks[0].embed_content == table_text
+        assert chunks[0].metadata["kind"] == "table"
+
+    def test_atomic_figure_kind(self):
+        sections = [
+            {"type": "paragraph", "page": 1, "kind": "figure", "text": "架构图：输入到输出"},
+        ]
+        chunks = split_text_semantic(
+            "架构图：输入到输出", chunk_size=100, chunk_overlap=10, sections=sections
+        )
+        assert len(chunks) == 1
+        assert chunks[0].kind == "figure"
+
+    def test_text_before_table_keeps_text_kind(self):
+        """原子块前的正文段落不应被误标为表格。"""
+        sections = [
+            {"type": "paragraph", "page": 1, "text": "We compare methods."},
+            {"type": "paragraph", "page": 1, "kind": "table", "text": "| a | b |"},
+            {"type": "paragraph", "page": 1, "text": "Conclusion here."},
+        ]
+        chunks = split_text_semantic(
+            "We compare methods. | a | b | Conclusion here.",
+            chunk_size=100,
+            chunk_overlap=10,
+            sections=sections,
+        )
+        assert chunks[0].kind == "text"
+        assert chunks[1].kind == "table"
+        assert chunks[2].kind == "text"
+
+    def test_text_paragraph_default_kind(self):
+        sections = [{"type": "paragraph", "page": 1, "text": "普通正文句子。"}]
+        chunks = split_text_semantic(
+            "普通正文句子。", chunk_size=100, chunk_overlap=10, sections=sections
+        )
+        assert chunks[0].kind == "text"
+        assert chunks[0].metadata["kind"] == "text"
+
+    def test_ref_sections_tagged(self):
+        # 模拟 parser 已按 _tag_reference_sections 标记 kind='ref'
+        sections = [
+            {"type": "heading", "page": 1, "text": "References", "kind": "ref"},
+            {"type": "paragraph", "page": 2, "text": "Kang et al. 2024.", "kind": "ref"},
+            {"type": "paragraph", "page": 2, "text": "Wang et al. 2020.", "kind": "ref"},
+        ]
+        chunks = split_text_semantic(
+            "Kang et al. 2024. Wang et al. 2020.",
+            chunk_size=50,
+            chunk_overlap=5,
+            sections=sections,
+        )
+        assert chunks
+        for c in chunks:
+            assert c.kind == "ref"
+
+
+class TestPdfTextCleaning:
+    """PDF 文本清洗：连字归一 + 行尾连字符断词合并。"""
+
+    def test_hyphen_break_merged(self):
+        from app.services.document_parser import _clean_pdf_text
+
+        assert _clean_pdf_text("distri-\nbuted") == "distributed"
+
+    def test_hyphen_break_with_spaces_merged(self):
+        from app.services.document_parser import _clean_pdf_text
+
+        assert _clean_pdf_text("sur-\n face") == "surface"
+
+    def test_ligatures_normalized(self):
+        from app.services.document_parser import _clean_pdf_text
+
+        assert _clean_pdf_text("di\ufb03cult") == "difficult"  # ffi
+        assert _clean_pdf_text("of\ufb01ce") == "office"  # fi
+        assert _clean_pdf_text("\ufb02ow") == "flow"  # fl
+
+    def test_regular_hyphen_kept(self):
+        from app.services.document_parser import _clean_pdf_text
+
+        assert _clean_pdf_text("well-known method") == "well-known method"
+
+
+class TestReferenceTagging:
+    def test_references_tagged(self):
+        from app.services.document_parser import _tag_reference_sections
+
+        sections = [
+            {"type": "heading", "page": 1, "text": "3 Method"},
+            {"type": "paragraph", "page": 1, "text": "正文"},
+            {"type": "heading", "page": 2, "text": "References"},
+            {"type": "paragraph", "page": 2, "text": "Kang et al. 2024"},
+        ]
+        out = _tag_reference_sections(sections)
+        assert out[3]["kind"] == "ref"
+        assert out[0].get("kind") is None  # 参考文献前不标记
+
+    def test_bibliography_english(self):
+        from app.services.document_parser import _tag_reference_sections
+
+        sections = [
+            {"type": "heading", "page": 2, "text": "Bibliography"},
+            {"type": "paragraph", "page": 2, "text": "ref text"},
+        ]
+        out = _tag_reference_sections(sections)
+        assert out[1]["kind"] == "ref"
+
+
+class TestTableToMarkdown:
+    def test_basic_rows(self):
+        from app.services.document_parser import _table_to_markdown
+
+        md = _table_to_markdown([["a", "b"], ["1", "2"]])
+        assert md.splitlines()[0] == "| a | b |"
+        assert "---" in md.splitlines()[1]
+        assert md.splitlines()[2] == "| 1 | 2 |"
+
+    def test_empty_rows_skipped_and_ragged_padded(self):
+        from app.services.document_parser import _table_to_markdown
+
+        md = _table_to_markdown([["", ""], ["a"], ["1", "2", "3"]])
+        lines = md.splitlines()
+        assert lines[0] == "| a |  |  |"
+        assert lines[2] == "| 1 | 2 | 3 |"
+
+    def test_all_empty_returns_empty(self):
+        from app.services.document_parser import _table_to_markdown
+
+        assert _table_to_markdown([["", ""], [""]]) == ""
+
+
+class TestRectOverlap:
+    def test_inside(self):
+        from app.services.document_parser import _rect_overlap_ratio
+
+        assert _rect_overlap_ratio((10, 10, 20, 20), (0, 0, 30, 30)) == 1.0
+
+    def test_partial(self):
+        from app.services.document_parser import _rect_overlap_ratio
+
+        ratio = _rect_overlap_ratio((10, 10, 20, 20), (15, 0, 30, 30))
+        assert 0.0 < ratio < 1.0
+
+    def test_disjoint(self):
+        from app.services.document_parser import _rect_overlap_ratio
+
+        assert _rect_overlap_ratio((0, 0, 10, 10), (20, 20, 30, 30)) == 0.0
+
+
+class TestPdfTableExtraction:
+    """端到端：PyMuPDF 内置表格检测 → kind='table' section，且表格文本不重复进正文。"""
+
+    def _make_table_pdf(self, tmp_path: Path) -> Path:
+        import fitz
+
+        doc = fitz.open()
+        page = doc.new_page()
+        # 正文需避开顶部 50pt 页眉排除区（y=62 且早于表格 y=72）
+        page.insert_text((72, 62), "Body text above the table.")
+        # 画 2x2 表格网格
+        page.draw_rect(fitz.Rect(72, 72, 300, 120))
+        page.draw_rect(fitz.Rect(72, 96, 300, 120))
+        page.draw_rect(fitz.Rect(150, 72, 150, 120))
+        page.insert_text((80, 88), "col A")
+        page.insert_text((170, 88), "col B")
+        page.insert_text((80, 112), "1")
+        page.insert_text((170, 112), "2")
+        page.insert_text((72, 140), "Body text below the table.")
+        path = tmp_path / "t.pdf"
+        doc.save(str(path))
+        doc.close()
+        return path
+
+    def test_table_extracted_as_table_section(self, tmp_path: Path):
+        parsed = parse_document(self._make_table_pdf(tmp_path), "pdf")
+        tables = [s for s in parsed.sections if s.get("kind") == "table"]
+        assert tables, "应检测到表格 section"
+        assert "| col A | col B |" in tables[0]["text"]
+
+    def test_table_cells_not_duplicated_in_plain_text(self, tmp_path: Path):
+        parsed = parse_document(self._make_table_pdf(tmp_path), "pdf")
+        plain = " ".join(
+            s["text"] for s in parsed.sections if s.get("kind") != "table"
+        )
+        # 单元格文本由结构化表格承载，不应再以普通段落重复出现
+        assert "col A" not in plain
+        assert "Body text above the table." in plain
+
+
+class TestPdfFigureExtraction:
+    """端到端：内嵌图片 + 就近图注配对为 kind='figure'，图注不重复进正文。"""
+
+    def _make_figure_pdf(self, tmp_path: Path) -> Path:
+        import fitz
+
+        doc = fitz.open()
+        page = doc.new_page()
+        page.insert_text((72, 62), "Body text above the figure.")
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40))
+        pix.clear_with(200)
+        page.insert_image(fitz.Rect(72, 90, 220, 170), pixmap=pix)
+        page.insert_text((72, 82), "Fig. 1: Architecture overview.")
+        page.insert_text((72, 200), "Body text below the figure.")
+        path = tmp_path / "f.pdf"
+        doc.save(str(path))
+        doc.close()
+        return path
+
+    def test_figure_section_with_caption(self, tmp_path: Path):
+        parsed = parse_document(self._make_figure_pdf(tmp_path), "pdf")
+        figs = [s for s in parsed.sections if s.get("kind") == "figure"]
+        assert figs, "应检测到 figure section"
+        assert "Fig. 1" in figs[0]["text"]
+
+    def test_caption_not_duplicated_in_plain_text(self, tmp_path: Path):
+        parsed = parse_document(self._make_figure_pdf(tmp_path), "pdf")
+        plain = " ".join(
+            s["text"] for s in parsed.sections if s.get("kind") != "figure"
+        )
+        assert "Fig. 1" not in plain
+        assert "Body text below the figure." in plain
+
+
+class TestPdfBackendDispatch:
+    """PDF_PARSE_BACKEND=marker 时走 sidecar，失败回退 builtin。"""
+
+    def test_marker_backend_maps_result(self, tmp_path: Path):
+        from unittest.mock import patch
+
+        from app.config import get_settings
+
+        settings = get_settings()
+        f = tmp_path / "p.pdf"
+        f.write_bytes(b"%PDF-1.4 fake")
+        with (
+            patch.object(settings, "pdf_parse_backend", "marker"),
+            patch(
+                "app.services.document_parser._parse_pdf_marker",
+                return_value=ParsedDocument(
+                    text="Abstract\n\nBody text\n\n| a | b |",
+                    metadata={"title": "T"},
+                    sections=[
+                        {"type": "heading", "text": "Abstract", "kind": "heading", "page": 1},
+                        {"type": "paragraph", "text": "Body text", "kind": "text", "page": 1},
+                        {"type": "paragraph", "text": "| a | b |", "kind": "table", "page": 2},
+                    ],
+                ),
+            ),
+        ):
+            parsed = parse_document(f, "pdf")
+        assert parsed.metadata["title"] == "T"
+        assert parsed.sections[2]["kind"] == "table"
+
+    def test_marker_failure_falls_back_to_builtin(self, tmp_path: Path):
+        from unittest.mock import patch
+
+        from app.config import get_settings
+
+        settings = get_settings()
+        # 非真实 PDF，builtin 会解析失败；验证异常来自 builtin（说明已回退）
+        f = tmp_path / "p.pdf"
+        f.write_bytes(b"%PDF-1.4 fake")
+        with (
+            patch.object(settings, "pdf_parse_backend", "marker"),
+            patch(
+                "app.services.document_parser._parse_pdf_marker",
+                side_effect=Exception("sidecar down"),
+            ),
+            pytest.raises(DocumentParseError),
+        ):
+            parse_document(f, "pdf")

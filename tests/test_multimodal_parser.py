@@ -53,22 +53,82 @@ class TestParseImage:
         response.json.return_value = {"choices": [{"message": {"content": text}}]}
         return response
 
-    def test_vision_description_returned(self, tmp_path: Path):
+    def _patch_settings(self):
+        """_parse_image 需要显式配置视觉模型接入。"""
+        from app.config import get_settings
+
+        settings = get_settings()
+        return patch.object(settings, "vision_base_url", "http://vision.test/v1"), patch.object(
+            settings, "vision_api_key", "sk-vision"
+        )
+
+    def test_vision_structured_output(self, tmp_path: Path):
         f = tmp_path / "fig.png"
         f.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
-        desc = "这是一张折线图，横轴为训练轮数，纵轴为 mAP，曲线持续上升后趋于平稳。"
-        with patch("httpx.post", return_value=self._mock_vision_response(desc)):
+        payload = (
+            '{"safe": true, "category": "chart", '
+            '"caption": "这是一张折线图，横轴为训练轮数，纵轴为 mAP。", '
+            '"text_ocr": "mAP 0.8", "unsafe_reason": ""}'
+        )
+        vurl, vkey = self._patch_settings()
+        with vurl, vkey, patch(
+            "httpx.post", return_value=self._mock_vision_response(payload)
+        ):
             parsed = parse_document(f, "png")
-        assert parsed.text == desc
+        assert "这是一张折线图" in parsed.text
+        assert "mAP 0.8" in parsed.text  # OCR 文字并入向量文本
         assert parsed.metadata["source"] == "image"
-        assert parsed.sections[0]["type"] == "paragraph"
+        assert parsed.metadata["safe"] is True
+        assert parsed.metadata["category"] == "chart"
+
+    def test_unsafe_image_flagged(self, tmp_path: Path):
+        f = tmp_path / "fig.jpg"
+        f.write_bytes(b"\xff\xd8\xff" + b"0" * 64)
+        payload = (
+            '{"safe": false, "category": "photo", '
+            '"caption": "图片描述", "text_ocr": "", "unsafe_reason": "涉黄"}'
+        )
+        vurl, vkey = self._patch_settings()
+        with vurl, vkey, patch(
+            "httpx.post", return_value=self._mock_vision_response(payload)
+        ):
+            parsed = parse_document(f, "jpg")
+        assert parsed.metadata["safe"] is False
+        assert parsed.metadata["unsafe_reason"] == "涉黄"
+        # 仍产出描述文本（个人库可见 + 标记拦截）
+        assert parsed.text == "图片描述"
+
+    def test_vision_requires_explicit_config(self, tmp_path: Path):
+        """未配置 VISION_BASE_URL/API_KEY 时不得回退 embedding/LLM 配置。"""
+        from app.config import get_settings
+
+        settings = get_settings()
+        f = tmp_path / "fig.png"
+        f.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+        with (
+            patch.object(settings, "vision_base_url", None),
+            patch.object(settings, "vision_api_key", None),
+            pytest.raises(DocumentParseError, match="VISION_BASE_URL"),
+        ):
+            parse_document(f, "png")
+
+    def test_invalid_json_raises(self, tmp_path: Path):
+        f = tmp_path / "fig.png"
+        f.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+        vurl, vkey = self._patch_settings()
+        with vurl, vkey, patch(
+            "httpx.post", return_value=self._mock_vision_response("这不是 JSON")
+        ), pytest.raises(DocumentParseError):
+            parse_document(f, "png")
 
     def test_empty_vision_response_raises(self, tmp_path: Path):
         f = tmp_path / "fig.jpg"
         f.write_bytes(b"\xff\xd8\xff" + b"0" * 64)
-        with patch("httpx.post", return_value=self._mock_vision_response("  ")):
-            with pytest.raises(DocumentParseError):
-                parse_document(f, "jpg")
+        vurl, vkey = self._patch_settings()
+        with vurl, vkey, patch(
+            "httpx.post", return_value=self._mock_vision_response("  ")
+        ), pytest.raises(DocumentParseError):
+            parse_document(f, "jpg")
 
 
 class TestSignatureValidation:

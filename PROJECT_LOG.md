@@ -1,5 +1,164 @@
 # 项目修改日志
 
+## 2026-08-23 知识库完善 P3（检索类型过滤 + Crossref 回填 + 图块识别）
+
+- **检索按块类型过滤**：`retrieve_chunks` 新增 `kind_filter`（仅取 table/figure 等类型）与
+  `exclude_ref`（默认排除参考文献块）；关键词通道同步默认排除 `ref`。老数据无 kind 字段
+  视为非 ref 保留。实现为 `_chunk_kind_clause`（读 `chunk_metadata->>'kind'`），两路检索共用。
+- **DOI → Crossref 回填**（新增 `metadata_enrichment_service.py`）：抽取 DOI（元数据优先、
+  全文正则，清理尾部标点）→ 查 `api.crossref.org/works/{doi}` → 仅回填缺失的
+  标题/期刊/年份/作者；任何失败软降级不阻断流水线。`documents` 新增 `year`/`doi` 列
+  （迁移 `c9e2f3a4b5d6`），DOI 即使回填失败也落库（溯源/去重用）。开关
+  `METADATA_ENRICHMENT_ENABLED`。
+- **图块识别 + 图注配对**（`_detect_page_figures`）：PyMuPDF `get_image_info()` 检测内嵌
+  图片，与就近 Fig./Figure/图 N 图注配对，产出 `kind="figure"` section（文本=图注+[图片]），
+  图注不再以普通段落重复输出；与表格统一按 top-y 穿插进阅读序。VLM 图注描述留待
+  VISION key 配置后接入。
+- 验证：ruff 全过；全量 `pytest` **557 passed**（新增元数据回填/类型过滤/图块识别 13 个
+  用例，Crossref 一律 mock）；端到端冒烟（DOI+表格+图注 PDF）确认
+  text/table/figure/text 顺序、DOI 抽取、三类 chunk kind 全部正确；迁移 `alembic upgrade head`
+  通过。
+- **未验证**：真实 Crossref 网络回填（本机网络不稳，接口已 mock 覆盖逻辑，真实请求需
+  有网络时验证）；图块 VLM 描述（需 VISION key）。
+
+## 2026-08-23 PDF 表格结构化：用 PyMuPDF 内置能力（零新增依赖）
+
+- **决策**：marker（深度学习解析）依赖 PyTorch + 多模型 + GPU，测试/简历阶段性价比低，
+  降级为**可选后端**（`PDF_PARSE_BACKEND=marker` 契约已留，待有合适环境再部署）；
+  表格结构化改走 **PyMuPDF 内置 `page.find_tables()`**（1.24.7 已支持，零新依赖）。
+- **表格抽取**（`_parse_pdf` 内联）：每页 `find_tables()` 检测 → 单元格矩阵转 Markdown
+  表格（空行丢弃、行宽补齐）→ 以 `kind="table"` 的 section 按 top-y 穿插进阅读顺序；
+  落在表格 bbox 内的正文文本块跳过（交集 ≥60%），避免表格内容在正文里重复。
+- **端到端**：表格 section → 已有原子块流水线 → `kind=table` 单 chunk（整表入向量，不被切碎）。
+- 验证：ruff 全过；全量 `pytest` **544 passed**（新增表格转换/重叠过滤/端到端提取去重/
+  正文-表格 kind 隔离 9 个用例）；带表格 PDF 冒烟确认 `kind=table` 原子块落库。
+- **后续可选**：marker/docling 仅当需要「扫描版 OCR + 公式 LaTeX 识别」时再引入；现网
+  真实论文表格检出率待上传真实 PDF 后验证。
+
+## 2026-08-23 PDF 结构化解析 P2（可插拔后端 + 数据清洗 + 块类型）
+
+- **可插拔 PDF 后端**：`PDF_PARSE_BACKEND=builtin|marker`（默认 builtin）；marker 走
+  `pdf-struct` sidecar（`pdf_struct_client.py`，HTTP 契约 `{blocks:[{kind,text,page}]}`），
+  失败自动回退内置解析；上传时的元数据提取始终用内置解析器，避免慢路径进请求。
+- **数据清洗**（`_parse_pdf` 内联）：行尾连字符断词合并（`distri-\nbuted`→`distributed`）、
+  连字归一（fi/fl/ffi/ffl）、参考文献区段识别并标记 `kind=ref`。
+- **块类型**：`Chunk.kind`（text/table/figure/formula/ref）随 chunk_metadata 落库；
+  `split_text_semantic` 把 table/figure/formula 作为**原子块**整段成块不切句，
+  ref 段按句子分块但标记 kind，为后续检索按类型过滤/降权铺路。
+- 配置：`PDF_PARSE_BACKEND` / `PDF_STRUCT_BASE_URL` / `PDF_STRUCT_TIMEOUT_SECONDS`。
+- 验证：ruff 改动文件全过；全量 `pytest` **535 passed**（新增清洗/块类型/sidecar 映射/
+  后端回退 17 个用例，sidecar 一律 mock）；重处理共享 PDF 确认 chunk_metadata.kind 落库。
+- **未验证/待办**：`pdf-struct` sidecar 本体（marker + PyTorch）尚未部署（本机无法拉取/
+  无 GPU），`PDF_PARSE_BACKEND=marker` 的端到端需在有 marker 的环境 `docker compose up pdf-struct`
+  后验证；表格/图/公式的真实检出依赖该 sidecar，内置后端暂不出结构化块类型。
+
+## 2026-08-23 多模态解析 + 内容合规 v1（P0+P1）
+
+- **视觉配置解耦**（P0）：`_parse_image` 不再回退 embedding/LLM 配置，`VISION_BASE_URL/API_KEY`
+  必须显式配置（embedding 切本地后原回退地址无视觉能力，图片解析此前已失效）。
+- **图片 VLM 结构化输出**：一次调用返回 `{safe, category, caption, text_ocr, unsafe_reason}`，
+  描述 + OCR 文字一并入向量（图内文字可被关键词召回）；`safe=false` 的图片仍生成描述、
+  入个人库并标记拦截，不进入共享池。
+- **内容安全服务**（新增 `content_safety_service.py`）：自研 Aho-Corasick 敏感词自动机 +
+  可配置词表（默认 `app/data/sensitive_words.txt` 种子，生产可替换完整词库）；图片合规
+  读取 VLM `safe` 字段；判定 fail-closed（配置缺失/失败不默认放行）。
+- **图片隐私脱敏**（新增 `image_sanitizer.py`）：JPEG 剥离 EXIF/XMP/IPTC 段、PNG 剥离
+  eXIf/tEXt/zTXt/iTXt/tIME 块，字节级无损（不重编码不降质），上传时自动执行。
+- **数据模型**：`documents` 新增 `content_safety` 列（迁移 `b7d1c2e3f4a5`）；
+  `process_and_store_document` 解析后即判定并写列；共享文档若 `unsafe_image/sensitive_text`
+  强制 `review_status=rejected_safety`（不进共享池，即使方向审核通过）。
+- 配置：`CONTENT_SAFETY_ENABLED` / `CONTENT_SAFETY_WORDS_PATH`；`.env.example` 更新
+  VISION_*（必填）与 CONTENT_SAFETY_*。
+- 验证：ruff 改动文件全过；全量 `pytest` **518 passed**（新增安全服务/图片剥离/结构化
+  解析 48 个用例，外部 VLM 一律 mock）；迁移 `alembic upgrade head` 通过；重处理共享 PDF
+  确认 `content_safety="safe"` 落库。
+- **未验证**：真实图片上传端到端（本机无 SiliconFlow VLM key，配置 `VISION_*` 后即可，
+  否则图片解析按设计报"未配置视觉模型接入"）；共享图片入池（v1 未开放门禁，待后续版本）。
+
+## 2026-08-23 学术来源可靠性治理 + Wiki 分析可溯源门控
+
+- **背景**：统一学术搜索中"拿不准"的结果主要来自网页快照来源（只有标题和 snippet、
+  缺年份/期刊/引用量）与结构化 API 结果平权混排；Wiki 生成对 LLM 分析结果零校验，
+  幻觉摘录/实体直接入库。参考 Kosmos 项目"只用结构化 API + 产出先过门控"的思路治理。
+- **PubMed 换官方 E-utilities API**（`search_service.search_pubmed`）：esearch 拿 PMID、
+  efetch 取结构化 XML（摘要/期刊/年份/DOI/作者），取代原先 `site:pubmed` 网页快照检索；
+  仍仅 `medical_segmentation` 方向启用，支持年份过滤；免 API key。
+- **Crossref 只收期刊论文**：请求加 `filter=type:journal-article`，排除数据集/预印本/
+  书章等非论文 DOI 记录。
+- **网页快照来源标记降权**：`_search_public_academic_source` 结果打 `weak_source` 标记；
+  `_merge_academic_papers` 合并时任一结构化命中即"升级"为非弱来源；同等相关性下
+  结构化记录排在快照之前（`_recommendation_sort_key` 新增 tiebreak）；快照来源的
+  snippet 现在参与相关性打分（此前无摘要必然被严格过滤）。
+- **Wiki 分析门控**（`wiki_service.validate_analysis`）：LLM 分析结果入库前校验——
+  quotes 去空白后必须是原文子串（prompt 同步要求逐字摘录）、entities 名称必须出现在
+  原文、key_points 丢弃空串与伪模式占位内容；只丢字段不中断流水线，丢弃计数记日志。
+- **测试**：新增 `tests/test_search_sources.py`（PubMed 解析/年份过滤/医学方向接线/
+  非医学方向不触发、Crossref 过滤参数、弱来源标记/合并升级/排序）；`test_wiki.py`
+  新增门控用例（含 ingest 端到端应用门控）。
+- **验证（本机 Docker 栈，2026-08-23）**：受影响测试 105 passed；全量
+  `pytest` **483 passed, 1 skipped**；改动文件 ruff 无新增告警（仓库基线另有
+  17 处历史 lint 问题未动）。
+- **遗留**：LLM 评分门控（低质 Wiki 页面落 `needs_review`）为下一步，涉及 Wiki 列表
+  UI（当前列表只展示 `completed`）；arXiv 目前仍硬排除，是否对普通模式放开待产品决策。
+
+### 同日下午：Wiki map-reduce 分层分析（全文覆盖）
+
+- **问题**：`analyze_document` 单次 LLM 调用只取 `text[:8000]`，长文献的实验/结论
+  部分完全不参与 Wiki 分析。
+- **方案**（参考 Kosmos 三层压缩思路）：超过 `WIKI_MAPREDUCE_MIN_CHARS`（默认 8000）
+  的文献走 map-reduce——按段落边界分批（`WIKI_MAP_BATCH_CHARS` 6000，上限
+  `WIKI_MAP_MAX_BATCHES` 12，并发 `WIKI_MAP_CONCURRENCY` 3），每批抽取
+  事实卡片（facts/entities/quotes，quotes 要求逐字摘录），再 reduce 综合为原有
+  结构化 analysis JSON。短文献维持单次调用不变。
+- **容错**：单批失败只丢该批；全部批次失败/reduce 失败回退单次调用；401 直接回退
+  伪模式（原行为）。LLM 调用抽取为 `_llm_completion` 共用助手。
+- **长任务移出 HTTP**：`POST /wiki/rebuild/{id}` 原先在请求内同步跑完整 Wiki 消化
+  （map-reduce 下可达十余次 LLM 调用），现改为投递新的 Celery 任务
+  `regenerate_wiki`（只重做解析+Wiki，不重新分块/embedding，max_retries=1），
+  路由返回 `queued`；该端点为纯 API，无前端调用方。
+- **与门控协同**：reduce 产出的 quotes/entities 仍过 `validate_analysis`——由于
+  map 阶段要求逐字摘录且 reduce 只能原样选取，门控通过率天然高。
+- **测试**：`test_wiki.py` 新增 11 个用例（批次切分边界/硬切/上限截断、长文本触发
+  map-reduce、短文本单次、单批失败容错、reduce 失败回退、401 伪模式、重建路由
+  投递任务/404）。
+- **验证（本机 Docker 栈，2026-08-23）**：全量 `pytest` **493 passed, 1 skipped**；
+  改动文件 ruff 无新增告警。真实 LLM 冒烟：10488 字符合成文献 → 2 批次 map + 1 次
+  reduce → 综合摘要/实体/摘录全部通过可溯源门控。
+
+## 2026-08-22 本地 Embedding 接入（Ollama + bge-m3，测试）
+
+- **目标**：测试期间用本地 embedding 替代外部向量化 API，链路与存储维度不变。
+- **服务**：`docker-compose.yml` 新增 `ollama` 服务（bge-m3，`OLLAMA_KEEP_ALIVE=24h`
+  常驻，`ollama-models` 卷持久化模型，本机 127.0.0.1:11434 便于调试）；app/celery
+  经 `http://ollama:11434/v1` 访问（OpenAI 兼容分支，代码零改动复用）。
+- **Rerank 配置解耦**（本次唯一必须的代码改动）：`config.py` 新增
+  `RAG_RERANK_BASE_URL` / `RAG_RERANK_API_KEY`；`rerank_service` 优先使用独立配置，
+  未配置时回退 embedding 配置（旧部署兼容）。否则 embedding 指到本地后 rerank 会
+  请求 `ollama:11434/v1/rerank` 而静默降级。
+- **缓存加固**：`embedding_service` 内存缓存 key 由「文本哈希」改为
+  「模型 + 维度 + 文本哈希」，长驻进程切换 embedding 模型不会复用旧向量。
+- **本机 `.env`**：embedding 切到 `http://ollama:11434/v1` + `bge-m3`（占位 key）；
+  rerank 地址已指回 SiliconFlow，**key 待填**（本地无 SiliconFlow key，填入前精排
+  按原顺序降级，与切换前本地行为一致）。
+- 测试：`test_rerank_service` 新增 3 个用例（显式参数优先 / RAG_RERANK_* 优先 /
+  回退 embedding 配置）。
+- **验证（本机 Docker 栈，2026-08-22）**：
+  - `ruff check` 改动文件全部通过；全量 `pytest` **470 passed**（隔离真相（key 置空）
+    保证测试确定性；容器旧镜像缺 markdown/trafilatura 致首次全量 4 失败，临时补装后
+    通过，正式镜象需后续重建）。
+  - 本地 dev 库补跑 `alembic upgrade head`（d2e3f4a5b6c7 → a1b2c3d4e5f6，含 visibility
+    三张新表迁移）。
+  - 端到端冒烟：Ollama 拉取 bge-m3（1.2GB）→ `/v1/embeddings` 返回 1024 维 →
+    Celery 处理新造 PDF（解析→分块→本地向量化，日志确认
+    `POST http://ollama:11434/v1/embeddings 200`）→ `retrieve_context` 命中 →
+    真实 DeepSeek 流式回答正常生成。
+  - rerank 因本地无 SiliconFlow key 按预期降级为原顺序（401 后优雅降级，与切换前
+    本地行为一致）；填入 `RAG_RERANK_API_KEY` 即恢复精排。
+- **遗留**：app 镜像未重建（本机到 Docker Hub/apt 源网络不稳，build 在 apt 步失败；
+  markdown/trafilatura 为容器内临时补装，重建镜像后固化）；正式切换时需全量重嵌入
+  （`reprocess_documents.py`）并重建黄金集评估；视觉模型（图片理解）地址会跟随
+  embedding 配置变化，如需保留需显式配置 `VISION_*`。
+
 ## 2026-08-21 个人库/共享库分离 + 溯源展示 + 方向自动审核 + 多模态个人库
 
 - **可见性模型**：`documents` 新增 `visibility`（shared/personal）、`review_status`、

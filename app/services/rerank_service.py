@@ -35,8 +35,21 @@ async def rerank_chunks(
     top_n = max(1, min(top_n, len(chunks)))
     try:
         client = get_async_client()
-        url = f"{(base_url or settings.embedding_base_url or '').rstrip('/')}/rerank"
-        key = api_key or settings.embedding_api_key or settings.llm_api_key
+        # 优先用独立的 rerank 配置（embedding 切本地模型后 rerank 仍走外部服务）；
+        # 未配置时回退 embedding 接入配置，保持旧部署兼容
+        base_url = (
+            base_url
+            or settings.rag_rerank_base_url
+            or settings.embedding_base_url
+            or ""
+        )
+        url = f"{base_url.rstrip('/')}/rerank"
+        key = (
+            api_key
+            or settings.rag_rerank_api_key
+            or settings.embedding_api_key
+            or settings.llm_api_key
+        )
         response = await client.post(
             url,
             headers={"Authorization": f"Bearer {key}"},

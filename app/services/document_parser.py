@@ -41,6 +41,14 @@ def parse_document(file_path: Path, file_type: str) -> ParsedDocument:
     if parser is None:
         raise DocumentParseError(f"不支持的文件类型: {file_type}")
 
+    # PDF 支持可插拔后端：PDF_PARSE_BACKEND=marker 时优先走 pdf-struct 结构化解析，
+    # 失败则回退内置解析（保证流水线不中断）
+    if file_type.lower() == "pdf" and _pdf_backend_is("marker"):
+        try:
+            return _parse_pdf_marker(file_path)
+        except Exception as exc:
+            logger.warning("marker 后端解析失败，回退内置解析: %s", exc)
+
     try:
         return parser(file_path)
     except Exception as exc:
@@ -58,7 +66,8 @@ def extract_paper_metadata(file_path: Path, file_type: str) -> dict[str, str | N
     Returns:
         {"title": ..., "journal": ...}，未找到时值为 None
     """
-    parsed = parse_document(file_path, file_type)
+    # 元数据提取保持轻量：始终用内置解析器（PDF 后端切换不影响上传响应速度）
+    parsed = _parse_pdf(file_path) if file_type.lower() == "pdf" else parse_document(file_path, file_type)
     text = parsed.text
 
     # 标题：优先使用 PDF 元数据标题，否则从文本提取
@@ -97,6 +106,157 @@ def _parse_txt(file_path: Path) -> ParsedDocument:
     )
 
 
+_LIGATURE_MAP = {
+    "\ufb00": "ff",
+    "\ufb01": "fi",
+    "\ufb02": "fl",
+    "\ufb03": "ffi",
+    "\ufb04": "ffl",
+}
+# 连字符断词：行尾连字符 + 换行 + 小写字母 → 合并为整词（"distri-\nbuted" → "distributed"）
+_HYPHEN_BREAK_RE = re.compile(r"(?i)(?<=[a-z])-\s*\n\s*(?=[a-z])")
+_REF_HEADING_RE = re.compile(r"^(references|bibliography|参考文献|参考书目)\b", re.IGNORECASE)
+
+
+def _clean_pdf_text(text: str) -> str:
+    """PDF 文本清洗：连字归一 + 行尾连字符断词合并。"""
+    for ligature, replacement in _LIGATURE_MAP.items():
+        text = text.replace(ligature, replacement)
+    return _HYPHEN_BREAK_RE.sub("", text)
+
+
+def _tag_reference_sections(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把参考文献区段的 section 标记为 kind='ref'（供检索降权）。"""
+    in_ref = False
+    for sec in sections:
+        if sec.get("type") == "heading":
+            if _REF_HEADING_RE.match(sec["text"].strip()):
+                in_ref = True
+            elif in_ref:
+                in_ref = False
+        if in_ref:
+            sec["kind"] = "ref"
+    return sections
+
+
+def _table_to_markdown(rows: list[list[str]]) -> str:
+    """把表格单元格矩阵转为 Markdown 表格（空行丢弃、行宽补齐）。"""
+    rows = [[str(c or "").replace("\n", " ").strip() for c in row] for row in rows]
+    rows = [row for row in rows if any(row)]
+    if not rows:
+        return ""
+    width = max(len(row) for row in rows)
+
+    def fmt(row: list[str]) -> str:
+        cells = row + [""] * (width - len(row))
+        return "| " + " | ".join(cells) + " |"
+
+    lines = [fmt(rows[0]), "| " + " | ".join("---" for _ in range(width)) + " |"]
+    lines.extend(fmt(row) for row in rows[1:])
+    return "\n".join(lines)
+
+
+def _rect_overlap_ratio(block_bbox: tuple[float, float, float, float], other_bbox) -> float:
+    """block 与 other 的交集面积占 block 面积的比例。"""
+    x0, y0 = max(block_bbox[0], other_bbox[0]), max(block_bbox[1], other_bbox[1])
+    x1, y1 = min(block_bbox[2], other_bbox[2]), min(block_bbox[3], other_bbox[3])
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    inter = (x1 - x0) * (y1 - y0)
+    block_area = (block_bbox[2] - block_bbox[0]) * (block_bbox[3] - block_bbox[1])
+    return inter / block_area if block_area else 0.0
+
+
+def _detect_page_tables(page) -> list[dict[str, Any]]:
+    """用 PyMuPDF 内置表格检测抽取结构化表格（零新增依赖）。
+
+    每个表格返回 {bbox, top, markdown}；失败/无表格返回空列表，不影响解析。
+    """
+    result: list[dict[str, Any]] = []
+    try:
+        found = page.find_tables()
+    except Exception:
+        logger.debug("表格检测失败 page=%s", getattr(page, "number", None), exc_info=True)
+        return result
+    seen: set[tuple[float, float, float, float]] = set()
+    for table in found.tables:
+        try:
+            bbox = tuple(table.bbox)  # type: ignore[attr-defined]
+        except Exception:
+            continue
+        if bbox in seen:
+            continue
+        seen.add(bbox)
+        try:
+            rows = table.extract()  # type: ignore[attr-defined]
+        except Exception:
+            continue
+        markdown = _table_to_markdown(rows)
+        if not markdown:
+            continue
+        result.append({"bbox": bbox, "top": bbox[1], "markdown": markdown})
+    return result
+
+
+_FIGURE_CAPTION_RE = re.compile(r"^(fig\.?|figure|图)\s*\d", re.IGNORECASE)
+
+
+def _detect_page_figures(page, blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """检测页面内嵌图片并为其就近图注配对，产出 kind='figure' 的结构化块。
+
+    只有能配到图注（Fig./Figure/图 N）的图片才产出（文本=图注，供检索命中）；
+    无图注的图片跳过（无描述文本价值低，VLM 描述留待后续）。
+    """
+    try:
+        images = page.get_image_info()
+    except Exception:
+        logger.debug("图片检测失败 page=%s", getattr(page, "number", None), exc_info=True)
+        return []
+
+    captions: list[tuple[tuple[float, float, float, float], str]] = []
+    for block in blocks:
+        text = block["text"].strip()
+        if _FIGURE_CAPTION_RE.match(text):
+            captions.append((tuple(block["bbox"]), text))
+    if not images or not captions:
+        return []
+
+    result: list[dict[str, Any]] = []
+    used: set[tuple[float, float, float, float]] = set()
+    for image in images:
+        try:
+            ib = tuple(image["bbox"])
+        except KeyError:
+            continue
+        best: tuple[tuple[float, float, float, float], str] | None = None
+        best_dist = float("inf")
+        for cbbox, ctext in captions:
+            if cbbox in used:
+                continue
+            # 图注应紧邻图片上方或下方且水平有重叠
+            vertical_gap = min(abs(ib[1] - cbbox[3]), abs(cbbox[1] - ib[3]))
+            horizontal_overlap = min(ib[2], cbbox[2]) - max(ib[0], cbbox[0])
+            if horizontal_overlap <= 0 or vertical_gap > 40:
+                continue
+            iy = (ib[1] + ib[3]) / 2
+            cy = (cbbox[1] + cbbox[3]) / 2
+            dist = abs(iy - cy)
+            if dist < best_dist:
+                best_dist = dist
+                best = (cbbox, ctext)
+        if best is not None:
+            cbbox, ctext = best
+            used.add(cbbox)
+            result.append(
+                {
+                    "top": min(ib[1], cbbox[1]),
+                    "caption": f"{ctext} [图片]",
+                    "caption_bbox": cbbox,
+                }
+            )
+    return result
+
+
 def _parse_pdf(file_path: Path) -> ParsedDocument:
     """使用 PyMuPDF 解析 PDF，保留版面结构和元数据。"""
     import fitz  # noqa: N813
@@ -118,7 +278,7 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
             blocks = _extract_page_blocks(page)
             if not blocks:
                 # 回退到普通文本提取
-                text = page.get_text()
+                text = _clean_pdf_text(page.get_text())
                 if text.strip():
                     text_parts.append(text)
                     sections.append(
@@ -132,16 +292,31 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
 
             page_height = page.rect.height
 
+            # 结构化表格：正文文本块若落在表格区域内则不再单独输出（避免重复），
+            # 表格本身以 kind='table' 的 section 按阅读序输出。
+            tables = _detect_page_tables(page)
+            # 结构化图片：内嵌图片 + 就近图注配对为 kind='figure'；图注不再以普通段落输出
+            figures = _detect_page_figures(page, blocks)
+            caption_bboxes = {f["caption_bbox"] for f in figures}
+
             # 页眉/页脚区域（页面顶部或底部约 50pt 内）
             body_blocks = []
             for block in blocks:
                 x0, y0, x1, y1 = block["bbox"]
                 if y1 < 50 or y0 > page_height - 50:
                     header_footer_texts.append(block["text"])
+                elif tuple(block["bbox"]) in caption_bboxes:
+                    # 图注由 kind='figure' 结构化块承载，跳过正文重复输出
+                    continue
+                elif any(
+                    _rect_overlap_ratio(block["bbox"], t["bbox"]) >= 0.6 for t in tables
+                ):
+                    # 表格单元格文本由结构化表格承载，跳过正文重复输出
+                    continue
                 else:
                     body_blocks.append(block)
 
-            if not body_blocks:
+            if not body_blocks and not tables and not figures:
                 continue
 
             # 页面正文字号（按字符数加权），用于标题判定
@@ -151,33 +326,59 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
             # 双栏检测 + 阅读顺序重排（单栏时保持 y/x 排序）
             gutter = _detect_column_gutter(body_blocks, page.rect.width)
             page_texts = []
+            page_section_items: list[tuple[float, dict[str, Any]]] = []
             for block in _order_blocks_reading(body_blocks, gutter):
-                text = block["text"]
+                text = _clean_pdf_text(block["text"])
 
                 if _classify_heading(block, page_avg_size):
-                    sections.append(
-                        {
-                            "type": "heading",
-                            "page": page_num,
-                            "text": text,
-                            "level": _guess_heading_level(block, page_avg_size),
-                        }
-                    )
+                    sec: dict[str, Any] = {
+                        "type": "heading",
+                        "page": page_num,
+                        "text": text,
+                        "level": _guess_heading_level(block, page_avg_size),
+                    }
                 else:
-                    sections.append(
-                        {
-                            "type": "paragraph",
-                            "page": page_num,
-                            "text": text,
-                        }
-                    )
+                    sec = {"type": "paragraph", "page": page_num, "text": text}
 
+                page_section_items.append((block["bbox"][1], sec))
                 page_texts.append(text)
+
+            # 按 top-y 把表格/图注穿插到正文阅读顺序中（文本块顺序保持不变）
+            structured = [{"kind": "table", "top": t["top"], "text": t["markdown"]} for t in tables]
+            structured += [{"kind": "figure", "top": f["top"], "text": f["caption"]} for f in figures]
+            structured.sort(key=lambda x: x["top"])
+            structured_idx = 0
+            for y, sec in page_section_items:
+                while (
+                    structured_idx < len(structured)
+                    and structured[structured_idx]["top"] <= y
+                ):
+                    struct_sec = {
+                        "type": "paragraph",
+                        "page": page_num,
+                        "kind": structured[structured_idx]["kind"],
+                        "text": structured[structured_idx]["text"],
+                    }
+                    sections.append(struct_sec)
+                    page_texts.append(structured[structured_idx]["text"])
+                    structured_idx += 1
+                sections.append(sec)
+            while structured_idx < len(structured):
+                struct_sec = {
+                    "type": "paragraph",
+                    "page": page_num,
+                    "kind": structured[structured_idx]["kind"],
+                    "text": structured[structured_idx]["text"],
+                }
+                sections.append(struct_sec)
+                page_texts.append(structured[structured_idx]["text"])
+                structured_idx += 1
 
             if page_texts:
                 text_parts.append("\n".join(page_texts))
 
     result = "\n\n".join(text_parts)
+    sections = _tag_reference_sections(sections)
 
     # 如果元数据中没有标题，尝试从首页文本提取
     if not metadata.get("title"):
@@ -191,6 +392,31 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
         sections=sections,
         header_footer_text="\n".join(header_footer_texts),
     )
+
+
+def _pdf_backend_is(backend: str) -> bool:
+    """判断 PDF 解析后端是否启用（读取 PDF_PARSE_BACKEND）。"""
+    from app.config import get_settings
+
+    return get_settings().pdf_parse_backend == backend
+
+
+def _parse_pdf_marker(file_path: Path) -> ParsedDocument:
+    """走 pdf-struct sidecar（marker）做结构化解析，映射回 ParsedDocument。"""
+    from app.config import get_settings
+    from app.services.pdf_struct_client import map_struct_to_parsed, parse_with_pdf_struct
+
+    settings = get_settings()
+    payload = parse_with_pdf_struct(
+        file_path,
+        settings.pdf_struct_base_url,
+        timeout=settings.pdf_struct_timeout_seconds,
+    )
+    parsed = map_struct_to_parsed(payload)
+    # 兜底：sidecar 未给出标题时从文本提取
+    if not parsed.metadata.get("title"):
+        parsed.metadata["title"] = _extract_title_from_text(parsed.text)
+    return parsed
 
 
 def _extract_page_blocks(page) -> list[dict[str, Any]]:
@@ -553,20 +779,37 @@ def _parse_html(file_path: Path) -> ParsedDocument:
     return ParsedDocument(text=text, metadata=metadata, sections=sections)
 
 
-def _parse_image(file_path: Path) -> ParsedDocument:
-    """调用视觉模型为图片生成文字描述（个人知识库图片导入）。
+_VLM_IMAGE_PROMPT = (
+    "分析这张图片，输出 JSON（不要输出其他内容）。字段：\n"
+    "safe: 布尔值，图片内容是否合规（涉黄/暴力/赌博/诈骗/敏感政治/二维码钓鱼/身份证件等一律 false）\n"
+    "category: 图片类型，取 chart/photo/diagram/screenshot/text 之一\n"
+    "caption: 中文详细描述。若是论文图表（折线图、柱状图、架构图、流程图等），说明图的类型、"
+    "坐标轴含义、主要趋势或结构要点；若是照片或截图，描述主体与关键信息。200-400 字\n"
+    "text_ocr: 图中出现的文字（逐字提取，无文字则为空字符串）\n"
+    "unsafe_reason: 若 safe=false，简述原因；否则为空字符串\n"
+    '格式示例：{"safe": true, "category": "chart", "caption": "...", "text_ocr": "...", "unsafe_reason": ""}'
+)
 
-    描述文本进入正常切分/embedding 流水线，使图片内容可被问答检索。
+
+def _parse_image(file_path: Path) -> ParsedDocument:
+    """调用视觉模型分析图片，一次调用同时得到合规判定、类型、描述与 OCR 文字。
+
+    - 视觉模型必须显式配置 VISION_BASE_URL / VISION_API_KEY，不回退 embedding/LLM 配置
+      （embedding 接入本地模型后，其地址无法提供视觉能力）。
+    - 返回的 ParsedDocument.text 由 caption + OCR 文字组成，进入切分/embedding 流水线，
+      使图片的语义与图内文字都可被检索；metadata 携带 safe/category/unsafe_reason 供
+      内容合规判定使用。
     """
     import base64
+    import json
 
     import httpx
 
     from app.config import get_settings
 
     settings = get_settings()
-    base_url = settings.vision_base_url or settings.embedding_base_url or settings.llm_base_url
-    api_key = settings.vision_api_key or settings.embedding_api_key or settings.llm_api_key
+    base_url = settings.vision_base_url
+    api_key = settings.vision_api_key
     if not base_url or not api_key:
         raise DocumentParseError("未配置视觉模型接入（VISION_BASE_URL / VISION_API_KEY）")
 
@@ -583,15 +826,7 @@ def _parse_image(file_path: Path) -> ParsedDocument:
                 {
                     "role": "user",
                     "content": [
-                        {
-                            "type": "text",
-                            "text": (
-                                "请详细描述这张图片的内容。如果是论文图表（折线图、柱状图、"
-                                "架构图、流程图等），请说明图的类型、坐标轴含义、主要趋势"
-                                "或结构要点；如果是照片或截图，描述主体与关键信息。"
-                                "用中文回答，200-400 字。"
-                            ),
-                        },
+                        {"type": "text", "text": _VLM_IMAGE_PROMPT},
                         {
                             "type": "image_url",
                             "image_url": {"url": f"data:{mime};base64,{b64}"},
@@ -608,13 +843,37 @@ def _parse_image(file_path: Path) -> ParsedDocument:
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
         raise DocumentParseError(f"视觉模型调用失败: HTTP {exc.response.status_code}") from exc
-    text = response.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-    if not text:
+    raw = response.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+    if not raw:
+        raise DocumentParseError("视觉模型未返回有效的图片分析结果")
+
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if not match:
+        raise DocumentParseError("视觉模型返回内容不是有效 JSON")
+    try:
+        data = json.loads(match.group(0))
+    except json.JSONDecodeError as exc:
+        raise DocumentParseError(f"视觉模型返回 JSON 解析失败: {exc}") from exc
+
+    caption = str(data.get("caption") or "").strip()
+    if not caption:
         raise DocumentParseError("视觉模型未返回有效的图片描述")
+
+    text_ocr = str(data.get("text_ocr") or "").strip()
+    # 描述为语义主体，OCR 文字作为补充段落一并入向量，提升图内文字的关键词召回
+    text = caption + (f"\n\n[图中文字] {text_ocr}" if text_ocr else "")
 
     return ParsedDocument(
         text=text,
-        metadata={"source": "image", "vision_model": settings.vision_model},
+        metadata={
+            "source": "image",
+            "vision_model": settings.vision_model,
+            "safe": bool(data.get("safe", True)),
+            "category": str(data.get("category") or "photo"),
+            "unsafe_reason": str(data.get("unsafe_reason") or "").strip(),
+            "caption": caption,
+            "text_ocr": text_ocr,
+        },
         sections=[{"type": "paragraph", "text": text}],
     )
 

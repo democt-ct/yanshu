@@ -69,5 +69,11 @@ class Document(BaseModel):
     review_status = Column(String(20), nullable=True)
     review_reason = Column(Text, nullable=True)
     reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    # 内容安全检测结论：safe/unsafe_image/sensitive_text；NULL 表示未检测。
+    # 非 safe 的文档不进入方向共享池（即使方向审核通过）。
+    content_safety = Column(String(20), nullable=True, index=True)
+    # Crossref 元数据回填：发表年份与 DOI（DOI 也用于去重/溯源/引用链接）
+    year = Column(Integer, nullable=True)
+    doi = Column(String(255), nullable=True)
 
     user = relationship("User", backref="documents")

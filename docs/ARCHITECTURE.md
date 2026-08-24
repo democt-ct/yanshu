@@ -534,11 +534,16 @@ users ──1:N── documents ──1:N── document_chunks
 
 ```
 输入: List[str] (文本块列表)
-调用: POST {LLM_BASE_URL}/embeddings
-  - model: text-embedding-3-small (OpenAI, 英文最优)
-  - 返回 1536 维向量
+调用: 按 EMBEDDING_PROVIDER 分发（dashscope 原生接口 / OpenAI 兼容接口）
+  - 默认 OpenAI 兼容：POST {EMBEDDING_BASE_URL}/embeddings，model: {EMBEDDING_MODEL}
+  - 本地测试可指向 Ollama（docker compose 内 http://ollama:11434/v1，bge-m3）
+  - 维度 EMBEDDING_DIMENSION 需与迁移中的 vector(1024) 列一致（当前 1024）
 输出: List[List[float]]
 ```
+
+> Rerank 精排默认独立配置 `RAG_RERANK_BASE_URL` / `RAG_RERANK_API_KEY`
+> （如 SiliconFlow `/v1/rerank`）；未配置时回退 embedding 接入配置。
+> embedding 切到本地模型后，精排必须显式指向仍能提供 rerank 的外部服务。
 
 ### 6.3 rag_service — RAG 检索与问答
 
@@ -637,6 +642,11 @@ users ──1:N── documents ──1:N── document_chunks
 └──────────────────────────────────────────────┘
 ```
 
+本地 embedding（可选）：docker compose 内含 `ollama` 服务（bge-m3，监听
+127.0.0.1:11434），app/celery 经 `http://ollama:11434/v1` 调用向量化；
+模型常驻由 `OLLAMA_KEEP_ALIVE` 控制，模型文件持久化在 `ollama-models` 卷。
+embedding 指向本地时，rerank 精排需独立配置 `RAG_RERANK_*` 指回外部服务。
+
 ### 7.2 Docker Compose 配置
 
 The deployment stack runs a dedicated `celery-beat` service for configured periodic
@@ -700,10 +710,20 @@ services:
     volumes:
       - redisdata:/data
 
+  ollama:
+    image: ollama/ollama:latest
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h
+    volumes:
+      - ollama-models:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+
 volumes:
   pgdata:       # PostgreSQL 数据持久化
   redisdata:    # Redis 持久化
   uploads:      # 用户上传文献文件持久化
+  ollama-models:  # 本地 embedding 模型文件
 ```
 
 ### 7.3 环境变量

@@ -125,11 +125,27 @@ services:
       - lab-network
     restart: unless-stopped
 
+  # 本地 embedding 模型服务（测试环境；正式切换后 app/celery 经 http://ollama:11434/v1 访问）
+  ollama:
+    image: ollama/ollama:latest
+    container_name: lab-ollama
+    environment:
+      # 模型常驻内存，避免每次请求首次加载
+      - OLLAMA_KEEP_ALIVE=24h
+    volumes:
+      - ollama-models:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+    networks:
+      - lab-network
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
   searxngdata:
   uploads:
+  ollama-models:
 
 networks:
   lab-network:

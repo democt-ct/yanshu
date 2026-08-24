@@ -133,8 +133,15 @@ async def _embed_openai_batch_with_retry(
     )
 
 
-# 简单内存缓存：key 为文本 SHA256，value 为 embedding 向量
+# 简单内存缓存：key 为「模型 + 维度 + 文本 SHA256」，value 为 embedding 向量。
+# 携带模型与维度，避免同一个长驻进程切换 embedding 模型后复用旧向量。
 _embedding_cache: dict[str, list[float]] = {}
+
+
+def _cache_key(text: str, model: str, dimension: int) -> str:
+    return hashlib.sha256(
+        f"{model}\x00{dimension}\x00{text}".encode()
+    ).hexdigest()
 
 
 async def embed_texts(texts: list[str]) -> list[list[float]]:
@@ -149,12 +156,15 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
 
+    model = settings.embedding_model
+    dimension = settings.embedding_dimension
+
     # 先用缓存命中部分文本
     missing_texts: list[str] = []
     missing_keys: list[str] = []
     cache_hits: dict[str, list[float]] = {}
     for text in texts:
-        key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        key = _cache_key(text, model, dimension)
         if key in _embedding_cache:
             cache_hits[text] = _embedding_cache[key]
         else:

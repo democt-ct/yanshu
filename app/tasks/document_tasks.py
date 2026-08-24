@@ -121,6 +121,15 @@ async def _process_document_async(document_id: str) -> dict:
                 from app.services.document_audit_service import audit_document_direction
 
                 await audit_document_direction(db, document)
+                # 内容安全不过关的文档不得进入方向共享池（即使方向审核通过）
+                if document.visibility == "shared" and document.content_safety in (
+                    "unsafe_image",
+                    "sensitive_text",
+                ):
+                    document.review_status = "rejected_safety"
+                    document.review_reason = (
+                        document.review_reason or "内容安全检测未通过，禁止共享"
+                    )
                 await db.commit()
 
                 # Wiki 是方向共享资产：只有已过审的共享文档才生成 wiki
@@ -154,6 +163,54 @@ async def _process_document_async(document_id: str) -> dict:
         raise
     finally:
         await engine.dispose()
+
+
+@celery_app.task(bind=True, max_retries=1, default_retry_delay=10)
+def regenerate_wiki(self, document_id: str) -> dict:
+    """重新生成某篇文献的 Wiki 页面（不重新分块/embedding）。
+
+    Wiki 生成（尤其长文献的 map-reduce 分析）包含多次 LLM 调用，属于长任务，
+    必须在 worker 中执行，不能在 HTTP 请求内完成。
+    """
+
+    async def _run() -> dict:
+        engine = _create_task_engine()
+        async_session_local = async_sessionmaker(
+            bind=engine,
+            autocommit=False,
+            autoflush=False,
+            expire_on_commit=False,
+            class_=AsyncSession,
+        )
+        try:
+            async with async_session_local() as db:
+                document = await document_service.get_document_by_id(
+                    db, __import__("uuid").UUID(document_id)
+                )
+                if document is None:
+                    raise ValueError(f"文献不存在: {document_id}")
+                parsed = parse_document(Path(document.file_path), document.file_type)
+                pages = await wiki_service.ingest_document(db, document, parsed.text)
+                return {
+                    "document_id": document_id,
+                    "wiki_pages_count": len(pages),
+                }
+        finally:
+            await engine.dispose()
+
+    try:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(_run())
+        finally:
+            loop.close()
+    except Exception as exc:
+        if self.request.retries >= self.max_retries:
+            logger.error("Wiki 重建最终失败: %s: %s", document_id, exc)
+            raise
+        logger.warning("Wiki 重建失败，将重试: %s: %s", document_id, exc)
+        raise self.retry(exc=exc) from exc
 
 
 @celery_app.task(bind=True, max_retries=3, default_retry_delay=10)

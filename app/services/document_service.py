@@ -257,6 +257,35 @@ async def process_and_store_document(
     if parsed.metadata.get("journal") and not document.journal:
         document.journal = parsed.metadata["journal"]
 
+    # DOI → Crossref 元数据回填（仅补缺失字段；失败软降级，不阻断流水线）
+    if settings.metadata_enrichment_enabled:
+        from app.services.metadata_enrichment_service import enrich_metadata, extract_doi
+
+        # DOI 本身即使回填失败也应保存（溯源/去重用）
+        extracted_doi = extract_doi(parsed)
+        if extracted_doi and not document.doi:
+            document.doi = extracted_doi
+        enriched = await enrich_metadata(parsed)
+        if enriched.get("title") and not document.title:
+            document.title = enriched["title"]
+        if enriched.get("journal") and not document.journal:
+            document.journal = enriched["journal"]
+        if enriched.get("author") and not document.description:
+            document.description = enriched["author"]
+        if enriched.get("year") and not document.year:
+            document.year = enriched["year"]
+
+    # 内容安全检测：图片读视觉模型 safe 字段，文本走敏感词自动机；非 safe 记录标记
+    from app.services.content_safety_service import assess_content
+
+    safety = assess_content(document.file_type, parsed)
+    if safety.verdict != "safe":
+        document.content_safety = safety.verdict
+        if not document.review_reason:
+            document.review_reason = safety.reason
+    else:
+        document.content_safety = "safe"
+
     await _update_progress(db, document, "chunking", 30)
 
     # 语义分块（传入标题层级和文档标题以注入上下文前缀）

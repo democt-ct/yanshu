@@ -122,6 +122,10 @@ class Settings(BaseSettings):
     rag_rerank_model: str = Field(default="BAAI/bge-reranker-v2-m3", alias="RAG_RERANK_MODEL")
     rag_rerank_candidates: int = Field(default=15, alias="RAG_RERANK_CANDIDATES")
     rag_rerank_top_n: int = Field(default=6, alias="RAG_RERANK_TOP_N")
+    # Rerank 独立接入地址与密钥：embedding 切到本地模型（如 Ollama）后仍指向外部
+    # rerank 服务；不填则回退 EMBEDDING_BASE_URL / EMBEDDING_API_KEY（旧部署兼容）
+    rag_rerank_base_url: str | None = Field(default=None, alias="RAG_RERANK_BASE_URL")
+    rag_rerank_api_key: str | None = Field(default=None, alias="RAG_RERANK_API_KEY")
     # LLM 并发控制：精读上下文重（约普通问答 10 倍 token），单独限更小并发；
     # 信号量满时请求排队等待而非报错，保护 DeepSeek 调用与服务器资源。
     llm_deep_reading_concurrency: int = Field(default=4, alias="LLM_DEEP_READING_CONCURRENCY")
@@ -141,17 +145,43 @@ class Settings(BaseSettings):
     audit_sim_low: float = Field(default=0.45, alias="AUDIT_SIM_LOW")
     audit_abstract_max_chars: int = Field(default=1500, alias="AUDIT_ABSTRACT_MAX_CHARS")
 
-    # 视觉模型（个人库图片内容理解）：默认复用 embedding 的 SiliconFlow 接入
+    # 视觉模型（图片内容理解 + 合规判定）：必须显式配置，不回退 embedding/LLM 配置
     vision_base_url: str | None = Field(default=None, alias="VISION_BASE_URL")
     vision_api_key: str | None = Field(default=None, alias="VISION_API_KEY")
     vision_model: str = Field(default="Qwen/Qwen2.5-VL-7B-Instruct", alias="VISION_MODEL")
     vision_max_image_mb: int = Field(default=10, alias="VISION_MAX_IMAGE_MB")
+
+    # 内容安全：图片合规走视觉模型 safe 字段，文本走敏感词自动机
+    content_safety_enabled: bool = Field(default=True, alias="CONTENT_SAFETY_ENABLED")
+    content_safety_words_path: str = Field(
+        default="app/data/sensitive_words.txt", alias="CONTENT_SAFETY_WORDS_PATH"
+    )
+
+    # PDF 解析后端：builtin（自研 PyMuPDF 版式理解）/ marker（pdf-struct sidecar 结构化增强）
+    pdf_parse_backend: str = Field(default="builtin", alias="PDF_PARSE_BACKEND")
+    pdf_struct_base_url: str = Field(default="http://pdf-struct:8001", alias="PDF_STRUCT_BASE_URL")
+    pdf_struct_timeout_seconds: float = Field(
+        default=180.0, alias="PDF_STRUCT_TIMEOUT_SECONDS"
+    )
+
+    # 文献元数据富化：DOI → Crossref 回填缺失的标题/期刊/年份/作者（失败软降级）
+    metadata_enrichment_enabled: bool = Field(
+        default=True, alias="METADATA_ENRICHMENT_ENABLED"
+    )
+    metadata_enrichment_timeout: float = Field(
+        default=10.0, alias="METADATA_ENRICHMENT_TIMEOUT"
+    )
 
     # Wiki
     wiki_generation_enabled: bool = Field(default=True, alias="WIKI_GENERATION_ENABLED")
     wiki_max_entities_per_doc: int = Field(default=5, alias="WIKI_MAX_ENTITIES_PER_DOC")
     wiki_max_topics_per_doc: int = Field(default=3, alias="WIKI_MAX_TOPICS_PER_DOC")
     wiki_min_text_length: int = Field(default=100, alias="WIKI_MIN_TEXT_LENGTH")
+    # 超过该长度的文献走 map-reduce 分层分析（全文覆盖），否则单次调用
+    wiki_mapreduce_min_chars: int = Field(default=8000, alias="WIKI_MAPREDUCE_MIN_CHARS")
+    wiki_map_batch_chars: int = Field(default=6000, alias="WIKI_MAP_BATCH_CHARS")
+    wiki_map_max_batches: int = Field(default=12, alias="WIKI_MAP_MAX_BATCHES")
+    wiki_map_concurrency: int = Field(default=3, alias="WIKI_MAP_CONCURRENCY")
 
     # 推荐
     recommendation_recent_years: int = Field(default=3, alias="RECOMMENDATION_RECENT_YEARS")

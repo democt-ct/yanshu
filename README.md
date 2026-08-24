@@ -73,6 +73,16 @@ alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
+### Embedding 接入
+
+默认走外部 OpenAI 兼容 API（`EMBEDDING_BASE_URL` + `EMBEDDING_API_KEY`）。
+测试环境可用本地 Ollama：`docker compose up -d ollama` 后
+`docker compose exec ollama ollama pull bge-m3`，然后在 `.env` 设置
+`EMBEDDING_PROVIDER=openai`、`EMBEDDING_BASE_URL=http://ollama:11434/v1`、
+`EMBEDDING_MODEL=bge-m3`、`EMBEDDING_API_KEY=ollama`（占位）。
+注意：切换 embedding 模型后需全量重嵌入（`app/management/reprocess_documents.py`）；
+rerank 精排若指向外部服务，请单独配置 `RAG_RERANK_BASE_URL` / `RAG_RERANK_API_KEY`。
+
 ---
 
 ## 文档

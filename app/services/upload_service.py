@@ -155,6 +155,11 @@ async def save_upload_file(
             raise UploadValidationError("The uploaded file is empty.")
         _validate_file_signature(temporary_path, file_type)
         os.replace(temporary_path, destination)
+        # 图片入库前剥离 EXIF/GPS 等隐私元数据（无损，失败不阻断上传）
+        if file_type in IMAGE_TYPES:
+            from app.services.image_sanitizer import strip_metadata
+
+            strip_metadata(destination, file_type)
         return StoredUpload(path=destination, size=total_size)
     except Exception:
         temporary_path.unlink(missing_ok=True)

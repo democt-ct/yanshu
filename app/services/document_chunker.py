@@ -65,16 +65,22 @@ class Chunk:
     """分块结果，包含文本和元数据。
 
     content 含 [标题] 上下文前缀（用于展示与 LLM 上下文）；
-    embed_content 为无前缀正文（用于生成向量，避免重复标题稀释语义）。
+    embed_content 为无前缀正文（用于生成向量，避免重复标题稀释语义）；
+    kind 标记块类型（text/table/figure/formula/ref），供检索按类型过滤或降权。
     """
 
     content: str
     metadata: dict[str, Any]
     embed_content: str = ""
+    kind: str = "text"
 
     def __post_init__(self) -> None:
         if not self.embed_content:
             self.embed_content = self.content
+
+
+# 原子块：表格/图/公式整段成块，不切句、不与正文混切
+ATOMIC_KINDS = {"table", "figure", "formula"}
 
 
 def _build_heading_map(
@@ -92,6 +98,7 @@ def _build_heading_map(
     """
     heading_map: dict[int, str] = {}
     page_map: dict[int, int] = {}
+    kind_map: dict[int, str] = {}
     current_heading = ""
     current_page = 1
     para_idx = 0
@@ -105,8 +112,9 @@ def _build_heading_map(
             if current_heading:
                 heading_map.setdefault(para_idx, current_heading)
             page_map[para_idx] = current_page
+            kind_map[para_idx] = sec.get("kind", "text")
             para_idx += 1
-    return heading_map, page_map
+    return heading_map, page_map, kind_map
 
 
 def split_text_semantic(
@@ -147,9 +155,10 @@ def split_text_semantic(
     # 优先从 sections 直接提取 paragraph 文本，保持 para_idx 与 heading/page 映射一致。
     heading_map: dict[int, str] = {}
     page_map: dict[int, int] = {}
+    kind_map: dict[int, str] = {}
 
     if sections:
-        heading_map, page_map = _build_heading_map(sections)
+        heading_map, page_map, kind_map = _build_heading_map(sections)
         paragraphs = [
             sec["text"].strip()
             for sec in sections
@@ -166,6 +175,7 @@ def split_text_semantic(
     current_chunk_tokens = 0
     current_chunk_paragraph_index = 0
     current_heading = ""
+    current_kind = "text"
     sentence_index = 0
 
     def _heading_prefix(heading: str) -> str:
@@ -197,12 +207,15 @@ def split_text_semantic(
             "sentence_end": sentence_index - 1,
             "token_count": _count_tokens(content),
             "heading": heading or None,
+            "kind": current_kind,
         }
         # 从 page_map 取页码（sections 模式下才有）
         if current_chunk_paragraph_index in page_map:
             meta["page"] = page_map[current_chunk_paragraph_index]
 
-        chunks.append(Chunk(content=content, metadata=meta, embed_content=raw))
+        chunks.append(
+            Chunk(content=content, metadata=meta, embed_content=raw, kind=current_kind)
+        )
 
         # 保留 overlap
         overlap_sentences: list[str] = []
@@ -226,6 +239,31 @@ def split_text_semantic(
             _flush_chunk(force=True, heading=current_heading)
             current_heading = new_heading
 
+        kind = kind_map.get(para_idx, "text")
+
+        # 原子块（表格/图/公式）：整段成块，不切句、不与正文混切。
+        # 先 flush 之前累积的句子（仍带其原有 kind），再输出原子块。
+        if kind in ATOMIC_KINDS:
+            _flush_chunk(force=True, heading=current_heading)
+            content = _heading_prefix(current_heading) + paragraph
+            meta: dict[str, Any] = {
+                "paragraph_index": para_idx,
+                "token_count": _count_tokens(content),
+                "heading": current_heading or None,
+                "kind": kind,
+            }
+            if para_idx in page_map:
+                meta["page"] = page_map[para_idx]
+            chunks.append(
+                Chunk(content=content, metadata=meta, embed_content=paragraph, kind=kind)
+            )
+            current_chunk_sentences = []
+            current_chunk_tokens = 0
+            current_kind = "text"
+            sentence_index += 1
+            continue
+
+        current_kind = kind
         sentences = _split_into_sentences(paragraph)
 
         for sent_idx, sentence in enumerate(sentences):
@@ -251,6 +289,7 @@ def split_text_semantic(
                         "token_count": end - start,
                         "truncated": True,
                         "heading": current_heading or None,
+                        "kind": current_kind,
                     }
                     if para_idx in page_map:
                         meta["page"] = page_map[para_idx]
@@ -259,6 +298,7 @@ def split_text_semantic(
                             content=_heading_prefix(current_heading) + fragment,
                             metadata=meta,
                             embed_content=fragment,
+                            kind=current_kind,
                         )
                     )
                     start = end

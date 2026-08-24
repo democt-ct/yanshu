@@ -772,6 +772,25 @@ def _chunk_body(content: str) -> str:
     return content
 
 
+def _chunk_kind_clause(
+    kind_filter: list[str] | None = None,
+    exclude_ref: bool = True,
+):
+    """构造 chunk 类型过滤条件（读 chunk_metadata.kind）。
+
+    - kind_filter 给定：只保留这些 kind（显式请求时可含 ref）。
+    - 否则默认排除 kind='ref' 的参考文献分块；老数据无 kind 字段视为非 ref，保留。
+    """
+    from app.models.document_chunk import DocumentChunk
+
+    kind_col = DocumentChunk.chunk_metadata["kind"].astext
+    if kind_filter:
+        return kind_col.in_(kind_filter)
+    if exclude_ref:
+        return or_(kind_col.is_(None), kind_col != "ref")
+    return None
+
+
 async def retrieve_chunks(
     db: AsyncSession,
     query: str,
@@ -782,6 +801,8 @@ async def retrieve_chunks(
     similarity_threshold: float = 0.3,
     query_vector: list[float] | None = None,
     max_chunks_per_doc: int = 5,
+    kind_filter: list[str] | None = None,
+    exclude_ref: bool = True,
 ) -> list[DocumentChunk]:
     """检索与查询最相关的文献分块。
 
@@ -795,6 +816,8 @@ async def retrieve_chunks(
         similarity_threshold: 余弦相似度阈值（0-1，越大越严格）
         query_vector: 可选的预计算查询向量；未提供时实时生成
         max_chunks_per_doc: 单篇文献最多保留的分块数
+        kind_filter: 仅返回这些块类型（如 ["table","figure"]）；None 表示不过滤类型
+        exclude_ref: 默认排除参考文献（kind='ref'）分块
     """
     from app.models.document import Document
 
@@ -833,6 +856,11 @@ async def retrieve_chunks(
             # 未提供方向时回退到个人文献（兜底，避免检索到无关方向）
             stmt = stmt.where(Document.user_id == user_id)
 
+    # 块类型过滤：默认排除参考文献，可按类型（table/figure 等）精检索
+    kind_clause = _chunk_kind_clause(kind_filter, exclude_ref)
+    if kind_clause is not None:
+        stmt = stmt.where(kind_clause)
+
     result = await db.execute(stmt)
     rows = result.all()
 
@@ -862,6 +890,7 @@ async def retrieve_chunks_keyword(
     research_direction: str | None = None,
     document_ids: list[UUID] | None = None,
     user_id: UUID | None = None,
+    exclude_ref: bool = True,
 ) -> list[DocumentChunk]:
     """关键词检索文献分块：按查询词 ILIKE 命中数打分，与向量检索互补。
 
@@ -903,6 +932,11 @@ async def retrieve_chunks_keyword(
             stmt = stmt.where(document_service.shared_pool_clause(research_direction))
         elif user_id is not None:
             stmt = stmt.where(Document.user_id == user_id)
+
+    # 与向量通道一致：默认排除参考文献分块
+    kind_clause = _chunk_kind_clause(None, exclude_ref)
+    if kind_clause is not None:
+        stmt = stmt.where(kind_clause)
 
     result = await db.execute(stmt)
     candidates = list(result.scalars().all())
