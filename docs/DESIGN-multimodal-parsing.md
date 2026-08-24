@@ -70,11 +70,14 @@ PDF/图片 ─▶ [0 上传安全] ─▶ [1 内容安全] ─▶ [2 版式理�
 
 ### 4.2 表格结构化：PyMuPDF 内置能力（✅ 已实现，零新依赖）
 
-- 采用 **PyMuPDF 内置 `page.find_tables()`**（1.24.7 自带）做表格检测与抽取，转 Markdown
+- 采用 **PyMuPDF 内置 `page.find_tables()`**（1.24.7 自带）做有线表格检测与抽取，转 Markdown
   表格，`kind="table"` 的 section 按阅读序穿插；表格 bbox 内的正文文本块跳过避免重复。
-- 结论：**marker 不再是必需**。它依赖 PyTorch + 多模型 + GPU，仅当需要「扫描版 OCR +
-  公式 LaTeX 识别」时才值得引入，作为可选后端（`PDF_PARSE_BACKEND=marker` 契约已在
-  `pdf_struct_client.py` 就绪，待有环境部署 sidecar 后启用）。
+- **无边框表格回退**（真实论文压测发现，2026-08-24）：真实期刊表格多无表格线，`find_tables()`
+  检不出。以「Table N」图注为锚点抓取表格区域（含图注+行合并块处理），实测 4 篇真实论文
+  表格 0 → 6/5/7/6，启发式过滤（行长/多列/图注动词/结尾标点）压制误检。
+- 结论：**marker 不再是必需**。它依赖 PyTorch + 多模型 + GPU，仅当需要更高精度表格/
+  扫描版 OCR + 公式 LaTeX 识别时才值得引入，作为可选后端（`PDF_PARSE_BACKEND=marker`
+  契约已在 `pdf_struct_client.py` 就绪）。
 
 ### 4.3 marker 输出 → 块类型映射（✅ 映射已实现，检出依赖可选 sidecar）
 

@@ -540,6 +540,34 @@ class TestPdfTableExtraction:
         assert "col A" not in plain
         assert "Body text above the table." in plain
 
+    def test_unbordered_table_via_caption_anchor(self, tmp_path: Path):
+        """无边框表格（无表格线）以 Table 图注为锚点抓取。"""
+        import fitz
+
+        doc = fitz.open()
+        page = doc.new_page()
+        page.insert_text((72, 62), "Results are shown below.")
+        page.insert_text((72, 82), "Table 1. Comparison results.")
+        # 无边框表格：纯文本行、无 draw_rect 线条
+        page.insert_text((72, 98), "Method mAP")
+        page.insert_text((72, 112), "Ours 0.81")
+        page.insert_text((72, 126), "Baseline 0.72")
+        page.insert_text((72, 146), "4 Conclusion")
+        page.insert_text((72, 164), "We conclude here.")
+        path = tmp_path / "t2.pdf"
+        doc.save(str(path))
+        doc.close()
+
+        parsed = parse_document(path, "pdf")
+        tables = [s for s in parsed.sections if s.get("kind") == "table"]
+        assert tables, "无边框表格应通过图注锚点检出"
+        assert "Table 1" in tables[0]["text"]
+        assert "Ours 0.81" in tables[0]["text"]
+        # 表格行不再以普通段落重复出现
+        plain = " ".join(s["text"] for s in parsed.sections if s.get("kind") != "table")
+        assert "Ours 0.81" not in plain
+        assert "We conclude here." in plain
+
 
 class TestPdfFigureExtraction:
     """端到端：内嵌图片 + 就近图注配对为 kind='figure'，图注不重复进正文。"""

@@ -1,5 +1,24 @@
 # 项目修改日志
 
+## 2026-08-24 真实论文压测：无边框表格检测（图注锚点混合方案）
+
+- **真实论文压测暴露问题**：4 篇工业缺陷检测论文（ESWA/CIE/EAAI/LGP-DETR，来自用户
+  `D:\zhuomian\02-学习科研\工业文献`）默认 `find_tables()` 检出**全部为 0**——这些期刊
+  表格多为**无边框**（无表格线），PyMuPDF 基于线条的策略检测不到。
+- **混合表格检测**（`_detect_page_tables(page, blocks)`）：① 有线表格仍走 `find_tables()`
+  转 Markdown；② 无边框表格以「Table N」图注为锚点，抓取其后到下一个标题/图注/正文前的
+  文本块作为表格区域（兼容 PyMuPDF 把「图注+行」合并进同一块的情况：块首行为图注、余行
+  为表体）。过滤规则：表格行须较短(<90 字符)且含多列；正文引用表格的句子（"Table X
+  presents/shows/compares..."）非图注；图注以句号/冒号结尾且不超长；"as shown in"表注
+  终止区域。承载的文本块从正文排除避免重复。
+- **真实论文结果**（解析 1.5-3.3s/篇）：表格检出 0 → **6/5/7/6**（每篇），图注配对
+  10-15/篇、参考文献标记 33-115 条、DOI 全部抽取。全流水线验证（LGP-DETR 真实论文）：
+  completed 104 chunks、`kind={text:76, table:6, figure:14, ref:8}`、方向审核 auto_approved、
+  内容安全 safe、DOI 与年份回填。
+- 验证：ruff 全过；全量 `pytest` **558 passed**（新增无边框表格回归用例）；`alembic upgrade head` 通过。
+- **已知局限**：无边框表格检测为启发式，图注后紧跟的说明文字可能被并入表格块、个别表格
+  可能漏检；高精度需 ML 级检测（marker/docling 可选后端）。
+
 ## 2026-08-23 知识库完善 P3（检索类型过滤 + Crossref 回填 + 图块识别）
 
 - **检索按块类型过滤**：`retrieve_chunks` 新增 `kind_filter`（仅取 table/figure 等类型）与

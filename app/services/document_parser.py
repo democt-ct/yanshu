@@ -156,6 +156,125 @@ def _table_to_markdown(rows: list[list[str]]) -> str:
     return "\n".join(lines)
 
 
+_FIGURE_CAPTION_RE = re.compile(r"^(fig\.?|figure|图)\s*\d", re.IGNORECASE)
+_TABLE_CAPTION_RE = re.compile(r"^(table)\s*\d", re.IGNORECASE)
+# 表格区域收集时，正文行判据：多行且较长视为普通段落（表格行通常是单行/短块）
+_TABLE_PROSE_MAX_CHARS = 150
+# 正文里引用表格的句子（"Table 2 presents the results..."）不是图注
+_TABLE_PROSE_VERB_RE = re.compile(
+    r"\b(presents|shows|lists|illustrates|reports|displays|summarizes|describes|"
+    r"compares|outlines|details|gives)\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_table_row(line: str) -> bool:
+    """判断一行是否像表格行：较短（真实表格行通常 <90 字符）且含多个空白分隔的列。"""
+    return len(line) < 90 and len(line.split()) >= 2
+
+
+def _detect_page_tables(page, blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """混合检测结构化表格：有线表格走 PyMuPDF find_tables，无边框表格按图注锚点抓取。
+
+    返回 [{bbox, top, text, exclude_bboxes}]：
+      - text 为表格内容（有线表转 Markdown；无边框表为「图注 + 行文本」）
+      - exclude_bboxes 为已被表格承载、需从正文排除的文本块 bbox（无边框表用）
+
+    无边框表格（真实论文常见，无表格线）PyMuPDF 检测不到，这里以「Table N」图注为锚点，
+    收集其后到下一个标题/图注/正文段落前的文本块作为表格区域。
+    """
+    page_width = page.rect.width
+    result: list[dict[str, Any]] = []
+
+    # 1) 有线表格（PyMuPDF 内置，输出 Markdown 网格）
+    bordered: list[tuple[tuple[float, float, float, float], str]] = []
+    try:
+        found = page.find_tables()
+        seen: set[tuple[float, float, float, float]] = set()
+        for table in found.tables:
+            try:
+                bbox = tuple(table.bbox)
+            except Exception:
+                continue
+            if bbox in seen:
+                continue
+            seen.add(bbox)
+            try:
+                rows = table.extract()
+            except Exception:
+                continue
+            markdown = _table_to_markdown(rows)
+            if markdown:
+                bordered.append((bbox, markdown))
+    except Exception:
+        logger.debug("有线表格检测失败 page=%s", getattr(page, "number", None), exc_info=True)
+
+    for bbox, markdown in bordered:
+        result.append({"bbox": bbox, "top": bbox[1], "text": markdown, "exclude_bboxes": ()})
+
+    # 2) 无边框表格：以 Table 图注为锚点抓取区域（避免与有线表重复）。
+    # 注意 PyMuPDF 常把「图注 + 表格行」合并进同一文本块：块首行为图注，其余行视为表体。
+    ordered = sorted(blocks, key=lambda b: b["bbox"][1])
+    for cblock in ordered:
+        ctext = cblock["text"].strip()
+        if not _TABLE_CAPTION_RE.match(ctext):
+            continue
+        cbbox = tuple(cblock["bbox"])
+        # 图注区域已由有线表覆盖则跳过
+        if any(_rect_overlap_ratio(cbbox, tbbox) > 0.3 for tbbox, _ in bordered):
+            continue
+        cap_lines = [ln.strip() for ln in ctext.splitlines() if ln.strip()]
+        caption = cap_lines[0]
+        # 正文引用表格的句子不是图注（"Table 2 presents the results..."）
+        if _TABLE_PROSE_VERB_RE.search(caption):
+            continue
+        # 图注应简洁（图注+说明合并成长行的视为正文，非图注）
+        if not _looks_like_table_row(caption):
+            continue
+        # 真正的图注以句号/冒号结尾（"Table 1. Notably, to objectively..."未结尾标点 → 正文）
+        if not caption.endswith((".", ":")) and len(caption) >= 30:
+            continue
+        # 块内除图注外的行视为表体行（只留形态像表格行的）；后续独立文本块继续收集
+        row_blocks: list[tuple[tuple[float, float, float, float], str]] = [
+            (cbbox, ln) for ln in cap_lines[1:] if _looks_like_table_row(ln)
+        ]
+        for b in ordered:
+            if b["bbox"][1] <= cbbox[1]:
+                continue
+            t = b["text"].strip()
+            if (
+                _TABLE_CAPTION_RE.match(t)
+                or _FIGURE_CAPTION_RE.match(t)
+                or _HEADING_NUMBER_RE.match(t)
+            ):
+                break
+            # 表注/说明（"As shown in Fig..."）结束表格区域
+            if "as shown in" in t.lower():
+                break
+            # 多行且较长的块视为正文段落，结束表格区域
+            if b["line_count"] >= 2 and len(t) > _TABLE_PROSE_MAX_CHARS:
+                break
+            if not _looks_like_table_row(t):
+                break
+            row_blocks.append((tuple(b["bbox"]), t))
+            if len(row_blocks) >= 60:
+                break
+        if len(row_blocks) < 2:
+            continue
+        body = "\n".join(text for _, text in row_blocks)
+        region_top = cbbox[1]
+        region_bottom = max(bb[3] for bb, _ in row_blocks)
+        result.append(
+            {
+                "bbox": (0.0, region_top, page_width, region_bottom),
+                "top": region_top,
+                "text": f"{caption}\n{body}",
+                "exclude_bboxes": (cbbox, *(bb for bb, _ in row_blocks)),
+            }
+        )
+    return result
+
+
 def _rect_overlap_ratio(block_bbox: tuple[float, float, float, float], other_bbox) -> float:
     """block 与 other 的交集面积占 block 面积的比例。"""
     x0, y0 = max(block_bbox[0], other_bbox[0]), max(block_bbox[1], other_bbox[1])
@@ -165,40 +284,6 @@ def _rect_overlap_ratio(block_bbox: tuple[float, float, float, float], other_bbo
     inter = (x1 - x0) * (y1 - y0)
     block_area = (block_bbox[2] - block_bbox[0]) * (block_bbox[3] - block_bbox[1])
     return inter / block_area if block_area else 0.0
-
-
-def _detect_page_tables(page) -> list[dict[str, Any]]:
-    """用 PyMuPDF 内置表格检测抽取结构化表格（零新增依赖）。
-
-    每个表格返回 {bbox, top, markdown}；失败/无表格返回空列表，不影响解析。
-    """
-    result: list[dict[str, Any]] = []
-    try:
-        found = page.find_tables()
-    except Exception:
-        logger.debug("表格检测失败 page=%s", getattr(page, "number", None), exc_info=True)
-        return result
-    seen: set[tuple[float, float, float, float]] = set()
-    for table in found.tables:
-        try:
-            bbox = tuple(table.bbox)  # type: ignore[attr-defined]
-        except Exception:
-            continue
-        if bbox in seen:
-            continue
-        seen.add(bbox)
-        try:
-            rows = table.extract()  # type: ignore[attr-defined]
-        except Exception:
-            continue
-        markdown = _table_to_markdown(rows)
-        if not markdown:
-            continue
-        result.append({"bbox": bbox, "top": bbox[1], "markdown": markdown})
-    return result
-
-
-_FIGURE_CAPTION_RE = re.compile(r"^(fig\.?|figure|图)\s*\d", re.IGNORECASE)
 
 
 def _detect_page_figures(page, blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -292,9 +377,12 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
 
             page_height = page.rect.height
 
-            # 结构化表格：正文文本块若落在表格区域内则不再单独输出（避免重复），
-            # 表格本身以 kind='table' 的 section 按阅读序输出。
-            tables = _detect_page_tables(page)
+            # 结构化表格：有线表走 PyMuPDF，无边框表按 Table 图注锚点抓取；表格承载的
+            # 文本块从正文排除（避免重复），表格以 kind='table' 的 section 按阅读序输出。
+            tables = _detect_page_tables(page, blocks)
+            table_excluded_bboxes = {
+                eb for t in tables for eb in t["exclude_bboxes"]
+            }
             # 结构化图片：内嵌图片 + 就近图注配对为 kind='figure'；图注不再以普通段落输出
             figures = _detect_page_figures(page, blocks)
             caption_bboxes = {f["caption_bbox"] for f in figures}
@@ -308,10 +396,13 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
                 elif tuple(block["bbox"]) in caption_bboxes:
                     # 图注由 kind='figure' 结构化块承载，跳过正文重复输出
                     continue
+                elif tuple(block["bbox"]) in table_excluded_bboxes:
+                    # 无边框表的行文本由结构化表格承载，跳过正文重复输出
+                    continue
                 elif any(
                     _rect_overlap_ratio(block["bbox"], t["bbox"]) >= 0.6 for t in tables
                 ):
-                    # 表格单元格文本由结构化表格承载，跳过正文重复输出
+                    # 有线表格单元格文本由结构化表格承载，跳过正文重复输出
                     continue
                 else:
                     body_blocks.append(block)
@@ -344,7 +435,7 @@ def _parse_pdf(file_path: Path) -> ParsedDocument:
                 page_texts.append(text)
 
             # 按 top-y 把表格/图注穿插到正文阅读顺序中（文本块顺序保持不变）
-            structured = [{"kind": "table", "top": t["top"], "text": t["markdown"]} for t in tables]
+            structured = [{"kind": "table", "top": t["top"], "text": t["text"]} for t in tables]
             structured += [{"kind": "figure", "top": f["top"], "text": f["caption"]} for f in figures]
             structured.sort(key=lambda x: x["top"])
             structured_idx = 0
