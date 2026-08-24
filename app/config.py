@@ -148,7 +148,8 @@ class Settings(BaseSettings):
     # 视觉模型（图片内容理解 + 合规判定）：必须显式配置，不回退 embedding/LLM 配置
     vision_base_url: str | None = Field(default=None, alias="VISION_BASE_URL")
     vision_api_key: str | None = Field(default=None, alias="VISION_API_KEY")
-    vision_model: str = Field(default="Qwen/Qwen2.5-VL-7B-Instruct", alias="VISION_MODEL")
+    # SiliconFlow 实测可用（Qwen2.5-VL-7B 在该平台不可用）
+    vision_model: str = Field(default="Qwen/Qwen3-VL-8B-Instruct", alias="VISION_MODEL")
     vision_max_image_mb: int = Field(default=10, alias="VISION_MAX_IMAGE_MB")
 
     # 内容安全：图片合规走视觉模型 safe 字段，文本走敏感词自动机

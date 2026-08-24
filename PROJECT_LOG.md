@@ -1,5 +1,21 @@
 # 项目修改日志
 
+## 2026-08-24 图片解析真实端到端跑通（VLM key 配置 + Qwen3-VL）
+
+- **配置**：`.env` 填入 SiliconFlow key 到 `VISION_BASE_URL/VISION_API_KEY` 与
+  `RAG_RERANK_API_KEY`（同一 key）；**`docker compose up -d --force-recreate`** 才生效
+  （`restart` 不重读 env_file）。
+- **模型修正**：SiliconFlow 账号上 `Qwen/Qwen2.5-VL-7B-Instruct` 不可用
+  （400 Model does not exist），实测可用 **`Qwen/Qwen3-VL-8B-Instruct`**，已更新
+  config 默认与 `.env.example`。
+- **真实图片端到端验证**（生成柱状图 PNG → HTTP 上传 → Celery → VLM 结构化输出）：
+  `completed`、`content_safety=safe`，VLM 准确描述柱状图（三种方法 mAP 对比、Method C
+  最高）；描述入向量（本地 bge-m3 1024 维）；RAG 检索"哪种方法 mAP 最高"命中该图块为
+  第一名。
+- **rerank 恢复**：填入 key 后 `rerank_chunks` 直调 SiliconFlow 成功（此前一直降级原顺序）。
+- 注意：`.env` 含真实 key（gitignored，不提交）；`restart` vs `up -d` 的行为差异记入
+  `docs/LEARNING.md` 候选。
+
 ## 2026-08-24 多模态/合规评测集 + 量化指标（三个专项 runner）
 
 - **合规评测**（新增 `eval/compliance_runner.py`）：内置标注样本，用真实敏感词表
