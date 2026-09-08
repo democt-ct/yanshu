@@ -1,5 +1,27 @@
 # 项目修改日志
 
+## 2026-09-09 检索质量基线评测（夜间迭代 #8，候选 a 补全）
+
+- **做了什么**：用真实语料生成检索黄金集并跑通生产检索链路的基线评测——
+  `python -m eval.build_golden_dataset --chunk-questions 12 --wiki-questions 8`
+  从 6 篇共享文献的分块与 Wiki 源页生成 20 道「只能依据该片段回答」的黄金题
+  （片段即黄金标注，避免循环评测；数据集在 `eval/datasets/local/golden_seed.jsonl`，
+  gitignore 不入库），随后 `eval.runner.run_evaluation` 以 top_k=8、
+  max_chunks_per_doc=3 跑「无 Wiki vs 有 Wiki」双模式对比。
+- **基线数字（top-8，20 题，样本小仅供纵向对比）**：
+  - 文档级召回 `doc_recall@8` = **0.45**（近半黄金题的目标文献进了上下文）；
+  - 片段级 `chunk_mrr@8` = **0.25**、`chunk_ndcg@8` = **0.16**、`chunk_recall@8` = 0.14
+    ——命中片段存在但排序偏后；
+  - Wiki 页对 Wiki 类问题贡献显著：`wiki_recall@8` = 0.375、`wiki_ndcg@8` = 0.33；
+  - 上下文覆盖率（黄金条目占上下文比例）0.083 → **0.233（+0.15）**，Wiki 加入未
+    挤占文献分块（chunk 指标 delta=0）。
+- **解读**：瓶颈在**片段排序**而非文档召回——与历史结论一致（rerank 是最大杠杆，
+  见 docs/LEARNING.md），下一步可用本数据集验证调参（rerank 候选数/top_n、
+  max_chunks_per_doc）的收益，或经 `/eval` 界面跑完整报告（含逐题明细导出）。
+- **验证**：本操作为运营性生成与评测（沿用第 3 轮真实 LLM 先例）；代码零改动，
+  全量 `pytest` 597 passed、ruff 零告警（上轮状态未变）。
+- **遗留**：候选 a-f 保持收口；131 个历史空壳页处置、3 篇缺源文件文献仍待用户决策。
+
 ## 2026-09-09 ARCHITECTURE 文档补全（夜间迭代 #7，清单收口）
 
 - **6.3 rag_service 重写**：原描述停留在早期简化流程（固定 5 chunk + 英文 system
