@@ -605,9 +605,7 @@ def should_show_citations(query: str, intent: "IntentDecision") -> bool:
     if intent.answer_mode == "deep_reading":
         return False  # 精读走"分析来源"标注，不走编号引用
     # 明确的文献检索意图（"帮我找论文" / "搜相关文献"等）
-    if _has_retrieval_intent(query.strip().lower()):
-        return True
-    return False
+    return bool(_has_retrieval_intent(query.strip().lower()))
 
 
 async def needs_knowledge_base(query: str) -> bool:

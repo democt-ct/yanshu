@@ -8,7 +8,6 @@ the structured metadata APIs and must never make an academic search fail.
 import asyncio
 import hashlib
 import logging
-import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote_plus
@@ -88,8 +87,7 @@ async def search_x_mol(query: str, *, limit: int) -> BrowserSourceOutcome:
     timeout_ms = max(1_000, int(settings.academic_browser_timeout_seconds * 1_000))
     search_url = _X_MOL_SEARCH_URL.format(query=quote_plus(query.strip()))
     try:
-        async with _BROWSER_SEARCH_SEMAPHORE:
-            async with async_playwright() as playwright:
+        async with _BROWSER_SEARCH_SEMAPHORE, async_playwright() as playwright:
                 browser = await playwright.chromium.launch(headless=True)
                 try:
                     context = await browser.new_context(

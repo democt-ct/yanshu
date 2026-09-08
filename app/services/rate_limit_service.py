@@ -74,7 +74,9 @@ class RedisRateLimiter:
             return self._client
         try:
             from redis.asyncio import Redis
+
             from app.config import get_settings
+
             settings = get_settings()
             self._client = Redis.from_url(
                 settings.redis_url,

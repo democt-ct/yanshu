@@ -1,5 +1,22 @@
 # 项目修改日志
 
+## 2026-09-09 lint 基线清零（夜间迭代 #6）
+
+- **结果**：`ruff check app tests eval` 从 12 处历史告警降到 **0**，全部为不改行为的
+  等价变换（imports 排序/删除未用导入/嵌套 with 合并/嵌套 if 合并/f-string 修正/
+  zip 显式 strict=False）。
+- **要点**：
+  - `journal_service` 子串匹配的嵌套 if 合并为 `and` 短路（比例计算仅在子串命中后
+    执行，除零语义不变）；
+  - `intent_service.should_show_citations` 尾部双 return 合并为 `bool(...)`；
+  - `test_document_audit` 的 zip 补显式 `strict=False`（保持原行为）；
+  - `browser_academic_search_service` 的 semaphore 与 playwright 上下文合并；
+  - 其余为导入排序（含函数内 app/redis 分组）与未用导入清理。
+- **验证（本机 Docker 栈，2026-09-09）**：`ruff check app tests eval` 全部通过；
+  全量 `pytest` **597 passed, 1 skipped**——行为零变化。
+- **遗留**：候选项 f（ARCHITECTURE 文档补全）为清单最后一项。另注：容器内
+  `ruff --fix` 的写入不会落回宿主机卷，后续清 lint 需在宿主机侧修改。
+
 ## 2026-09-09 Wiki 质量评分门控 needs_review（夜间迭代 #5）
 
 - **功能**：LLM 消化产出 Wiki 页面后增加一道整体质量评分（忠实性+相关性，单次
