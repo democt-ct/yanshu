@@ -1,5 +1,22 @@
 # 项目修改日志
 
+## 2026-09-09 数据库清理 + 推送收口（用户授权执行）
+
+- **删除 4 篇源文件丢失的文献**（6646027b/3da60b29/ce49cba1/ad11fbae，此前重建报
+  `no such file`）：按删除规范先删其 Wiki source 页及 wiki_links（无 FK 级联，手工
+  先删链接再删页），再走 `document_service.delete_document`（清分块+记录）；磁盘
+  文件本已不存在。文献剩 4 篇（2 共享有文件 + 2 个人）。
+- **清理 131 个历史空壳实体/主题页**（旧模板占位内容，与
+  `is_placeholder_wiki_content` 同口径匹配），关联链接一并删除后
+  `rebuild_wiki_links` 重建链接图，孤儿链接 0。Wiki 现存 18 页
+  （source 2 / entity 10 / topic 6 / index+log 各 1，全部为实质内容）。
+- **推送**：夜间系列 9 个 commit rebase 到远程新提交 9ba504d（其删除了
+  app/test_recommendation_trace.py，lint 提交按"接受删除"解决冲突）后推送至
+  origin/main（9ba504d..43fd9d0）。
+- **定时任务已停**：候选项清单执行完毕，夜间自动化（automation-dbf9db81）删除；
+  后续如需再跑，用 qa_runs 指标或评测基线构造新清单即可。
+- **验证**：清理后全量 `pytest` **597 passed, 1 skipped**。
+
 ## 2026-09-09 检索质量基线评测（夜间迭代 #8，候选 a 补全）
 
 - **做了什么**：用真实语料生成检索黄金集并跑通生产检索链路的基线评测——
