@@ -1,5 +1,21 @@
 # 项目修改日志
 
+## 2026-09-09 ARCHITECTURE 文档补全（夜间迭代 #7，清单收口）
+
+- **6.3 rag_service 重写**：原描述停留在早期简化流程（固定 5 chunk + 英文 system
+  prompt）。现按当前实现记录——意图三层分流（规则层/LLM 层/低置信度降级、缓存按
+  方向隔离）、五种子模式、投机 embedding 并行、上下文检索 query 拼历史、
+  向量+混合关键词+rerank 检索链、按模式选 prompt 与长度自适应、生成后校验、
+  qa_runs 观测字段与停止/断连的取消安全落库。
+- **新增 6.6 wiki_service 节**：此前 Wiki 生成在架构文档中完全缺失。现完整记录
+  map-reduce 分层分析（批次/并发/容错/回退）、validate_analysis 可溯源门控、
+  score_analysis 质量评分门控（needs_review 不进 RAG、复核转正、fail-open）、
+  实质内容生成与存量空壳治理（占位徽章 + 重建命令）。
+- **验证（本机 Docker 栈，2026-09-09）**：文档改动；`ruff check app tests eval`
+  通过、全量 `pytest` **597 passed, 1 skipped**（确认未影响代码）。
+- **夜间候选项 a-f 全部完成，清单收口**。后续候选改进可从 qa_runs 指标
+  （缓存命中率/停止率/p95）和评测黄金集扩展（检索质量黄金集）中按数据择优。
+
 ## 2026-09-09 lint 基线清零（夜间迭代 #6）
 
 - **结果**：`ruff check app tests eval` 从 12 处历史告警降到 **0**，全部为不改行为的
