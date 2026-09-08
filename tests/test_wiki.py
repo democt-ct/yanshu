@@ -731,3 +731,166 @@ class TestRetrieveWikiPagesTypeFilter:
 
         assert mock_db.execute.call_count == 1
         self._assert_source_analysis_filter(mock_db.execute.call_args.args[0])
+
+
+class TestReviewScoreGate:
+    """Wiki 质量评分门控：低分落 needs_review、fail-open、转正。"""
+
+    @staticmethod
+    def _analysis():
+        return {
+            "source_summary": "摘要",
+            "entities": [{"name": "原文概念"}],
+            "topics": [{"name": "原文主题"}],
+            "key_points": [],
+            "quotes": [],
+        }
+
+    @pytest.mark.asyncio
+    async def test_low_score_marks_pages_needs_review(self):
+        from app.services.wiki_service import ingest_document
+
+        mock_document = MagicMock()
+        mock_document.id = "doc-id"
+        mock_document.title = "测试文献"
+        mock_document.research_direction = "object_detection"
+
+        created: dict[str, str] = {}
+
+        async def _fake_get_or_create(db, page_type, slug, title, builder, **kwargs):
+            page = MagicMock(spec=WikiPage)
+            page.status = kwargs.get("final_status", "completed")
+            created[page_type] = page.status
+            return page
+
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = MagicMock(
+            scalars=MagicMock(first=MagicMock(return_value=None))
+        )
+
+        with patch(
+            "app.services.wiki_service.analyze_document",
+            new=AsyncMock(return_value=self._analysis()),
+        ), patch(
+            "app.services.wiki_service.score_analysis",
+            new=AsyncMock(return_value=(0.3, ["要点与原文脱节"])),
+        ), patch(
+            "app.services.wiki_service.settings"
+        ) as mock_settings, patch(
+            "app.services.wiki_service._get_or_create_wiki_page",
+            new=_fake_get_or_create,
+        ), patch(
+            "app.services.wiki_service.update_index_page", new=AsyncMock()
+        ), patch(
+            "app.services.wiki_service.update_log_page", new=AsyncMock()
+        ), patch(
+            "app.services.wiki_service.rebuild_wiki_links", new=AsyncMock()
+        ), patch(
+            "app.services.wiki_service._embed_wiki_pages", new=AsyncMock()
+        ):
+            mock_settings.wiki_generation_enabled = True
+            mock_settings.wiki_min_text_length = 10
+            mock_settings.wiki_review_gate_enabled = True
+            mock_settings.wiki_review_score_threshold = 0.6
+            pages = await ingest_document(mock_db, mock_document, "原文概念出现在这段文本里。" * 10)
+
+        assert pages, "应生成页面"
+        assert {p.status for p in pages} == {"needs_review"}
+
+    @pytest.mark.asyncio
+    async def test_score_failure_fails_open(self):
+        from app.services.wiki_service import score_analysis
+
+        with patch(
+            "app.services.wiki_service._llm_completion",
+            new=AsyncMock(side_effect=RuntimeError("llm down")),
+        ):
+            score, issues = await score_analysis({"source_summary": "x"}, "text")
+
+        assert score == 1.0
+        assert issues == []
+
+    @pytest.mark.asyncio
+    async def test_no_api_key_skips_scoring(self):
+        from app.services.wiki_service import score_analysis
+
+        with patch("app.services.wiki_service.settings") as mock_settings:
+            mock_settings.llm_api_key = None
+            score, issues = await score_analysis({"source_summary": "x"}, "text")
+
+        assert score == 1.0
+
+    @pytest.mark.asyncio
+    async def test_score_parses_llm_json(self):
+        from app.services.wiki_service import score_analysis
+
+        with patch("app.services.wiki_service.settings") as mock_settings, patch(
+            "app.services.wiki_service._llm_completion",
+            new=AsyncMock(return_value='{"score": 0.4, "issues": ["要点缺乏原文依据"]}'),
+        ):
+            mock_settings.llm_api_key = "k"
+            score, issues = await score_analysis({"source_summary": "x"}, "text")
+
+        assert score == 0.4
+        assert issues == ["要点缺乏原文依据"]
+
+    def test_score_prompt_contains_source_and_digest(self):
+        from app.services.wiki_service import _analysis_digest
+
+        digest = _analysis_digest(
+            {
+                "source_summary": "总",
+                "entities": [{"name": "E1"}],
+                "topics": [{"name": "T1"}],
+                "key_points": ["要点"],
+            }
+        )
+        assert "E1" in digest and "T1" in digest and "要点" in digest
+
+
+class TestApproveWikiPage:
+    """needs_review 页面教师/管理员复核转正。"""
+
+    @pytest.mark.asyncio
+    async def test_approve_promotes_needs_review_page(self):
+        from app.routers.wiki import approve_wiki_page
+
+        page = MagicMock(spec=WikiPage)
+        page.slug = "some-page"
+        page.status = "needs_review"
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=page))
+
+        result = await approve_wiki_page("some-page", db=mock_db, current_user=MagicMock())
+
+        assert page.status == "completed"
+        mock_db.commit.assert_awaited_once()
+        assert result.status_code == 303
+
+    @pytest.mark.asyncio
+    async def test_approve_completed_page_is_noop(self):
+        from app.routers.wiki import approve_wiki_page
+
+        page = MagicMock(spec=WikiPage)
+        page.slug = "ok"
+        page.status = "completed"
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=page))
+
+        await approve_wiki_page("ok", db=mock_db, current_user=MagicMock())
+
+        mock_db.commit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_approve_missing_page_returns_404(self):
+        from fastapi import HTTPException
+
+        from app.routers.wiki import approve_wiki_page
+
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await approve_wiki_page("nope", db=mock_db, current_user=MagicMock())
+
+        assert exc_info.value.status_code == 404

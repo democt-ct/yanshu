@@ -4,7 +4,7 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,8 +48,10 @@ async def list_wiki_pages(
 ) -> HTMLResponse:
     """Wiki 页面列表，支持按研究方向过滤。"""
     selected_direction = direction or current_user.research_direction
+    # needs_review 页面一并展示（带"待复核"徽章）：未确认内容不进 RAG，
+    # 但用户需要看到并确认它们。索引/日志/失败页不展示。
     stmt = select(WikiPage).where(
-        WikiPage.status == "completed",
+        WikiPage.status.in_(["completed", "needs_review"]),
         WikiPage.research_direction == selected_direction,
     )
     if page_type:
@@ -174,6 +176,24 @@ async def create_analysis_page(    title: str = Body(..., embed=True),
         document_id=document_id,
     )
     return {"slug": page.slug, "url": f"/wiki/pages/{page.slug}"}
+
+
+@router.post("/pages/{slug}/approve")
+async def approve_wiki_page(
+    slug: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher", "admin")),
+) -> RedirectResponse:
+    """将质量门控标记的 needs_review 页面确认为可用（转正）。"""
+    result = await db.execute(select(WikiPage).where(WikiPage.slug == slug))
+    page = result.scalar_one_or_none()
+    if page is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在")
+    if page.status == "needs_review":
+        page.status = "completed"
+        await db.commit()
+        logger.info("Wiki 页面复核转正 slug=%s by=%s", slug, current_user.id)
+    return RedirectResponse(url=f"/wiki/pages/{slug}", status_code=303)
 
 
 @router.put("/pages/{slug}")

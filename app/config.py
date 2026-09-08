@@ -193,6 +193,12 @@ class Settings(BaseSettings):
     wiki_map_batch_chars: int = Field(default=6000, alias="WIKI_MAP_BATCH_CHARS")
     wiki_map_max_batches: int = Field(default=12, alias="WIKI_MAP_MAX_BATCHES")
     wiki_map_concurrency: int = Field(default=3, alias="WIKI_MAP_CONCURRENCY")
+    # 质量门控：LLM 对分析结果整体评分，低于阈值的页面落 needs_review
+    #（不进 RAG、列表标记，待教师确认转正）；LLM 不可用时 fail-open 不阻断。
+    wiki_review_gate_enabled: bool = Field(default=True, alias="WIKI_REVIEW_GATE_ENABLED")
+    wiki_review_score_threshold: float = Field(
+        default=0.6, alias="WIKI_REVIEW_SCORE_THRESHOLD"
+    )
 
     # 推荐
     recommendation_recent_years: int = Field(default=3, alias="RECOMMENDATION_RECENT_YEARS")

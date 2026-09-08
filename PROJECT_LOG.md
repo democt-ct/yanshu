@@ -1,5 +1,26 @@
 # 项目修改日志
 
+## 2026-09-09 Wiki 质量评分门控 needs_review（夜间迭代 #5）
+
+- **功能**：LLM 消化产出 Wiki 页面后增加一道整体质量评分（忠实性+相关性，单次
+  轻量 LLM 调用）。评分低于 `WIKI_REVIEW_SCORE_THRESHOLD`（默认 0.6）时，本次分析
+  产出的素材/实体/主题页落 `needs_review` 状态：
+  - **不进 RAG**（检索仅取 completed，未确认内容不喂 AI 回答）；
+  - **列表可见**并带「待复核」徽章；
+  - 详情页顶部显示待复核说明，教师/管理员点击「复核确认」（POST
+    `/wiki/pages/{slug}/approve`，303 转回详情页）转正为 completed。
+- **fail-open 原则**：未配置 LLM key、评分调用失败或 JSON 解析失败时一律放行
+  （score=1.0），质量门控永不阻断生成流水线；评分依据为分析摘要 + 原文前 3000
+  字符节选，prompt 输出 `{score, issues[]}`，低分与 issues 记 warning 日志。
+- **配置**：`WIKI_REVIEW_GATE_ENABLED`（默认开）、`WIKI_REVIEW_SCORE_THRESHOLD`
+  （默认 0.6），已写入 `.env.example`。
+- **测试**：`test_wiki.py` 新增 8 用例——低分页面整体落 needs_review、评分失败
+  fail-open、无 key 跳过评分、LLM JSON 解析、摘要构造、转正路由（转正/幂等
+  noop/404）。
+- **验证（本机 Docker 栈，2026-09-09）**：全量 `pytest` **597 passed, 1 skipped**；
+  改动文件 ruff 全部通过。
+- **遗留**：候选项 e（lint 清理）/ f（ARCHITECTURE 文档）未动。
+
 ## 2026-09-09 问答首延迟优化：查询 embedding 与意图分类并行（夜间迭代 #4）
 
 - **问题**：灰色地带查询的链路是「意图 LLM 分类（最长 5s）→ embed_texts → 向量检索」

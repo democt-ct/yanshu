@@ -192,6 +192,59 @@ def validate_analysis(analysis: dict[str, Any], text: str) -> dict[str, Any]:
     return analysis
 
 
+SCORE_PROMPT = """你是知识库质量审核员。请对下面这份「文献分析结果」做整体质量评分，
+从两个维度判断：忠实性（内容是否有原文依据、无编造痕迹）与相关性（是否贴合文献主题）。
+
+文献原文（节选）：
+{source_excerpt}
+
+分析结果：
+{analysis_digest}
+
+只输出 JSON（不要 markdown 代码块）：
+{{"score": 0.0-1.0, "issues": ["具体问题，无问题则空数组"]}}
+
+评分参考：内容具体、有原文依据、贴合主题 → 0.8 以上；存在明显套话/与原文脱节/疑似
+编造 → 0.6 以下。
+
+
+"""
+
+
+def _analysis_digest(analysis: dict[str, Any]) -> str:
+    """构造评分用的分析摘要（不含长 quotes，控制 prompt 体积）。"""
+    entities = "、".join(
+        str(e.get("name")) for e in analysis.get("entities") or [] if isinstance(e, dict)
+    )
+    topics = "、".join(
+        str(t.get("name")) for t in analysis.get("topics") or [] if isinstance(t, dict)
+    )
+    points = "\n".join(f"- {p}" for p in (analysis.get("key_points") or [])[:5])
+    return (
+        f"摘要：{analysis.get('source_summary', '')}\n"
+        f"实体：{entities or '（无）'}\n主题：{topics or '（无）'}\n要点：\n{points or '（无）'}"
+    )
+
+
+async def score_analysis(analysis: dict[str, Any], text: str) -> tuple[float, list[str]]:
+    """LLM 整体评分分析结果；任何失败 fail-open 返回满分，不阻断流水线。"""
+    if not settings.llm_api_key:
+        return 1.0, []
+    prompt = SCORE_PROMPT.format(
+        source_excerpt=text[:3000],
+        analysis_digest=_analysis_digest(analysis),
+    )
+    try:
+        content = await _llm_completion(prompt, temperature=0.0, timeout=60.0)
+        data = _extract_json(content)
+        score = float(data.get("score", 1.0))
+        issues = [str(i) for i in (data.get("issues") or []) if str(i).strip()]
+        return max(0.0, min(score, 1.0)), issues
+    except Exception as exc:
+        logger.warning("Wiki 质量评分失败，fail-open 放行: %s", exc)
+        return 1.0, []
+
+
 class _LLMCredentialError(Exception):
     """LLM 凭据无效（401）：调用方回退伪模式。"""
 
@@ -638,6 +691,7 @@ async def _get_or_create_wiki_page(
     title: str,
     builder: Any,
     research_direction: str | None = None,
+    final_status: str = "completed",
 ) -> WikiPage:
     """获取或创建 wiki 页面。"""
     result = await db.execute(
@@ -660,7 +714,7 @@ async def _get_or_create_wiki_page(
     if research_direction:
         page.research_direction = research_direction
     page.content = builder(page.content or None)
-    page.status = "completed"
+    page.status = final_status
     page.error_message = None
     return page
 
@@ -669,8 +723,13 @@ async def generate_wiki_pages(
     db: AsyncSession,
     document: Document,
     analysis: dict[str, Any],
+    page_status: str = "completed",
 ) -> list[WikiPage]:
-    """根据分析结果生成/更新 wiki 页面。"""
+    """根据分析结果生成/更新 wiki 页面。
+
+    page_status 为本次分析产出页面的终态（质量门控低分时为 needs_review）；
+    索引/日志等机械页面不受影响，恒为 completed。
+    """
     pages: list[WikiPage] = []
 
     # 素材摘要页：同一文献复用已有 source 页。slug 原本带日期前缀，
@@ -684,7 +743,7 @@ async def generate_wiki_pages(
     source_page = source_result.scalars().first()
     if source_page is not None:
         source_page.content = _build_source_page(document, analysis)
-        source_page.status = "completed"
+        source_page.status = page_status
         source_page.error_message = None
     else:
         source_slug = slugify(f"{now_iso()}-{document.title}")
@@ -694,6 +753,7 @@ async def generate_wiki_pages(
             source_slug,
             document.title,
             lambda existing: _build_source_page(document, analysis),
+            final_status=page_status,
         )
     source_page.document_id = document.id
     source_page.research_direction = document.research_direction
@@ -712,6 +772,7 @@ async def generate_wiki_pages(
             slug,
             name,
             lambda existing, e=entity, n=name: _build_entity_page(n, existing, analysis_with_source),
+            final_status=page_status,
         )
         page.research_direction = document.research_direction
         pages.append(page)
@@ -726,6 +787,7 @@ async def generate_wiki_pages(
             slug,
             name,
             lambda existing, t=topic, n=name: _build_topic_page(n, existing, analysis_with_source),
+            final_status=page_status,
         )
         page.research_direction = document.research_direction
         pages.append(page)
@@ -928,7 +990,19 @@ async def ingest_document(db: AsyncSession, document: Document, text: str) -> li
     try:
         analysis = await analyze_document(text, research_direction=document.research_direction)
         analysis = validate_analysis(analysis, text)
-        pages = await generate_wiki_pages(db, document, analysis)
+        review_score, review_issues = await score_analysis(analysis, text)
+        below_threshold = settings.wiki_review_gate_enabled and (
+            review_score < settings.wiki_review_score_threshold
+        )
+        page_status = "needs_review" if below_threshold else "completed"
+        if below_threshold:
+            logger.warning(
+                "Wiki 分析质量评分低于阈值 document_id=%s score=%.2f issues=%s",
+                document.id,
+                review_score,
+                review_issues,
+            )
+        pages = await generate_wiki_pages(db, document, analysis, page_status=page_status)
         await update_index_page(db, research_direction=document.research_direction)
         await update_log_page(
             db, document.title, pages, research_direction=document.research_direction
