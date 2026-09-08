@@ -1,5 +1,29 @@
 # 项目修改日志
 
+## 2026-09-09 问答首延迟优化：查询 embedding 与意图分类并行（夜间迭代 #4）
+
+- **问题**：灰色地带查询的链路是「意图 LLM 分类（最长 5s）→ embed_texts → 向量检索」
+  完全串行；而文献类路径必然需要查询 embedding，与分类之间没有数据依赖，
+  可以并行。
+- **投机 embedding**（`chat_stream_with_history`）：在意图分类**之前**用上下文检索
+  query（追问拼接后的）启动 `embed_texts` 任务；分类完成后——文献类路径直接取
+  预计算向量传入 `retrieve_context`，knowledge/casual/精读路径取消任务（已完成的
+  弃用，done_callback 消费异常避免告警）。灰色查询可省去约一次 embedding 的
+  串行等待（本地 Ollama 约 0.2-0.5s，外部 API 更高）；确定性路径（规则层命中）
+  仍走原逻辑。
+- **`retrieve_context` 新增 `query_vectors` 参数**：首向量恒对应原始查询；启用查询
+  改写时仅为变体补齐 embedding，不重复计算。旧调用方不传该参数时行为不变。
+- **测试**：`test_rag_service.py` 新增 2 用例（预计算向量跳过 embedding 且正确下传；
+  改写场景首向量覆盖原始查询、变体单独补齐）；`test_chat.py` 新增 2 用例
+  （文献类流把投机向量传给检索；知识类流取消投机且不进检索）。
+- **范围**：仅改造主链路 `chat_stream_with_history`；旧版 `/chat/stream`（无历史）
+  维持内部 embedding，行为不变。
+- **验证（本机 Docker 栈，2026-09-09）**：全量 `pytest` **589 passed, 1 skipped**；
+  改动文件 ruff 零告警。
+- **遗留**：旧版 /chat/stream 未并行化（无历史场景收益小）；推荐时间偏好 LLM 判定
+  （默认关闭）仍在检索前串行；候选项 d（needs_review 评分门控）/ e（lint）/
+  f（ARCHITECTURE 文档）未动。
+
 ## 2026-09-09 Wiki 批量重建 + source 页去重（夜间迭代 #3）
 
 - **source 页跨天重复修复**：素材摘要页 slug 原为 `日期-标题`，跨天重建同一文献会

@@ -535,6 +535,98 @@ class TestStopSignalService:
         assert _is_redis_stop_payload_stopped("true") is True
 
 
+class TestSpeculativeEmbedding:
+    """会话式问答：查询 embedding 与意图 LLM 分类并行（投机执行）。"""
+
+    def _conversational_patches(self, mock_conv):
+        mock_stop = MagicMock()
+        mock_stop.register = AsyncMock(return_value=MagicMock())
+        mock_stop.unregister = AsyncMock()
+        context_managers = [
+            patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv),
+            patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]),
+            patch("app.routers.chat.add_message", new_callable=AsyncMock),
+            patch("app.routers.chat.record_qa_run", new_callable=AsyncMock),
+            patch("app.routers.chat.stop_signal_service", mock_stop),
+            patch("app.routers.chat.AsyncSessionLocal"),
+        ]
+        return context_managers
+
+    @staticmethod
+    def _setup_mock_env(mock_session_factory):
+        mock_session = AsyncMock()
+        mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        async def _fake_stream():
+            yield "data: \"answer\"\n\n"
+            yield "data: [DONE]\n\n"
+
+        return _fake_stream
+
+    @pytest.mark.asyncio
+    async def test_literature_stream_reuses_speculative_vectors(self, authenticated_client, mock_user):
+        """文献类问答：embedding 在分类期间投机完成，预计算向量传入检索。"""
+        from app.services.intent_service import IntentDecision
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.embed_texts", new_callable=AsyncMock) as mock_embed, \
+             patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
+             patch("app.routers.chat._stream_answer_for_conversation") as mock_stream:
+            mock_route.return_value = IntentDecision(
+                "literature", "default", True, True, False, "test"
+            )
+            mock_embed.return_value = [[0.1] * 8]
+            mock_context.return_value = ([], [])
+            mock_stream.return_value = self._setup_mock_env(MagicMock())()
+            patches = self._conversational_patches(mock_conv)
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+                response = authenticated_client.get(
+                    f"/chat/conversations/{conv_id}/stream?query=钢材表面缺陷的深度学习检测方法",
+                    headers={"Accept": "text/event-stream"},
+                )
+
+        assert response.status_code == 200
+        # embedding 恰好一次（投机），向量传入检索，检索内部不再重复调用
+        mock_embed.assert_awaited_once_with(["钢材表面缺陷的深度学习检测方法"])
+        assert mock_context.await_args.kwargs["query_vectors"] == [[0.1] * 8]
+
+    @pytest.mark.asyncio
+    async def test_knowledge_stream_cancels_speculative_embedding(self, authenticated_client, mock_user):
+        """知识类问答：投机 embedding 被取消，不进入本地检索。"""
+        from app.services.intent_service import IntentDecision
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.embed_texts", new_callable=AsyncMock) as mock_embed, \
+             patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
+             patch("app.routers.chat._stream_answer_for_conversation") as mock_stream:
+            mock_route.return_value = IntentDecision(
+                "knowledge", "default", False, False, False, "test"
+            )
+            mock_embed.return_value = [[0.1] * 8]
+            mock_stream.return_value = self._setup_mock_env(MagicMock())()
+            patches = self._conversational_patches(mock_conv)
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+                response = authenticated_client.get(
+                    f"/chat/conversations/{conv_id}/stream?query=什么是YOLO",
+                    headers={"Accept": "text/event-stream"},
+                )
+
+        assert response.status_code == 200
+        assert "data: [DONE]" in response.text
+        mock_context.assert_not_awaited()
+
+
 class TestRetrievalFailureSSE:
     """检索失败时的 SSE 错误协议（不再静默降级为空上下文回答）。"""
 

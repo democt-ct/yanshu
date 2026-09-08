@@ -1398,3 +1398,73 @@ class TestStreamAnswerPostValidation:
 
         assert tokens == ["回答正文"]
         fake_client.post.assert_not_called()
+
+
+class TestRetrieveContextWithPrecomputedVectors:
+    """投机预计算查询向量：与意图 LLM 分类并行，传入后不再重复 embedding。"""
+
+    @pytest.mark.asyncio
+    async def test_precomputed_vector_skips_embedding(self):
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.top_k = 5
+            with patch(
+                "app.services.rag_service.embed_texts", new_callable=AsyncMock
+            ) as mock_embed, patch(
+                "app.services.rag_service.retrieve_chunks", new_callable=AsyncMock
+            ) as mock_chunks:
+                mock_chunks.return_value = []
+                local_items, web_papers = await retrieve_context(
+                    mock_db,
+                    query="金属表面缺陷检测",
+                    user_id="550e8400-e29b-41d4-a716-446655440000",
+                    query_vectors=[[0.5] * 1024],
+                )
+
+        assert local_items == []
+        assert web_papers == []
+        mock_embed.assert_not_awaited()  # 预计算向量直接使用，不再调 embedding
+        assert mock_chunks.await_args.kwargs["query_vector"] == [0.5] * 1024
+
+    @pytest.mark.asyncio
+    async def test_precomputed_head_covers_raw_query_and_variants_embedded(self):
+        """启用改写时：首向量对应原始查询，只为改写变体补齐 embedding。"""
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.all.return_value = []
+        mock_db.execute.return_value = mock_result
+
+        with patch("app.services.rag_service.settings") as mock_settings:
+            mock_settings.rag_query_rewrite_enabled = True
+            mock_settings.rag_rewrite_variants = 1
+            mock_settings.top_k = 5
+            with patch(
+                "app.services.rag_service.embed_texts", new_callable=AsyncMock
+            ) as mock_embed, patch(
+                "app.services.rag_service.rewrite_query_for_rag",
+                new_callable=AsyncMock,
+            ) as mock_rewrite, patch(
+                "app.services.rag_service.retrieve_chunks", new_callable=AsyncMock
+            ) as mock_chunks:
+                mock_embed.return_value = [[0.9] * 1024]
+                mock_rewrite.return_value = ["test", "变体查询"]
+                mock_chunks.return_value = []
+                await retrieve_context(
+                    mock_db,
+                    query="test",
+                    user_id="550e8400-e29b-41d4-a716-446655440000",
+                    rewrite_query=True,
+                    query_vectors=[[0.5] * 1024],
+                )
+
+        # 只为变体补齐：原始查询的向量来自预计算
+        mock_embed.assert_awaited_once_with(["变体查询"])
+        vectors_used = [
+            call.kwargs["query_vector"] for call in mock_chunks.await_args_list
+        ]
+        assert [0.5] * 1024 in vectors_used
+        assert [0.9] * 1024 in vectors_used

@@ -1228,6 +1228,7 @@ async def retrieve_context(
     rewrite_query: bool = False,
     stop_signal: StopSignal | None = None,
     hybrid_keyword: bool | None = None,
+    query_vectors: list[list[float]] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """同时检索本地文献、wiki 页面和联网搜索结果。
 
@@ -1245,6 +1246,8 @@ async def retrieve_context(
         stop_signal: 可选的取消信号，设置后提前终止检索。
         hybrid_keyword: 是否启用关键词互补检索。默认 None 表示跟随
                        RAG_HYBRID_KEYWORD_ENABLED；显式指定可覆盖（评测对比用）。
+        query_vectors: 预计算的查询向量（调用方在意图 LLM 分类期间投机生成）。
+                       首个向量对应原始查询 query；启用改写时仅为变体补齐 embedding。
 
     Returns:
         (本地上下文列表, 联网搜索结果列表)
@@ -1265,6 +1268,7 @@ async def retrieve_context(
         rewrite_query=rewrite_query,
         stop_signal=stop_signal,
         hybrid_keyword=hybrid_keyword,
+        query_vectors=query_vectors,
     )
 
 
@@ -1281,6 +1285,7 @@ async def _retrieve_context_internal(
     rewrite_query: bool = False,
     stop_signal: StopSignal | None = None,
     hybrid_keyword: bool | None = None,
+    query_vectors: list[list[float]] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """retrieve_context 的内部实现，负责实际的检索逻辑。"""
     if stop_signal and stop_signal.is_set():
@@ -1317,7 +1322,14 @@ async def _retrieve_context_internal(
     # 并行生成所有查询变体的 embedding，减少多次 API 调用带来的串行延迟
     if stop_signal and stop_signal.is_set():
         return [], []
-    query_vectors = await embed_texts(queries)
+    # 调用方可能已在意图 LLM 分类期间投机预计算首查询向量（与分类并行）；
+    # 提供时只为改写变体补齐 embedding，首向量恒对应 queries[0]（原始查询）。
+    if query_vectors is not None:
+        head_vectors = list(query_vectors[:1])
+        variant_vectors = await embed_texts(queries[1:]) if len(queries) > 1 else []
+        query_vectors = head_vectors + variant_vectors
+    else:
+        query_vectors = await embed_texts(queries)
 
     async def _retrieve_for_query(
         q: str, qv: list[float]

@@ -44,6 +44,7 @@ from app.services.conversation_service import (
     get_messages,
     list_conversations,
 )
+from app.services.embedding_service import embed_texts
 from app.services.intent_service import (
     classify_intent,
     classify_recommendation_intent,
@@ -1056,7 +1057,26 @@ async def chat_stream_with_history(
             )
 
             # 统一意图分流：一次分类同时得到检索路径与回答模式（带研究方向上下文）
+            # 灰色地带的意图 LLM 分类（最长 5s）与查询 embedding 完全串行是检索
+            # 首延迟的主要组成：文献类路径必然需要 embedding，故先投机启动使其与
+            # 分类并行；判为 knowledge/casual/精读时取消任务（已完成的则弃用）。
+            retrieval_query = _build_contextual_retrieval_query(query, previous_messages)
+            embed_task = asyncio.ensure_future(embed_texts([retrieval_query]))
+
+            def _consume_embed_failure(task: asyncio.Future) -> None:
+                # 取消后不再消费结果；异常被取走避免 "never retrieved" 告警
+                if not task.cancelled():
+                    task.exception()
+
+            embed_task.add_done_callback(_consume_embed_failure)
+
             intent = await classify_intent(query, include_web, research_direction=current_user.research_direction)
+
+            needs_query_vectors = intent.answer_mode != "deep_reading" and (
+                intent.use_local_docs or intent.use_academic_search
+            )
+            if not needs_query_vectors:
+                embed_task.cancel()
 
             # 问答区显式挂载了文献 → 强制精读该文献。
             # 临时文档不分块，向量检索取不到内容，必须走全文精读；
@@ -1103,10 +1123,8 @@ async def chat_stream_with_history(
                     else:
                         yield "data: [STATUS] 正在检索本地文档...\n\n"
                     retrieve_start = time.perf_counter()
-                    # 追问（"那它的缺点呢"）单独成句时向量检索必然跑题：
-                    # 用历史+当前问题拼出检索 query，生成侧仍用原始问题。
-                    # 无历史时（如 /chat/stream 新会话）原样返回当前问题。
-                    retrieval_query = _build_contextual_retrieval_query(query, previous_messages)
+                    # embedding 已在意图分类期间投机生成，此处直接取结果
+                    query_vectors = await embed_task
                     local_items, web_papers = await retrieve_context(
                         db,
                         retrieval_query,
@@ -1116,6 +1134,7 @@ async def chat_stream_with_history(
                         include_web=intent.use_academic_search,
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
+                        query_vectors=query_vectors,
                     )
                     run_info["retrieve_ms"] = int((time.perf_counter() - retrieve_start) * 1000)
                 except Exception:
