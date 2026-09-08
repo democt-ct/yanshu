@@ -156,6 +156,9 @@ def is_survey_request(query: str) -> bool:
     # 含推荐排除词时走推荐路径
     if any(kw in query_lower for kw in ("推荐", "找几篇", "推荐几篇", "recommend")):
         return False
+    # "写一篇〈主题〉综述" 这类主题词夹在动词与综述之间的常见句式
+    if re.search(r"(帮我写|写|生成|整理|做).{0,12}综述", query_lower):
+        return True
     return any(kw.lower() in query_lower for kw in _SURVEY_KEYWORDS)
 
 
