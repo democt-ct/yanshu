@@ -673,15 +673,28 @@ async def generate_wiki_pages(
     """根据分析结果生成/更新 wiki 页面。"""
     pages: list[WikiPage] = []
 
-    # 素材摘要页
-    source_slug = slugify(f"{now_iso()}-{document.title}")
-    source_page = await _get_or_create_wiki_page(
-        db,
-        "source",
-        source_slug,
-        document.title,
-        lambda existing: _build_source_page(document, analysis),
+    # 素材摘要页：同一文献复用已有 source 页。slug 原本带日期前缀，
+    # 跨天重建会生成重复素材页，必须先按 document_id 查找复用。
+    source_result = await db.execute(
+        select(WikiPage).where(
+            WikiPage.page_type == "source",
+            WikiPage.document_id == document.id,
+        )
     )
+    source_page = source_result.scalars().first()
+    if source_page is not None:
+        source_page.content = _build_source_page(document, analysis)
+        source_page.status = "completed"
+        source_page.error_message = None
+    else:
+        source_slug = slugify(f"{now_iso()}-{document.title}")
+        source_page = await _get_or_create_wiki_page(
+            db,
+            "source",
+            source_slug,
+            document.title,
+            lambda existing: _build_source_page(document, analysis),
+        )
     source_page.document_id = document.id
     source_page.research_direction = document.research_direction
     pages.append(source_page)

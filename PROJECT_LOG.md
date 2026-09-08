@@ -1,5 +1,36 @@
 # 项目修改日志
 
+## 2026-09-09 Wiki 批量重建 + source 页去重（夜间迭代 #3）
+
+- **source 页跨天重复修复**：素材摘要页 slug 原为 `日期-标题`，跨天重建同一文献会
+  生成重复 source 页。`generate_wiki_pages` 现在先按 `document_id` 查找已有 source
+  页，命中则原地重建内容（status/error_message 复位），未命中才走原新建路径。
+- **批量重建命令** `app/management/rebuild_wiki_all.py`：对非临时、shared 且过审
+  （auto_approved/confirmed）的文献逐篇投递 `regenerate_wiki` Celery 任务，
+  支持 `--dry-run` / `--limit`。投递与 document_tasks 的 Wiki 生成条件保持一致。
+  容器内用法：`python -m app.management.rebuild_wiki_all [--dry-run] [--limit N]`。
+- **测试**：source 页复用/回退新建（test_wiki.py）；管理脚本 dry-run 不投递、
+  按文档投递且尊重 limit、SQL 过滤条件（test_rebuild_wiki_management.py）。
+  注意：本仓库对 `AsyncMock` 数据库的既有约定是必须显式设置 `execute.return_value`，
+  裸 AsyncMock 的链式调用在本 Python 3.12 环境返回协程导致 AttributeError。
+- **存量治理执行（含两次波折，如实记录）**：
+  1. 首次批量投递后发现问题：**Celery worker 是旧进程，内存中仍是旧代码**，前几个
+     任务按旧逻辑产生了 4 个重复 source 页和若干新占位页。已重启 celery-worker 加载
+     新代码，删除重复 source 页（每文献保留最早一篇）及其 wiki_links，恢复 source=6。
+  2. 重新投递 6 篇：LGP-DETR 等源文件完好的文献用新代码重建成功（source 按
+     document_id 复用，不再新增重复页）；实体/主题实质内容页从 2 增至 16。
+  3. **发现历史脏数据**：3 篇文献的 PDF 源文件在磁盘上不存在，重建必然失败
+     （`no such file`）。管理脚本已加文件预检——缺文件的目标单独报告、不投递。
+  4. 剩余 131 个空壳页无法靠重建治愈：它们是历史多次消化累积的实体/主题名，新一轮
+     分析不会再次提到（每篇最多 5 实体/3 主题）。处置留待用户决策：恢复缺失源文件
+     后重建，或直接清理这些零内容占位页（列表已打"占位"徽章）。
+- **验证（本机 Docker 栈，2026-09-09）**：全量 `pytest` **585 passed, 1 skipped**；
+  改动文件 ruff 全部通过。生产验证：重建后 source 恒为 6（去重生效）、实体页
+  实质内容抽查达标（evidence + 出处）。
+- **遗留**：3 篇缺源文件文献待用户核实（删除记录或补文件）；131 个历史空壳页处置
+  决策（清理需用户确认）；候选项 b（问答延迟优化）/ d（needs_review 评分门控）/
+  e（其余 lint）/ f（ARCHITECTURE 文档）未动。
+
 ## 2026-09-09 Wiki 实体/主题页空壳治理（夜间迭代 #2）
 
 - **问题**：Wiki 的 entity/topic 页创建时只写模板占位文案（"（这个实体的基本介绍）"

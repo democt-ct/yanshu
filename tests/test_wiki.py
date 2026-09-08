@@ -411,6 +411,11 @@ class TestWikiPageBuilders:
         mock_document.title = "测试文献"
         mock_document.research_direction = "object_detection"
 
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = MagicMock(
+            scalars=MagicMock(first=MagicMock(return_value=None))
+        )
+
         with patch(
             "app.services.wiki_service._get_or_create_wiki_page",
             new=_fake_get_or_create,
@@ -418,7 +423,7 @@ class TestWikiPageBuilders:
             import asyncio
 
             asyncio.run(
-                generate_wiki_pages(AsyncMock(), mock_document, self.ANALYSIS)
+                generate_wiki_pages(mock_db, mock_document, self.ANALYSIS)
             )
 
         assert "《测试文献》" in captured.get("CBAM-Lite", "")
@@ -471,6 +476,73 @@ class TestWikiPageBuilders:
         )
 
 
+class TestSourcePageReuse:
+    """source 页按 document_id 复用：跨天重建不再产生重复素材页。"""
+
+    @staticmethod
+    def _document():
+        mock_document = MagicMock()
+        mock_document.id = "doc-1"
+        mock_document.title = "测试文献"
+        mock_document.research_direction = "object_detection"
+        mock_document.file_type = "pdf"
+        mock_document.file_path = "/uploads/a.pdf"
+        return mock_document
+
+    @pytest.mark.asyncio
+    async def test_existing_source_page_is_reused_and_rebuilt(self):
+        existing = MagicMock(spec=WikiPage)
+        existing.id = "page-1"
+
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.first.return_value = existing
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = mock_result
+
+        async def _fail_for_source(db, page_type, slug, title, builder, **kwargs):
+            raise AssertionError(f"不应走新建路径：{page_type}")
+
+        with patch(
+            "app.services.wiki_service._get_or_create_wiki_page",
+            new=_fail_for_source,
+        ), patch(
+            "app.services.wiki_service._embed_wiki_pages", new=AsyncMock()
+        ):
+            pages = await generate_wiki_pages(
+                mock_db, self._document(), {"entities": [], "topics": []}
+            )
+
+        assert pages[0] is existing
+        assert existing.status == "completed"
+        assert existing.content  # 内容已重建
+
+    @pytest.mark.asyncio
+    async def test_missing_source_page_falls_back_to_create(self):
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.first.return_value = None
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = mock_result
+
+        async def _fake_get_or_create(db, page_type, slug, title, builder, **kwargs):
+            assert page_type == "source"
+            page = MagicMock(spec=WikiPage)
+            page.slug = slug
+            return page
+
+        with patch(
+            "app.services.wiki_service._get_or_create_wiki_page",
+            new=_fake_get_or_create,
+        ), patch(
+            "app.services.wiki_service._embed_wiki_pages", new=AsyncMock()
+        ):
+            pages = await generate_wiki_pages(
+                mock_db, self._document(), {"entities": [], "topics": []}
+            )
+
+        assert len(pages) >= 1
+        assert pages[0].slug  # 日期前缀 slug
+
+
 class TestGenerateWikiPages:
     """Wiki 页面生成测试。"""
 
@@ -492,6 +564,11 @@ class TestGenerateWikiPages:
         async def _fake_get_or_create(*args, **kwargs):
             return mock_page
 
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = MagicMock(
+            scalars=MagicMock(first=MagicMock(return_value=None))
+        )
+
         with patch(
             "app.services.wiki_service._get_or_create_wiki_page",
             new=_fake_get_or_create,
@@ -508,7 +585,7 @@ class TestGenerateWikiPages:
             }
             mock_analyze.return_value = analysis
             pages = await generate_wiki_pages(
-                AsyncMock(), mock_document, analysis
+                mock_db, mock_document, analysis
             )
 
         assert len(pages) == 1
