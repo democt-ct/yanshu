@@ -1,6 +1,7 @@
 """Wiki 生成服务：将文献消化为结构化 wiki 页面。"""
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -475,87 +476,159 @@ source_path: {document.file_path}
 """
 
 
+_PLACEHOLDER_MARKERS = ("伪模式", "占位符")
+_QUOTE_MIN_CHARS = 8
+
+# 旧版实体/主题页模板的唯一占位文案：出现即视为空壳页（新版页面不再产出）。
+_LEGACY_SHELL_MARKERS = (
+    "（这个实体的基本介绍）",
+    "（从素材中提取的关于这个实体的详细信息）",
+    "（从多个素材中综合出来的关于这个主题的核心认知）",
+    "（素材中提到但没有答案的问题",
+)
+
+
+def is_placeholder_wiki_content(content: str | None) -> bool:
+    """判断页面内容是否为旧版模板生成的空壳（占位）页。
+
+    用于列表标记与更新路径决策：空壳页在下次消化命中同名实体/主题时
+    应整体重建为实质内容，而不是在占位文本后继续追加。
+    """
+    if not content:
+        return False
+    return any(marker in content for marker in _LEGACY_SHELL_MARKERS)
+
+
+def _analysis_evidence(analysis: dict[str, Any], name: str) -> str:
+    """取指定实体在分析结果中的 evidence；伪模式/占位证据视为无。"""
+    for entity in analysis.get("entities") or []:
+        if isinstance(entity, dict) and entity.get("name") == name:
+            evidence = str(entity.get("evidence") or "").strip()
+            if evidence and not any(m in evidence for m in _PLACEHOLDER_MARKERS):
+                return evidence
+    return ""
+
+
+def _clean_points(points: Any, limit: int = 5) -> list[str]:
+    """取分析结果中的有效要点（非空、非伪模式占位）。"""
+    cleaned = [
+        str(point).strip()
+        for point in points or []
+        if str(point).strip() and not any(m in str(point) for m in _PLACEHOLDER_MARKERS)
+    ]
+    return cleaned[:limit]
+
+
 def _build_entity_page(name: str, existing_content: str | None, analysis: dict[str, Any]) -> str:
-    """生成或更新实体页 Markdown。"""
+    """生成或更新实体页 Markdown。
+
+    新页面基于分析结果（evidence、来源素材、同文档实体）产出实质内容；
+    存量空壳页（旧模板占位文本）在命中时整体重建，使 /wiki/rebuild 可治愈。
+    """
     date = now_iso()
-    if existing_content:
+    if existing_content and not is_placeholder_wiki_content(existing_content):
         return (
             existing_content + f"\n\n---\n\n*更新于 {date}*\n\n- 新素材补充了该实体的相关信息。\n"
         )
 
-    return f"""---
-tags: [实体]
-created: {date}
-updated: {date}
-sources: []
----
+    evidence = _analysis_evidence(analysis, name)
+    summary = str(analysis.get("source_summary") or "").strip()
+    headline = evidence or (summary if not summary.startswith("（伪模式") else "")
+    related = [
+        str(item.get("name"))
+        for item in analysis.get("entities") or []
+        if isinstance(item, dict) and item.get("name") and item.get("name") != name
+    ][:4]
+    source_title = str(analysis.get("_source_title") or "").strip()
 
-# {name}
-
-> 一句话描述这个实体是什么
-
-## 简介
-
-（这个实体的基本介绍）
-
-## 关键信息
-
-- **类型**：概念
-- **领域**：（所属领域）
-- **相关概念**：（关联的其他实体）
-
-## 详细内容
-
-（从素材中提取的关于这个实体的详细信息）
-
-## 不同素材中的观点
-
-（不同素材对同一个实体的不同描述或评价，标注来源）
-
-## 相关页面
-"""
+    lines = [
+        "---",
+        "tags: [实体]",
+        f"created: {date}",
+        f"updated: {date}",
+        f"sources: [{source_title}]" if source_title else "sources: []",
+        "---",
+        "",
+        f"# {name}",
+        "",
+    ]
+    if headline:
+        lines += [f"> {headline}", ""]
+    if evidence or summary:
+        lines += ["## 简介", ""]
+        if evidence:
+            lines.append(f"{evidence}（来自素材《{source_title}》)" if source_title else evidence)
+        elif summary:
+            lines.append(f"本素材提到：{summary}")
+        lines.append("")
+    if related:
+        lines += ["## 同素材相关实体", ""]
+        lines += [f"- [[{item}]]" for item in related]
+        lines.append("")
+    if source_title:
+        lines += ["## 相关页面", "", f"- [[{source_title}]]", ""]
+    return "\n".join(lines)
 
 
 def _build_topic_page(name: str, existing_content: str | None, analysis: dict[str, Any]) -> str:
-    """生成或更新主题页 Markdown。"""
+    """生成或更新主题页 Markdown。
+
+    新页面基于分析结果（source_summary、key_points、entities、contradictions）
+    产出实质内容；存量空壳页在命中时整体重建。
+    """
     date = now_iso()
-    if existing_content:
+    if existing_content and not is_placeholder_wiki_content(existing_content):
         return existing_content + f"\n\n---\n\n*更新于 {date}*\n\n- 新素材涉及该主题。\n"
 
-    return f"""---
-tags: [主题]
-created: {date}
-updated: {date}
-sources: []
----
+    summary = str(analysis.get("source_summary") or "").strip()
+    if summary.startswith("（伪模式"):
+        summary = ""
+    key_points = _clean_points(analysis.get("key_points"))
+    entities = [
+        item
+        for item in analysis.get("entities") or []
+        if isinstance(item, dict) and item.get("name")
+    ][:6]
+    contradictions = _clean_points(analysis.get("contradictions"), limit=3)
+    source_title = str(analysis.get("_source_title") or "").strip()
 
-# {name}
-
-> 一句话概括这个主题的核心问题或方向
-
-## 核心观点
-
-（从多个素材中综合出来的关于这个主题的核心认知）
-
-## 素材汇总
-
-| 素材 | 核心贡献 | 详见 |
-|------|----------|------|
-| （素材名） | （一句话） | [[素材摘要页]] |
-
-## 关键概念
-
-（这个主题涉及的关键概念，链接到对应实体页）
-
-- [[概念1]] — 简要说明
-- [[概念2]] — 简要说明
-
-## 未解决的问题
-
-（素材中提到但没有答案的问题，或素材之间存在矛盾的地方）
-
-## 相关页面
-"""
+    lines = [
+        "---",
+        "tags: [主题]",
+        f"created: {date}",
+        f"updated: {date}",
+        f"sources: [{source_title}]" if source_title else "sources: []",
+        "---",
+        "",
+        f"# {name}",
+        "",
+    ]
+    if summary:
+        lines += [f"> {summary}", ""]
+    if key_points:
+        lines += ["## 核心观点", ""]
+        lines += [f"{i}. {point}" for i, point in enumerate(key_points, start=1)]
+        lines.append("")
+    if source_title and summary:
+        lines += [
+            "## 素材汇总",
+            "",
+            "| 素材 | 核心贡献 | 详见 |",
+            "|------|----------|------|",
+            f"| {source_title} | {summary} | [[{source_title}]] |",
+            "",
+        ]
+    if entities:
+        lines += ["## 关键概念", ""]
+        lines += [f"- [[{item['name']}]]" for item in entities]
+        lines.append("")
+    if contradictions:
+        lines += ["## 未解决的问题", ""]
+        lines += [f"- {point}" for point in contradictions]
+        lines.append("")
+    if source_title:
+        lines += ["## 相关页面", "", f"- [[{source_title}]]", ""]
+    return "\n".join(lines)
 
 
 async def _get_or_create_wiki_page(
@@ -613,6 +686,9 @@ async def generate_wiki_pages(
     source_page.research_direction = document.research_direction
     pages.append(source_page)
 
+    # 实体/主题页需要引用来源素材：注入分析副本供 builder 使用，不改调用方字典
+    analysis_with_source = {**analysis, "_source_title": document.title}
+
     # 实体页
     for entity in analysis.get("entities", [])[: settings.wiki_max_entities_per_doc]:
         name = entity["name"]
@@ -622,7 +698,7 @@ async def generate_wiki_pages(
             "entity",
             slug,
             name,
-            lambda existing, e=entity, n=name: _build_entity_page(n, existing, analysis),
+            lambda existing, e=entity, n=name: _build_entity_page(n, existing, analysis_with_source),
         )
         page.research_direction = document.research_direction
         pages.append(page)
@@ -636,7 +712,7 @@ async def generate_wiki_pages(
             "topic",
             slug,
             name,
-            lambda existing, t=topic, n=name: _build_topic_page(n, existing, analysis),
+            lambda existing, t=topic, n=name: _build_topic_page(n, existing, analysis_with_source),
         )
         page.research_direction = document.research_direction
         pages.append(page)
@@ -890,10 +966,8 @@ async def save_analysis_to_wiki(
 
     doc_uuid: _UUID | None = None
     if document_id:
-        try:
+        with contextlib.suppress(ValueError):
             doc_uuid = _UUID(document_id)
-        except ValueError:
-            pass
 
     page = WikiPage(
         page_type="analysis",

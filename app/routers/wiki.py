@@ -65,6 +65,12 @@ async def list_wiki_pages(
     result = await db.execute(stmt)
     pages = list(result.scalars().all())
 
+    # 旧版模板生成的实体/主题空壳页在列表中标记，提示用户可在文献页重建
+    from app.services.wiki_service import is_placeholder_wiki_content
+
+    for page in pages:
+        page.is_placeholder = is_placeholder_wiki_content(page.content)
+
     return templates.TemplateResponse(
         request,
         "wiki/list.html",
@@ -214,8 +220,9 @@ async def save_analysis_from_message(
     避免大段文本在前端往返传输。
     """
     import re as _re
-    from app.models.message import Message
+
     from app.models.conversation import Conversation
+    from app.models.message import Message
 
     direction = current_user.research_direction
     if not direction:

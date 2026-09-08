@@ -4,7 +4,6 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import select
 
 from app.models.wiki_page import WikiPage
 from app.services.wiki_markdown import extract_wiki_links, render_markdown_html, slugify
@@ -353,6 +352,125 @@ class TestRebuildWikiRoute:
         assert exc_info.value.status_code == 404
 
 
+class TestWikiPageBuilders:
+    """实体/主题页实质内容生成与空壳治理。"""
+
+    ANALYSIS = {
+        "source_summary": "本文提出一种改进的钢材缺陷检测方法",
+        "entities": [
+            {"name": "CBAM-Lite", "type": "concept", "evidence": "轻量化注意力模块，参数量仅增加 0.3M"},
+            {"name": "NEU-DET", "type": "dataset", "evidence": "在 NEU-DET 数据集上 mAP 提升 4.2 个百分点"},
+        ],
+        "key_points": ["mAP@0.5 达到 81.3%", "（伪模式）这是占位符要点", ""],
+        "contradictions": [],
+    }
+
+    def test_entity_page_uses_analysis_evidence(self):
+        from app.services.wiki_service import (
+            _build_entity_page,
+            is_placeholder_wiki_content,
+        )
+
+        analysis = {**self.ANALYSIS, "_source_title": "测试文献"}
+        content = _build_entity_page("CBAM-Lite", None, analysis)
+
+        assert "轻量化注意力模块，参数量仅增加 0.3M" in content
+        assert "[[NEU-DET]]" in content
+        assert "[[测试文献]]" in content  # _source_title 注入
+        assert "（这个实体的基本介绍）" not in content
+        assert is_placeholder_wiki_content(content) is False
+
+    def test_topic_page_uses_key_points_and_entities(self):
+        from app.services.wiki_service import _build_topic_page
+
+        analysis = {**self.ANALYSIS, "_source_title": "测试文献"}
+        content = _build_topic_page("缺陷检测", None, analysis)
+
+        assert "81.3%" in content
+        assert "（伪模式）这是占位符要点" not in content
+        assert "[[CBAM-Lite]]" in content
+        assert "[[测试文献]]" in content
+        assert "（从多个素材中综合出来的关于这个主题的核心认知）" not in content
+
+    def test_source_summary_injection_via_generate(self):
+        """generate_wiki_pages 应把来源标题注入分析副本供 builder 使用。"""
+        from unittest.mock import patch
+
+        captured: dict[str, str] = {}
+
+        async def _fake_get_or_create(db, page_type, slug, title, builder, **kwargs):
+            content = builder(None)
+            captured[title] = content
+            page = MagicMock(spec=WikiPage)
+            page.title = title
+            page.content = content
+            return page
+
+        mock_document = MagicMock()
+        mock_document.id = "doc-id"
+        mock_document.title = "测试文献"
+        mock_document.research_direction = "object_detection"
+
+        with patch(
+            "app.services.wiki_service._get_or_create_wiki_page",
+            new=_fake_get_or_create,
+        ), patch("app.services.wiki_service._embed_wiki_pages", new=AsyncMock()):
+            import asyncio
+
+            asyncio.run(
+                generate_wiki_pages(AsyncMock(), mock_document, self.ANALYSIS)
+            )
+
+        assert "《测试文献》" in captured.get("CBAM-Lite", "")
+
+    def test_legacy_shell_is_rebuilt_not_appended(self):
+        from app.services.wiki_service import (
+            _build_entity_page,
+            is_placeholder_wiki_content,
+        )
+
+        shell = (
+            "# CBAM-Lite\n\n> 一句话描述这个实体是什么\n\n"
+            "## 简介\n\n（这个实体的基本介绍）\n"
+        )
+        assert is_placeholder_wiki_content(shell) is True
+
+        content = _build_entity_page("CBAM-Lite", shell, self.ANALYSIS)
+
+        assert "（这个实体的基本介绍）" not in content
+        assert "轻量化注意力模块，参数量仅增加 0.3M" in content
+
+    def test_real_content_is_appended_not_rebuilt(self):
+        from app.services.wiki_service import _build_entity_page
+
+        existing = "# CBAM-Lite\n\n人工整理的实质内容。"
+        content = _build_entity_page("CBAM-Lite", existing, self.ANALYSIS)
+
+        assert content.startswith(existing)
+        assert "新素材补充了该实体的相关信息" in content
+
+    def test_pseudo_evidence_not_written(self):
+        from app.services.wiki_service import _build_entity_page
+
+        analysis = {
+            "source_summary": "",
+            "entities": [{"name": "X", "evidence": "伪模式：从文本频率中提取"}],
+        }
+        content = _build_entity_page("X", None, analysis)
+
+        assert "伪模式" not in content
+
+    def test_is_placeholder_wiki_content(self):
+        from app.services.wiki_service import is_placeholder_wiki_content
+
+        assert is_placeholder_wiki_content(None) is False
+        assert is_placeholder_wiki_content("# 正常页面\n\n实质内容") is False
+        assert (
+            is_placeholder_wiki_content("# 主题\n\n（素材中提到但没有答案的问题")
+            is True
+        )
+
+
 class TestGenerateWikiPages:
     """Wiki 页面生成测试。"""
 
@@ -377,22 +495,21 @@ class TestGenerateWikiPages:
         with patch(
             "app.services.wiki_service._get_or_create_wiki_page",
             new=_fake_get_or_create,
-        ):
-            with patch(
-                "app.services.wiki_service.analyze_document",
-                new_callable=AsyncMock,
-            ) as mock_analyze:
-                analysis = {
-                    "source_summary": "摘要",
-                    "entities": [],
-                    "topics": [],
-                    "key_points": [],
-                    "quotes": [],
-                }
-                mock_analyze.return_value = analysis
-                pages = await generate_wiki_pages(
-                    AsyncMock(), mock_document, analysis
-                )
+        ), patch(
+            "app.services.wiki_service.analyze_document",
+            new_callable=AsyncMock,
+        ) as mock_analyze:
+            analysis = {
+                "source_summary": "摘要",
+                "entities": [],
+                "topics": [],
+                "key_points": [],
+                "quotes": [],
+            }
+            mock_analyze.return_value = analysis
+            pages = await generate_wiki_pages(
+                AsyncMock(), mock_document, analysis
+            )
 
         assert len(pages) == 1
         assert pages[0].research_direction == "medical_segmentation"
