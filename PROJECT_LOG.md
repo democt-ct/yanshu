@@ -1,5 +1,39 @@
 # 项目修改日志
 
+## 2026-09-06 问答链路体验治理（意图/检索/输出三项）
+
+用户反馈三类问题：意图分类"命中不明确导致错误"、体验不如网页版 AI、输出太短不专业。
+逐项治理：
+
+- **检索用上对话历史（P0）**：新增 `_build_contextual_retrieval_query`——当前问题含
+  指代/省略信号（"那它的缺点呢""换成医学图像呢"）时，把最近两条用户消息拼进检索
+  query；此前 RAG 只拿当前单句去检索，追问必然跑题。触发词刻意比推荐 hint 窄
+  （不含"相关/方向"等自包含高频词），避免历史噪声污染向量检索。生成侧仍用原始
+  query（历史已单独传入）。
+- **意图缓存按研究方向隔离（P0）**：缓存 key 由 `intent:v2:{md5(query)}` 升级为
+  `intent:v3:{direction}:{md5(query)}`，修复不同方向用户共享同一分类结果的问题；
+  `classify_intent` / `classify_chat_route` 新增 `research_direction` 参数，LLM 分类
+  prompt 现在携带方向标签。
+- **LLM 意图分类输出 confidence + 低置信度降级（P1）**：LLM 判 knowledge 且置信度
+  < `INTENT_CONFIDENCE_THRESHOLD`（默认 0.6）时，降级为附带本地文献检索的
+  literature/default——灰色问题有本地资料兜底，而非静默变成无检索自由回答。规则层
+  （高精度）不走降级。`max_tokens` 40→80 容纳 confidence 字段。
+- **输出解绑（P1）**：`RAG_MAX_TOKENS` 2048→4096（原值会把 500~1000 字正文 +
+  Markdown 开销拦腰截断）；`SYSTEM_PROMPT`/`NO_CONTEXT_PROMPT` 长度要求从固定
+  500~1000 字改为"按问题复杂度自适应（简单 ≤300 字，复杂可到 2000 字）"；
+  `reasoning_effort` 从硬编码 low 改为 `RAG_REASONING_EFFORT`（默认 medium），
+  不支持的网关仍走移除参数重试。
+- **推荐意图"只加不减"收敛（P2）**：规则未命中时，仅靠 LLM 判定推荐需置信度 ≥
+  `RECOMMENDATION_LLM_MIN_CONFIDENCE`（默认 0.7）；规则命中仍不可被 LLM 否决。
+  两个入口（有/无会话历史的 stream 端点）同步修改。
+- **测试**：`test_intent_service.py` 新增低置信度降级/高置信度保持/缓存方向隔离
+  3 个用例；`test_chat.py` 新增 `_build_contextual_retrieval_query` 3 个用例
+  （指代拼接/自包含不污染/无历史原样）。
+- **验证（本机 Docker 栈，2026-09-06）**：全量 `pytest` **568 passed, 1 skipped**；
+  改动文件 ruff 无新增告警（intent_service 仅剩历史遗留 SIM103）。
+- **新配置**：`RAG_MAX_TOKENS`、`RAG_REASONING_EFFORT`、`INTENT_CONFIDENCE_THRESHOLD`、
+  `RECOMMENDATION_LLM_MIN_CONFIDENCE`（均已写入 `.env.example`，不配置走默认值）。
+
 ## 2026-08-24 图块 VLM 描述真实接入 + 真实合规评测
 
 - **共享视觉助手**：抽取 `_call_vision_model`（图片解析 `_parse_image` 与图块描述共用）；

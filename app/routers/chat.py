@@ -291,6 +291,74 @@ def _build_contextual_recommendation_hint(
     return f"{context} {query_clean}".strip()
 
 
+# RAG 检索的上下文指代信号：比推荐 hint 更窄，只收录明显的省略/指代表达，
+# 避免"缺陷检测相关论文"这类自包含查询被历史词污染向量检索。
+_CONTEXTUAL_RETRIEVAL_CUES = (
+    "这个",
+    "这些",
+    "它",
+    "它们",
+    "它的",
+    "上述",
+    "上面",
+    "前面",
+    "刚才",
+    "刚刚",
+    "接着",
+    "继续",
+    "然后呢",
+    "还有呢",
+    "换成",
+    "改成",
+    "同上",
+    "以上",
+    "再讲讲",
+    "展开讲讲",
+    "详细说说",
+    "那",
+    "呢",
+    "this",
+    "that",
+    "these",
+    "those",
+    "it ",
+    "its ",
+    "them",
+    "same",
+    "previous",
+    "above",
+    "more about",
+)
+
+
+def _build_contextual_retrieval_query(
+    query: str,
+    previous_messages: list[dict[str, str]] | None,
+) -> str:
+    """追问场景把最近的用户问题拼进检索 query，弥补单句指代检索跑题。
+
+    仅当当前问题包含明显的指代/省略信号时才拼接，且只取最近两条用户消息，
+    避免历史噪声稀释向量检索的主题。生成侧仍用原始 query（历史已单独传入）。
+    """
+    query_clean = query.strip()
+    query_lower = query_clean.lower()
+    if not any(cue in query_lower for cue in _CONTEXTUAL_RETRIEVAL_CUES):
+        return query_clean
+
+    previous_user_queries = [
+        msg["content"].strip()
+        for msg in (previous_messages or [])
+        if msg.get("role") == "user"
+        and msg.get("content")
+        and msg["content"].strip() != query_clean
+    ]
+    if not previous_user_queries:
+        return query_clean
+
+    context = " ".join(previous_user_queries[-2:])
+    return f"{context} {query_clean}".strip()
+
+
 @router.get("", response_class=HTMLResponse)
 async def chat_page(
     request: Request,
@@ -889,9 +957,14 @@ async def chat_stream_with_history(
     rule_recommend = is_recommendation_request(query)
     if settings.recommendation_llm_intent_detection_enabled and settings.llm_api_key:
         intent_result = await classify_recommendation_intent(query)
-        # 明确命中推荐关键词时，LLM 只用于判断时间偏好，不能否决推荐意图。
-        # 这样可避免分类偶发误判让请求错误地落入普通问答链路。
-        is_recommend = rule_recommend or intent_result["intent"] != "not_recommendation"
+        # 规则命中推荐关键词时 LLM 不能否决（避免偶发误判让请求落入普通问答链路）；
+        # 仅靠 LLM 判定推荐时需要置信度过门槛，避免"沾到推荐/相关"就必走推荐链路。
+        llm_is_recommend = (
+            intent_result["intent"] != "not_recommendation"
+            and float(intent_result.get("confidence", 0.0))
+            >= settings.recommendation_llm_min_confidence
+        )
+        is_recommend = rule_recommend or llm_is_recommend
         prefer_recent = (
             intent_result["intent"] == "recommend_recent"
             if intent_result["intent"] != "not_recommendation"
@@ -982,8 +1055,8 @@ async def chat_stream_with_history(
                 [{"role": msg.role, "content": msg.content} for msg in history[:-1]]
             )
 
-            # 统一意图分流：一次分类同时得到检索路径与回答模式
-            intent = await classify_intent(query, include_web)
+            # 统一意图分流：一次分类同时得到检索路径与回答模式（带研究方向上下文）
+            intent = await classify_intent(query, include_web, research_direction=current_user.research_direction)
 
             # 问答区显式挂载了文献 → 强制精读该文献。
             # 临时文档不分块，向量检索取不到内容，必须走全文精读；
@@ -1030,9 +1103,13 @@ async def chat_stream_with_history(
                     else:
                         yield "data: [STATUS] 正在检索本地文档...\n\n"
                     retrieve_start = time.perf_counter()
+                    # 追问（"那它的缺点呢"）单独成句时向量检索必然跑题：
+                    # 用历史+当前问题拼出检索 query，生成侧仍用原始问题。
+                    # 无历史时（如 /chat/stream 新会话）原样返回当前问题。
+                    retrieval_query = _build_contextual_retrieval_query(query, previous_messages)
                     local_items, web_papers = await retrieve_context(
                         db,
-                        query,
+                        retrieval_query,
                         user_id=current_user.id,
                         research_direction=current_user.research_direction,
                         document_ids=effective_document_ids,
@@ -1162,8 +1239,13 @@ async def chat_stream(
     rule_recommend = is_recommendation_request(query)
     if settings.recommendation_llm_intent_detection_enabled and settings.llm_api_key:
         intent_result = await classify_recommendation_intent(query)
-        # 明确命中推荐关键词时，LLM 只用于判断时间偏好，不能否决推荐意图。
-        is_recommend = rule_recommend or intent_result["intent"] != "not_recommendation"
+        # 规则命中时 LLM 不能否决；仅 LLM 判定需置信度过门槛，避免沾词就推荐。
+        llm_is_recommend = (
+            intent_result["intent"] != "not_recommendation"
+            and float(intent_result.get("confidence", 0.0))
+            >= settings.recommendation_llm_min_confidence
+        )
+        is_recommend = rule_recommend or llm_is_recommend
         prefer_recent = (
             intent_result["intent"] == "recommend_recent"
             if intent_result["intent"] != "not_recommendation"
@@ -1228,7 +1310,7 @@ async def chat_stream(
                 )
 
             # 统一意图分类：一次决策拿到 category + answer_mode + 检索标志
-            route_decision = await classify_intent(query, include_web)
+            route_decision = await classify_intent(query, include_web, research_direction=current_user.research_direction)
 
             # 问答区显式挂载了文献 → 强制精读该文献（同 chat_stream_with_history）。
             if document_ids and route_decision.answer_mode != "deep_reading":
@@ -1272,9 +1354,11 @@ async def chat_stream(
                     else:
                         yield "data: [STATUS] 正在检索本地文档...\n\n"
                     retrieve_start = time.perf_counter()
+                    # 旧版 /chat/stream 无会话历史，helper 原样返回当前问题
+                    retrieval_query = _build_contextual_retrieval_query(query, [])
                     local_items, web_papers = await retrieve_context(
                         db,
-                        query,
+                        retrieval_query,
                         user_id=current_user.id,
                         research_direction=current_user.research_direction,
                         document_ids=document_ids,

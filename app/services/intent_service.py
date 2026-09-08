@@ -360,15 +360,33 @@ literature 子类型（mode）：
 - "梳理一下目标检测研究现状" → literature/survey
 - "你好" / "谢谢" / "你是什么" → casual
 
-只输出 JSON，禁止解释（casual/knowledge 的 mode 填 "default"，literature 的 need_web 填 false）：
-{{"category": "casual|knowledge|literature", "mode": "default|survey|recommendation", "need_web": true|false}}
+confidence 是你对本次分类的把握（0.0~1.0）；拿不准时如实给低分，系统会用低置信度
+降级策略（附带本地文献检索），不要强行给出确定分类。
 
+只输出 JSON，禁止解释（casual/knowledge 的 mode 填 "default"，literature 的 need_web 填 false）：
+{{"category": "casual|knowledge|literature", "mode": "default|survey|recommendation", "need_web": true|false, "confidence": 0.0-1.0}}
+
+用户研究方向：{direction_label}
 问题：{query}"""
 
 
-async def _llm_classify(query: str, include_web: bool) -> IntentDecision:
-    """Layer 2：LLM 分类灰色地带，Redis 缓存 TTL=1h。失败回退 knowledge。"""
-    cache_key = "intent:v2:" + hashlib.md5(query.strip().lower().encode()).hexdigest()[:16]
+async def _llm_classify(
+    query: str, include_web: bool, research_direction: str | None = None
+) -> IntentDecision:
+    """Layer 2：LLM 分类灰色地带，Redis 缓存 TTL=1h。失败回退 knowledge。
+
+    缓存 key 包含研究方向：同一问题在不同方向下可能应走不同路径（且分类
+    prompt 本身带方向上下文），不能跨方向共享分类结果。
+    """
+    from app.constants import DIRECTION_LABELS
+
+    direction_label = DIRECTION_LABELS.get(research_direction or "", "通用")
+    cache_key = (
+        "intent:v3:"
+        + (research_direction or "default")
+        + ":"
+        + hashlib.md5(query.strip().lower().encode()).hexdigest()[:16]
+    )
 
     from app.services.cache_service import get_search_cache
     cache = get_search_cache()
@@ -378,14 +396,17 @@ async def _llm_classify(query: str, include_web: bool) -> IntentDecision:
             cat = cached.get("category", "knowledge")
             mode = cached.get("mode", "default")
             need_web = bool(cached.get("need_web", False))
-            return _build_decision(cat, mode, include_web, "LLM缓存命中", need_web)
+            confidence = float(cached.get("confidence", 1.0))
+            return _decide_with_confidence(
+                cat, mode, include_web, "LLM缓存命中", need_web, confidence
+            )
         except Exception:
             pass
 
     if not settings.llm_api_key:
         return _knowledge_default("无LLM，默认knowledge")
 
-    prompt = _LLM_INTENT_PROMPT.format(query=query)
+    prompt = _LLM_INTENT_PROMPT.format(query=query, direction_label=direction_label)
     try:
         client = get_async_client()
         response = await client.post(
@@ -396,7 +417,7 @@ async def _llm_classify(query: str, include_web: bool) -> IntentDecision:
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "temperature": 0.0,
-                "max_tokens": 40,
+                "max_tokens": 80,
             },
             timeout=5.0,
         )
@@ -412,20 +433,62 @@ async def _llm_classify(query: str, include_web: bool) -> IntentDecision:
         cat = parsed.get("category", "knowledge")
         mode = parsed.get("mode", "default")
         need_web = bool(parsed.get("need_web", False))
+        try:
+            confidence = float(parsed.get("confidence", 1.0))
+        except (TypeError, ValueError):
+            confidence = 1.0
         if cat not in ("casual", "knowledge", "literature"):
             cat = "knowledge"
         if mode not in ("default", "survey", "recommendation", "deep_reading", "writing"):
             mode = "default"
 
         await cache.set_json(
-            cache_key, {"category": cat, "mode": mode, "need_web": need_web}, ttl=3600
+            cache_key,
+            {"category": cat, "mode": mode, "need_web": need_web, "confidence": confidence},
+            ttl=3600,
         )
-        logger.debug("意图LLM分类 query=%r → %s/%s need_web=%s", query[:50], cat, mode, need_web)
-        return _build_decision(cat, mode, include_web, "LLM分类", need_web)
+        logger.debug(
+            "意图LLM分类 query=%r direction=%s → %s/%s need_web=%s conf=%.2f",
+            query[:50],
+            research_direction,
+            cat,
+            mode,
+            need_web,
+            confidence,
+        )
+        return _decide_with_confidence(
+            cat, mode, include_web, "LLM分类", need_web, confidence
+        )
 
     except Exception as exc:
         logger.warning("意图LLM分类失败，回退knowledge: %s", exc)
         return _knowledge_default(f"LLM失败回退: {exc}")
+
+
+def _decide_with_confidence(
+    cat: str,
+    mode: str,
+    include_web: bool,
+    reason: str,
+    need_web: bool,
+    confidence: float,
+) -> IntentDecision:
+    """根据 category/mode/置信度构建决策。
+
+    低置信度的 knowledge 分类说明问题介于"纯知识"与"查文献"之间：降级为
+    附带本地文献检索的 literature/default，让回答至少有本地资料兜底，
+    而不是静默变成无检索的自由回答。规则层（高精度）不走此降级。
+    """
+    if cat == "knowledge" and confidence < settings.intent_confidence_threshold:
+        return IntentDecision(
+            "literature",
+            "default",
+            use_local_docs=True,
+            use_academic_search=False,
+            use_general_web=False,
+            reason=f"{reason}（置信度 {confidence:.2f} 低于阈值，附带本地文献检索）",
+        )
+    return _build_decision(cat, mode, include_web, reason, need_web)
 
 
 def _knowledge_default(reason: str) -> IntentDecision:
@@ -459,7 +522,11 @@ def _build_decision(
     )
 
 
-async def classify_intent(query: str, include_web: bool = True) -> IntentDecision:
+async def classify_intent(
+    query: str,
+    include_web: bool = True,
+    research_direction: str | None = None,
+) -> IntentDecision:
     """统一意图分类入口。
 
     返回包含 category、answer_mode 和检索标志的完整决策。
@@ -468,11 +535,12 @@ async def classify_intent(query: str, include_web: bool = True) -> IntentDecisio
     Args:
         query: 用户输入
         include_web: 联网搜索开关（控制 knowledge 类是否使用普通网页检索）
+        research_direction: 用户研究方向，用于分类上下文与缓存隔离
     """
     result = _fast_classify(query, include_web)
     if result is not None:
         return result
-    return await _llm_classify(query, include_web)
+    return await _llm_classify(query, include_web, research_direction)
 
 
 # ---------------------------------------------------------------------------
@@ -489,9 +557,11 @@ class ChatRouteDecision:
     reason: str
 
 
-async def classify_chat_route(query: str, include_web: bool) -> ChatRouteDecision:
+async def classify_chat_route(
+    query: str, include_web: bool, research_direction: str | None = None
+) -> ChatRouteDecision:
     """向后兼容包装：返回 ChatRouteDecision（mode 字段供旧测试使用）。"""
-    decision = await classify_intent(query, include_web)
+    decision = await classify_intent(query, include_web, research_direction)
 
     if decision.category == "casual":
         return ChatRouteDecision("casual", False, False, False, decision.reason)

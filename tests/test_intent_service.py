@@ -1,5 +1,7 @@
 """意图识别服务单元测试。"""
 
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 
 from app.services.intent_service import (
@@ -186,7 +188,6 @@ class TestClassifyIntent:
     @pytest.mark.asyncio
     async def test_llm_need_web_true_enables_general_web(self):
         """LLM 分类输出 need_web=true 时，knowledge 类启用联网检索。"""
-        from unittest.mock import patch
 
         class _FakeResponse:
             def __init__(self, content):
@@ -221,7 +222,6 @@ class TestClassifyIntent:
     @pytest.mark.asyncio
     async def test_llm_need_web_false_keeps_general_web_off(self):
         """LLM 分类输出 need_web=false 时，knowledge 类不联网。"""
-        from unittest.mock import patch
 
         class _FakeResponse:
             def __init__(self, content):
@@ -312,3 +312,103 @@ class TestClassifyIntent:
             assert d.category == "literature", f"{q!r} 应为 literature，实际 {d.category}"
             assert d.use_general_web is False, f"{q!r} 不应使用 general_web"
 
+
+
+# ── 低置信度降级与方向隔离（P1）──────────────────────────────────────────────
+
+def _fake_llm_class(content: str):
+    """构造返回固定 JSON 的假 LLM 客户端。"""
+    from unittest.mock import patch
+
+    class _FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": content}}]}
+
+    class _FakeClient:
+        async def post(self, *args, **kwargs):
+            return _FakeResponse()
+
+    return patch(
+        "app.services.intent_service.settings.llm_api_key", "test-key"
+    ), patch(
+        "app.services.intent_service.get_async_client", return_value=_FakeClient()
+    )
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_knowledge_falls_back_to_local_retrieval():
+    """LLM 低置信度判 knowledge 时，降级为附带本地文献检索的 literature。"""
+    key_patch, client_patch = _fake_llm_class(
+        '{"category": "knowledge", "mode": "default", "need_web": false, "confidence": 0.3}'
+    )
+    with key_patch, client_patch:
+        d = await classify_intent("某个介于概念与文献之间的冷门问题", include_web=True)
+
+    assert d.category == "literature"
+    assert d.answer_mode == "default"
+    assert d.use_local_docs is True
+    assert d.use_academic_search is False
+
+
+@pytest.mark.asyncio
+async def test_high_confidence_knowledge_stays_knowledge():
+    """LLM 高置信度判 knowledge 时维持原决策，不触发降级。"""
+    key_patch, client_patch = _fake_llm_class(
+        '{"category": "knowledge", "mode": "default", "need_web": false, "confidence": 0.9}'
+    )
+    with key_patch, client_patch:
+        d = await classify_intent("某个概念性冷门问题", include_web=True)
+
+    assert d.category == "knowledge"
+    assert d.use_local_docs is False
+
+
+@pytest.mark.asyncio
+async def test_intent_cache_isolated_by_research_direction():
+    """同一问题在不同研究方向下使用不同的意图缓存 key，prompt 携带方向。"""
+    from unittest.mock import patch
+
+    set_keys: list[str] = []
+    prompts: list[str] = []
+
+    class _FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "choices": [
+                    {"message": {"content": '{"category": "knowledge", "mode": "default", "need_web": false}'}
+                }
+            ]
+        }
+
+    class _FakeClient:
+        async def post(self, url, **kwargs):
+            prompts.append(kwargs["json"]["messages"][0]["content"])
+            return _FakeResponse()
+
+    cache = MagicMock()
+    cache.get_json = AsyncMock(return_value=None)
+    cache.set_json = AsyncMock(side_effect=lambda key, value, ttl=None: set_keys.append(key))
+
+    with patch(
+        "app.services.intent_service.settings.llm_api_key", "test-key"
+    ), patch(
+        "app.services.intent_service.get_async_client", return_value=_FakeClient()
+    ), patch(
+        "app.services.cache_service.get_search_cache", return_value=cache
+    ):
+        await classify_intent("某冷门问题", include_web=True, research_direction="object_detection")
+        await classify_intent("某冷门问题", include_web=True, research_direction="medical_segmentation")
+
+    assert len(set_keys) == 2
+    assert set_keys[0] != set_keys[1]
+    assert "object_detection" in set_keys[0]
+    assert "medical_segmentation" in set_keys[1]
+    # prompt 中应携带方向标签（DIRECTION_LABELS 映射后的中文）
+    assert any("目标检测" in p for p in prompts)
+    assert any("医学" in p for p in prompts)
