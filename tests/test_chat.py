@@ -211,16 +211,17 @@ class TestStreamChat:
         mock_conv.id = conv_id
         mock_conv.document_ids = []
 
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", False, False, False, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", False, False, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", False, False, False, False, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_session = AsyncMock()
             mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
@@ -247,7 +248,7 @@ class TestStreamChat:
         mock_user,
     ):
         """普通知识联网问答应检索网页资料，而不是走联网论文检索。"""
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         conv_id = uuid4()
         mock_conv = MagicMock()
@@ -257,14 +258,15 @@ class TestStreamChat:
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_general_web_results", new_callable=AsyncMock) as mock_web, \
              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", False, False, True, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", False, False, False, True, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", False, False, False, True, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_web.return_value = web_results
             mock_session = AsyncMock()
@@ -284,7 +286,7 @@ class TestStreamChat:
 
         assert response.status_code == 200
         assert "正在联网检索资料" in response.text
-        mock_web.assert_awaited_once_with("什么是YOLO", limit=3)
+        mock_web.assert_awaited_once_with("test query", limit=3)
         mock_context.assert_not_awaited()
         assert mock_stream.call_args.kwargs["general_web_results"] == web_results
         assert mock_stream.call_args.kwargs["use_knowledge_base"] is True
@@ -296,7 +298,7 @@ class TestStreamChat:
         mock_user,
     ):
         """常规知识问答不触发联网检索：无检索状态、无网页调用，直接进入流式生成。"""
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         conv_id = uuid4()
         mock_conv = MagicMock()
@@ -305,14 +307,15 @@ class TestStreamChat:
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_general_web_results", new_callable=AsyncMock) as mock_web, \
              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", False, False, False, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", False, False, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", False, False, False, False, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_session = AsyncMock()
             mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
@@ -708,17 +711,18 @@ class TestRetrievalFailureSSE:
     @pytest.mark.asyncio
     async def test_retrieval_failure_yields_sse_error(self, authenticated_client, mock_user):
         """数据库检索抛异常时，问答流应产生 [ERROR]，且不进入回答生成。"""
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         conv_id = uuid4()
         mock_conv = MagicMock()
         mock_conv.id = conv_id
         mock_conv.document_ids = []
 
-        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create,              patch("app.routers.chat.add_message", new_callable=AsyncMock),              patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream,              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create,              patch("app.routers.chat.add_message", new_callable=AsyncMock),              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream,              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", True, False, False, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", True, True, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", True, True, False, False, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_context.side_effect = RuntimeError("db down")
             mock_session = AsyncMock()

@@ -1,5 +1,29 @@
 # 项目修改日志
 
+## 2026-09-09 策略基座收口：全路径统一 + 反馈/回答结构基座
+
+- **全问答路径统一到原子策略**：旧 `/chat/stream` 与文献库洞察不再走
+  `classify_intent` 适配层，直接 `analyze_query → RetrievalPlan`（洞察
+  include_web=False）；`needs_knowledge_base` 已无业务调用方（仅测试引用）。
+- **反馈闭环数据基座（功能后端先行，UI 后续）**：`qa_runs` 新增
+  feedback/feedback_reason/feedback_note/feedback_at 四列
+  （迁移 `d5e6f7a8b9c0`，已在 dev 库升级验证，含部分索引）；新增
+  `POST /qa-runs/{run_id}/feedback`（本人校验、枚举受限、幂等覆盖），
+  序列化与指标聚合加入反馈数/好评率。前端按钮后续接入。
+- **回答 profile 基座**：`ANSWER_PROFILE_GUIDANCE` 按 question_type 注入
+  回答结构指引（experiment_detail 强调数值+数据集+来源、comparison 表格对比等），
+  经 `stream_answer(question_type=...)` 注入 prompt；chat 两条链路与计划打通。
+- **OpenAlex mailto 配置化**：新增 `OPENALEX_MAILTO`（默认占位值不变），
+  取代硬编码占位邮箱。
+- **测试稳定化**：意图/聊天/QA 观测共 9 个用例原先 patch `classify_intent`
+  或隐式依赖真实 LLM/Redis 缓存，统一改为补丁 `analyze_query`/意图模块 settings；
+  `test_intent_service.py` 增加模块级 autouse 夹具（默认置空 key + no-op 意图
+  缓存），灰区行为确定性，原子 LLM 分支由显式 patch 的用例覆盖。
+- **验证**：迁移已在 dev 库升级（c9e2f3a4b5d6 → d5e6f7a8b9c0）；
+  `ruff check app tests eval` 零告警；全量 `pytest` **606 passed, 1 skipped**。
+- **遗留**：反馈 UI（聊天回答底部 👍/👎）未做，属使用层；research_agent 保持
+  独立 allow-list 计划（设计如此，不并入）；comparison 检索策略待语料扩充验证。
+
 ## 2026-09-09 原子化策略第三阶段：澄清前端 + 灰区推荐 + 问题类型驱动检索
 
 - **[CLARIFY] 前端闭环**：chat.js 新增澄清事件分支——琥珀色澄清气泡

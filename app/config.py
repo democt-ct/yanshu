@@ -48,6 +48,8 @@ class Settings(BaseSettings):
 
     # 学术搜索外部 API（建议配置 Key，可显著降低 429 限流）
     openalex_api_key: str | None = Field(default=None, alias="OPENALEX_API_KEY")
+    # OpenAlex 礼貌池联系邮箱：填真实可联系邮箱比占位邮箱更符合其使用规范
+    openalex_mailto: str = Field(default="admin@example.com", alias="OPENALEX_MAILTO")
     semantic_scholar_api_key: str | None = Field(default=None, alias="SEMANTIC_SCHOLAR_API_KEY")
 
     # 搜索缓存

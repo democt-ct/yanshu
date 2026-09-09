@@ -269,6 +269,22 @@ QUERY_REWRITE_PROMPT = """你是学术检索优化助手。请针对用户的原
 变体："""
 
 
+# 问题类型 → 回答结构指引（回答 profile 基座）：检索已按类型分化，
+# 生成侧按同一类型注入简短结构要求；未识别类型不注入，行为与旧版一致。
+ANSWER_PROFILE_GUIDANCE: dict[str, str] = {
+    "experiment_detail": (
+        "回答必须优先给出具体数值、对应数据集与对比基线，"
+        "并注明数值来自哪篇文献；原文未提供的数字不要编造。"
+    ),
+    "comparison": (
+        "回答用表格或分组列表对比各方法的机制、数据集与指标，"
+        "每一项结论标注来源文献；比较维度对齐后再下结论。"
+    ),
+    "concept": "先用一两句话给出核心定义，再按需展开原理；避免过度展开。",
+    "document_qa": "紧扣被分析文献的原文证据展开，区分「原文内容」与「你的判断」。",
+    "survey": "按技术路线归类梳理，给出代表工作、对比与尚未解决的问题。",
+}
+
 async def rewrite_query_for_rag(
     query: str, count: int = 3, stop_signal: StopSignal | None = None
 ) -> list[str]:
@@ -1429,6 +1445,7 @@ async def stream_answer(
     research_direction: str | None = None,
     validation_out: dict[str, Any] | None = None,
     intent_category: str | None = None,
+    question_type: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """流式生成回答。
 
@@ -1499,6 +1516,15 @@ async def stream_answer(
             "政策、工具用法或常规知识补充；不要把网页资料描述成论文、期刊或学术引用。"
         )
     context_section = "\n\n".join(parts) if parts else ""
+
+    # 回答 profile：按问题类型注入结构指引（与检索侧的类型驱动参数同一来源）
+    profile_guidance = ANSWER_PROFILE_GUIDANCE.get(question_type or "")
+    if profile_guidance:
+        context_section = (
+            f"{context_section}\n\n【回答要点】{profile_guidance}"
+            if context_section
+            else f"【回答要点】{profile_guidance}"
+        )
 
     has_context_sources = bool(local_items or web_papers or general_web_results)
     domain_line = _get_domain_line(research_direction)

@@ -1010,7 +1010,7 @@ async def search_openalex(
         "filter": ",".join(filter_parts),
         "select": "id,doi,title,authorships,abstract_inverted_index,publication_year,"
         "primary_location,best_oa_location,open_access,cited_by_count",
-        "mailto": "admin@example.com",
+        "mailto": settings.openalex_mailto,
     }
     if offset:
         params["page"] = (offset // limit) + 1

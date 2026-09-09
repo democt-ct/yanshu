@@ -566,8 +566,12 @@ Layer 3（策略校验）:     生成 RetrievalPlan；联网关闭、未绑定�
                         推荐流并补写 qa_runs；experiment_detail 类型放宽单篇片段
                         上限（max_chunks_per_doc 3→8，实测 recall/MRR/NDCG 全面提升），
                         混合关键词经对照确认为净负贡献，维持默认关闭
-兼容:                     plan 映射回 IntentDecision(category/answer_mode/use_*)，
-                        qa_runs 旧字段与未迁移调用方保持不变
+兼容:                     全部问答路径（主链路/旧 /chat/stream/文献库洞察）均经
+                        analyze_query → RetrievalPlan，无剩余 classify_intent 调用方；
+                        plan 映射回 IntentDecision 供 qa_runs 旧字段与生成层使用；
+                        生成侧按 question_type 注入回答结构指引（ANSWER_PROFILE_GUIDANCE）；
+                        qa_runs 支持用户反馈（POST /qa-runs/{id}/feedback，
+                        迁移 d5e6f7a8b9c0），指标页含反馈数与好评率
 ```
 
 #### 主链路（chat_stream_with_history，SSE）

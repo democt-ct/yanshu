@@ -47,12 +47,10 @@ from app.services.conversation_service import (
 from app.services.embedding_service import embed_texts
 from app.services.intent_service import (
     analyze_query,
-    classify_intent,
     classify_recommendation_intent,
     is_recent_request,
     is_recommendation_request,
     retrieval_plan_to_intent_decision,
-    should_show_citations,
 )
 from app.services.qa_run_service import (
     STATUS_CACHED,
@@ -586,6 +584,7 @@ async def _stream_answer_for_conversation(
     cache_key: str | None = None,
     run_info: dict[str, Any] | None = None,
     intent_category: str | None = None,
+    question_type: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """为指定会话流式生成回答并持久化助手消息。
 
@@ -627,6 +626,7 @@ async def _stream_answer_for_conversation(
             research_direction=research_direction,
             validation_out=run_info,
             intent_category=intent_category,
+            question_type=question_type,
         ):
             if stop_signal and await stop_signal.check():
                 stopped_by_user = True
@@ -1303,6 +1303,7 @@ async def chat_stream_with_history(
                 cache_key=cache_key,
                 run_info=run_info,
                 intent_category=intent.category,
+                question_type=plan.question_type,
             ):
                 yield chunk
         finally:
@@ -1410,28 +1411,24 @@ async def chat_stream(
                     db, conversation.id, "user", query, attachments=attachments
                 )
 
-            # 统一意图分类：一次决策拿到 category + answer_mode + 检索标志
-            route_decision = await classify_intent(query, include_web, research_direction=current_user.research_direction)
-
-            # 问答区显式挂载了文献 → 强制精读该文献（同 chat_stream_with_history）。
-            if document_ids and route_decision.answer_mode != "deep_reading":
-                route_decision = replace(
-                    route_decision,
-                    category="literature",
-                    answer_mode="deep_reading",
-                    use_local_docs=True,
-                    use_academic_search=False,
-                    use_general_web=False,
-                    reason=route_decision.reason + " + 挂载文献强制精读",
-                )
+            # 统一原子化分析（无历史）：与主链路同一规则/LLM/策略管线，
+            # 旧 IntentDecision 字段由计划映射，保持 qa_runs 契约不变
+            query_analysis, plan = await analyze_query(
+                query,
+                include_web=include_web,
+                research_direction=current_user.research_direction,
+                document_ids=document_ids,
+                previous_messages=[],
+            )
+            route_decision = retrieval_plan_to_intent_decision(plan)
 
             run_info["intent_category"] = route_decision.category
             run_info["answer_mode"] = route_decision.answer_mode
 
             use_knowledge_base = (
-                route_decision.use_local_docs
-                or route_decision.use_academic_search
-                or route_decision.use_general_web
+                plan.use_local_docs
+                or plan.use_academic_search
+                or plan.use_general_web
             )
 
             stop_signal = await stop_signal_service.register(effective_request_id, conversation.id, current_user.id)
@@ -1442,28 +1439,29 @@ async def chat_stream(
             deep_reading_context: str | None = None
             doc_title: str | None = None
 
-            if route_decision.answer_mode == "deep_reading":
+            if plan.use_full_document:
                 yield "data: [STATUS] 正在读取文献全文...\n\n"
                 deep_reading_context, doc_title = await retrieve_full_document(
                     db, document_ids or [], current_user.id
                 )
                 yield "data: [STATUS] 正在生成精读分析...\n\n"
-            elif route_decision.use_local_docs or route_decision.use_academic_search:
+            elif plan.use_local_docs or plan.use_academic_search:
                 try:
-                    if route_decision.use_academic_search:
+                    if plan.use_academic_search:
                         yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
                     else:
                         yield "data: [STATUS] 正在检索本地文档...\n\n"
                     retrieve_start = time.perf_counter()
-                    # 旧版 /chat/stream 无会话历史，helper 原样返回当前问题
-                    retrieval_query = _build_contextual_retrieval_query(query, [])
+                    # 旧版 /chat/stream 无会话历史，plan.retrieval_query 即原问题
                     local_items, web_papers = await retrieve_context(
                         db,
-                        retrieval_query,
+                        plan.retrieval_query or query,
                         user_id=current_user.id,
                         research_direction=current_user.research_direction,
                         document_ids=document_ids,
-                        include_web=route_decision.use_academic_search,
+                        include_web=plan.use_academic_search,
+                        include_wiki=plan.use_wiki,
+                        max_chunks_per_doc=8 if plan.question_type == "experiment_detail" else 3,
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
                     )
@@ -1479,14 +1477,16 @@ async def chat_stream(
                     yield "data: [DONE]\n\n"
                     await stop_signal_service.unregister(effective_request_id)
                     return
-            if route_decision.use_general_web:
+            if plan.use_general_web:
                 yield "data: [STATUS] 正在联网检索资料...\n\n"
-                general_web_results = await retrieve_general_web_results(query, limit=3)
-            if use_knowledge_base and route_decision.answer_mode != "deep_reading":
+                general_web_results = await retrieve_general_web_results(
+                    plan.retrieval_query or query, limit=3
+                )
+            if use_knowledge_base and not plan.use_full_document:
                 yield "data: [STATUS] 正在生成回答...\n\n"
-            # 联网网页检索到结果时始终展示来源，避免用户只看到生成回答、
-            # 却无法确认网页搜索是否实际返回了内容。
-            show_citations = should_show_citations(query, route_decision) or bool(general_web_results)
+            # 引用展示由策略计划决定；联网网页检索到结果时始终展示来源，
+            # 避免用户只看到生成回答、却无法确认网页搜索是否实际返回了内容。
+            show_citations = plan.show_citations or bool(general_web_results)
             _fill_retrieval_stats(
                 run_info,
                 local_items,
@@ -1499,7 +1499,7 @@ async def chat_stream(
             cache_key2: str | None = None
             if settings.qa_cache_enabled and route_decision.category == "knowledge":
                 cache_key2 = build_qa_cache_key(
-                    current_user.research_direction, query, web=route_decision.use_general_web
+                    current_user.research_direction, query, web=plan.use_general_web
                 )
 
         # 开始流式输出
@@ -1548,6 +1548,7 @@ async def chat_stream(
                 cache_key=cache_key2,
                 run_info=run_info,
                 intent_category=route_decision.category,
+                question_type=plan.question_type,
             ):
                 yield chunk
         finally:

@@ -15,6 +15,26 @@ from app.services.intent_service import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_llm_key():
+    """测试默认置空 LLM key：灰区意图行为确定（knowledge 兜底）。
+
+    需要驱动 LLM 分支的用例（如 test_llm_need_web_*、test_atomic_llm_*）
+    在用例内 patch llm_api_key，patch 叠加后覆盖本夹具。
+    """
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    import app.services.intent_service as _intent_mod
+
+    noop_cache = MagicMock()
+    noop_cache.get_json = AsyncMock(return_value=None)
+    noop_cache.set_json = AsyncMock()
+    with patch.object(_intent_mod.settings, "llm_api_key", None), patch(
+        "app.services.cache_service.get_search_cache", return_value=noop_cache
+    ):
+        yield
+
+
 class TestIsRecommendationRequest:
     def test_recommendation_keywords(self):
         assert is_recommendation_request("推荐几篇目标检测论文") is True
