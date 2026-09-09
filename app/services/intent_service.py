@@ -298,6 +298,7 @@ class RetrievalPlan:
     use_general_web: bool
     use_full_document: bool
     show_citations: bool
+    needs_clarification: bool
     question_type: str
     answer_depth: str
     confidence: float
@@ -415,6 +416,32 @@ def _analysis_from_rule_decision(
     )
 
 
+def retrieval_plan_to_intent_decision(plan: RetrievalPlan) -> IntentDecision:
+    """将策略计划映射为旧 IntentDecision，供未迁移调用方兼容。"""
+    mode = {
+        "document_qa": "deep_reading" if plan.use_full_document else "default",
+        "survey": "survey",
+        "recommendation": "recommendation",
+        "writing": "writing",
+    }.get(plan.question_type, "default")
+    if plan.question_type == "unclear" and not any(
+        (plan.use_local_docs, plan.use_academic_search, plan.use_general_web)
+    ):
+        category = "casual"
+    elif any((plan.use_local_docs, plan.use_academic_search, plan.use_full_document)):
+        category = "literature"
+    else:
+        category = "knowledge"
+    return IntentDecision(
+        category,
+        mode,
+        plan.use_local_docs,
+        plan.use_academic_search,
+        plan.use_general_web,
+        plan.reason,
+    )
+
+
 def _analysis_to_legacy_decision(analysis: QueryAnalysis) -> IntentDecision:
     """兼容旧调用方：原子分析映射为 IntentDecision。"""
     mode = {
@@ -455,7 +482,9 @@ def _build_retrieval_plan(
     clarification = analysis.needs_clarification
     reasons = list(analysis.reasons)
 
-    if full_document and not document_ids:
+    # 规则层高置信精读（confidence=1.0）无挂载文献时仍保留全文意图，
+    # 由生成层给出"未找到可分析论文"引导；只有 LLM 不确定的建议才转澄清。
+    if full_document and not document_ids and analysis.confidence < 1.0:
         full_document = False
         clarification = True
         reasons.append("需要全文但未绑定文献")
@@ -482,6 +511,7 @@ def _build_retrieval_plan(
         use_general_web=general,
         use_full_document=full_document,
         show_citations=analysis.needs_citations or academic,
+        needs_clarification=clarification,
         question_type=analysis.question_type,
         answer_depth=analysis.answer_depth,
         confidence=analysis.confidence,
@@ -869,7 +899,7 @@ async def classify_intent(
         document_ids=document_ids,
         previous_messages=previous_messages,
     )
-    return _analysis_to_legacy_decision(analysis)
+    return retrieval_plan_to_intent_decision(plan)
 
 
 # ---------------------------------------------------------------------------

@@ -555,10 +555,13 @@ Layer 1（~0ms 规则层）: 高精度关键词/正则，覆盖寒暄、精读�
 Layer 2（LLM 原子分析）: 灰色地带输出 QueryAnalysis JSON：resolved_query、question_type、
                         needs_local_docs/wiki/academic_search/general_web/full_document/
                         citations/clarification、answer_depth、confidence、reasons；
-                        Redis 缓存 key 含研究方向与历史摘要哈希
+                        输入含方向、联网开关、最近历史；Redis key 含方向与历史摘要哈希
 Layer 3（策略校验）:     生成 RetrievalPlan；联网关闭、未绑定全文、casual 冲突、低置信度
-                        技术问题等由后端代码覆盖/补默认值，不直接信任 LLM 开关
-兼容:                     RetrievalPlan 映射回 IntentDecision(category/answer_mode/use_*)，
+                        技术问题等由后端代码覆盖/补默认值，不直接信任 LLM 开关；
+                        需澄清时主 SSE 在检索前发 [CLARIFY] 事件并正常 RUN+DONE 收尾
+执行:                     chat_stream_with_history 直接消费 RetrievalPlan 的 resolved_query、
+                        use_wiki、use_*、use_full_document、show_citations 字段
+兼容:                     plan 映射回 IntentDecision(category/answer_mode/use_*)，
                         qa_runs 旧字段与未迁移调用方保持不变
 ```
 

@@ -1,5 +1,28 @@
 # 项目修改日志
 
+## 2026-09-09 原子化问答策略第二阶段：主链路直接消费 RetrievalPlan
+
+- **会话主链路迁移**：`chat_stream_with_history` 改调 `analyze_query()`，直接使用
+  `RetrievalPlan` 控制执行——`resolved_query` 作为统一检索 query（追问指代由
+  LLM/策略解析，替代旧 `_build_contextual_retrieval_query` 的启发式拼接）；
+  `use_wiki` 真正传入 `retrieve_context(include_wiki=...)`；`show_citations`、
+  `use_academic_search`、`use_general_web`、`use_full_document` 全部由计划驱动。
+  旧 `intent_category`/`answer_mode` 观测字段由 `retrieval_plan_to_intent_decision`
+  映射，qa_runs 表结构不变。
+- **澄清闭环**：策略层判定 `needs_clarification` 时，流式接口在检索前返回
+  `data: [CLARIFY] {question}` 事件（LLM 给出的澄清问题，无则用默认文案），
+  并正常收尾（RUN+DONE）——不再对指代不明的输入强行回答或空检索。
+- **全文语义修正**：规则层高置信精读（confidence=1.0）无挂载文献时仍保留全文意图，
+  由生成层输出"未找到可分析论文"引导（保持既有 UX）；仅 LLM 不确定的建议
+  （confidence<1.0）才转澄清。
+- **测试**：投机 embedding 两个用例改为打补丁 `analyze_query`（消除对真实 LLM/缓存
+  的隐式依赖）；新增澄清流程用例（CLARIFY 事件、不触发检索/生成）。
+- **验证**：Docker 内 `ruff check app tests eval` 通过；全量 `pytest` **602 passed,
+  1 skipped**。
+- **遗留**：`[CLARIFY]` 前端尚未消费（需在 chat 模板把事件渲染成追问气泡）；
+  兼容 `/chat/stream`、library 洞察、research_agent 仍走适配层；推荐时间偏好旁路
+  未并入计划。
+
 ## 2026-09-09 原子化问答策略第一阶段（规则 + LLM + 策略校验）
 
 - **目标**：降低 category 三分类误判对整条问答链路的影响。新增不可变内部 DTO

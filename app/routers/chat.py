@@ -46,10 +46,12 @@ from app.services.conversation_service import (
 )
 from app.services.embedding_service import embed_texts
 from app.services.intent_service import (
+    analyze_query,
     classify_intent,
     classify_recommendation_intent,
     is_recent_request,
     is_recommendation_request,
+    retrieval_plan_to_intent_decision,
     should_show_citations,
 )
 from app.services.qa_run_service import (
@@ -1070,23 +1072,38 @@ async def chat_stream_with_history(
 
             embed_task.add_done_callback(_consume_embed_failure)
 
-            intent = await classify_intent(
+            query_analysis, plan = await analyze_query(
                 query,
-                include_web,
+                include_web=include_web,
                 research_direction=current_user.research_direction,
                 document_ids=document_ids,
                 previous_messages=previous_messages,
             )
+            intent = retrieval_plan_to_intent_decision(plan)
 
-            needs_query_vectors = intent.answer_mode != "deep_reading" and (
-                intent.use_local_docs or intent.use_academic_search
+            needs_query_vectors = not plan.use_full_document and (
+                plan.use_local_docs or plan.use_academic_search
             )
             if not needs_query_vectors:
                 embed_task.cancel()
+            if plan.needs_clarification:
+                embed_task.cancel()
+                clarification_text = (
+                    query_analysis.clarification_question
+                    or "你的问题指代不明确，请先说明具体文献、方法或对比对象，我再继续回答。"
+                )
+                yield "data: [CLARIFY] " + json.dumps(clarification_text, ensure_ascii=False) + "\n\n"
+                run_info["intent_category"] = intent.category
+                run_info["answer_mode"] = intent.answer_mode
+                run_payload = await _complete_despite_cancellation(
+                    _finalize_qa_run(run_info, STATUS_COMPLETED)
+                )
+                yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+                await stop_signal_service.unregister(effective_request_id)
+                return
 
-            # 问答区显式挂载了文献 → 强制精读该文献。
-            # 临时文档不分块，向量检索取不到内容，必须走全文精读；
-            # 且用户挂载文档的意图就是分析这篇，无论提问是否含"精读"关键词。
+            # 挂载文献时策略已强制全文；此处只保留旧路径防御性分支（analyze_query 已覆盖）
             if document_ids and intent.answer_mode != "deep_reading":
                 intent = replace(
                     intent,
@@ -1101,10 +1118,15 @@ async def chat_stream_with_history(
             run_info["intent_category"] = intent.category
             run_info["answer_mode"] = intent.answer_mode
 
+            # 用策略计划的 resolved_query 作为统一检索 query，追问指代让 LLM/策略解析。
+            # 旧 _build_contextual_retrieval_query 保留为无 plan 时的兼容回退。
+            effective_retrieval_query = plan.retrieval_query or retrieval_query
+            effective_show_citations = plan.show_citations
+
             use_knowledge_base = (
-                intent.use_local_docs
-                or intent.use_academic_search
-                or intent.use_general_web
+                plan.use_local_docs
+                or plan.use_academic_search
+                or plan.use_general_web
             )
 
             local_items: list[Any] = []
@@ -1115,16 +1137,16 @@ async def chat_stream_with_history(
 
             effective_document_ids = document_ids or conversation.document_ids or None
 
-            if intent.answer_mode == "deep_reading":
+            if intent.answer_mode == "deep_reading" and plan.use_full_document:
                 # 精读：绕过向量检索，直接重解析原文件取完整全文
                 yield "data: [STATUS] 正在读取文献全文...\n\n"
                 deep_reading_context, doc_title = await retrieve_full_document(
                     db, effective_document_ids or [], current_user.id
                 )
                 yield "data: [STATUS] 正在生成精读分析...\n\n"
-            elif intent.use_local_docs or intent.use_academic_search:
+            elif plan.use_local_docs or plan.use_academic_search:
                 try:
-                    if intent.use_academic_search:
+                    if plan.use_academic_search:
                         yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
                     else:
                         yield "data: [STATUS] 正在检索本地文档...\n\n"
@@ -1133,11 +1155,12 @@ async def chat_stream_with_history(
                     query_vectors = await embed_task
                     local_items, web_papers = await retrieve_context(
                         db,
-                        retrieval_query,
+                        effective_retrieval_query,
                         user_id=current_user.id,
                         research_direction=current_user.research_direction,
                         document_ids=effective_document_ids,
-                        include_web=intent.use_academic_search,
+                        include_web=plan.use_academic_search,
+                        include_wiki=plan.use_wiki,
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
                         query_vectors=query_vectors,
@@ -1154,14 +1177,15 @@ async def chat_stream_with_history(
                     yield "data: [DONE]\n\n"
                     await stop_signal_service.unregister(effective_request_id)
                     return
-            if intent.use_general_web:
+            if plan.use_general_web:
                 yield "data: [STATUS] 正在联网检索资料...\n\n"
-                general_web_results = await retrieve_general_web_results(query, limit=3)
-            if use_knowledge_base and intent.answer_mode != "deep_reading":
+                general_web_results = await retrieve_general_web_results(
+                    effective_retrieval_query or query, limit=3
+                )
+            if use_knowledge_base and not plan.use_full_document:
                 yield "data: [STATUS] 正在生成回答...\n\n"
-            # 联网网页检索到结果时始终展示来源，避免用户只看到生成回答、
-            # 却无法确认网页搜索是否实际返回了内容。
-            show_citations = should_show_citations(query, intent) or bool(general_web_results)
+            # show_citations 由策略计划决定；联网网页检索到结果时始终展示来源
+            show_citations = effective_show_citations or bool(general_web_results)
             _fill_retrieval_stats(
                 run_info,
                 local_items,
