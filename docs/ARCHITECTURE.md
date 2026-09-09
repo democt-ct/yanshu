@@ -560,7 +560,12 @@ Layer 3（策略校验）:     生成 RetrievalPlan；联网关闭、未绑定�
                         技术问题等由后端代码覆盖/补默认值，不直接信任 LLM 开关；
                         需澄清时主 SSE 在检索前发 [CLARIFY] 事件并正常 RUN+DONE 收尾
 执行:                     chat_stream_with_history 直接消费 RetrievalPlan 的 resolved_query、
-                        use_wiki、use_*、use_full_document、show_citations 字段
+                        use_wiki、use_*、use_full_document、show_citations 字段；
+                        需澄清时前端渲染琥珀色澄清气泡（chat-clarify），话术落库；
+                        灰区推荐（规则未命中但判定为 recommendation）在主链路内走
+                        推荐流并补写 qa_runs；experiment_detail 类型放宽单篇片段
+                        上限（max_chunks_per_doc 3→8，实测 recall/MRR/NDCG 全面提升），
+                        混合关键词经对照确认为净负贡献，维持默认关闭
 兼容:                     plan 映射回 IntentDecision(category/answer_mode/use_*)，
                         qa_runs 旧字段与未迁移调用方保持不变
 ```

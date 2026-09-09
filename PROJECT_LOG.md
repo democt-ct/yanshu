@@ -1,5 +1,32 @@
 # 项目修改日志
 
+## 2026-09-09 原子化策略第三阶段：澄清前端 + 灰区推荐 + 问题类型驱动检索
+
+- **[CLARIFY] 前端闭环**：chat.js 新增澄清事件分支——琥珀色澄清气泡
+  （`.chat-clarify`），[DONE] 时保留气泡不重渲染，重试状态复位；
+  chat.html 样式与 `?v=45` 版本号同步；后端澄清话术落库为助手消息
+  （`> 🤔 **需要澄清**：…`），刷新会话历史不丢。
+- **灰区推荐并入主链路**：前置规则快路径保持不变；规则未命中但原子分析判定
+  `question_type=recommendation` 时，主链路内直接走推荐流
+  （get_recommended_papers + 推荐 SSE），并补写 qa_runs（此前灰区推荐无观测）。
+  挂载文献时原子分析已强制 document_qa，不会与推荐冲突。
+- **问题类型驱动检索**：`experiment_detail` 类型放宽单篇片段上限
+  （max_chunks_per_doc 3→8），其余类型维持 3。依据本轮在有效语料上的对照实验：
+  chunk_recall 0.36→0.50、MRR 0.79→0.88、NDCG 0.43→0.55，上下文覆盖 0.49→0.58，
+  代价仅 Wiki 页排序略后移。
+- **重要勘误（上次检索实验）**：此前基线是在删除 4 篇文献**之前**生成的黄金集上
+  跑的，部分目标论文已不存在，数据失真；且当时"混合关键词无效果"的结论在本轮
+  有效语料上反转为**有害**（MRR 0.79→0.71）——关键词候选稀释 rerank 排序，
+  `RAG_HYBRID_KEYWORD_ENABLED=false` 的默认值维持正确。黄金集已按当前语料重新
+  生成（15 题，`eval/datasets/local/golden_seed.jsonl`，不入库）。
+- **测试**：新增澄清流程（CLARIFY 事件、不触发检索/生成）、experiment_detail
+  放宽上限、灰区推荐接线（投机 embedding 用例改为补丁 analyze_query，消除对
+  真实 LLM 的隐式依赖）。
+- **验证**：Docker 内 `ruff check app tests eval` 通过；全量 `pytest` **603 passed,
+  1 skipped**。
+- **遗留**：comparison 类型因当前语料仅 2 篇共享文献暂无法有效验证（参数入口已留）；
+  语料扩充后应重跑基线。
+
 ## 2026-09-09 原子化问答策略第二阶段：主链路直接消费 RetrievalPlan
 
 - **会话主链路迁移**：`chat_stream_with_history` 改调 `analyze_query()`，直接使用

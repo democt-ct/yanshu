@@ -1092,6 +1092,18 @@ async def chat_stream_with_history(
                     query_analysis.clarification_question
                     or "你的问题指代不明确，请先说明具体文献、方法或对比对象，我再继续回答。"
                 )
+                # 澄清话术落库为助手消息，刷新会话后历史不丢
+                try:
+                    async with AsyncSessionLocal() as _clarify_db:
+                        await add_message(
+                            _clarify_db,
+                            conversation_id,
+                            "assistant",
+                            f"> 🤔 **需要澄清**：{clarification_text}",
+                            request_id=effective_request_id,
+                        )
+                except Exception:
+                    logger.exception("保存澄清消息失败")
                 yield "data: [CLARIFY] " + json.dumps(clarification_text, ensure_ascii=False) + "\n\n"
                 run_info["intent_category"] = intent.category
                 run_info["answer_mode"] = intent.answer_mode
@@ -1129,6 +1141,40 @@ async def chat_stream_with_history(
                 or plan.use_general_web
             )
 
+            # 灰区推荐：规则前置未命中、但原子分析判定为推荐 → 主链路内走推荐流，
+            # 补齐 qa_runs 记录（前置规则快路径保持原状不动）。
+            if plan.question_type == "recommendation" and not document_ids:
+                prefer_recent = is_recent_request(query)
+                yield "data: [STATUS] 正在挑选推荐论文...\n\n"
+                recommendation_hint = _build_contextual_recommendation_hint(
+                    query, previous_messages
+                )
+                recommendations = await get_recommended_papers(
+                    db,
+                    current_user.id,
+                    research_direction=current_user.research_direction,
+                    user_hint=recommendation_hint,
+                    limit=5,
+                    strict=True,
+                    prefer_recent=prefer_recent,
+                    refresh=True,
+                )
+                run_info["intent_category"] = "literature"
+                run_info["answer_mode"] = "recommendation"
+                run_payload = await _complete_despite_cancellation(
+                    _finalize_qa_run(run_info, STATUS_COMPLETED)
+                )
+                yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+                async for chunk in _stream_recommendations_for_conversation(
+                    conversation_id,
+                    query,
+                    current_user,
+                    recommendations,
+                    prefer_recent=prefer_recent,
+                ):
+                    yield chunk
+                return
+
             local_items: list[Any] = []
             web_papers: list[dict[str, Any]] = []
             general_web_results: list[dict[str, Any]] = []
@@ -1151,6 +1197,11 @@ async def chat_stream_with_history(
                     else:
                         yield "data: [STATUS] 正在检索本地文档...\n\n"
                     retrieve_start = time.perf_counter()
+                    # 问题类型驱动检索参数：实验数字类问题放宽单篇片段上限，
+                    # 让含指标数值的实验章节片段进入上下文（golden_seed 实测
+                    # chunk_recall 0.36→0.50、MRR 0.79→0.88）；其余类型维持保守值，
+                    # 避免 Wiki/概念页被挤出。
+                    type_max_chunks = 8 if plan.question_type == "experiment_detail" else 3
                     # embedding 已在意图分类期间投机生成，此处直接取结果
                     query_vectors = await embed_task
                     local_items, web_papers = await retrieve_context(
@@ -1161,6 +1212,7 @@ async def chat_stream_with_history(
                         document_ids=effective_document_ids,
                         include_web=plan.use_academic_search,
                         include_wiki=plan.use_wiki,
+                        max_chunks_per_doc=type_max_chunks,
                         rewrite_query=rewrite_query,
                         stop_signal=stop_signal,
                         query_vectors=query_vectors,

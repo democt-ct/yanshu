@@ -932,6 +932,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var answerText = '';
         var pendingCitations = [];
         var pendingRun = null;
+        var clarifyRendered = false;
         var hasReceivedData = false;
         var errorHandled = false;
         var retryCount = 0;
@@ -1006,10 +1007,13 @@ document.addEventListener('DOMContentLoaded', function () {
                 hasReceivedData = true;
                 resetTimeout(false);
                 if (event.data === '[DONE]') {
-                    // 流结束后再完整渲染一次，确保最终格式正确
-                    if (assistant) {
+                    // 流结束后再完整渲染一次，确保最终格式正确；
+                    // 澄清气泡场景（answerText 为空）保留气泡，仅补运行指标
+                    if (assistant && !(clarifyRendered && !answerText)) {
                         assistant.content.innerHTML = renderMarkdown(answerText + '\n\n');
                         highlightCode(assistant.msgDiv);
+                    }
+                    if (assistant) {
                         if (pendingCitations.length > 0) {
                             appendCitations(assistant.msgDiv, pendingCitations);
                         }
@@ -1019,6 +1023,24 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                     finishStream();
                     evtSource.close();
+                    return;
+                }
+                if (event.data.startsWith('[CLARIFY]')) {
+                    // 策略层判定指代不明：渲染澄清气泡，等待 [RUN]/[DONE] 收尾
+                    var clarifyText;
+                    try {
+                        clarifyText = JSON.parse(event.data.substring(10));
+                    } catch (e) {
+                        clarifyText = event.data.substring(10);
+                    }
+                    clarifyRendered = true;
+                    hideTyping();
+                    if (!assistant) assistant = appendAssistantMessage();
+                    assistant.content.innerHTML =
+                        '<div class="chat-clarify"><i class="bi bi-patch-question me-2"></i>'
+                        + escapeHtml(clarifyText)
+                        + '</div>';
+                    scrollToBottom();
                     return;
                 }
                 if (event.data.startsWith('[ERROR]')) {
@@ -1100,6 +1122,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                     answerText = '';
                     pendingCitations = [];
+                    clarifyRendered = false;
                     hasReceivedData = false;
                     errorHandled = false;
                     window.stopRequested = false;

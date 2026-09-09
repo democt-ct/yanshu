@@ -622,6 +622,40 @@ class TestSpeculativeEmbedding:
         mock_context.assert_not_awaited()
 
 
+class TestQuestionTypeDrivenRetrieval:
+    """问题类型驱动检索参数：实验数字类放宽单篇片段上限。"""
+
+    @pytest.mark.asyncio
+    async def test_experiment_detail_uses_relaxed_chunk_cap(self, authenticated_client, mock_user):
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.embed_texts", new_callable=AsyncMock) as mock_embed,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream:
+            mock_route.return_value = (
+                QueryAnalysis("它在NEU-DET上的mAP是多少", "experiment_detail", True, True, False, False, False, True, False, "detailed", 0.9, None, ("测试",)),
+                RetrievalPlan("它在NEU-DET上的mAP是多少", True, True, False, False, False, True, False, "experiment_detail", "detailed", 0.9, "测试"),
+            )
+            mock_embed.return_value = [[0.1] * 8]
+            mock_context.return_value = ([], [])
+            mock_stream.return_value = TestSpeculativeEmbedding._setup_mock_env(MagicMock())()
+            mock_stop = MagicMock()
+            mock_stop.register = AsyncMock(return_value=MagicMock())
+            mock_stop.unregister = AsyncMock()
+            with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv),                  patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]),                  patch("app.routers.chat.add_message", new_callable=AsyncMock),                  patch("app.routers.chat.record_qa_run", new_callable=AsyncMock),                  patch("app.routers.chat.stop_signal_service", mock_stop),                  patch("app.routers.chat.AsyncSessionLocal"):
+                response = authenticated_client.get(
+                    f"/chat/conversations/{conv_id}/stream?query=它在NEU-DET上的mAP是多少",
+                    headers={"Accept": "text/event-stream"},
+                )
+
+        assert response.status_code == 200
+        assert mock_context.await_args.kwargs["max_chunks_per_doc"] == 8
+        assert mock_context.await_args.kwargs["include_wiki"] is True
+
+
 class TestClarificationFlow:
     """策略层判定需澄清时，应在检索前返回澄清事件而非强行回答。"""
 

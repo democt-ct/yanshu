@@ -944,6 +944,17 @@
 .chat-theme .chat-error { color: #dc2626; font-size: 0.9rem; }
 .chat-theme .chat-warning { color: #d97706; font-size: 0.85rem; }
 
+/* 澄清气泡：策略层判定指代不明时先向用户提问 */
+.chat-theme .chat-clarify {
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    border-left: 4px solid #f59e0b;
+    border-radius: 0.5rem;
+    padding: 0.65rem 0.9rem;
+    color: #78350f;
+    font-size: 0.92rem;
+}
+
 /* 引用来源 */
 .chat-theme .citation-block {
     margin-top: 0.75rem;
@@ -1219,5 +1230,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/chat.js?v=44"></script>
+<script src="/static/js/chat.js?v=45"></script>
 {% endblock %}
