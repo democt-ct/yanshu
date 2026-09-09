@@ -1,5 +1,28 @@
 # 项目修改日志
 
+## 2026-09-09 原子化问答策略第一阶段（规则 + LLM + 策略校验）
+
+- **目标**：降低 category 三分类误判对整条问答链路的影响。新增不可变内部 DTO
+  `QueryAnalysis`（问题解析、question_type、各检索能力、全文/引用/澄清、深度、
+  confidence）和 `RetrievalPlan`（策略层最终检索/回答计划）。
+- **规则层**：确定性场景继续零延迟处理（寒暄、精读、推荐、文献检索、综述、写作、
+  实时事实），不扩大到模糊自然语言。
+- **LLM 层**：灰区新增原子化 JSON prompt，输入方向、联网开关、最近历史，独立判断
+  local/wiki/academic/general_web/full_document/citations/clarification 等字段；
+  缓存 key 为 `query-analysis:v1:{direction}:{query+history hash}`，不跨方向/历史串结果。
+  旧 category/mode 响应会安全回退既有分类器。
+- **策略层**：`_build_retrieval_plan` 强制执行联网开关、全文绑定、casual 冲突、
+  低置信度技术问题本地兜底，输出 `RetrievalPlan`；旧 `classify_intent` 仍返回
+  `IntentDecision`，不改 qa_runs 数据表和旧调用方契约。挂载文献规则统一进入分析入口。
+- **接入**：chat 两条入口向 `classify_intent` 传入 `document_ids` 和历史消息；
+  生成/观测暂保留 category/answer_mode 兼容字段，后续可逐步迁移 `plan` 消费。
+- **测试**：新增原子规则计划、联网关闭覆盖、全文未绑定转澄清、完整原子 LLM JSON
+  解析 4 个回归用例；原有意图/聊天/RAG/QA 观测测试全部兼容。
+- **验证**：Docker 内 `ruff check app tests eval` 通过；全量 `pytest` **601 passed,
+  1 skipped**。
+- **后续**：迁移 chat 直接消费 RetrievalPlan（并让澄清问题真正返回前端）；统一推荐
+  旁路；扩展 QA 反馈/评测字段。详见 `docs/ARCHITECTURE.md` 6.3。
+
 ## 2026-09-09 数据库清理 + 推送收口（用户授权执行）
 
 - **删除 4 篇源文件丢失的文献**（6646027b/3da60b29/ce49cba1/ad11fbae，此前重建报

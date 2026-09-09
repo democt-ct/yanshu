@@ -547,18 +547,19 @@ users ──1:N── documents ──1:N── document_chunks
 
 ### 6.3 rag_service — RAG 检索与问答（意图分层分流）
 
-#### 意图分流（intent_service，三层）
+#### 意图分析与策略（intent_service，规则 → LLM → 策略校验）
 
 ```
-Layer 1（~0ms 规则层）: 高精度关键词/正则，覆盖寒暄、精读（"这篇"信号）、推荐、
-                        文献检索、综述、写作、时效/事实核验信号等确定场景
-Layer 2（LLM 层）:     灰色地带交 LLM 输出 JSON（category/mode/need_web/confidence），
-                        Redis 缓存 TTL=1h，缓存 key 按研究方向隔离（intent:v3:{direction}:{hash}）
-降级:                  LLM 判 knowledge 且 confidence < INTENT_CONFIDENCE_THRESHOLD(0.6)
-                        → 降级为附带本地文献检索的 literature/default（灰色问题有兜底）；
-                        LLM 不可用/失败 → 默认 knowledge 不联网
-类别: casual（不检索）/ knowledge（默认自身知识，仅时效信号联网）/ literature（检索+引用）
-literature 子模式: default / deep_reading / survey / writing / recommendation
+Layer 1（~0ms 规则层）: 高精度关键词/正则，覆盖寒暄、精读、推荐、文献检索、综述、
+                        写作、时效/事实核验等确定场景；只建立硬约束，不处理所有自然语言
+Layer 2（LLM 原子分析）: 灰色地带输出 QueryAnalysis JSON：resolved_query、question_type、
+                        needs_local_docs/wiki/academic_search/general_web/full_document/
+                        citations/clarification、answer_depth、confidence、reasons；
+                        Redis 缓存 key 含研究方向与历史摘要哈希
+Layer 3（策略校验）:     生成 RetrievalPlan；联网关闭、未绑定全文、casual 冲突、低置信度
+                        技术问题等由后端代码覆盖/补默认值，不直接信任 LLM 开关
+兼容:                     RetrievalPlan 映射回 IntentDecision(category/answer_mode/use_*)，
+                        qa_runs 旧字段与未迁移调用方保持不变
 ```
 
 #### 主链路（chat_stream_with_history，SSE）

@@ -24,6 +24,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from dataclasses import replace as dataclass_replace
 from typing import Any
 
 from app.config import get_settings
@@ -265,6 +266,45 @@ def _needs_web_retrieval(query: str) -> bool:
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
+class QueryAnalysis:
+    """对用户问题的原子化分析结果。
+
+    各检索能力独立判断；该对象只是分析建议，最终执行由 RetrievalPlan 决定。
+    """
+
+    resolved_query: str
+    question_type: str
+    needs_local_docs: bool
+    needs_wiki: bool
+    needs_academic_search: bool
+    needs_general_web: bool
+    needs_full_document: bool
+    needs_citations: bool
+    needs_clarification: bool
+    answer_depth: str
+    confidence: float
+    clarification_question: str | None
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RetrievalPlan:
+    """经过策略层校验后的最终检索/回答计划。"""
+
+    retrieval_query: str
+    use_local_docs: bool
+    use_wiki: bool
+    use_academic_search: bool
+    use_general_web: bool
+    use_full_document: bool
+    show_citations: bool
+    question_type: str
+    answer_depth: str
+    confidence: float
+    reason: str
+
+
+@dataclass(frozen=True)
 class IntentDecision:
     """AI 问答统一意图分类结果。
 
@@ -337,6 +377,284 @@ def _fast_classify(query: str, include_web: bool) -> "IntentDecision | None":
 
     # 灰色地带 → LLM
     return None
+
+
+def _analysis_from_rule_decision(
+    decision: IntentDecision, query: str
+) -> QueryAnalysis:
+    """把现有高置信规则决策转换为原子化分析。"""
+    mode_to_type = {
+        "deep_reading": "document_qa",
+        "survey": "survey",
+        "writing": "writing",
+        "recommendation": "recommendation",
+    }
+    if decision.category == "casual":
+        question_type = "unclear"
+        depth = "brief"
+    elif decision.category == "knowledge":
+        question_type = "real_time" if decision.use_general_web else "concept"
+        depth = "normal"
+    else:
+        question_type = mode_to_type.get(decision.answer_mode, "document_qa")
+        depth = "detailed" if decision.answer_mode in {"deep_reading", "survey"} else "normal"
+    return QueryAnalysis(
+        resolved_query=query.strip(),
+        question_type=question_type,
+        needs_local_docs=decision.use_local_docs,
+        needs_wiki=decision.use_local_docs,
+        needs_academic_search=decision.use_academic_search,
+        needs_general_web=decision.use_general_web,
+        needs_full_document=decision.answer_mode == "deep_reading",
+        needs_citations=decision.use_academic_search,
+        needs_clarification=False,
+        answer_depth=depth,
+        confidence=1.0,
+        clarification_question=None,
+        reasons=(decision.reason,),
+    )
+
+
+def _analysis_to_legacy_decision(analysis: QueryAnalysis) -> IntentDecision:
+    """兼容旧调用方：原子分析映射为 IntentDecision。"""
+    mode = {
+        "document_qa": "deep_reading" if analysis.needs_full_document else "default",
+        "survey": "survey",
+        "recommendation": "recommendation",
+        "writing": "writing",
+    }.get(analysis.question_type, "default")
+    if analysis.needs_clarification:
+        mode = "default"
+    category = "casual" if analysis.question_type == "unclear" and not any(
+        (analysis.needs_local_docs, analysis.needs_academic_search, analysis.needs_general_web)
+    ) else "literature" if any(
+        (analysis.needs_local_docs, analysis.needs_academic_search, analysis.needs_full_document)
+    ) else "knowledge"
+    return IntentDecision(
+        category,
+        mode,
+        analysis.needs_local_docs,
+        analysis.needs_academic_search,
+        analysis.needs_general_web,
+        "; ".join(analysis.reasons) or "原子化策略",
+    )
+
+
+def _build_retrieval_plan(
+    analysis: QueryAnalysis,
+    *,
+    include_web: bool,
+    document_ids: list[Any] | None = None,
+) -> RetrievalPlan:
+    """策略层校验原子分析，生成最终执行计划。"""
+    local = analysis.needs_local_docs
+    wiki = analysis.needs_wiki and local
+    academic = analysis.needs_academic_search and include_web
+    general = analysis.needs_general_web and include_web
+    full_document = analysis.needs_full_document
+    clarification = analysis.needs_clarification
+    reasons = list(analysis.reasons)
+
+    if full_document and not document_ids:
+        full_document = False
+        clarification = True
+        reasons.append("需要全文但未绑定文献")
+    if analysis.question_type == "unclear" and any((local, wiki, academic, general)):
+        local = wiki = academic = general = full_document = False
+        clarification = True
+        reasons.append("闲聊/不明确问题不应触发检索")
+    if clarification:
+        reasons.append("需要先澄清问题对象或范围")
+    if not include_web:
+        academic = general = False
+        reasons.append("用户关闭联网")
+    if analysis.confidence < settings.intent_confidence_threshold and not any(
+        (local, wiki, academic, general, full_document)
+    ) and analysis.question_type not in {"unclear", "real_time"}:
+        local = wiki = True
+        reasons.append("低置信度技术问题启用本地知识兜底")
+
+    return RetrievalPlan(
+        retrieval_query=analysis.resolved_query,
+        use_local_docs=local,
+        use_wiki=wiki,
+        use_academic_search=academic,
+        use_general_web=general,
+        use_full_document=full_document,
+        show_citations=analysis.needs_citations or academic,
+        question_type=analysis.question_type,
+        answer_depth=analysis.answer_depth,
+        confidence=analysis.confidence,
+        reason="；".join(reasons),
+    )
+
+
+_ATOMIC_QUERY_PROMPT = """你是科研问答路由分析器。不要做三分类，而要独立判断回答问题需要哪些能力。
+只输出 JSON，不要解释：
+{{
+  "resolved_query": "结合历史后的完整问题；无法解析时保留原问题",
+  "question_type": "concept|document_qa|experiment_detail|comparison|survey|recommendation|writing|real_time|unclear",
+  "needs_local_docs": true,
+  "needs_wiki": true,
+  "needs_academic_search": false,
+  "needs_general_web": false,
+  "needs_full_document": false,
+  "needs_citations": false,
+  "needs_clarification": false,
+  "answer_depth": "brief|normal|detailed",
+  "confidence": 0.0,
+  "clarification_question": null,
+  "reasons": ["简短理由"]
+}}
+
+规则：每个 needs 字段独立判断；最新版本/价格/官网用 general_web，找论文/综述/推荐用 academic_search；
+挂载文献时由后端强制全文；问题含“它/这篇/上面”等但历史无法确定对象时 needs_clarification=true。
+用户研究方向：{direction_label}
+用户联网开关：{include_web}
+最近用户消息：{history}
+当前问题：{query}"""
+
+
+def _parse_query_analysis(data: dict[str, Any], query: str) -> QueryAnalysis:
+    """解析并约束 LLM 原子分析，非法值回到安全默认值。"""
+    allowed_types = {"concept", "document_qa", "experiment_detail", "comparison", "survey", "recommendation", "writing", "real_time", "unclear"}
+    question_type = data.get("question_type", "unclear")
+    if question_type not in allowed_types:
+        question_type = "unclear"
+    depth = data.get("answer_depth", "normal")
+    if depth not in {"brief", "normal", "detailed"}:
+        depth = "normal"
+    try:
+        confidence = max(0.0, min(float(data.get("confidence", 0.0)), 1.0))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    reasons = data.get("reasons", [])
+    if not isinstance(reasons, list):
+        reasons = []
+    normalized_reasons = tuple(str(reason) for reason in reasons if str(reason).strip())
+    return QueryAnalysis(
+        resolved_query=str(data.get("resolved_query") or query).strip() or query.strip(),
+        question_type=question_type,
+        needs_local_docs=bool(data.get("needs_local_docs", False)),
+        needs_wiki=bool(data.get("needs_wiki", False)),
+        needs_academic_search=bool(data.get("needs_academic_search", False)),
+        needs_general_web=bool(data.get("needs_general_web", False)),
+        needs_full_document=bool(data.get("needs_full_document", False)),
+        needs_citations=bool(data.get("needs_citations", False)),
+        needs_clarification=bool(data.get("needs_clarification", False)),
+        answer_depth=depth,
+        confidence=confidence,
+        clarification_question=str(data.get("clarification_question") or "").strip() or None,
+        reasons=normalized_reasons or ("LLM 原子化分析",),
+    )
+
+
+async def _llm_analyze_query(
+    query: str,
+    *,
+    include_web: bool,
+    research_direction: str | None,
+    previous_messages: list[dict[str, str]] | None,
+) -> QueryAnalysis:
+    """灰区的原子化 LLM 分析；失败交给调用方使用旧兼容回退。"""
+    from app.constants import DIRECTION_LABELS
+    from app.services.cache_service import get_search_cache
+
+    direction = DIRECTION_LABELS.get(research_direction or "", "通用")
+    history = " | ".join(
+        str(msg.get("content", ""))[:500]
+        for msg in (previous_messages or [])[-4:]
+        if msg.get("content")
+    ) or "（无历史）"
+    cache_key = "query-analysis:v1:" + (research_direction or "default") + ":" + hashlib.md5(
+        f"{query.strip().lower()}|{history}".encode()
+    ).hexdigest()[:16]
+    cache = get_search_cache()
+    cached = await cache.get_json(cache_key)
+    if isinstance(cached, dict):
+        return _parse_query_analysis(cached, query)
+    if not settings.llm_api_key:
+        raise RuntimeError("LLM 不可用")
+    prompt = _ATOMIC_QUERY_PROMPT.format(
+        direction_label=direction,
+        include_web=include_web,
+        history=history,
+        query=query,
+    )
+    response = await get_async_client().post(
+        f"{settings.llm_base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+        json={
+            "model": settings.llm_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+            "temperature": 0.0,
+            "max_tokens": 300,
+        },
+        timeout=5.0,
+    )
+    response.raise_for_status()
+    content = response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+    data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip()))
+    if not isinstance(data, dict):
+        raise ValueError("原子分析结果不是对象")
+    # 旧网关/旧缓存仍可能返回 category/mode JSON：交给兼容分类器处理。
+    if "category" in data and "question_type" not in data:
+        raise ValueError("收到旧版 category 分类结果")
+    await cache.set_json(cache_key, data, ttl=3600)
+    return _parse_query_analysis(data, query)
+
+
+async def analyze_query(
+    query: str,
+    *,
+    include_web: bool = True,
+    research_direction: str | None = None,
+    document_ids: list[Any] | None = None,
+    previous_messages: list[dict[str, str]] | None = None,
+) -> tuple[QueryAnalysis, RetrievalPlan]:
+    """原子化分析入口：规则优先，灰区暂复用旧 LLM 分类并经过策略层校验。
+
+    第一阶段保留旧 LLM 分类实现，先把原子化策略接入兼容层；后续再替换
+    LLM JSON schema，不改变现有调用方返回的 IntentDecision。
+    """
+    rule_decision = _fast_classify(query, include_web)
+    if rule_decision is not None:
+        analysis = _analysis_from_rule_decision(rule_decision, query)
+    else:
+        try:
+            analysis = await _llm_analyze_query(
+                query,
+                include_web=include_web,
+                research_direction=research_direction,
+                previous_messages=previous_messages,
+            )
+        except Exception as exc:
+            logger.warning("原子化意图分析失败，兼容回退: %s", exc)
+            legacy = await _llm_classify(query, include_web, research_direction)
+            analysis = _analysis_from_rule_decision(legacy, query)
+            analysis = dataclass_replace(
+                analysis,
+                confidence=settings.intent_confidence_threshold - 0.01
+                if "低于阈值" in legacy.reason
+                else 0.8,
+                reasons=(legacy.reason,),
+            )
+    if document_ids:
+        analysis = dataclass_replace(
+            analysis,
+            question_type="document_qa",
+            needs_local_docs=True,
+            needs_wiki=True,
+            needs_full_document=True,
+            needs_academic_search=False,
+            needs_general_web=False,
+            needs_clarification=False,
+            reasons=analysis.reasons + ("用户挂载文献，强制全文分析",),
+        )
+    return analysis, _build_retrieval_plan(
+        analysis, include_web=include_web, document_ids=document_ids
+    )
 
 
 _LLM_INTENT_PROMPT = """你在帮助科研实验室的学生使用学术管理系统。
@@ -529,6 +847,8 @@ async def classify_intent(
     query: str,
     include_web: bool = True,
     research_direction: str | None = None,
+    document_ids: list[Any] | None = None,
+    previous_messages: list[dict[str, str]] | None = None,
 ) -> IntentDecision:
     """统一意图分类入口。
 
@@ -539,11 +859,17 @@ async def classify_intent(
         query: 用户输入
         include_web: 联网搜索开关（控制 knowledge 类是否使用普通网页检索）
         research_direction: 用户研究方向，用于分类上下文与缓存隔离
+        document_ids: 已挂载文献，用于策略层强制全文规则
+        previous_messages: 最近对话，用于原子化 LLM 解析上下文
     """
-    result = _fast_classify(query, include_web)
-    if result is not None:
-        return result
-    return await _llm_classify(query, include_web, research_direction)
+    analysis, plan = await analyze_query(
+        query,
+        include_web=include_web,
+        research_direction=research_direction,
+        document_ids=document_ids,
+        previous_messages=previous_messages,
+    )
+    return _analysis_to_legacy_decision(analysis)
 
 
 # ---------------------------------------------------------------------------

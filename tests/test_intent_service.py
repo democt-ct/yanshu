@@ -412,3 +412,97 @@ async def test_intent_cache_isolated_by_research_direction():
     # prompt 中应携带方向标签（DIRECTION_LABELS 映射后的中文）
     assert any("目标检测" in p for p in prompts)
     assert any("医学" in p for p in prompts)
+
+
+@pytest.mark.asyncio
+async def test_atomic_rule_analysis_and_plan_for_explicit_paper_search():
+    """规则层命中时应转成独立能力字段，并生成学术检索计划。"""
+    from app.services.intent_service import analyze_query
+
+    analysis, plan = await analyze_query(
+        "帮我找几篇目标检测论文",
+        include_web=True,
+        research_direction="object_detection",
+    )
+
+    assert analysis.question_type == "document_qa"
+    assert analysis.needs_local_docs is True
+    assert analysis.needs_academic_search is True
+    assert plan.use_local_docs is True
+    assert plan.use_wiki is True
+    assert plan.use_academic_search is True
+    assert plan.use_general_web is False
+
+
+@pytest.mark.asyncio
+async def test_atomic_plan_blocks_external_search_when_web_disabled():
+    """策略层必须覆盖 LLM/规则建议，联网关闭时两个外部开关均关闭。"""
+    from app.services.intent_service import QueryAnalysis, _build_retrieval_plan
+
+    analysis = QueryAnalysis(
+        resolved_query="最新研究进展",
+        question_type="real_time",
+        needs_local_docs=False,
+        needs_wiki=False,
+        needs_academic_search=True,
+        needs_general_web=True,
+        needs_full_document=False,
+        needs_citations=True,
+        needs_clarification=False,
+        answer_depth="normal",
+        confidence=0.9,
+        clarification_question=None,
+        reasons=("需要最新资料",),
+    )
+    plan = _build_retrieval_plan(analysis, include_web=False)
+
+    assert plan.use_academic_search is False
+    assert plan.use_general_web is False
+    assert "用户关闭联网" in plan.reason
+
+
+@pytest.mark.asyncio
+async def test_atomic_plan_requires_document_for_full_reading():
+    """LLM 要求全文但没有绑定文献时，策略层转为澄清而非盲目检索。"""
+    from app.services.intent_service import QueryAnalysis, _build_retrieval_plan
+
+    analysis = QueryAnalysis(
+        resolved_query="分析这篇论文",
+        question_type="document_qa",
+        needs_local_docs=True,
+        needs_wiki=True,
+        needs_academic_search=False,
+        needs_general_web=False,
+        needs_full_document=True,
+        needs_citations=False,
+        needs_clarification=False,
+        answer_depth="detailed",
+        confidence=0.8,
+        clarification_question=None,
+        reasons=("检测到全文分析请求",),
+    )
+    plan = _build_retrieval_plan(analysis, include_web=True, document_ids=None)
+
+    assert plan.use_full_document is False
+    assert "需要全文但未绑定文献" in plan.reason
+
+
+@pytest.mark.asyncio
+async def test_atomic_llm_response_parses_independent_capabilities():
+    """灰区 LLM 原子 JSON 不应再依赖 category 字段。"""
+    from unittest.mock import patch
+
+    content = '{"resolved_query":"分析 YOLOv8 的实验指标","question_type":"experiment_detail","needs_local_docs":true,"needs_wiki":false,"needs_academic_search":false,"needs_general_web":false,"needs_full_document":false,"needs_citations":true,"needs_clarification":false,"answer_depth":"detailed","confidence":0.88,"reasons":["问题询问实验数字"]}'
+    key_patch, client_patch = _fake_llm_class(content)
+    with key_patch, client_patch, patch(
+        "app.services.cache_service.get_search_cache",
+        return_value=type("Cache", (), {"get_json": AsyncMock(return_value=None), "set_json": AsyncMock()})(),
+    ):
+        from app.services.intent_service import analyze_query
+
+        analysis, plan = await analyze_query("这个实验指标是多少", include_web=True)
+
+    assert analysis.question_type == "experiment_detail"
+    assert analysis.needs_local_docs is True
+    assert analysis.needs_academic_search is False
+    assert plan.show_citations is True

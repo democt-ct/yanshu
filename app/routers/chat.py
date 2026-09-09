@@ -1070,7 +1070,13 @@ async def chat_stream_with_history(
 
             embed_task.add_done_callback(_consume_embed_failure)
 
-            intent = await classify_intent(query, include_web, research_direction=current_user.research_direction)
+            intent = await classify_intent(
+                query,
+                include_web,
+                research_direction=current_user.research_direction,
+                document_ids=document_ids,
+                previous_messages=previous_messages,
+            )
 
             needs_query_vectors = intent.answer_mode != "deep_reading" and (
                 intent.use_local_docs or intent.use_academic_search
