@@ -388,6 +388,8 @@ users ──1:N── documents ──1:N── document_chunks
 
 ### 5.1 认证 `/auth`
 
+登录/注册均需图形验证码（纯 SVG 生成，Redis 一次性存储 5 分钟，降级进程内字典）；登录按 IP+邮箱限流 10 次/5 分钟、注册 5 次/小时。详见 `app/services/captcha_service.py`。
+
 | 方法 | 路径               | 响应     | 说明                  |
 | ---- | ------------------ | -------- | --------------------- |
 | GET  | `/auth/login`    | HTML     | 登录页面              |
