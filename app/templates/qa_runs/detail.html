@@ -92,6 +92,7 @@
 </div>
 
 {% if run.error %}
+            <div class="small text-muted">反馈：{% if run.feedback == 'helpful' %}👍 有帮助{% elif run.feedback == 'unhelpful' %}👎 没帮助{% if run.feedback_reason %}（{{ run.feedback_reason }}）{% endif %}{% else %}未反馈{% endif %}</div>
 <div class="card border-0 shadow-sm mb-4 border-danger">
     <div class="card-body">
         <h6 class="fw-bold mb-2 text-danger">错误信息</h6>

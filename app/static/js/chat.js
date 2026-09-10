@@ -145,6 +145,21 @@ document.addEventListener('DOMContentLoaded', function () {
                 window.openQaRunModal(run.run_id);
             });
             bar.appendChild(openBtn);
+
+            // 反馈按钮：写入 qa_runs，驱动质量闭环
+            var group = document.createElement('span');
+            group.className = 'qa-feedback-group ms-2 align-baseline';
+            ['helpful', 'unhelpful'].forEach(function (fb) {
+                var fbBtn = document.createElement('button');
+                fbBtn.type = 'button';
+                fbBtn.className = 'qa-feedback-btn btn btn-link btn-sm p-0 me-1';
+                fbBtn.setAttribute('data-run-id', run.run_id);
+                fbBtn.setAttribute('data-feedback', fb);
+                fbBtn.title = fb === 'helpful' ? '有帮助' : '没帮助';
+                fbBtn.textContent = fb === 'helpful' ? '👍' : '👎';
+                group.appendChild(fbBtn);
+            });
+            bar.appendChild(group);
         }
         bubble.parentNode.insertBefore(bar, bubble.nextSibling);
     }
@@ -313,6 +328,42 @@ document.addEventListener('DOMContentLoaded', function () {
         var btn = target && target.closest ? target.closest('.qa-run-open-btn') : null;
         if (btn && btn.dataset && btn.dataset.requestId) {
             window.openQaRunModalByRequest(btn.dataset.requestId);
+        }
+    });
+
+    // 回答反馈 👍/👎（事件委托：实时消息带 run_id，历史消息按 request_id 解析）
+    document.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('.qa-feedback-btn') : null;
+        if (!btn || btn.disabled) return;
+        var feedback = btn.dataset.feedback;
+        var runId = btn.dataset.runId;
+        var reqId = btn.dataset.requestId;
+        var group = btn.closest('.qa-feedback-group');
+
+        function renderDone(text) {
+            if (group) group.innerHTML = '<span class="text-muted small">已记录反馈：' + text + '</span>';
+        }
+        function send(rid) {
+            fetch('/qa-runs/' + encodeURIComponent(rid) + '/feedback', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ feedback: feedback })
+            }).then(function (r) {
+                if (!r.ok) throw 0;
+                renderDone(feedback === 'helpful' ? '有帮助' : '没帮助');
+            }).catch(function () {
+                renderDone('反馈失败，请稍后再试');
+            });
+        }
+        if (runId) { send(runId); return; }
+        if (reqId) {
+            fetch('/qa-runs/by-request/' + encodeURIComponent(reqId) + '/json')
+                .then(function (r) { return r.ok ? r.json() : Promise.reject(0); })
+                .then(function (d) {
+                    if (!d.id) throw 0;
+                    send(d.id);
+                })
+                .catch(function () { renderDone('反馈暂不可用'); });
         }
     });
 
