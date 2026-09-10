@@ -7,7 +7,6 @@ import re as _re
 import time
 import uuid as _uuid
 from collections.abc import AsyncGenerator, Coroutine
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path as _Path
 from typing import Any
@@ -49,7 +48,6 @@ from app.services.intent_service import (
     analyze_query,
     classify_recommendation_intent,
     is_recent_request,
-    is_recommendation_request,
     retrieval_plan_to_intent_decision,
 )
 from app.services.qa_run_service import (
@@ -294,72 +292,6 @@ def _build_contextual_recommendation_hint(
 
 # RAG 检索的上下文指代信号：比推荐 hint 更窄，只收录明显的省略/指代表达，
 # 避免"缺陷检测相关论文"这类自包含查询被历史词污染向量检索。
-_CONTEXTUAL_RETRIEVAL_CUES = (
-    "这个",
-    "这些",
-    "它",
-    "它们",
-    "它的",
-    "上述",
-    "上面",
-    "前面",
-    "刚才",
-    "刚刚",
-    "接着",
-    "继续",
-    "然后呢",
-    "还有呢",
-    "换成",
-    "改成",
-    "同上",
-    "以上",
-    "再讲讲",
-    "展开讲讲",
-    "详细说说",
-    "那",
-    "呢",
-    "this",
-    "that",
-    "these",
-    "those",
-    "it ",
-    "its ",
-    "them",
-    "same",
-    "previous",
-    "above",
-    "more about",
-)
-
-
-def _build_contextual_retrieval_query(
-    query: str,
-    previous_messages: list[dict[str, str]] | None,
-) -> str:
-    """追问场景把最近的用户问题拼进检索 query，弥补单句指代检索跑题。
-
-    仅当当前问题包含明显的指代/省略信号时才拼接，且只取最近两条用户消息，
-    避免历史噪声稀释向量检索的主题。生成侧仍用原始 query（历史已单独传入）。
-    """
-    query_clean = query.strip()
-    query_lower = query_clean.lower()
-    if not any(cue in query_lower for cue in _CONTEXTUAL_RETRIEVAL_CUES):
-        return query_clean
-
-    previous_user_queries = [
-        msg["content"].strip()
-        for msg in (previous_messages or [])
-        if msg.get("role") == "user"
-        and msg.get("content")
-        and msg["content"].strip() != query_clean
-    ]
-    if not previous_user_queries:
-        return query_clean
-
-    context = " ".join(previous_user_queries[-2:])
-    return f"{context} {query_clean}".strip()
-
-
 @router.get("", response_class=HTMLResponse)
 async def chat_page(
     request: Request,
@@ -954,74 +886,7 @@ async def chat_stream_with_history(
     # 限流检查：按用户 ID
     await check_stream_rate_limit(request, str(current_user.id))
 
-    # 预先判断是否推荐类请求（不需要知识库检索）
-    is_recommend = False
-    prefer_recent = False
-    rule_recommend = is_recommendation_request(query)
-    if settings.recommendation_llm_intent_detection_enabled and settings.llm_api_key:
-        intent_result = await classify_recommendation_intent(query)
-        # 规则命中推荐关键词时 LLM 不能否决（避免偶发误判让请求落入普通问答链路）；
-        # 仅靠 LLM 判定推荐时需要置信度过门槛，避免"沾到推荐/相关"就必走推荐链路。
-        llm_is_recommend = (
-            intent_result["intent"] != "not_recommendation"
-            and float(intent_result.get("confidence", 0.0))
-            >= settings.recommendation_llm_min_confidence
-        )
-        is_recommend = rule_recommend or llm_is_recommend
-        prefer_recent = (
-            intent_result["intent"] == "recommend_recent"
-            if intent_result["intent"] != "not_recommendation"
-            else is_recent_request(query)
-        )
-    else:
-        is_recommend = rule_recommend
-        prefer_recent = is_recent_request(query)
-
-    # 推荐类请求走独立路径
-    if is_recommend:
-        async with AsyncSessionLocal() as db:
-            conversation = await get_conversation(db, conversation_id, current_user.id)
-            if conversation is None:
-                async def error_stream():
-                    yield "data: [ERROR] 会话不存在\n\n"
-                    yield "data: [DONE]\n\n"
-                return StreamingResponse(
-                    error_stream(),
-                    media_type="text/event-stream",
-                    headers={
-                        "Cache-Control": "no-cache",
-                        "Connection": "keep-alive",
-                        "X-Accel-Buffering": "no",
-                    },
-                )
-            history = await get_messages(db, conversation_id, current_user.id)
-            previous_messages = await _smart_truncate_messages(
-                [{"role": msg.role, "content": msg.content} for msg in history]
-            )
-            if not skip_user_message:
-                attachments = await _build_message_attachments(db, document_ids, current_user.id)
-                await add_message(db, conversation_id, "user", query, attachments=attachments)
-            recommendation_hint = _build_contextual_recommendation_hint(query, previous_messages)
-            recommendations = await get_recommended_papers(
-                db,
-                current_user.id,
-                research_direction=current_user.research_direction,
-                user_hint=recommendation_hint,
-                limit=5,
-                strict=True,
-                prefer_recent=prefer_recent,
-                refresh=True,
-            )
-        return _build_sse_response(
-            _stream_recommendations_for_conversation(
-                conversation_id, query, current_user, recommendations, prefer_recent=prefer_recent
-            ),
-            effective_request_id,
-        )
-
-    # 在返回 SSE 响应之前注册停止信号。StreamingResponse 的生成器会在响应
-    # 建立后才运行；若在生成器内部才注册，用户刚点击“停止”时会得到 404，
-    # 服务端仍会继续生成并写入完整回答。
+    # 注册停止信号（响应建立前），随后进入统一流水线
     async with AsyncSessionLocal() as db:
         conversation = await get_conversation(db, conversation_id, current_user.id)
         if conversation is None:
@@ -1033,286 +898,307 @@ async def chat_stream_with_history(
     stop_signal = await stop_signal_service.register(
         effective_request_id, conversation_id, current_user.id
     )
+    return _build_sse_response(
+        _qa_event_stream(
+            request=request,
+            conversation_id=conversation_id,
+            query=query,
+            current_user=current_user,
+            document_ids=document_ids,
+            include_web=include_web,
+            rewrite_query=rewrite_query,
+            effective_request_id=effective_request_id,
+            skip_user_message=skip_user_message,
+            stop_signal=stop_signal,
+        ),
+        effective_request_id,
+    )
 
-    # RAG 类请求：先完成检索，再流式输出
-    async def _stream_with_retrieval():
-        # 问答观测：贯穿检索→生成→落库的运行记录字段
-        run_info = await _new_qa_run_info(
-            effective_request_id, conversation_id, query, include_web, current_user
+
+async def _qa_event_stream(
+    *,
+    request: Request,
+    conversation_id: UUID,
+    query: str,
+    current_user: User,
+    document_ids: list[UUID] | None,
+    include_web: bool,
+    rewrite_query: bool,
+    effective_request_id: str,
+    skip_user_message: bool,
+    stop_signal: StopSignal,
+) -> AsyncGenerator[str, None]:
+    """问答统一 SSE 编排：分析 → 检索 → 生成 → 落库（全系统唯一流水线）。
+
+    会话式问答与旧 /chat/stream 两端点的全部差异（会话是否新建、有无历史）
+    都在参数里，执行逻辑只有这一份，避免双流水线分叉。
+    """
+    # 问答观测：贯穿检索→生成→落库的运行记录字段
+    run_info = await _new_qa_run_info(
+        effective_request_id, conversation_id, query, include_web, current_user
+    )
+    async with AsyncSessionLocal() as db:
+        conversation = await get_conversation(db, conversation_id, current_user.id)
+        if conversation is None:
+            yield "data: [ERROR] 会话不存在\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        # 保存用户提问（重试时跳过，避免重复保存）
+        if not skip_user_message:
+            attachments = await _build_message_attachments(db, document_ids, current_user.id)
+            await add_message(db, conversation_id, "user", query, attachments=attachments)
+
+        # 获取历史消息（不包含刚保存的当前问题），并截断避免超出上下文窗口
+        history = await get_messages(db, conversation_id, current_user.id)
+        previous_messages = await _smart_truncate_messages(
+            [{"role": msg.role, "content": msg.content} for msg in history[:-1]]
         )
-        async with AsyncSessionLocal() as db:
-            conversation = await get_conversation(db, conversation_id, current_user.id)
-            if conversation is None:
-                yield "data: [ERROR] 会话不存在\n\n"
-                yield "data: [DONE]\n\n"
-                return
 
-            # 保存用户提问（重试时跳过，避免重复保存）
-            if not skip_user_message:
-                attachments = await _build_message_attachments(db, document_ids, current_user.id)
-                await add_message(db, conversation_id, "user", query, attachments=attachments)
+        # 投机 embedding：与意图分析（灰色地带最长 5s）并行。先对原始问题起任务，
+        # 分析后的检索 query 与其不一致时（LLM 解析了指代）取消重嵌。
+        embed_task = asyncio.ensure_future(embed_texts([query]))
 
-            # 获取历史消息（不包含刚保存的当前问题），并截断避免超出上下文窗口
-            history = await get_messages(db, conversation_id, current_user.id)
-            previous_messages = await _smart_truncate_messages(
-                [{"role": msg.role, "content": msg.content} for msg in history[:-1]]
+        def _consume_embed_failure(task: asyncio.Future) -> None:
+            # 取消后不再消费结果；异常被取走避免 "never retrieved" 告警
+            if not task.cancelled():
+                task.exception()
+
+        embed_task.add_done_callback(_consume_embed_failure)
+
+        query_analysis, plan = await analyze_query(
+            query,
+            include_web=include_web,
+            research_direction=current_user.research_direction,
+            document_ids=document_ids,
+            previous_messages=previous_messages,
+        )
+        intent = retrieval_plan_to_intent_decision(plan)
+
+        run_info["intent_category"] = intent.category
+        run_info["answer_mode"] = intent.answer_mode
+
+        needs_query_vectors = not plan.use_full_document and (
+            plan.use_local_docs or plan.use_academic_search
+        )
+        if not needs_query_vectors:
+            embed_task.cancel()
+
+        # 策略层判定指代不明：先向用户澄清，不强行回答或空检索
+        if plan.needs_clarification:
+            embed_task.cancel()
+            clarification_text = (
+                query_analysis.clarification_question
+                or "你的问题指代不明确，请先说明具体文献、方法或对比对象，我再继续回答。"
             )
+            # 澄清话术落库为助手消息，刷新会话后历史不丢
+            try:
+                async with AsyncSessionLocal() as _clarify_db:
+                    await add_message(
+                        _clarify_db,
+                        conversation_id,
+                        "assistant",
+                        f"> 🤔 **需要澄清**：{clarification_text}",
+                        request_id=effective_request_id,
+                    )
+            except Exception:
+                logger.exception("保存澄清消息失败")
+            yield "data: [CLARIFY] " + json.dumps(clarification_text, ensure_ascii=False) + "\n\n"
+            run_payload = await _complete_despite_cancellation(
+                _finalize_qa_run(run_info, STATUS_COMPLETED)
+            )
+            yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+            await stop_signal_service.unregister(effective_request_id)
+            return
 
-            # 统一意图分流：一次分类同时得到检索路径与回答模式（带研究方向上下文）
-            # 灰色地带的意图 LLM 分类（最长 5s）与查询 embedding 完全串行是检索
-            # 首延迟的主要组成：文献类路径必然需要 embedding，故先投机启动使其与
-            # 分类并行；判为 knowledge/casual/精读时取消任务（已完成的则弃用）。
-            retrieval_query = _build_contextual_retrieval_query(query, previous_messages)
-            embed_task = asyncio.ensure_future(embed_texts([retrieval_query]))
+        effective_retrieval_query = plan.retrieval_query or query
+        use_knowledge_base = (
+            plan.use_local_docs
+            or plan.use_academic_search
+            or plan.use_general_web
+        )
 
-            def _consume_embed_failure(task: asyncio.Future) -> None:
-                # 取消后不再消费结果；异常被取走避免 "never retrieved" 告警
-                if not task.cancelled():
-                    task.exception()
-
-            embed_task.add_done_callback(_consume_embed_failure)
-
-            query_analysis, plan = await analyze_query(
-                query,
-                include_web=include_web,
+        # 推荐请求统一走主链路推荐分支（含 qa_runs 记录）
+        if plan.question_type == "recommendation" and not document_ids:
+            embed_task.cancel()
+            prefer_recent = is_recent_request(query)
+            if settings.recommendation_llm_intent_detection_enabled and settings.llm_api_key:
+                intent_result = await classify_recommendation_intent(query)
+                prefer_recent = intent_result["intent"] == "recommend_recent"
+            yield "data: [STATUS] 正在挑选推荐论文...\n\n"
+            recommendation_hint = _build_contextual_recommendation_hint(
+                query, previous_messages
+            )
+            recommendations = await get_recommended_papers(
+                db,
+                current_user.id,
                 research_direction=current_user.research_direction,
-                document_ids=document_ids,
-                previous_messages=previous_messages,
+                user_hint=recommendation_hint,
+                limit=5,
+                strict=True,
+                prefer_recent=prefer_recent,
+                refresh=True,
             )
-            intent = retrieval_plan_to_intent_decision(plan)
+            run_payload = await _complete_despite_cancellation(
+                _finalize_qa_run(run_info, STATUS_COMPLETED)
+            )
+            yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+            async for chunk in _stream_recommendations_for_conversation(
+                conversation_id,
+                query,
+                current_user,
+                recommendations,
+                prefer_recent=prefer_recent,
+            ):
+                yield chunk
+            await stop_signal_service.unregister(effective_request_id)
+            return
 
-            needs_query_vectors = not plan.use_full_document and (
-                plan.use_local_docs or plan.use_academic_search
+        local_items: list[Any] = []
+        web_papers: list[dict[str, Any]] = []
+        general_web_results: list[dict[str, Any]] = []
+        deep_reading_context: str | None = None
+        doc_title: str | None = None
+
+        effective_document_ids = document_ids or conversation.document_ids or None
+
+        if plan.use_full_document:
+            # 精读：绕过向量检索，直接重解析原文件取完整全文
+            yield "data: [STATUS] 正在读取文献全文...\n\n"
+            deep_reading_context, doc_title = await retrieve_full_document(
+                db, effective_document_ids or [], current_user.id
             )
-            if not needs_query_vectors:
-                embed_task.cancel()
-            if plan.needs_clarification:
-                embed_task.cancel()
-                clarification_text = (
-                    query_analysis.clarification_question
-                    or "你的问题指代不明确，请先说明具体文献、方法或对比对象，我再继续回答。"
+            yield "data: [STATUS] 正在生成精读分析...\n\n"
+        elif plan.use_local_docs or plan.use_academic_search:
+            try:
+                if plan.use_academic_search:
+                    yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
+                else:
+                    yield "data: [STATUS] 正在检索本地文档...\n\n"
+                retrieve_start = time.perf_counter()
+                # 问题类型驱动检索参数：实验数字类问题放宽单篇片段上限，
+                # 让含指标数值的实验章节片段进入上下文（golden_seed 实测
+                # chunk_recall 0.36→0.50、MRR 0.79→0.88）；其余类型维持保守值，
+                # 避免 Wiki/概念页被挤出。
+                type_max_chunks = 8 if plan.question_type == "experiment_detail" else 3
+                # 检索 query 与投机 embedding 文本不一致（LLM 解析了指代）时重嵌
+                if effective_retrieval_query != query:
+                    embed_task.cancel()
+                    embed_task = asyncio.ensure_future(
+                        embed_texts([effective_retrieval_query])
+                    )
+                    embed_task.add_done_callback(_consume_embed_failure)
+                query_vectors = await embed_task
+                local_items, web_papers = await retrieve_context(
+                    db,
+                    effective_retrieval_query,
+                    user_id=current_user.id,
+                    research_direction=current_user.research_direction,
+                    document_ids=effective_document_ids,
+                    include_web=plan.use_academic_search,
+                    include_wiki=plan.use_wiki,
+                    max_chunks_per_doc=type_max_chunks,
+                    rewrite_query=rewrite_query,
+                    stop_signal=stop_signal,
+                    query_vectors=query_vectors,
                 )
-                # 澄清话术落库为助手消息，刷新会话后历史不丢
-                try:
-                    async with AsyncSessionLocal() as _clarify_db:
-                        await add_message(
-                            _clarify_db,
-                            conversation_id,
-                            "assistant",
-                            f"> 🤔 **需要澄清**：{clarification_text}",
-                            request_id=effective_request_id,
-                        )
-                except Exception:
-                    logger.exception("保存澄清消息失败")
-                yield "data: [CLARIFY] " + json.dumps(clarification_text, ensure_ascii=False) + "\n\n"
-                run_info["intent_category"] = intent.category
-                run_info["answer_mode"] = intent.answer_mode
+                run_info["retrieve_ms"] = int((time.perf_counter() - retrieve_start) * 1000)
+            except Exception:
+                yield "data: [ERROR] 检索失败，请稍后重试\n\n"
                 run_payload = await _complete_despite_cancellation(
-                    _finalize_qa_run(run_info, STATUS_COMPLETED)
+                    _finalize_qa_run(
+                        run_info, STATUS_RETRIEVAL_FAILED, error="检索失败，请稍后重试"
+                    )
                 )
                 yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
                 yield "data: [DONE]\n\n"
                 await stop_signal_service.unregister(effective_request_id)
                 return
-
-            # 挂载文献时策略已强制全文；此处只保留旧路径防御性分支（analyze_query 已覆盖）
-            if document_ids and intent.answer_mode != "deep_reading":
-                intent = replace(
-                    intent,
-                    category="literature",
-                    answer_mode="deep_reading",
-                    use_local_docs=True,
-                    use_academic_search=False,
-                    use_general_web=False,
-                    reason=intent.reason + " + 挂载文献强制精读",
-                )
-
-            run_info["intent_category"] = intent.category
-            run_info["answer_mode"] = intent.answer_mode
-
-            # 用策略计划的 resolved_query 作为统一检索 query，追问指代让 LLM/策略解析。
-            # 旧 _build_contextual_retrieval_query 保留为无 plan 时的兼容回退。
-            effective_retrieval_query = plan.retrieval_query or retrieval_query
-            effective_show_citations = plan.show_citations
-
-            use_knowledge_base = (
-                plan.use_local_docs
-                or plan.use_academic_search
-                or plan.use_general_web
+        else:
+            embed_task.cancel()
+        if plan.use_general_web:
+            yield "data: [STATUS] 正在联网检索资料...\n\n"
+            general_web_results = await retrieve_general_web_results(
+                effective_retrieval_query, limit=3
+            )
+        if use_knowledge_base and not plan.use_full_document:
+            yield "data: [STATUS] 正在生成回答...\n\n"
+        # show_citations 由策略计划决定；联网网页检索到结果时始终展示来源
+        show_citations = plan.show_citations or bool(general_web_results)
+        _fill_retrieval_stats(
+            run_info,
+            local_items,
+            web_papers,
+            general_web_results,
+            use_knowledge_base=use_knowledge_base,
+            deep_reading_context=deep_reading_context,
+        )
+        # 仅对 knowledge 类且无历史对话的独立问答做缓存；上下文相关问题不缓存
+        cache_key: str | None = None
+        if (
+            settings.qa_cache_enabled
+            and intent.category == "knowledge"
+            and not previous_messages
+        ):
+            cache_key = build_qa_cache_key(
+                current_user.research_direction, query, web=plan.use_general_web
             )
 
-            # 灰区推荐：规则前置未命中、但原子分析判定为推荐 → 主链路内走推荐流，
-            # 补齐 qa_runs 记录（前置规则快路径保持原状不动）。
-            if plan.question_type == "recommendation" and not document_ids:
-                prefer_recent = is_recent_request(query)
-                yield "data: [STATUS] 正在挑选推荐论文...\n\n"
-                recommendation_hint = _build_contextual_recommendation_hint(
-                    query, previous_messages
-                )
-                recommendations = await get_recommended_papers(
-                    db,
-                    current_user.id,
-                    research_direction=current_user.research_direction,
-                    user_hint=recommendation_hint,
-                    limit=5,
-                    strict=True,
-                    prefer_recent=prefer_recent,
-                    refresh=True,
-                )
-                run_info["intent_category"] = "literature"
-                run_info["answer_mode"] = "recommendation"
+    # 数据库会话关闭后，开始流式输出
+    try:
+        yield "data: [START]\n\n"
+        # 缓存命中：假流式输出缓存内容，省去一次 LLM 调用
+        if cache_key:
+            cached = await get_search_cache().get_json(cache_key)
+            if cached and cached.get("answer"):
+                cached_answer_text: str = cached["answer"]
+                for i in range(0, len(cached_answer_text), 8):
+                    yield f"data: {json.dumps(cached_answer_text[i:i+8], ensure_ascii=False)}\n\n"
+                try:
+                    async with AsyncSessionLocal() as _cache_db:
+                        await add_message(
+                            _cache_db,
+                            conversation_id,
+                            "assistant",
+                            cached_answer_text,
+                            request_id=effective_request_id,
+                        )
+                except Exception:
+                    logger.exception("保存缓存回答失败")
+                run_info["cache_hit"] = True
                 run_payload = await _complete_despite_cancellation(
-                    _finalize_qa_run(run_info, STATUS_COMPLETED)
+                    _finalize_qa_run(run_info, STATUS_CACHED)
                 )
                 yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
-                async for chunk in _stream_recommendations_for_conversation(
-                    conversation_id,
-                    query,
-                    current_user,
-                    recommendations,
-                    prefer_recent=prefer_recent,
-                ):
-                    yield chunk
+                yield "data: [DONE]\n\n"
                 return
-
-            local_items: list[Any] = []
-            web_papers: list[dict[str, Any]] = []
-            general_web_results: list[dict[str, Any]] = []
-            deep_reading_context: str | None = None
-            doc_title: str | None = None
-
-            effective_document_ids = document_ids or conversation.document_ids or None
-
-            if intent.answer_mode == "deep_reading" and plan.use_full_document:
-                # 精读：绕过向量检索，直接重解析原文件取完整全文
-                yield "data: [STATUS] 正在读取文献全文...\n\n"
-                deep_reading_context, doc_title = await retrieve_full_document(
-                    db, effective_document_ids or [], current_user.id
-                )
-                yield "data: [STATUS] 正在生成精读分析...\n\n"
-            elif plan.use_local_docs or plan.use_academic_search:
-                try:
-                    if plan.use_academic_search:
-                        yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
-                    else:
-                        yield "data: [STATUS] 正在检索本地文档...\n\n"
-                    retrieve_start = time.perf_counter()
-                    # 问题类型驱动检索参数：实验数字类问题放宽单篇片段上限，
-                    # 让含指标数值的实验章节片段进入上下文（golden_seed 实测
-                    # chunk_recall 0.36→0.50、MRR 0.79→0.88）；其余类型维持保守值，
-                    # 避免 Wiki/概念页被挤出。
-                    type_max_chunks = 8 if plan.question_type == "experiment_detail" else 3
-                    # embedding 已在意图分类期间投机生成，此处直接取结果
-                    query_vectors = await embed_task
-                    local_items, web_papers = await retrieve_context(
-                        db,
-                        effective_retrieval_query,
-                        user_id=current_user.id,
-                        research_direction=current_user.research_direction,
-                        document_ids=effective_document_ids,
-                        include_web=plan.use_academic_search,
-                        include_wiki=plan.use_wiki,
-                        max_chunks_per_doc=type_max_chunks,
-                        rewrite_query=rewrite_query,
-                        stop_signal=stop_signal,
-                        query_vectors=query_vectors,
-                    )
-                    run_info["retrieve_ms"] = int((time.perf_counter() - retrieve_start) * 1000)
-                except Exception:
-                    yield "data: [ERROR] 检索失败，请稍后重试\n\n"
-                    run_payload = await _complete_despite_cancellation(
-                        _finalize_qa_run(
-                            run_info, STATUS_RETRIEVAL_FAILED, error="检索失败，请稍后重试"
-                        )
-                    )
-                    yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-                    await stop_signal_service.unregister(effective_request_id)
-                    return
-            if plan.use_general_web:
-                yield "data: [STATUS] 正在联网检索资料...\n\n"
-                general_web_results = await retrieve_general_web_results(
-                    effective_retrieval_query or query, limit=3
-                )
-            if use_knowledge_base and not plan.use_full_document:
-                yield "data: [STATUS] 正在生成回答...\n\n"
-            # show_citations 由策略计划决定；联网网页检索到结果时始终展示来源
-            show_citations = effective_show_citations or bool(general_web_results)
-            _fill_retrieval_stats(
-                run_info,
-                local_items,
-                web_papers,
-                general_web_results,
-                use_knowledge_base=use_knowledge_base,
-                deep_reading_context=deep_reading_context,
-            )
-            # 仅对 knowledge 类且无历史对话的独立问答做缓存；上下文相关问题不缓存
-            cache_key: str | None = None
-            if (
-                settings.qa_cache_enabled
-                and intent.category == "knowledge"
-                and not previous_messages
-            ):
-                cache_key = build_qa_cache_key(
-                    current_user.research_direction, query, web=intent.use_general_web
-                )
-
-        # 数据库会话关闭后，开始流式输出
-        try:
-            yield "data: [START]\n\n"
-            # 缓存命中：假流式输出缓存内容，省去一次 LLM 调用
-            if cache_key:
-                cached = await get_search_cache().get_json(cache_key)
-                if cached and cached.get("answer"):
-                    cached_answer_text: str = cached["answer"]
-                    for i in range(0, len(cached_answer_text), 8):
-                        yield f"data: {json.dumps(cached_answer_text[i:i+8], ensure_ascii=False)}\n\n"
-                    try:
-                        async with AsyncSessionLocal() as _cache_db:
-                            await add_message(
-                                _cache_db,
-                                conversation_id,
-                                "assistant",
-                                cached_answer_text,
-                                request_id=effective_request_id,
-                            )
-                    except Exception:
-                        logger.exception("保存缓存回答失败")
-                    run_info["cache_hit"] = True
-                    run_payload = await _complete_despite_cancellation(
-                        _finalize_qa_run(run_info, STATUS_CACHED)
-                    )
-                    yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-                    return
-            async for chunk in _stream_answer_for_conversation(
-                conversation_id,
-                query,
-                local_items,
-                web_papers,
-                general_web_results=general_web_results,
-                previous_messages=previous_messages,
-                use_knowledge_base=use_knowledge_base,
-                request=request,
-                stop_signal=stop_signal,
-                mode=intent.answer_mode,
-                deep_reading_context=deep_reading_context,
-                research_direction=current_user.research_direction,
-                doc_title=doc_title,
-                show_citations=show_citations,
-                cache_key=cache_key,
-                run_info=run_info,
-                intent_category=intent.category,
-                question_type=plan.question_type,
-            ):
-                yield chunk
-        finally:
-            # 断连/停止导致的取消不能阻止停止信号清理；屏蔽取消等待清理完成
-            await _complete_despite_cancellation(
-                stop_signal_service.unregister(effective_request_id)
-            )
-
-    return _build_sse_response(_stream_with_retrieval(), effective_request_id)
+        async for chunk in _stream_answer_for_conversation(
+            conversation_id,
+            query,
+            local_items,
+            web_papers,
+            general_web_results=general_web_results,
+            previous_messages=previous_messages,
+            use_knowledge_base=use_knowledge_base,
+            request=request,
+            stop_signal=stop_signal,
+            mode=intent.answer_mode,
+            deep_reading_context=deep_reading_context,
+            research_direction=current_user.research_direction,
+            doc_title=doc_title,
+            show_citations=show_citations,
+            cache_key=cache_key,
+            run_info=run_info,
+            intent_category=intent.category,
+            question_type=plan.question_type,
+        ):
+            yield chunk
+    finally:
+        # 断连/停止导致的取消不能阻止停止信号清理；屏蔽取消等待清理完成
+        await _complete_despite_cancellation(
+            stop_signal_service.unregister(effective_request_id)
+        )
 
 
 @router.get("/stream")
@@ -1335,229 +1221,33 @@ async def chat_stream(
     # 限流检查：按用户 ID
     await check_stream_rate_limit(request, str(current_user.id))
 
-    # 预先判断推荐类请求
-    is_recommend = False
-    prefer_recent = False
-    rule_recommend = is_recommendation_request(query)
-    if settings.recommendation_llm_intent_detection_enabled and settings.llm_api_key:
-        intent_result = await classify_recommendation_intent(query)
-        # 规则命中时 LLM 不能否决；仅 LLM 判定需置信度过门槛，避免沾词就推荐。
-        llm_is_recommend = (
-            intent_result["intent"] != "not_recommendation"
-            and float(intent_result.get("confidence", 0.0))
-            >= settings.recommendation_llm_min_confidence
+    # 注册停止信号（响应建立前），随后进入统一流水线
+    async with AsyncSessionLocal() as db:
+        conversation = await create_conversation(
+            db,
+            current_user.id,
+            title=query[:500],
+            document_ids=document_ids,
         )
-        is_recommend = rule_recommend or llm_is_recommend
-        prefer_recent = (
-            intent_result["intent"] == "recommend_recent"
-            if intent_result["intent"] != "not_recommendation"
-            else is_recent_request(query)
-        )
-    else:
-        is_recommend = rule_recommend
-        prefer_recent = is_recent_request(query)
+    stop_signal = await stop_signal_service.register(
+        effective_request_id, conversation.id, current_user.id
+    )
+    return _build_sse_response(
+        _qa_event_stream(
+            request=request,
+            conversation_id=conversation.id,
+            query=query,
+            current_user=current_user,
+            document_ids=document_ids,
+            include_web=include_web,
+            rewrite_query=rewrite_query,
+            effective_request_id=effective_request_id,
+            skip_user_message=skip_user_message,
+            stop_signal=stop_signal,
+        ),
+        effective_request_id,
+    )
 
-    # 推荐类请求走独立路径
-    if is_recommend:
-        async with AsyncSessionLocal() as db:
-            conversation = await create_conversation(
-                db,
-                current_user.id,
-                title=query[:500],
-                document_ids=document_ids,
-            )
-            if not skip_user_message:
-                attachments = await _build_message_attachments(
-                    db, document_ids, current_user.id
-                )
-                await add_message(
-                    db, conversation.id, "user", query, attachments=attachments
-                )
-            recommendations = await get_recommended_papers(
-                db,
-                current_user.id,
-                research_direction=current_user.research_direction,
-                user_hint=query,
-                limit=5,
-                strict=True,
-                prefer_recent=prefer_recent,
-                refresh=True,
-            )
-        return _build_sse_response(
-            _stream_recommendations_for_conversation(
-                conversation.id, query, current_user, recommendations, prefer_recent=prefer_recent
-            ),
-            effective_request_id,
-        )
-
-    # RAG 类请求
-    async def _stream_with_retrieval():
-        async with AsyncSessionLocal() as db:
-            conversation = await create_conversation(
-                db,
-                current_user.id,
-                title=query[:500],
-                document_ids=document_ids,
-            )
-            # 问答观测：贯穿检索→生成→落库的运行记录字段
-            run_info = await _new_qa_run_info(
-                effective_request_id, conversation.id, query, include_web, current_user
-            )
-            if not skip_user_message:
-                attachments = await _build_message_attachments(
-                    db, document_ids, current_user.id
-                )
-                await add_message(
-                    db, conversation.id, "user", query, attachments=attachments
-                )
-
-            # 统一原子化分析（无历史）：与主链路同一规则/LLM/策略管线，
-            # 旧 IntentDecision 字段由计划映射，保持 qa_runs 契约不变
-            query_analysis, plan = await analyze_query(
-                query,
-                include_web=include_web,
-                research_direction=current_user.research_direction,
-                document_ids=document_ids,
-                previous_messages=[],
-            )
-            route_decision = retrieval_plan_to_intent_decision(plan)
-
-            run_info["intent_category"] = route_decision.category
-            run_info["answer_mode"] = route_decision.answer_mode
-
-            use_knowledge_base = (
-                plan.use_local_docs
-                or plan.use_academic_search
-                or plan.use_general_web
-            )
-
-            stop_signal = await stop_signal_service.register(effective_request_id, conversation.id, current_user.id)
-
-            local_items: list[Any] = []
-            web_papers: list[dict[str, Any]] = []
-            general_web_results: list[dict[str, Any]] = []
-            deep_reading_context: str | None = None
-            doc_title: str | None = None
-
-            if plan.use_full_document:
-                yield "data: [STATUS] 正在读取文献全文...\n\n"
-                deep_reading_context, doc_title = await retrieve_full_document(
-                    db, document_ids or [], current_user.id
-                )
-                yield "data: [STATUS] 正在生成精读分析...\n\n"
-            elif plan.use_local_docs or plan.use_academic_search:
-                try:
-                    if plan.use_academic_search:
-                        yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
-                    else:
-                        yield "data: [STATUS] 正在检索本地文档...\n\n"
-                    retrieve_start = time.perf_counter()
-                    # 旧版 /chat/stream 无会话历史，plan.retrieval_query 即原问题
-                    local_items, web_papers = await retrieve_context(
-                        db,
-                        plan.retrieval_query or query,
-                        user_id=current_user.id,
-                        research_direction=current_user.research_direction,
-                        document_ids=document_ids,
-                        include_web=plan.use_academic_search,
-                        include_wiki=plan.use_wiki,
-                        max_chunks_per_doc=8 if plan.question_type == "experiment_detail" else 3,
-                        rewrite_query=rewrite_query,
-                        stop_signal=stop_signal,
-                    )
-                    run_info["retrieve_ms"] = int((time.perf_counter() - retrieve_start) * 1000)
-                except Exception:
-                    yield "data: [ERROR] 检索失败，请稍后重试\n\n"
-                    run_payload = await _complete_despite_cancellation(
-                        _finalize_qa_run(
-                            run_info, STATUS_RETRIEVAL_FAILED, error="检索失败，请稍后重试"
-                        )
-                    )
-                    yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-                    await stop_signal_service.unregister(effective_request_id)
-                    return
-            if plan.use_general_web:
-                yield "data: [STATUS] 正在联网检索资料...\n\n"
-                general_web_results = await retrieve_general_web_results(
-                    plan.retrieval_query or query, limit=3
-                )
-            if use_knowledge_base and not plan.use_full_document:
-                yield "data: [STATUS] 正在生成回答...\n\n"
-            # 引用展示由策略计划决定；联网网页检索到结果时始终展示来源，
-            # 避免用户只看到生成回答、却无法确认网页搜索是否实际返回了内容。
-            show_citations = plan.show_citations or bool(general_web_results)
-            _fill_retrieval_stats(
-                run_info,
-                local_items,
-                web_papers,
-                general_web_results,
-                use_knowledge_base=use_knowledge_base,
-                deep_reading_context=deep_reading_context,
-            )
-            # 仅对 knowledge 类做缓存（此端点新建会话，无历史对话，条件天然满足）
-            cache_key2: str | None = None
-            if settings.qa_cache_enabled and route_decision.category == "knowledge":
-                cache_key2 = build_qa_cache_key(
-                    current_user.research_direction, query, web=plan.use_general_web
-                )
-
-        # 开始流式输出
-        try:
-            yield "data: [START]\n\n"
-            # 缓存命中：假流式输出，省去 LLM 调用
-            if cache_key2:
-                cached2 = await get_search_cache().get_json(cache_key2)
-                if cached2 and cached2.get("answer"):
-                    cached_text2: str = cached2["answer"]
-                    for i in range(0, len(cached_text2), 8):
-                        yield f"data: {json.dumps(cached_text2[i:i+8], ensure_ascii=False)}\n\n"
-                    try:
-                        async with AsyncSessionLocal() as _cdb2:
-                            await add_message(
-                                _cdb2,
-                                conversation.id,
-                                "assistant",
-                                cached_text2,
-                                request_id=effective_request_id,
-                            )
-                    except Exception:
-                        logger.exception("保存缓存回答失败")
-                    run_info["cache_hit"] = True
-                    run_payload = await _complete_despite_cancellation(
-                        _finalize_qa_run(run_info, STATUS_CACHED)
-                    )
-                    yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-                    return
-            async for chunk in _stream_answer_for_conversation(
-                conversation.id,
-                query,
-                local_items,
-                web_papers,
-                general_web_results=general_web_results,
-                previous_messages=[],
-                use_knowledge_base=use_knowledge_base,
-                request=request,
-                stop_signal=stop_signal,
-                mode=route_decision.answer_mode,
-                deep_reading_context=deep_reading_context,
-                research_direction=current_user.research_direction,
-                doc_title=doc_title,
-                show_citations=show_citations,
-                cache_key=cache_key2,
-                run_info=run_info,
-                intent_category=route_decision.category,
-                question_type=plan.question_type,
-            ):
-                yield chunk
-        finally:
-            # 断连/停止导致的取消不能阻止停止信号清理；屏蔽取消等待清理完成
-            await _complete_despite_cancellation(
-                stop_signal_service.unregister(effective_request_id)
-            )
-
-    return _build_sse_response(_stream_with_retrieval(), effective_request_id)
 
 
 @router.post("/conversations/{conversation_id}/stop")

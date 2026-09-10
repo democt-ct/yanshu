@@ -115,30 +115,46 @@ async def _check_intent_case(entry: dict[str, Any]) -> list[str]:
     return failures
 
 
-def _check_retrieval_query_case(entry: dict[str, Any]) -> list[str]:
-    """执行单条上下文检索 query 用例。"""
-    from app.routers.chat import _build_contextual_retrieval_query
+async def _check_plan_case(entry: dict[str, Any]) -> list[str]:
+    """校验策略计划：retrieval_query 透传/解析、澄清标志。"""
+    from app.services.intent_service import analyze_query
 
     history = [
         {"role": "user", "content": content}
         for content in (entry.get("history") or [])
     ]
-    retrieval_query = _build_contextual_retrieval_query(entry["query"], history)
+    with _offline_intent_env(entry.get("mock_llm")):
+        _, plan = await analyze_query(
+            entry["query"],
+            include_web=bool(entry.get("include_web", True)),
+            research_direction=entry.get("research_direction"),
+            previous_messages=history,
+        )
 
     failures: list[str] = []
     expected_equals = entry.get("expect_retrieval_equals")
-    if expected_equals is not None and retrieval_query != expected_equals:
+    if expected_equals is not None and plan.retrieval_query != expected_equals:
         failures.append(
-            f"期望检索 query 原样保留 {expected_equals!r}，实际 {retrieval_query!r}"
+            f"期望检索 query 为 {expected_equals!r}，实际 {plan.retrieval_query!r}"
         )
     for substring in entry.get("expect_retrieval_contains") or []:
-        if substring not in retrieval_query:
-            failures.append(f"检索 query 应包含 {substring!r}，实际 {retrieval_query!r}")
+        if substring not in plan.retrieval_query:
+            failures.append(f"检索 query 应包含 {substring!r}，实际 {plan.retrieval_query!r}")
+    expected_clar = entry.get("expect_clarification")
+    if expected_clar is not None and plan.needs_clarification != expected_clar:
+        failures.append(
+            f"期望 needs_clarification={expected_clar}，实际 {plan.needs_clarification}"
+        )
     return failures
 
 
-def _is_retrieval_case(entry: dict[str, Any]) -> bool:
-    return bool(entry.get("history") or entry.get("expect_retrieval_contains") or entry.get("expect_retrieval_equals"))
+def _is_plan_case(entry: dict[str, Any]) -> bool:
+    return bool(
+        entry.get("history")
+        or entry.get("expect_retrieval_contains")
+        or entry.get("expect_retrieval_equals")
+        or "expect_clarification" in entry
+    )
 
 
 async def run_intent_eval(
@@ -165,9 +181,9 @@ async def run_intent_eval(
             continue
         seen_ids.add(case_id)
 
-        if _is_retrieval_case(entry):
+        if _is_plan_case(entry):
             retrieval_total += 1
-            details = _check_retrieval_query_case(entry)
+            details = await _check_plan_case(entry)
             if details:
                 failures.append({"id": case_id, "query": entry["query"], "details": details})
             else:

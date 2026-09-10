@@ -281,6 +281,8 @@ class TestQaRunEndpointRecording:
         mock_conv.document_ids = []
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
@@ -324,6 +326,8 @@ class TestQaRunEndpointRecording:
         mock_cache.set_json = AsyncMock()
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.get_search_cache", return_value=mock_cache), \
@@ -617,6 +621,8 @@ class TestRunEventEmission:
         mock_cache.set_json = AsyncMock()
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
              patch("app.routers.chat.add_message", new_callable=AsyncMock) as mock_add, \
              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.get_search_cache", return_value=mock_cache), \

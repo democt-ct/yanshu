@@ -86,41 +86,6 @@ class TestContextualRecommendationHint:
         assert hint == "推荐医学图像分割论文"
 
 
-class TestContextualRetrievalQuery:
-    """追问场景把历史拼进检索 query；自包含查询保持原样。"""
-
-    def test_follow_up_pronoun_query_uses_history(self):
-        from app.routers.chat import _build_contextual_retrieval_query
-
-        retrieval_query = _build_contextual_retrieval_query(
-            "那它的缺点呢",
-            [
-                {"role": "user", "content": "YOLOv8 的整体架构是怎样的"},
-                {"role": "assistant", "content": "YOLOv8 采用……"},
-            ],
-        )
-
-        assert "YOLOv8 的整体架构是怎样的" in retrieval_query
-        assert "那它的缺点呢" in retrieval_query
-
-    def test_self_contained_query_unchanged(self):
-        """含"相关"但不带指代的自包含查询不应被历史污染。"""
-        from app.routers.chat import _build_contextual_retrieval_query
-
-        retrieval_query = _build_contextual_retrieval_query(
-            "金属表面缺陷检测相关论文",
-            [{"role": "user", "content": "我在研究医学图像分割"}],
-        )
-
-        assert retrieval_query == "金属表面缺陷检测相关论文"
-
-    def test_no_history_returns_original_query(self):
-        from app.routers.chat import _build_contextual_retrieval_query
-
-        assert _build_contextual_retrieval_query("那它的缺点呢", []) == "那它的缺点呢"
-        assert _build_contextual_retrieval_query("那它的缺点呢", None) == "那它的缺点呢"
-
-
 @pytest.fixture
 def mock_user():
     """构造一个已认证的测试用户。"""
@@ -213,7 +178,10 @@ class TestStreamChat:
 
         from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
-        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.record_qa_run", new_callable=AsyncMock), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
@@ -256,7 +224,9 @@ class TestStreamChat:
         mock_conv.document_ids = []
         web_results = [{"title": "YOLO docs", "url": "https://example.com/yolo", "snippet": "YOLO"}]
 
-        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_general_web_results", new_callable=AsyncMock) as mock_web, \
@@ -305,7 +275,9 @@ class TestStreamChat:
         mock_conv.id = conv_id
         mock_conv.document_ids = []
 
-        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_general_web_results", new_callable=AsyncMock) as mock_web, \
@@ -718,7 +690,7 @@ class TestRetrievalFailureSSE:
         mock_conv.id = conv_id
         mock_conv.document_ids = []
 
-        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create,              patch("app.routers.chat.add_message", new_callable=AsyncMock),              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream,              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create,              patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv),              patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]),              patch("app.routers.chat.add_message", new_callable=AsyncMock),              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream,              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
             mock_route.return_value = (
                 QueryAnalysis("test query", "concept", True, True, False, False, False, False, False, "normal", 0.9, None, ("test",)),
