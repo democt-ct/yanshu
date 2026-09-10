@@ -5,13 +5,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.services.intent_service import (
-    classify_chat_route,
     classify_intent,
-    force_web_search,
     is_recent_request,
     is_recommendation_request,
-    needs_knowledge_base,
-    should_use_web_search_for_chat,
 )
 
 
@@ -64,80 +60,10 @@ class TestIsRecentRequest:
         assert is_recent_request("") is False
 
 
-class TestForceWebSearch:
-    """force_web_search 已废弃，始终返回 False。"""
-
-    def test_force_web_always_false(self):
-        assert force_web_search("object detection paper") is False
-        assert force_web_search("深度学习模型") is False
-        assert force_web_search("你好") is False
-        assert force_web_search("谢谢") is False
 
 
-class TestNeedsKnowledgeBase:
-    @pytest.mark.asyncio
-    async def test_plain_concept_question_does_not_need_kb_by_default(self):
-        assert await needs_knowledge_base("什么是 YOLO") is False
-
-    @pytest.mark.asyncio
-    async def test_related_literature_question_needs_kb_by_rule(self):
-        assert await needs_knowledge_base("有没有相关的文献") is True
-        assert await needs_knowledge_base("目标检测有没有相关的论文") is True
-
-    @pytest.mark.asyncio
-    async def test_recommendation_request_needs_kb_for_non_chat_callers(self):
-        assert await needs_knowledge_base("推荐几篇目标检测论文") is True
-        assert await needs_knowledge_base("有没有顶刊顶会的文章") is True
-
-    @pytest.mark.asyncio
-    async def test_greeting_does_not_need_kb(self):
-        assert await needs_knowledge_base("你好") is False
 
 
-class TestChatRouteDecision:
-    @pytest.mark.asyncio
-    async def test_greeting_is_casual_without_retrieval(self):
-        decision = await classify_chat_route("你好", include_web=True)
-        assert decision.mode == "casual"
-        assert decision.use_general_web is False
-        assert decision.use_academic_search is False
-
-    @pytest.mark.asyncio
-    async def test_plain_knowledge_answers_without_web_by_default(self):
-        """常规概念问答默认不联网，直接由模型自身知识回答。"""
-        decision = await classify_chat_route("什么是 YOLO", include_web=True)
-        assert decision.mode == "general_llm"
-        assert decision.use_general_web is False
-        assert decision.use_academic_search is False
-
-    @pytest.mark.asyncio
-    async def test_plain_knowledge_uses_llm_when_web_disabled(self):
-        decision = await classify_chat_route("什么是 YOLO", include_web=False)
-        assert decision.mode == "general_llm"
-        assert decision.use_general_web is False
-        assert decision.use_academic_search is False
-
-    @pytest.mark.asyncio
-    async def test_realtime_question_uses_general_web_when_enabled(self):
-        """新架构将 realtime_web 并入 general_web，实时问题与普通知识走同一联网路径。"""
-        decision = await classify_chat_route("当前 FastAPI 最新版本是什么", include_web=True)
-        assert decision.mode in ("realtime_web", "general_web")
-        assert decision.use_general_web is True
-        assert decision.use_academic_search is False
-
-    @pytest.mark.asyncio
-    async def test_literature_question_uses_academic_search_not_general_web(self):
-        decision = await classify_chat_route("目标检测有没有相关的文献", include_web=True)
-        assert decision.mode == "academic_answer"
-        assert decision.use_general_web is False
-        assert decision.use_academic_search is True
-
-    def test_general_web_rule_excludes_academic_requests(self):
-        assert should_use_web_search_for_chat("什么是 YOLO", include_web=True) is False
-        assert should_use_web_search_for_chat("YOLO 最新版本是什么", include_web=True) is True
-        assert should_use_web_search_for_chat("有没有相关的文献", include_web=True) is False
-        assert should_use_web_search_for_chat("推荐几篇目标检测论文", include_web=True) is False
-        assert should_use_web_search_for_chat("你好", include_web=True) is False
 
 
 class TestClassifyIntent:

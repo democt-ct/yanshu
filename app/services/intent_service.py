@@ -442,31 +442,6 @@ def retrieval_plan_to_intent_decision(plan: RetrievalPlan) -> IntentDecision:
     )
 
 
-def _analysis_to_legacy_decision(analysis: QueryAnalysis) -> IntentDecision:
-    """兼容旧调用方：原子分析映射为 IntentDecision。"""
-    mode = {
-        "document_qa": "deep_reading" if analysis.needs_full_document else "default",
-        "survey": "survey",
-        "recommendation": "recommendation",
-        "writing": "writing",
-    }.get(analysis.question_type, "default")
-    if analysis.needs_clarification:
-        mode = "default"
-    category = "casual" if analysis.question_type == "unclear" and not any(
-        (analysis.needs_local_docs, analysis.needs_academic_search, analysis.needs_general_web)
-    ) else "literature" if any(
-        (analysis.needs_local_docs, analysis.needs_academic_search, analysis.needs_full_document)
-    ) else "knowledge"
-    return IntentDecision(
-        category,
-        mode,
-        analysis.needs_local_docs,
-        analysis.needs_academic_search,
-        analysis.needs_general_web,
-        "; ".join(analysis.reasons) or "原子化策略",
-    )
-
-
 def _build_retrieval_plan(
     analysis: QueryAnalysis,
     *,
@@ -906,100 +881,6 @@ async def classify_intent(
 # 向后兼容层（供现有 chat.py 和测试使用，逐步迁移）
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class ChatRouteDecision:
-    """向后兼容的路由决策（保留旧字段，内部由 IntentDecision 驱动）。"""
-    mode: str
-    use_general_web: bool
-    use_academic_search: bool
-    use_local_docs: bool
-    reason: str
-
-
-async def classify_chat_route(
-    query: str, include_web: bool, research_direction: str | None = None
-) -> ChatRouteDecision:
-    """向后兼容包装：返回 ChatRouteDecision（mode 字段供旧测试使用）。"""
-    decision = await classify_intent(query, include_web, research_direction)
-
-    if decision.category == "casual":
-        return ChatRouteDecision("casual", False, False, False, decision.reason)
-
-    if decision.answer_mode == "recommendation":
-        return ChatRouteDecision("paper_recommendation", False, True, False, decision.reason)
-
-    if decision.category == "literature":
-        mode_name = "academic_answer"
-        if decision.answer_mode == "deep_reading":
-            mode_name = "document_rag"
-        return ChatRouteDecision(
-            mode_name,
-            False,
-            decision.use_academic_search,
-            decision.use_local_docs,
-            decision.reason,
-        )
-
-    # knowledge
-    if not include_web or not decision.use_general_web:
-        return ChatRouteDecision("general_llm", False, False, False, decision.reason)
-
-    return ChatRouteDecision("general_web", True, False, False, decision.reason)
-
-
-def should_show_citations(query: str, intent: "IntentDecision") -> bool:
-    """判断当前问答是否需要对用户显示引用列表。
-
-    只有用户明确要求文献推荐/检索/综述/写作辅助时才显示 [1][2] 引用列表。
-    普通学术问答即使内部用了本地文献辅助回答，也不对用户展示引用标记。
-    精读模式通过独立的"分析来源"行标注，不走引用列表。
-    """
-    if intent.answer_mode == "recommendation":
-        return True
-    if intent.answer_mode in ("survey", "writing"):
-        return True
-    if intent.answer_mode == "deep_reading":
-        return False  # 精读走"分析来源"标注，不走编号引用
-    # 明确的文献检索意图（"帮我找论文" / "搜相关文献"等）
-    return bool(_has_retrieval_intent(query.strip().lower()))
-
-
-async def needs_knowledge_base(query: str) -> bool:
-    """向后兼容：判断是否需要检索知识库。"""
-    decision = await classify_intent(query, include_web=True)
-    return decision.category == "literature"
-
-
-def is_non_knowledge_query(query: str) -> bool:
-    """判断是否为寒暄/闲聊，不应触发检索。"""
-    lower = query.strip().lower()
-    return not lower or bool(_NON_KNOWLEDGE_REGEX.search(lower))
-
-
-def should_use_web_search_for_chat(query: str, include_web: bool) -> bool:
-    """向后兼容：判断是否应为常规知识问答启用普通网页检索。
-
-    注意：此函数为同步版，只做规则快速判断。
-    """
-    if not include_web or not query.strip():
-        return False
-    if is_non_knowledge_query(query):
-        return False
-    if is_recommendation_request(query) or is_deep_reading_request(query):
-        return False
-    # 明确文献检索意图走学术路径，不走普通网页
-    if _has_retrieval_intent(query.strip().lower()):
-        return False
-    # 常规知识问答只有命中时效/版本/事实核验信号才联网
-    return _needs_web_retrieval(query)
-
-
-def force_web_search(query: str) -> bool:
-    """向后兼容：已废弃，始终返回 False。
-
-    联网行为现在由 classify_intent 的 use_general_web 字段控制。
-    """
-    return False
 
 
 # ---------------------------------------------------------------------------
