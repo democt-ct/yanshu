@@ -74,6 +74,7 @@ def serialize_qa_run(run: QaRun) -> dict[str, Any]:
         "validation_passed": run.validation_passed,
         "validation_issues": run.validation_issues or [],
         "error": run.error,
+        "error_stage": run.error_stage,
         "feedback": run.feedback,
         "feedback_reason": run.feedback_reason,
         "feedback_note": run.feedback_note,

@@ -57,6 +57,8 @@ class QaRun(BaseModel):
     # 结果：completed / stopped / failed / retrieval_failed / cached
     status: Mapped[str] = mapped_column(String(20), index=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 出错环节：analysis / retrieval / generation / validation / persist（可追溯来源）
+    error_stage: Mapped[str | None] = mapped_column(String(30), nullable=True)
 
     # 用户反馈（反馈闭环数据基座）：helpful / unhelpful，未反馈为 NULL
     feedback: Mapped[str | None] = mapped_column(String(20), nullable=True)

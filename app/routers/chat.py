@@ -584,12 +584,14 @@ async def _stream_answer_for_conversation(
         generation_failed = True
         if run_info is not None:
             run_info["error"] = str(exc)
+            run_info["error_stage"] = "generation"
         logger.warning("流式生成失败（LLM）: %s", exc)
         yield f"data: [ERROR] {exc}\n\n"
     except Exception:
         generation_failed = True
         if run_info is not None:
             run_info["error"] = "生成回答时出现错误，请稍后重试"
+            run_info["error_stage"] = "generation"
         logger.exception("流式生成失败")
         yield "data: [ERROR] 生成回答时出现错误，请稍后重试\n\n"
     finally:
@@ -627,6 +629,9 @@ async def _stream_answer_for_conversation(
                     )
             except Exception:
                 logger.exception("保存助手消息失败")
+                if run_info is not None:
+                    run_info["error_stage"] = "persist"
+                    run_info.setdefault("error", "消息落库失败")
         # 普通知识问答成功生成后写入缓存（未被中断、未失败、有实际内容）
         if (
             cache_key
@@ -1106,6 +1111,7 @@ async def _qa_event_stream(
                 run_info["retrieve_ms"] = int((time.perf_counter() - retrieve_start) * 1000)
             except Exception:
                 yield "data: [ERROR] 检索失败，请稍后重试\n\n"
+                run_info["error_stage"] = "retrieval"
                 run_payload = await _complete_despite_cancellation(
                     _finalize_qa_run(
                         run_info, STATUS_RETRIEVAL_FAILED, error="检索失败，请稍后重试"
