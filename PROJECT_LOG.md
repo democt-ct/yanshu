@@ -1,5 +1,35 @@
 # 项目修改日志
 
+## 2026-09-11 代码结构审查整改（P0-P2 依次落地）
+
+代码结构审查发现 6 个文件超出 AGENTS.md 的 400 行红线，chat.py 双流水线分叉为
+最大风险。按优先级依次整改：
+
+- **P0 双流水线合一（chat.py 1711→1397 行）**：新增 `_qa_event_stream` 统一 SSE
+  编排（分析→检索→生成→落库→澄清→灰区推荐，全系统唯一一份），两个流式端点
+  变薄包装（差异仅在会话是否新建/有无历史）。顺带修复投机 embedding 与
+  plan.resolved_query 不一致的隐患（不一致时取消重嵌）。删除已被 plan 接管的
+  `_build_contextual_retrieval_query`。
+- **P1 intent_service 删除无调用方兼容层（1071→952 行）**：
+  classify_chat_route/ChatRouteDecision/should_show_citations/needs_knowledge_base/
+  is_non_knowledge_query/should_use_web_search_for_chat/force_web_search/
+  _analysis_to_legacy_decision 全部移除（P0 后均无业务调用方），
+  analyze_query→RetrievalPlan 成为唯一入口。
+- **P1 RAG prompt 抽离（rag_service 2004→1824 行）**：8 个 prompt 常量迁至
+  `rag_prompts.py`，原模块 re-export 保持历史导入路径兼容。
+- **P2 chat.html 内联样式迁入 `static/css/chat.css`（1219→198 行）**。
+- **测试**：意图黄金集 runner 的指代用例改走 plan 断言（rq-01/02 改为原子 mock，
+  新增澄清标志校验）；旧流水线用例补 get_conversation/get_messages patch；
+  删除 14 个废弃 helper 的测试。教训：pip 全局配置含失效镜像（pypi.mirrors.bfu）
+  会让清华/阿里源安装中断，用 `PIP_CONFIG_FILE` 指向空配置隔离；
+  Write 工具写代码文件时 `
+` 需双写转义。
+- **验证**：每步 ruff 零告警 + 全量 pytest（最终 **592 passed, 1 skipped**，
+  较整改前 -14 个废弃测试）；本地 Docker 全栈健康。
+- **遗留**：rag_service 剩余 1824 行的检索/生成进一步分模块（本次已完成 prompts
+  抽离，收益最大的部分）；research_agent 保持独立计划（设计如此）；
+  本地 5 个 commit 未推送。
+
 ## 2026-09-09 策略基座收口：全路径统一 + 反馈/回答结构基座
 
 - **全问答路径统一到原子策略**：旧 `/chat/stream` 与文献库洞察不再走
