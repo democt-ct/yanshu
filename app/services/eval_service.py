@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 from uuid import UUID
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,13 +59,19 @@ async def list_eval_runs(
     *,
     page: int = 1,
     per_page: int = 20,
+    created_by: UUID | None = None,
 ) -> tuple[list[EvalRun], int]:
-    """分页列出评测运行记录（按创建时间倒序）。"""
-    total = await db.scalar(select(func.count()).select_from(EvalRun))
+    """分页列出评测运行记录（按创建时间倒序；created_by 非空时仅看本人）。"""
+    count_stmt = select(func.count()).select_from(EvalRun)
+    if created_by is not None:
+        count_stmt = count_stmt.where(EvalRun.created_by == created_by)
+    total = await db.scalar(count_stmt)
     total = int(total or 0)
+    stmt = select(EvalRun).order_by(EvalRun.created_at.desc())
+    if created_by is not None:
+        stmt = stmt.where(EvalRun.created_by == created_by)
     stmt = (
-        select(EvalRun)
-        .order_by(EvalRun.created_at.desc())
+        stmt
         .offset((page - 1) * per_page)
         .limit(per_page)
     )
