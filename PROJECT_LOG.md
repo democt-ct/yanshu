@@ -1,5 +1,35 @@
 # 项目修改日志
 
+## 2026-09-11 LLM 切换商汤尝试：配额不足回退 DeepSeek + 事故恢复记录
+
+- **切换尝试**：商汤 token.sensenova.cn/v1（OpenAI 兼容，sensenova-6.8-flash-lite）
+  直连验证通过（含 reasoning_effort 参数、中文问答、流式）；但该 key 的
+  **RPM/TPM 配额极低**——连续两三个请求即触发 429 "inference exceeds tpm/rpm
+  limit"，多用户场景不可用。
+- **回退**：切回 DeepSeek。**事故与恢复（如实记录）**：改写 .env 时用商汤 key
+  覆盖了原 DeepSeek key，回退时才发现真实 key 未留底，首次恢复用了占位值导致
+  401；最终从仍存活的旧 celery-beat 容器元数据（docker inspect Config.Env）
+  找回原始 key 并恢复服务（管道验证 317 tokens 正常）。
+- **教训**：①轮换密钥前必须先备份旧值；②compose 的 env_file 在容器创建时固化，
+  `restart` 不重读 .env，改配置必须 `up -d --force-recreate`（本次商汤切换
+  "看似生效实则仍走 DeepSeek"即踩此坑）。
+- **商汤配置已注释保留在 .env**（SENSETIME_LLM_*），控制台提升 RPM/TPM 配额后
+  改三行即可切回；也可做"商汤主 + DeepSeek 429 自动兜底"双通道（待定）。
+
+## 2026-09-11 修复：登录/注册验证码不显示（Jinja2 块外内容被丢弃）
+
+- **现象**：登录页验证码框空白，无字符显示；浏览器实测确认验证码脚本从未执行
+  （6 个 script 块中均无验证码代码，全局 captchaId 未定义）。
+- **根因**：`login.html`/`register.html` 均继承 `base.html`，验证码脚本被追加在
+  **`{% endblock %}` 之后**——Jinja2 继承模板中块外内容不参与渲染，直接丢弃。
+- **修复**：验证码脚本移入各页 `{% block extra_js %}` 块内（register 原散落在块外的
+  脚本文本一并包裹 `<script>` 移入）；顺带修复 login 修复过程中产生的
+  `<script><script>` 嵌套。
+- **验证**：Tabbit 浏览器实测——login 渲染验证码 "fvp8"、register 渲染 "wgfe"，
+  captcha_id 隐藏域回填，无页面脚本错误；全量 pytest 595 passed。
+- **教训**：Jinja2 继承模板中，任何新增脚本/内容必须放进对应 block，
+  文件末尾追加的内容（endblock 之后）会被静默丢弃，不报任何错误。
+
 ## 2026-09-11 502 排障：nginx 上游 IP 缓存漂移 + 动态解析加固
 
 - **现象**：浏览器访问 127.0.0.1 报 502；app 直连 127.0.0.1:8000 正常（200）。
