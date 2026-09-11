@@ -240,6 +240,12 @@ async def compute_qa_metrics(db: AsyncSession, days: int = 7) -> dict[str, Any]:
     feedback_count = sum(1 for r in runs if r.feedback)
     feedback_helpful = sum(1 for r in runs if r.feedback == "helpful")
 
+    # 出错环节分布：按 error_stage 聚合失败请求，定位高频故障环节
+    error_stage_dist: dict[str, int] = {}
+    for r in runs:
+        if r.error_stage:
+            error_stage_dist[r.error_stage] = error_stage_dist.get(r.error_stage, 0) + 1
+
     latencies = sorted(r.total_ms for r in runs if r.total_ms is not None)
 
     status_dist: dict[str, int] = {}
@@ -261,6 +267,7 @@ async def compute_qa_metrics(db: AsyncSession, days: int = 7) -> dict[str, Any]:
             validation_failed / len(validated) if validated else 0.0
         ),
         "stop_rate": stopped / total if total else 0.0,
+        "error_stage_dist": error_stage_dist,
         "feedback_count": feedback_count,
         "feedback_helpful_rate": (
             feedback_helpful / feedback_count if feedback_count else 0.0

@@ -45,6 +45,9 @@
 </div>
 <div class="row">
     {{ rate_card('停止率', metrics.stop_rate) }}
+    {% if metrics.error_stage_dist %}
+    {{ metric_card('出错环节', metrics.error_stage_dist | dictsort | map('join', '：') | join('、')) }}
+    {% endif %}
     {{ metric_card('用户反馈', metrics.feedback_count ~ ' 次（好评率 ' ~ ((metrics.feedback_helpful_rate * 100) | round(0) | int) ~ '%）' if metrics.feedback_count else '暂无反馈') }}
     {{ metric_card('P50 延迟', (metrics.p50_ms ~ ' ms') if metrics.p50_ms is not none else '-') }}
     {{ metric_card('P95 延迟', (metrics.p95_ms ~ ' ms') if metrics.p95_ms is not none else '-') }}

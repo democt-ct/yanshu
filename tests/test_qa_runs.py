@@ -13,6 +13,7 @@ from app.models.document_chunk import DocumentChunk
 from app.models.qa_run import QaRun
 from app.models.user import User
 from app.models.wiki_page import WikiPage
+from app.services.qa_run_service import compute_qa_metrics
 
 
 @pytest.fixture
@@ -368,8 +369,6 @@ class TestQaMetrics:
     @pytest.mark.asyncio
     async def test_metrics_aggregation(self):
         """已知数据下的百分比与分位数。"""
-        from app.services.qa_run_service import compute_qa_metrics
-
         runs = [
             _make_run(total_ms=100, cache_hit=True, status="cached", validation_passed=None),
             _make_run(total_ms=200, no_context=True, validation_passed=None),
@@ -392,8 +391,6 @@ class TestQaMetrics:
     @pytest.mark.asyncio
     async def test_metrics_empty(self):
         """无数据时比率为 0、分位数为 None，不抛除零。"""
-        from app.services.qa_run_service import compute_qa_metrics
-
         metrics = await compute_qa_metrics(self._db_with_runs([]), days=7)
         assert metrics["total"] == 0
         assert metrics["cache_hit_rate"] == 0.0
@@ -921,3 +918,37 @@ class TestQaFeedback:
             )
 
         assert exc_info.value.status_code == 422
+
+
+class TestMetricsPageRendering:
+    """指标页渲染：error_stage 分布与反馈卡片。"""
+
+    @pytest.mark.asyncio
+    async def test_metrics_page_renders_with_error_stages(self, authenticated_client, mock_user):
+        fake_metrics = {
+            "days": 7,
+            "total": 2,
+            "cache_hit_rate": 0.0,
+            "no_context_rate": 0.0,
+            "validated_count": 0,
+            "validation_failure_rate": 0.0,
+            "stop_rate": 0.0,
+            "feedback_count": 1,
+            "feedback_helpful_rate": 1.0,
+            "error_stage_dist": {"retrieval": 2, "generation": 1},
+            "p50_ms": 100,
+            "p95_ms": 200,
+            "status_dist": {},
+            "direction_dist": {},
+            "status_labels": {},
+        }
+        with patch(
+            "app.routers.qa_runs.compute_qa_metrics",
+            new=AsyncMock(return_value=fake_metrics),
+        ):
+            response = authenticated_client.get("/qa-runs/metrics")
+
+        assert response.status_code == 200
+        assert "retrieval：2" in response.text
+        assert "generation：1" in response.text
+        assert "好评率" in response.text
