@@ -1,5 +1,19 @@
 # 项目修改日志
 
+## 2026-09-11 结构整改第二批：观测 UI 补齐 + search_service 拆包
+
+- **观测 UI 补齐**：qa_runs 详情页错误卡片显示出错环节徽章（retrieval/generation/
+  persist → 中文），指标页新增用户反馈卡片（反馈数 + 好评率）。
+- **search_service 拆包（2076→1607 行）**：6 个上游来源客户端（arXiv/Semantic
+  Scholar/Crossref/DBLP/PubMed）+ 重试机制 + DOI/落地页归一化 helper（22 个顶层
+  定义，约 470 行）抽至 `app/services/academic_sources.py`；search_service 顶部
+  re-export 保持全部历史导入路径，业务调用方与大部分测试零改动。
+- **测试**：搬移客户端的用例 patch 目标更新为 academic_sources.get_async_client
+  （search_searxng 仍留在 search_service，目标不变）。
+- **验证**：ruff 零告警；全量 pytest **595 passed, 1 skipped**。
+- **遗留**：search_service 剩余 1607 行为编排/融合/排序/统一入口，职责内聚度
+  可接受；如继续拆分建议按"relevance 排序 / unified 编排"再分两块（低优先级）。
+
 ## 2026-09-11 LLM 切换商汤尝试：配额不足回退 DeepSeek + 事故恢复记录
 
 - **切换尝试**：商汤 token.sensenova.cn/v1（OpenAI 兼容，sensenova-6.8-flash-lite）
