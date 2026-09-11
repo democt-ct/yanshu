@@ -75,6 +75,32 @@
 
 {% block extra_js %}
 <script>
+// 图形验证码：加载/刷新（一次性 token，提交后无论成败均需刷新）
+var captchaId = "";
+function refreshCaptcha() {
+    fetch("/auth/captcha").then(function (r) { return r.json(); }).then(function (d) {
+        captchaId = d.captcha_id;
+        var idInput = document.getElementById("captcha_id");
+        if (idInput) idInput.value = captchaId;
+        var box = document.getElementById("captcha-img");
+        if (box) box.innerHTML = d.svg;
+    });
+}
+document.addEventListener("DOMContentLoaded", function () {
+    refreshCaptcha();
+    var btn = document.getElementById("captcha-refresh");
+    if (btn) btn.addEventListener("click", refreshCaptcha);
+    var box = document.getElementById("captcha-img");
+    if (box) box.addEventListener("click", refreshCaptcha);
+    var form = document.getElementById("login-form") || document.getElementById("register-form");
+    if (form) {
+        form.addEventListener("htmx:afterRequest", function () {
+            refreshCaptcha();
+        });
+    }
+});
+</script>
+<script>
 (function() {
     const passwordInput = document.getElementById('password');
     const toggleBtn = document.getElementById('toggle-password');
@@ -105,30 +131,3 @@
 })();
 </script>
 {% endblock %}
-
-// 图形验证码：加载/刷新（一次性 token，提交后无论成败均需刷新）
-var captchaId = "";
-function refreshCaptcha() {
-    fetch("/auth/captcha").then(function (r) { return r.json(); }).then(function (d) {
-        captchaId = d.captcha_id;
-        var idInput = document.getElementById("captcha_id");
-        if (idInput) idInput.value = captchaId;
-        var box = document.getElementById("captcha-img");
-        if (box) box.innerHTML = d.svg;
-    });
-}
-document.addEventListener("DOMContentLoaded", function () {
-    refreshCaptcha();
-    var btn = document.getElementById("captcha-refresh");
-    if (btn) btn.addEventListener("click", refreshCaptcha);
-    var box = document.getElementById("captcha-img");
-    if (box) box.addEventListener("click", refreshCaptcha);
-    var form = document.getElementById("login-form") || document.getElementById("register-form");
-    if (form) {
-        form.addEventListener("htmx:afterRequest", function () {
-            // 失败/成功后都换新码（成功会跳转，无所谓）
-            refreshCaptcha();
-        });
-    }
-});
-

@@ -145,8 +145,7 @@
     });
 })();
 </script>
-{% endblock %}
-
+<script>
 // 图形验证码：加载/刷新（一次性 token，提交后无论成败均需刷新）
 var captchaId = "";
 function refreshCaptcha() {
@@ -172,4 +171,6 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 });
+</script>
+{% endblock %}
 
