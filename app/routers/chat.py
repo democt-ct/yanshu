@@ -723,7 +723,10 @@ async def _stream_recommendation_summary(
                     line = line[6:]
                 try:
                     data = json.loads(line)
-                    delta = data.get("choices", [{}])[0].get("delta", {})
+                    choices = data.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta", {})
                     token = delta.get("content", "")
                     if token:
                         yield token

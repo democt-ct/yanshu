@@ -1578,7 +1578,10 @@ async def _stream_llm_with_retry(
                         data: dict[str, Any] = json.loads(line)
                     except Exception:
                         continue
-                    delta = data.get("choices", [{}])[0].get("delta", {})
+                    choices = data.get("choices") or []
+                    if not choices:
+                        continue  # 部分供应商（如商汤）流末尾有空 choices 的 usage 块
+                    delta = choices[0].get("delta", {})
                     content = delta.get("content")
                     # reasoning_content 是供应商返回的内部推理，不属于面向用户的回答。
                     # 无论 content 是否暂时为空，都不能把它回传或持久化到会话记录中。
