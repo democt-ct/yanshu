@@ -63,7 +63,7 @@ class TestSearchPubmed:
         client = MagicMock()
         client.get = AsyncMock(side_effect=[esearch, efetch])
 
-        with patch("app.services.search_service.get_async_client", return_value=client):
+        with patch("app.services.academic_sources.get_async_client", return_value=client):
             papers = await search_pubmed("medical image segmentation", limit=5)
 
         assert len(papers) == 1
@@ -84,7 +84,7 @@ class TestSearchPubmed:
         client = MagicMock()
         client.get = AsyncMock(return_value=esearch)
 
-        with patch("app.services.search_service.get_async_client", return_value=client):
+        with patch("app.services.academic_sources.get_async_client", return_value=client):
             papers = await search_pubmed("segmentation", from_year=2024)
 
         assert papers == []
@@ -101,7 +101,7 @@ class TestSearchPubmed:
         client = MagicMock()
         client.get = AsyncMock(side_effect=[esearch, efetch])
 
-        with patch("app.services.search_service.get_async_client", return_value=client):
+        with patch("app.services.academic_sources.get_async_client", return_value=client):
             assert await search_pubmed("segmentation") == []
 
 
@@ -112,7 +112,7 @@ class TestCrossrefFilter:
         client = MagicMock()
         client.get = AsyncMock(return_value=response)
 
-        with patch("app.services.search_service.get_async_client", return_value=client):
+        with patch("app.services.academic_sources.get_async_client", return_value=client):
             await search_crossref("defect detection")
 
         params = client.get.await_args.kwargs["params"]
