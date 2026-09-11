@@ -1,5 +1,20 @@
 # 项目修改日志
 
+## 2026-09-11 502 排障：nginx 上游 IP 缓存漂移 + 动态解析加固
+
+- **现象**：浏览器访问 127.0.0.1 报 502；app 直连 127.0.0.1:8000 正常（200）。
+- **根因**：nginx `upstream app { server app:8000; }` 启动时解析一次主机名并缓存 IP；
+  当天重启 app/celery 容器后容器 IP 变化，nginx（17h 未重启）仍连接旧 IP
+  `172.19.0.8:8000` → `connect() Host is unreachable` → 502。
+- **处理**：① 重启 nginx 立即恢复；② **配置加固**——改用
+  `resolver 127.0.0.11 valid=10s`（Docker 内置 DNS）+ server 块内
+  `set $app_upstream http://app:8000;` + `proxy_pass $app_upstream;`（4 处 location），
+  每次请求动态解析，此后 app 容器重启不再触发 502。注意 `set` 只能在 server/location
+  上下文，放 http 层会导致 nginx 拒启（首次踩坑已回滚修正）。
+- **验证**：root/login/health 均 200，app/celery/nginx 全部 healthy。
+- **教训**：重启 app/celery（IP 漂移）后若 nginx 出现 502 且直连 8000 正常，
+  优先怀疑 nginx 上游 IP 缓存——以后有动态解析不再复发。
+
 ## 2026-09-11 学生侧功能收口：反馈闭环 UI + Wiki 角色门控
 
 - **回答反馈按钮（学生侧最后一块）**：实时回答的观测条与历史消息操作行均新增
