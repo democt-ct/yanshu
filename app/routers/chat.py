@@ -164,17 +164,20 @@ def _truncate_messages(
 async def _compress_old_messages(
     old_messages: list[dict[str, str]],
 ) -> dict[str, str] | None:
-    """调用 LLM 将早期对话压缩为一段摘要，以系统消息形式注入后续上下文。
+    """将早期对话压缩为结构化实体记忆卡（主题/方法/数据集/结论/未决问题）。
 
-    失败时静默返回 None，调用方退回简单截断。
+    以系统消息形式注入后续上下文（生成与查询理解共用）。失败时静默返回
+    None，调用方退回简单截断。推理型模型（商汤）reasoning 先耗预算，
+    max_tokens 需预留 content 空间。
     """
+    import json as _json
+
     if not old_messages or not settings.llm_api_key:
         return None
 
     from app.services.http_client import get_async_client
 
-    # 将所有早期消息都纳入压缩，而不是只取末尾12条；
-    # 用字符预算保护，避免单次 LLM 调用输入过长
+    # 将所有早期消息都纳入压缩；用字符预算保护，避免单次 LLM 调用输入过长
     lines = [
         f"{'用户' if m['role'] == 'user' else 'AI'}: {m['content'][:400]}"
         for m in old_messages
@@ -183,8 +186,18 @@ async def _compress_old_messages(
     if len(conversation_text) > 6000:
         conversation_text = conversation_text[:6000] + "\n[早期对话已截断]"
     prompt = (
-        "以下是一段学术问答对话的早期内容，请用 2~3 句话总结其中讨论的核心主题、"
-        "关键结论和尚未解决的问题，供后续对话参考。请直接输出摘要，不加任何前缀。\n\n"
+        "你是实验室问答的对话记忆整理器。请把下面的早期对话整理成结构化记忆卡，"
+        "只输出 JSON（不要 markdown 代码块）：\n"
+        '{'
+        '\n  "topic": "这段对话讨论的主题（一句话）",'
+        '\n  "methods": ["讨论过的具体方法/模型名（保留原文）"],'
+        '\n  "datasets": ["提到的数据集名"],'
+        '\n  "conclusions": ["已达成的结论或事实，优先保留具体数值"],'
+        '\n  "open_questions": ["尚未解决的问题"],'
+        '\n  "summary": "300字以内的连贯摘要，保留关键数值"'
+        '\n}'
+        '\n\n'
+        "规则：只依据对话内容，不要杜撰；没有的维度留空数组。\n\n"
         f"{conversation_text}"
     )
     try:
@@ -196,19 +209,43 @@ async def _compress_old_messages(
                 "model": settings.llm_model,
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
-                "temperature": 0.3,
-                "max_tokens": 200,
+                "temperature": 0.2,
+                # 推理型模型（商汤）reasoning 先耗预算，需预留 content 空间
+                "max_tokens": 1500,
             },
-            timeout=10.0,
+            timeout=15.0,
         )
         resp.raise_for_status()
-        data = resp.json()
-        summary = data["choices"][0]["message"]["content"].strip()
-        if summary:
-            return {"role": "system", "content": f"【早期对话摘要】{summary}"}
+        content = resp.json()["choices"][0]["message"]["content"].strip()
+        if not content:
+            return None
+
+        card_text = f"【早期对话记忆】\n{content}"
+        # 结构化卡片优先；JSON 解析失败时退化为平铺文本摘要（不丢信息）
+        try:
+            cleaned = _re.sub(
+                r"^```(?:json)?\s*|\s*```$", "", content
+            )
+            card = _json.loads(cleaned)
+            if isinstance(card, dict) and card.get("topic"):
+                parts = [f"主题：{card['topic']}"]
+                if card.get("methods"):
+                    parts.append("讨论方法：" + "、".join(map(str, card["methods"])))
+                if card.get("datasets"):
+                    parts.append("数据集：" + "、".join(map(str, card["datasets"])))
+                if card.get("conclusions"):
+                    parts.append("已确认结论：" + "；".join(map(str, card["conclusions"])))
+                if card.get("open_questions"):
+                    parts.append("未决问题：" + "；".join(map(str, card["open_questions"])))
+                if card.get("summary"):
+                    parts.append(f"摘要：{card['summary']}")
+                card_text = "【早期对话记忆】\n" + "\n".join(parts)
+        except (_json.JSONDecodeError, ValueError):
+            logger.warning("对话记忆卡 JSON 解析失败，退化为平铺摘要")
+        return {"role": "system", "content": card_text}
     except Exception as exc:
-        logger.warning("对话历史压缩失败，退回简单截断: %s", exc)
-    return None
+        logger.warning("早期对话压缩失败: %s", exc)
+        return None
 
 
 async def _smart_truncate_messages(

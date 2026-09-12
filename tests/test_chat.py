@@ -878,3 +878,76 @@ class TestValidationNoticePersistence:
         cached_payload = mock_cache.set_json.await_args.args[1]
         assert "校验提示" in cached_payload["answer"]
         assert any("[DONE]" in event for event in events)
+
+class TestCompressMemoryCard:
+    """早期对话压缩为结构化实体记忆卡。"""
+
+    @staticmethod
+    def _fake_llm(content):
+        resp = MagicMock()
+        resp.json.return_value = {"choices": [{"message": {"content": content}}]}
+        client = MagicMock()
+        client.post = AsyncMock(return_value=resp)
+        return client
+
+    _CARD_JSON = (
+        '{"topic": "SA-FPN 论文讨论",'
+        '"methods": ["SA-FPN", "特征金字塔网络"],'
+        '"datasets": ["NEU-DET"],'
+        '"conclusions": ["小目标检测 mAP 提升 3.1%"],'
+        '"open_questions": ["在其它数据集的泛化性"],'
+        '"summary": "讨论了 SA-FPN 的结构与实验结果"}'
+    )
+
+    @pytest.mark.asyncio
+    async def test_structured_card_rendered(self):
+        from app.routers.chat import _compress_old_messages
+
+        old_msgs = [
+            {"role": "user", "content": "介绍一下 SA-FPN 这篇论文"},
+            {"role": "assistant", "content": "SA-FPN 是……"},
+        ]
+        with patch("app.services.http_client.get_async_client",
+                   return_value=self._fake_llm(self._CARD_JSON)):
+            msg = await _compress_old_messages(old_msgs)
+
+        assert msg["role"] == "system"
+        text = msg["content"]
+        assert "【早期对话记忆】" in text
+        assert "主题：SA-FPN 论文讨论" in text
+        assert "讨论方法：SA-FPN、特征金字塔网络" in text
+        assert "数据集：NEU-DET" in text
+        assert "小目标检测 mAP 提升 3.1%" in text
+        assert "未决问题：在其它数据集的泛化性" in text
+        assert "摘要：讨论了 SA-FPN 的结构与实验结果" in text
+
+    @pytest.mark.asyncio
+    async def test_invalid_json_falls_back_to_flat_text(self):
+        from app.routers.chat import _compress_old_messages
+
+        old_msgs = [{"role": "user", "content": "讨论内容"}]
+        with patch("app.services.http_client.get_async_client",
+                   return_value=self._fake_llm("这不是 JSON，只是一段摘要文字。")):
+            msg = await _compress_old_messages(old_msgs)
+
+        assert msg["role"] == "system"
+        assert "【早期对话记忆】" in msg["content"]
+        assert "只是一段摘要文字" in msg["content"]
+
+    @pytest.mark.asyncio
+    async def test_empty_content_returns_none(self):
+        from app.routers.chat import _compress_old_messages
+
+        old_msgs = [{"role": "user", "content": "讨论内容"}]
+        with patch("app.services.http_client.get_async_client",
+                   return_value=self._fake_llm("")):
+            assert await _compress_old_messages(old_msgs) is None
+
+    @pytest.mark.asyncio
+    async def test_no_api_key_returns_none(self):
+        from app.routers.chat import _compress_old_messages
+
+        with patch("app.routers.chat.settings") as mock_settings:
+            mock_settings.llm_api_key = None
+            assert await _compress_old_messages([{"role": "user", "content": "x"}]) is None
+
