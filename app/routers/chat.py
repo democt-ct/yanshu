@@ -787,13 +787,13 @@ async def _stream_recommendations_for_conversation(
     并在内部新建数据库会话来保存助手消息，避免依赖调用方已关闭的会话。
     """
     if not recommendations:
-        time_hint = "近年" if prefer_recent else "当前"
         text = (
-            f"我没有找到能严格匹配“{query}”的{time_hint}论文，因此不会用相邻主题论文凑数。\n\n"
-            "你可以继续这样检索：\n"
-            f"- 补充对象、材料或应用场景：`{query} + 数据集/应用对象`\n"
-            f"- 改用英文核心术语：`{query} review` 或 `{query} survey`\n"
-            "- 在“学术搜索”中查看各导航来源的直达检索入口并核验结果。"
+            "暂时没有为你挑出合适的推荐论文（可能是学术检索来源暂时不可用，"
+            "或当前主题下严格匹配的顶刊顶会论文不足）。\n\n"
+            "你可以这样继续：\n"
+            "- 直接告诉我主题，例如：`推荐几篇小目标检测方向的论文`\n"
+            "- 或在「学术搜索」页用具体关键词检索并查看各来源直达入口\n"
+            "- 来源恢复后，再次发起推荐会自动重试"
         )
         yield f"data: {json.dumps(text, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
@@ -1079,6 +1079,10 @@ async def _qa_event_stream(
                 if plan.retrieval_query and plan.retrieval_query != query
                 else _build_contextual_recommendation_hint(query, previous_messages)
             )
+            # 泛化请求（"可以给我推荐文章吗"，无可提取主题）：不强制刷新外部
+            # 检索——外部源抖动时会把方向默认推荐也打空；优先服务方向缓存。
+            from app.services.recommendation_service import _extract_user_topic
+
             recommendations = await get_recommended_papers(
                 db,
                 current_user.id,
@@ -1087,7 +1091,7 @@ async def _qa_event_stream(
                 limit=5,
                 strict=True,
                 prefer_recent=prefer_recent,
-                refresh=True,
+                refresh=bool(_extract_user_topic(query)),
             )
             run_payload = await _complete_despite_cancellation(
                 _finalize_qa_run(run_info, STATUS_COMPLETED)
