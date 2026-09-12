@@ -1,5 +1,27 @@
 # 项目修改日志
 
+## 2026-09-12 核心期刊 Feed：每日拉取顶刊最新论文入推荐候选池
+
+- **背景**：用户问"能否用 Playwright 抓期刊主页"——评估结论：期刊主页反爬强、
+  数据与元数据 API 重复，不值；改用 **Crossref 官方期刊接口**（更稳更合规）。
+- **实现**：`app/services/journal_feed_service.py`——按 journal_profiles 表的
+  directions 关联取核心期刊（IEEE Trans 等 9 本），首次自动用 Crossref
+  /journals?query 按名称解析 ISSN 落库（注意：该端点 title 字段可能残缺，
+  相关度排序可靠，取 top-1 ISSN）；拉取走 /journals/{issn}/works 按发表日期
+  倒序（不含预印本，type 天然限定期刊论文）。Celery beat 每日刷新全部方向，
+  缓存 `journal_feed:{direction}` TTL 24h。
+- **推荐接入**：`get_recommended_papers` 检索完成后将 Feed 论文**置顶合并**进
+  候选池（去重/venue 白名单过滤照常生效）——推荐获得最新一期顶刊论文。
+- **爬坑记录**：①OpenAlex 按源 ID 拉取方案因该 IP 429 惩罚窗口长被放弃
+  （突发 /sources 解析请求烧掉了信用）；②Crossref /journals 的 title 残缺
+  导致名称匹配永远失败——改取 top-1 ISSN 解决；③heredoc/Write 工具写
+  含 
+ 的代码会损坏字面转义，用 chr(92)+行拼接规避。
+- **验证**：真实拉取 object_detection → TPAMI 最新 40 篇（2026 年新刊）
+  缓存成功；全量 pytest **611 passed**，ruff 零告警。
+- **遗留**：beat 任务的 celery-beat 容器当前 Exited，需在部署时拉起才能
+  自动刷新（手动触发：`refresh_journal_feeds.delay()`）。
+
 ## 2026-09-12 对话记忆升级：早期压缩从平铺摘要改为结构化实体记忆卡
 
 - **改动**：`_compress_old_messages` 重写——早期对话（>10 条部分）不再压缩为

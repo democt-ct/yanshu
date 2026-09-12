@@ -46,6 +46,10 @@ celery_app.conf.update(
             "task": "app.tasks.recommendation_tasks.enrich_recommendation_rules",
             "schedule": 86400.0,  # 每天一次
         },
+        "refresh-journal-feeds-daily": {
+            "task": "app.tasks.recommendation_tasks.refresh_journal_feeds",
+            "schedule": 86400.0,  # 每天一次：核心期刊最新论文入推荐候选池
+        },
     },
 )
 
