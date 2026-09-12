@@ -594,7 +594,7 @@ async def _llm_analyze_query(
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
             "temperature": 0.0,
-            "max_tokens": 700,
+            "max_tokens": 1500,
         },
         timeout=15.0,
     )
@@ -610,52 +610,10 @@ async def _llm_analyze_query(
     return _parse_query_analysis(data, query)
 
 
-# 规则层命中的上下文解析触发信号：问题含指代/省略且存在历史用户消息时，
-# 用 LLM 结合历史解析主题（路径决策不变，只补 resolved_query）。
-_CONTEXT_RESOLUTION_CUES = (
-    "这个",
-    "这些",
-    "它",
-    "它们",
-    "上述",
-    "上面",
-    "前面",
-    "刚才",
-    "刚刚",
-    "接着",
-    "继续",
-    "还是",
-    "同样",
-    "换成",
-    "改成",
-    "同上",
-    "以上",
-    "再讲讲",
-    "展开",
-    "详细说说",
-    "那句",
-    "这句话",
-    "this",
-    "that",
-    "these",
-    "those",
-    "it ",
-    "same",
-    "previous",
-    "above",
-)
-
-
-def _needs_context_resolution(
-    query: str, previous_messages: list[dict[str, str]] | None
-) -> bool:
-    """问题含指代/省略信号且存在历史用户消息时，需要结合历史解析主题。"""
-    q = query.strip().lower()
-    if not any(cue in q for cue in _CONTEXT_RESOLUTION_CUES):
-        return False
+def _has_history(previous_messages: list[dict[str, str]] | None) -> bool:
+    """对话中是否存在历史消息（上下文解析的触发条件，不做内容猜测）。"""
     return any(
-        msg.get("role") == "user" and (msg.get("content") or "").strip()
-        for msg in previous_messages or []
+        (msg.get("content") or "").strip() for msg in previous_messages or []
     )
 
 
@@ -675,11 +633,11 @@ async def analyze_query(
     rule_decision = _fast_classify(query, include_web)
     if rule_decision is not None:
         analysis = _analysis_from_rule_decision(rule_decision, query)
-        # 规则层命中检索/推荐但问题含指代且有历史时，让 LLM 结合历史解析主题：
-        # 只取 resolved_query（路径决策仍由规则层定），解析失败保持原查询。
-        # 例如"还是这句话，很难推荐文章"→"针对〈历史主题〉推荐论文"。
-        if rule_decision.category == "literature" and _needs_context_resolution(
-            query, previous_messages
+        # 多轮对话的上下文是默认能力：只要存在对话历史，检索/知识类问题一律
+        # 结合历史做主题解析——由 LLM 自行判断是延续上文还是新话题（自包含
+        # 问题解析结果即原查询），不靠指代词猜测。路径决策仍由规则层定。
+        if rule_decision.category in ("literature", "knowledge") and _has_history(
+            previous_messages
         ):
             try:
                 llm_resolved = await _llm_analyze_query(
@@ -693,10 +651,12 @@ async def analyze_query(
                     analysis = dataclass_replace(
                         analysis,
                         resolved_query=resolved,
-                        reasons=analysis.reasons + ("结合历史解析指代主题",),
+                        reasons=analysis.reasons + ("结合对话历史解析主题",),
                     )
             except Exception as exc:
-                logger.debug("规则命中的上下文主题解析失败，保持原查询: %s", exc)
+                logger.warning(
+                    "结合历史的主题解析失败，按原查询执行: %s", exc
+                )
     else:
         try:
             analysis = await _llm_analyze_query(

@@ -455,6 +455,75 @@ async def test_atomic_llm_response_parses_independent_capabilities():
 
 
 @pytest.mark.asyncio
+async def test_rule_recommendation_resolves_topic_without_cue_words():
+    """无指代词的省略式追问（"很难推荐文章"）也结合历史解析。"""
+    from unittest.mock import AsyncMock, patch
+
+    import app.services.intent_service as im
+
+    async def _fake_atomic(query, **kwargs):
+        return im.QueryAnalysis(
+            resolved_query="SA-FPN 相关论文推荐",
+            question_type="recommendation",
+            needs_local_docs=False, needs_wiki=False,
+            needs_academic_search=True, needs_general_web=False,
+            needs_full_document=False, needs_citations=True,
+            needs_clarification=False, answer_depth="normal",
+            confidence=0.9, clarification_question=None, reasons=("解析",),
+        )
+
+    history = [{"role": "user", "content": "介绍一下 SA-FPN 这篇论文"}]
+    with patch.object(im.settings, "llm_api_key", "k"), patch(
+        "app.services.intent_service._llm_analyze_query",
+        new=AsyncMock(side_effect=_fake_atomic),
+    ), patch("app.services.cache_service.get_search_cache", return_value=MagicMock()):
+        analysis, plan = await im.analyze_query(
+            "很难推荐文章",
+            include_web=True,
+            research_direction="object_detection",
+            previous_messages=history,
+        )
+
+    assert plan.question_type == "recommendation"
+    assert plan.retrieval_query == "SA-FPN 相关论文推荐"
+    assert any("结合对话历史解析主题" in r for r in analysis.reasons)
+
+
+@pytest.mark.asyncio
+async def test_rule_literature_self_contained_history_returns_original():
+    """有历史但问题自包含：LLM 判定无需改写，保持原查询。"""
+    from unittest.mock import AsyncMock, patch
+
+    import app.services.intent_service as im
+
+    async def _fake_atomic(query, **kwargs):
+        return im.QueryAnalysis(
+            resolved_query=query,  # 自包含：LLM 原样返回
+            question_type="document_qa",
+            needs_local_docs=True, needs_wiki=True,
+            needs_academic_search=True, needs_general_web=False,
+            needs_full_document=False, needs_citations=True,
+            needs_clarification=False, answer_depth="normal",
+            confidence=0.9, clarification_question=None, reasons=("自包含",),
+        )
+
+    history = [{"role": "user", "content": "介绍一下 SA-FPN 这篇论文"}]
+    with patch.object(im.settings, "llm_api_key", "k"), patch(
+        "app.services.intent_service._llm_analyze_query",
+        new=AsyncMock(side_effect=_fake_atomic),
+    ), patch("app.services.cache_service.get_search_cache", return_value=MagicMock()):
+        analysis, plan = await im.analyze_query(
+            "金属表面缺陷检测相关论文",
+            include_web=True,
+            research_direction="object_detection",
+            previous_messages=history,
+        )
+
+    assert plan.retrieval_query == "金属表面缺陷检测相关论文"
+    assert not any("结合对话历史" in r for r in analysis.reasons)
+
+
+@pytest.mark.asyncio
 async def test_rule_recommendation_resolves_topic_from_history():
     """规则命中推荐但问题含指代时，LLM 结合历史解析主题（路径决策不变）。"""
     from unittest.mock import AsyncMock, MagicMock, patch
@@ -490,7 +559,7 @@ async def test_rule_recommendation_resolves_topic_from_history():
     assert plan.question_type == "recommendation"  # 路径决策仍由规则层定
     assert plan.retrieval_query == "针对 SA-FPN 论文推荐相关论文"
     assert "SA-FPN" in plan.retrieval_query
-    assert any("结合历史解析指代主题" in r for r in analysis.reasons)
+    assert any("结合对话历史解析主题" in r for r in analysis.reasons)
 
 
 @pytest.mark.asyncio
