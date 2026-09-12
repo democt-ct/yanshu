@@ -1035,8 +1035,12 @@ async def _qa_event_stream(
                 intent_result = await classify_recommendation_intent(query)
                 prefer_recent = intent_result["intent"] == "recommend_recent"
             yield "data: [STATUS] 正在挑选推荐论文...\n\n"
-            recommendation_hint = _build_contextual_recommendation_hint(
-                query, previous_messages
+            # 追问式推荐（"还是这句话，很难推荐文章"）：优先用原子分析结合历史
+            # 解析出的主题作 hint，否则关键词提取只能拿到"推荐/文章"这类废词。
+            recommendation_hint = (
+                plan.retrieval_query
+                if plan.retrieval_query and plan.retrieval_query != query
+                else _build_contextual_recommendation_hint(query, previous_messages)
             )
             recommendations = await get_recommended_papers(
                 db,

@@ -452,3 +452,87 @@ async def test_atomic_llm_response_parses_independent_capabilities():
     assert analysis.needs_local_docs is True
     assert analysis.needs_academic_search is False
     assert plan.show_citations is True
+
+
+@pytest.mark.asyncio
+async def test_rule_recommendation_resolves_topic_from_history():
+    """规则命中推荐但问题含指代时，LLM 结合历史解析主题（路径决策不变）。"""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    import app.services.intent_service as im
+
+    async def _fake_atomic(query, **kwargs):
+        return im.QueryAnalysis(
+            resolved_query="针对 SA-FPN 论文推荐相关论文",
+            question_type="recommendation",
+            needs_local_docs=False, needs_wiki=False,
+            needs_academic_search=True, needs_general_web=False,
+            needs_full_document=False, needs_citations=True,
+            needs_clarification=False, answer_depth="normal",
+            confidence=0.9, clarification_question=None, reasons=("解析",),
+        )
+
+    history = [
+        {"role": "user", "content": "介绍一下 SA-FPN 这篇论文"},
+        {"role": "assistant", "content": "SA-FPN 是……"},
+    ]
+    with patch.object(im.settings, "llm_api_key", "k"), patch(
+        "app.services.intent_service._llm_analyze_query",
+        new=AsyncMock(side_effect=_fake_atomic),
+    ), patch("app.services.cache_service.get_search_cache", return_value=MagicMock()):
+        analysis, plan = await im.analyze_query(
+            "还是这句话，很难推荐文章",
+            include_web=True,
+            research_direction="object_detection",
+            previous_messages=history,
+        )
+
+    assert plan.question_type == "recommendation"  # 路径决策仍由规则层定
+    assert plan.retrieval_query == "针对 SA-FPN 论文推荐相关论文"
+    assert "SA-FPN" in plan.retrieval_query
+    assert any("结合历史解析指代主题" in r for r in analysis.reasons)
+
+
+@pytest.mark.asyncio
+async def test_rule_recommendation_without_history_keeps_raw_query():
+    """无历史时不触发 LLM 解析，保持原查询。"""
+    from unittest.mock import AsyncMock, patch
+
+    import app.services.intent_service as im
+
+    llm_spy = AsyncMock()
+    with patch.object(im.settings, "llm_api_key", "k"), patch(
+        "app.services.intent_service._llm_analyze_query", new=llm_spy
+    ):
+        analysis, plan = await im.analyze_query(
+            "还是这句话，很难推荐文章",
+            include_web=True,
+            research_direction="object_detection",
+            previous_messages=[],
+        )
+
+    llm_spy.assert_not_called()
+    assert plan.question_type == "recommendation"
+    assert plan.retrieval_query == "还是这句话，很难推荐文章"
+
+
+@pytest.mark.asyncio
+async def test_rule_recommendation_llm_failure_falls_back_to_raw():
+    """原子解析失败时安全回退原查询，不影响推荐路径。"""
+    from unittest.mock import AsyncMock, patch
+
+    import app.services.intent_service as im
+
+    with patch.object(im.settings, "llm_api_key", "k"), patch(
+        "app.services.intent_service._llm_analyze_query",
+        new=AsyncMock(side_effect=RuntimeError("llm down")),
+    ):
+        analysis, plan = await im.analyze_query(
+            "还是这句话，很难推荐文章",
+            include_web=True,
+            research_direction="object_detection",
+            previous_messages=[{"role": "user", "content": "介绍一下 SA-FPN"}],
+        )
+
+    assert plan.question_type == "recommendation"
+    assert plan.retrieval_query == "还是这句话，很难推荐文章"
