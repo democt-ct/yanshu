@@ -653,6 +653,11 @@ async def _stream_answer_for_conversation(
                 # 客户端断连/用户停止会取消当前生成器；屏蔽取消，保证带
                 # "（生成已停止）"标记的部分回答一定落库，落库完成后取消语义继续向上传递
                 saved_msg = await _complete_despite_cancellation(_persist_answer())
+                # 下发消息 ID：前端为回答挂"存入知识库"按钮（问答沉淀入口）
+                if saved_msg is not None and not generation_failed and not stopped_by_user:
+                    yield (
+                        f"data: [MSG_ID] {json.dumps({'message_id': str(saved_msg.id)}, ensure_ascii=False)}\n\n"
+                    )
                 # 精读模式：发送 ANALYSIS_DONE 事件，前端渲染"保存到 Wiki"按钮
                 if (
                     mode == "deep_reading"

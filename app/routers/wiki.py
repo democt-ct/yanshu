@@ -87,6 +87,43 @@ async def list_wiki_pages(
     )
 
 
+@router.post("/analysis/from-note/{note_id}")
+async def save_note_to_wiki(
+    note_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """将个人笔记显式存入知识库（用户自主选择，尊重隐私边界）。
+
+    生成的 analysis 页面归属当前用户的研究方向，与同方向 Wiki 一起被检索。
+    """
+    from app.models.note import Note
+
+    direction = current_user.research_direction
+    if not direction:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请先在个人资料中设置研究方向",
+        )
+
+    result = await db.execute(
+        select(Note).where(Note.id == note_id, Note.user_id == current_user.id)
+    )
+    note = result.scalar_one_or_none()
+    if note is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="笔记不存在")
+
+    note_text = f"# {note.title}\n\n{note.content or ''}"
+    page = await wiki_service.save_analysis_to_wiki(
+        db,
+        title=note.title[:80] or "个人笔记",
+        content=note_text,
+        research_direction=direction,
+    )
+    logger.info("笔记存入知识库 note_id=%s slug=%s user=%s", note_id, page.slug, current_user.id)
+    return {"slug": page.slug, "url": f"/wiki/pages/{page.slug}", "title": page.title}
+
+
 @router.get("/pages/{slug}", response_class=HTMLResponse)
 async def wiki_page_detail(
     request: Request,
@@ -273,10 +310,17 @@ async def save_analysis_from_message(
     if conv_result.scalar_one_or_none() is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该消息")
 
-    # 从"分析来源"标注行提取标题，格式：**分析来源：《标题》**
+    # 从"分析来源"标注行提取标题，格式：**分析来源：《标题》**；
+    # 普通回答无标注行，用正文首个非空行截断为标题
     content: str = message.content
     title_match = _re.search(r"\*\*分析来源：《(.+?)》\*\*", content)
-    title = title_match.group(1) if title_match else "精读分析"
+    if title_match:
+        title = title_match.group(1)
+    else:
+        first_line = next(
+            (line.strip() for line in content.splitlines() if line.strip()), ""
+        )
+        title = _re.sub(r"^[#>\s]+", "", first_line)[:40] or "对话沉淀"
 
     # 提取关联文献 ID（若会话绑定了文献）
     conv_result2 = await db.execute(

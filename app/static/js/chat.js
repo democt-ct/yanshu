@@ -331,6 +331,34 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
+    // "存知识库"按钮（事件委托：实时/历史统一走 from-message 接口）
+    document.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('.qa-wiki-save-btn') : null;
+        if (!btn || btn.disabled || !btn.dataset.messageId) return;
+        var mid = btn.dataset.messageId;
+        btn.disabled = true;
+        btn.textContent = '保存中…';
+        fetch('/wiki/analysis/from-message', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message_id: mid })
+        }).then(function (r) {
+            if (!r.ok) return r.json().then(function (d) { throw new Error(d.detail || r.status); });
+            return r.json();
+        }).then(function (d) {
+            btn.textContent = '已存 Wiki';
+            var link = document.createElement('a');
+            link.href = d.url || ('/wiki/pages/' + d.slug);
+            link.className = 'btn btn-link btn-sm p-0 ms-1';
+            link.textContent = '查看';
+            btn.parentNode.appendChild(link);
+        }).catch(function (err) {
+            btn.disabled = false;
+            btn.textContent = '保存失败，重试';
+            console.error('存入知识库失败:', err);
+        });
+    });
+
     // 回答反馈 👍/👎（事件委托：实时消息带 run_id，历史消息按 request_id 解析）
     document.addEventListener('click', function (e) {
         var btn = e.target && e.target.closest ? e.target.closest('.qa-feedback-btn') : null;
@@ -659,6 +687,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     '<div class="msg-actions">' +
                         '<button type="button" class="copy-answer-btn">复制</button>' +
                         '<button type="button" class="regenerate-btn">重新生成</button>' +
+                        '<button type="button" class="qa-wiki-save-btn btn btn-link btn-sm p-0 text-muted" disabled title="等回答生成后可存入知识库">存知识库</button>' +
                     '</div>' +
                 '</div>' +
             '</div>';
@@ -1118,6 +1147,21 @@ document.addEventListener('DOMContentLoaded', function () {
                     } catch (e) {
                         console.error('解析引用失败:', e);
                         pendingCitations = [];
+                    }
+                    return;
+                }
+                if (event.data.startsWith('[MSG_ID]')) {
+                    try {
+                        var mid = JSON.parse(event.data.substring(9)).message_id;
+                        if (assistant && mid) {
+                            var saveBtn = assistant.msgDiv.querySelector('.qa-wiki-save-btn');
+                            if (saveBtn) {
+                                saveBtn.disabled = false;
+                                saveBtn.setAttribute('data-message-id', mid);
+                            }
+                        }
+                    } catch (e) {
+                        console.error('解析 MSG_ID 失败:', e);
                     }
                     return;
                 }

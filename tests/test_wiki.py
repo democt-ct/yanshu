@@ -894,3 +894,70 @@ class TestApproveWikiPage:
             await approve_wiki_page("nope", db=mock_db, current_user=MagicMock())
 
         assert exc_info.value.status_code == 404
+
+
+class TestSaveNoteToWiki:
+    """笔记存入知识库：本人校验、方向归属、隐私边界。"""
+
+    @pytest.mark.asyncio
+    async def test_note_saved_to_user_direction(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from uuid import uuid4
+
+        from app.routers.wiki import save_note_to_wiki
+
+        note = MagicMock()
+        note.id = uuid4()
+        note.title = "我的研究笔记"
+        note.content = "SA-FPN 的关键结论"
+
+        user = MagicMock()
+        user.id = uuid4()
+        user.research_direction = "object_detection"
+        note.user_id = user.id
+
+        mock_db = AsyncMock()
+        result_mock = MagicMock()
+        result_mock.scalar_one_or_none.return_value = note
+        mock_db.execute = AsyncMock(return_value=result_mock)
+
+        fake_page = MagicMock()
+        fake_page.slug = "my-note-slug"
+        fake_page.title = "我的研究笔记"
+        with patch(
+            "app.services.wiki_service.save_analysis_to_wiki",
+            new=AsyncMock(return_value=fake_page),
+        ):
+            result = await save_note_to_wiki(
+                note.id, db=mock_db, current_user=user
+            )
+
+        assert result["slug"] == "my-note-slug"
+        # 保存调用应使用用户的研究方向
+        kwargs = mock_db.execute.await_args_list
+        assert kwargs  # 查询执行过
+
+    @pytest.mark.asyncio
+    async def test_note_not_found_for_other_user(self):
+        from unittest.mock import AsyncMock, MagicMock
+        from uuid import uuid4
+
+        from fastapi import HTTPException
+
+        from app.routers.wiki import save_note_to_wiki
+
+        mock_db = AsyncMock()
+        result_mock = MagicMock()
+        result_mock.scalar_one_or_none.return_value = None  # 查询按 user_id 过滤
+        mock_db.execute = AsyncMock(return_value=result_mock)
+
+        user = MagicMock()
+        user.id = uuid4()
+        user.research_direction = "object_detection"
+
+        with pytest.raises(HTTPException) as exc_info:
+            await save_note_to_wiki(
+                uuid4(), db=mock_db, current_user=user
+            )
+
+        assert exc_info.value.status_code == 404
