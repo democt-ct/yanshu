@@ -48,8 +48,6 @@ class Settings(BaseSettings):
 
     # 学术搜索外部 API（建议配置 Key，可显著降低 429 限流）
     openalex_api_key: str | None = Field(default=None, alias="OPENALEX_API_KEY")
-    # OpenAlex 礼貌池联系邮箱：填真实可联系邮箱比占位邮箱更符合其使用规范
-    openalex_mailto: str = Field(default="admin@example.com", alias="OPENALEX_MAILTO")
     semantic_scholar_api_key: str | None = Field(default=None, alias="SEMANTIC_SCHOLAR_API_KEY")
 
     # 搜索缓存
@@ -105,12 +103,7 @@ class Settings(BaseSettings):
     rag_query_rewrite_enabled: bool = Field(default=False, alias="RAG_QUERY_REWRITE_ENABLED")
     rag_rewrite_variants: int = Field(default=3, alias="RAG_REWRITE_VARIANTS")
     rag_rewrite_temperature: float = Field(default=0.3, alias="RAG_REWRITE_TEMPERATURE")
-    # 2048 会把 500~1000 字正文 + Markdown 格式开销的答案拦腰截断；
-    # 4096 保证复杂技术问题能完整收尾。
-    rag_max_tokens: int = Field(default=4096, alias="RAG_MAX_TOKENS")
-    # 推理强度：low 防 reasoning_content 吞输出预算，medium 换取更深的专业回答。
-    # 部署在非推理模型上时该参数会被服务端忽略（不支持时自动移除重试）。
-    rag_reasoning_effort: str = Field(default="medium", alias="RAG_REASONING_EFFORT")
+    rag_max_tokens: int = Field(default=2048, alias="RAG_MAX_TOKENS")
     # 精读模式专用：全文更长、输出更充分，需要比普通问答更大的预算
     rag_deep_reading_max_tokens: int = Field(default=4096, alias="RAG_DEEP_READING_MAX_TOKENS")
     rag_deep_reading_max_chars: int = Field(default=30000, alias="RAG_DEEP_READING_MAX_CHARS")
@@ -142,11 +135,6 @@ class Settings(BaseSettings):
     # 普通知识问答结果缓存：同方向高重复率问题直接命中缓存，省一次 LLM 调用
     qa_cache_enabled: bool = Field(default=True, alias="QA_CACHE_ENABLED")
     qa_cache_ttl_seconds: int = Field(default=7200, alias="QA_CACHE_TTL_SECONDS")
-    # 意图 LLM 分类置信度低于该值时，knowledge 降级为附带本地文献检索的
-    # literature/default，避免灰色问题静默变成无检索的自由回答。
-    intent_confidence_threshold: float = Field(
-        default=0.6, alias="INTENT_CONFIDENCE_THRESHOLD"
-    )
     # 生成后校验：回答生成完毕后用一次轻量非流式 LLM 调用核对与检索资料的一致性
     qa_validation_enabled: bool = Field(default=True, alias="QA_VALIDATION_ENABLED")
 
@@ -195,12 +183,6 @@ class Settings(BaseSettings):
     wiki_map_batch_chars: int = Field(default=6000, alias="WIKI_MAP_BATCH_CHARS")
     wiki_map_max_batches: int = Field(default=12, alias="WIKI_MAP_MAX_BATCHES")
     wiki_map_concurrency: int = Field(default=3, alias="WIKI_MAP_CONCURRENCY")
-    # 质量门控：LLM 对分析结果整体评分，低于阈值的页面落 needs_review
-    #（不进 RAG、列表标记，待教师确认转正）；LLM 不可用时 fail-open 不阻断。
-    wiki_review_gate_enabled: bool = Field(default=True, alias="WIKI_REVIEW_GATE_ENABLED")
-    wiki_review_score_threshold: float = Field(
-        default=0.6, alias="WIKI_REVIEW_SCORE_THRESHOLD"
-    )
 
     # 推荐
     recommendation_recent_years: int = Field(default=3, alias="RECOMMENDATION_RECENT_YEARS")
@@ -232,10 +214,6 @@ class Settings(BaseSettings):
     )
     recommendation_llm_timeout_seconds: float = Field(
         default=5.0, alias="RECOMMENDATION_LLM_TIMEOUT_SECONDS"
-    )
-    # 仅靠 LLM（规则未命中）判定推荐时的最低置信度；规则命中不受此限制。
-    recommendation_llm_min_confidence: float = Field(
-        default=0.7, alias="RECOMMENDATION_LLM_MIN_CONFIDENCE"
     )
     # 离线 LLM 富化开关：用于后台生成方向核心词/venue 别名，不影响在线延迟
     recommendation_offline_enrichment_enabled: bool = Field(

@@ -145,7 +145,7 @@ class TestClassify:
 
         target = profiles["object_detection"]
         other = _unit_vec(0)
-        query = [0.5 * t + math.sqrt(0.75) * o for t, o in zip(target, other, strict=False)]
+        query = [0.5 * t + math.sqrt(0.75) * o for t, o in zip(target, other)]
 
         with (
             patch.object(

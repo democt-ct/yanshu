@@ -244,7 +244,7 @@ async def library_insights_stream(
         get_conversation,
         get_messages,
     )
-    from app.services.intent_service import analyze_query
+    from app.services.intent_service import needs_knowledge_base
     from app.services.rag_service import (
         build_citations_list,
         retrieve_context,
@@ -278,18 +278,8 @@ async def library_insights_stream(
     history = await get_messages(db, conv_uuid, current_user.id)
     previous_messages = [{"role": msg.role, "content": msg.content} for msg in history[:-1]]
 
-    # 原子化分析与策略：与聊天主链路同一管线（洞察不做联网，include_web=False）
-    _, insight_plan = await analyze_query(
-        query,
-        include_web=False,
-        research_direction=current_user.research_direction,
-        previous_messages=previous_messages,
-    )
-    use_knowledge_base = (
-        insight_plan.use_local_docs
-        or insight_plan.use_academic_search
-        or insight_plan.use_general_web
-    )
+    # 意图分类
+    use_knowledge_base = await needs_knowledge_base(query)
 
     # 检索上下文：不限制 document_ids，检索整个文献库
     retrieval_failed = False
@@ -297,15 +287,11 @@ async def library_insights_stream(
         try:
             local_items, web_papers = await retrieve_context(
                 db,
-                insight_plan.retrieval_query or query,
+                query,
                 user_id=current_user.id,
                 research_direction=current_user.research_direction,
                 document_ids=None,
                 include_web=False,
-                include_wiki=insight_plan.use_wiki,
-                max_chunks_per_doc=8
-                if insight_plan.question_type == "experiment_detail"
-                else 3,
             )
         except Exception:
             # 检索失败不再静默降级为"无上下文照常回答"，走 [ERROR] 协议告知用户

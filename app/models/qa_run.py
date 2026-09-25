@@ -1,9 +1,8 @@
 """问答运行记录模型。"""
 
 import uuid
-from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -57,16 +56,6 @@ class QaRun(BaseModel):
     # 结果：completed / stopped / failed / retrieval_failed / cached
     status: Mapped[str] = mapped_column(String(20), index=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # 出错环节：analysis / retrieval / generation / validation / persist（可追溯来源）
-    error_stage: Mapped[str | None] = mapped_column(String(30), nullable=True)
-
-    # 用户反馈（反馈闭环数据基座）：helpful / unhelpful，未反馈为 NULL
-    feedback: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    feedback_reason: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    feedback_note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    feedback_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
 
     __table_args__ = (
         Index("ix_qa_runs_user_created", "user_id", "created_at"),

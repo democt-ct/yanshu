@@ -95,18 +95,9 @@
 <div class="card border-0 shadow-sm mb-4 border-danger">
     <div class="card-body">
         <h6 class="fw-bold mb-2 text-danger">错误信息</h6>
-        <p class="mb-1">{{ run.error }}</p>
-        {% if run.error_stage %}
-        <span class="badge bg-danger bg-opacity-75">出错环节：{{ {
-            'analysis': '意图分析', 'retrieval': '检索', 'generation': '回答生成',
-            'validation': '结果校验', 'persist': '消息落库',
-        }.get(run.error_stage, run.error_stage) }}</span>
-        {% endif %}
+        <p class="mb-0">{{ run.error }}</p>
     </div>
 </div>
-{% endif %}
-{% if run.feedback %}
-            <div class="small text-muted mb-2">用户反馈：{% if run.feedback == 'helpful' %}👍 有帮助{% elif run.feedback == 'unhelpful' %}👎 没帮助{% endif %}{% if run.feedback_reason %}（{{ run.feedback_reason }}）{% endif %}{% if run.feedback_note %} — {{ run.feedback_note }}{% endif %}</div>
 {% endif %}
 
 <a href="/qa-runs" class="btn btn-outline-secondary btn-sm">返回列表</a>

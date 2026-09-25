@@ -137,7 +137,7 @@ async def test_search_crossref_normalizes_verified_doi_record():
     }
     client = MagicMock()
     client.get = AsyncMock(return_value=response)
-    with patch("app.services.academic_sources.get_async_client", return_value=client):
+    with patch("app.services.search_service.get_async_client", return_value=client):
         papers = await search_crossref("verified", limit=3)
 
     assert papers[0]["source"] == "crossref"
@@ -162,7 +162,7 @@ async def test_search_dblp_normalizes_structured_record():
     }
     client = MagicMock()
     client.get = AsyncMock(return_value=response)
-    with patch("app.services.academic_sources.get_async_client", return_value=client):
+    with patch("app.services.search_service.get_async_client", return_value=client):
         papers = await search_dblp("dblp", limit=3)
 
     assert papers[0]["source"] == "dblp"
@@ -190,7 +190,7 @@ async def test_search_dblp_multi_author_list_normalized():
     }
     client = MagicMock()
     client.get = AsyncMock(return_value=response)
-    with patch("app.services.academic_sources.get_async_client", return_value=client):
+    with patch("app.services.search_service.get_async_client", return_value=client):
         papers = await search_dblp("dblp", limit=3)
 
     assert papers[0]["authors"] == "Alice Zhang, Bob Li"

@@ -99,14 +99,6 @@
                         <a href="/chat" class="btn btn-primary">
                             <i class="bi bi-robot me-2"></i>去智能问答
                         </a>
-                        {% if page.status == 'needs_review' and current_user.role in ('teacher', 'admin') %}
-                        <form method="post" action="/wiki/pages/{{ page.slug }}/approve" class="d-inline"
-                              onsubmit="return confirm('确认该页面内容可用？确认后将进入 AI 问答检索。')">
-                            <button type="submit" class="btn btn-success">
-                                <i class="bi bi-patch-check me-2"></i>复核确认
-                            </button>
-                        </form>
-                        {% endif %}
                         {% if page.page_type == 'analysis' %}
                         <button id="wiki-edit-btn" type="button" class="btn btn-outline-warning" onclick="document.getElementById('wiki-edit-panel').classList.toggle('d-none')">
                             <i class="bi bi-pencil me-2"></i>编辑此分析
@@ -116,17 +108,6 @@
                 </div>
             </div>
 
-            {% if page.status == 'needs_review' %}
-            <div class="card border-0 shadow-sm mb-3 border-start border-warning border-4">
-                <div class="card-body">
-                    <h6 class="fw-bold mb-2"><i class="bi bi-shield-exclamation me-2 text-warning"></i>待复核</h6>
-                    <p class="text-muted small mb-0">
-                        该页面由质量评分门控标记（内容可能与原文脱节），暂未进入 AI 问答检索。
-                        教师或管理员可点击左侧「复核确认」将其转正。
-                    </p>
-                </div>
-            </div>
-            {% endif %}
             <div class="card border-0 shadow-sm">
                 <div class="card-body">
                     <h6 class="fw-bold mb-2"><i class="bi bi-lightbulb me-2 text-warning"></i>阅读建议</h6>

@@ -74,13 +74,6 @@ def serialize_qa_run(run: QaRun) -> dict[str, Any]:
         "validation_passed": run.validation_passed,
         "validation_issues": run.validation_issues or [],
         "error": run.error,
-        "error_stage": run.error_stage,
-        "feedback": run.feedback,
-        "feedback_reason": run.feedback_reason,
-        "feedback_note": run.feedback_note,
-        "feedback_at": (
-            run.feedback_at.strftime("%Y-%m-%d %H:%M:%S") if run.feedback_at else None
-        ),
     }
 
 
@@ -176,45 +169,6 @@ async def get_qa_run_by_request_id(db: AsyncSession, request_id: str) -> QaRun |
     return result.scalar_one_or_none()
 
 
-FEEDBACK_VALUES = ("helpful", "unhelpful")
-FEEDBACK_REASONS = (
-    "citation_wrong",   # 引用/来源错误
-    "not_relevant",     # 没找到想要的内容
-    "too_shallow",      # 回答太浅
-    "wrong_direction",  # 理解错方向
-    "other",
-)
-
-
-async def record_feedback(
-    db: AsyncSession,
-    run_id: UUID,
-    user_id: UUID,
-    *,
-    feedback: str,
-    reason: str | None = None,
-    note: str | None = None,
-) -> QaRun | None:
-    """记录用户对一次问答的反馈；仅本人可反馈，幂等覆盖。
-
-    feedback 合法值 helpful/unhelpful；reason 为可选受限枚举；
-    未通过归属校验或 run 不存在返回 None（由路由转 404）。
-    """
-    if feedback not in FEEDBACK_VALUES:
-        return None
-    result = await db.execute(select(QaRun).where(QaRun.id == run_id))
-    run = result.scalar_one_or_none()
-    if run is None or run.user_id != user_id:
-        return None
-    run.feedback = feedback
-    run.feedback_reason = reason if reason in FEEDBACK_REASONS else None
-    run.feedback_note = (note or "").strip()[:2000] or None
-    run.feedback_at = datetime.now(UTC)
-    await db.commit()
-    await db.refresh(run)
-    return run
-
-
 def _percentile(sorted_values: list[int], ratio: float) -> int | None:
     """计算分位数（最近秩法），空列表返回 None。"""
     if not sorted_values:
@@ -237,14 +191,6 @@ async def compute_qa_metrics(db: AsyncSession, days: int = 7) -> dict[str, Any]:
     validated = [r for r in runs if r.validation_passed is not None]
     validation_failed = sum(1 for r in runs if r.validation_passed is False)
     stopped = sum(1 for r in runs if r.status == STATUS_STOPPED)
-    feedback_count = sum(1 for r in runs if r.feedback)
-    feedback_helpful = sum(1 for r in runs if r.feedback == "helpful")
-
-    # 出错环节分布：按 error_stage 聚合失败请求，定位高频故障环节
-    error_stage_dist: dict[str, int] = {}
-    for r in runs:
-        if r.error_stage:
-            error_stage_dist[r.error_stage] = error_stage_dist.get(r.error_stage, 0) + 1
 
     latencies = sorted(r.total_ms for r in runs if r.total_ms is not None)
 
@@ -267,11 +213,6 @@ async def compute_qa_metrics(db: AsyncSession, days: int = 7) -> dict[str, Any]:
             validation_failed / len(validated) if validated else 0.0
         ),
         "stop_rate": stopped / total if total else 0.0,
-        "error_stage_dist": error_stage_dist,
-        "feedback_count": feedback_count,
-        "feedback_helpful_rate": (
-            feedback_helpful / feedback_count if feedback_count else 0.0
-        ),
         "p50_ms": _percentile(latencies, 0.50),
         "p95_ms": _percentile(latencies, 0.95),
         "status_dist": status_dist,

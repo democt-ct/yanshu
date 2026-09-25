@@ -8,6 +8,7 @@
 - _safe_parse_json（已压缩到 enrichment service）
 """
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest

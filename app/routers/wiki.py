@@ -4,7 +4,7 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,10 +48,8 @@ async def list_wiki_pages(
 ) -> HTMLResponse:
     """Wiki 页面列表，支持按研究方向过滤。"""
     selected_direction = direction or current_user.research_direction
-    # needs_review 页面一并展示（带"待复核"徽章）：未确认内容不进 RAG，
-    # 但用户需要看到并确认它们。索引/日志/失败页不展示。
     stmt = select(WikiPage).where(
-        WikiPage.status.in_(["completed", "needs_review"]),
+        WikiPage.status == "completed",
         WikiPage.research_direction == selected_direction,
     )
     if page_type:
@@ -67,12 +65,6 @@ async def list_wiki_pages(
     result = await db.execute(stmt)
     pages = list(result.scalars().all())
 
-    # 旧版模板生成的实体/主题空壳页在列表中标记，提示用户可在文献页重建
-    from app.services.wiki_service import is_placeholder_wiki_content
-
-    for page in pages:
-        page.is_placeholder = is_placeholder_wiki_content(page.content)
-
     return templates.TemplateResponse(
         request,
         "wiki/list.html",
@@ -85,43 +77,6 @@ async def list_wiki_pages(
             "user": current_user,
         },
     )
-
-
-@router.post("/analysis/from-note/{note_id}")
-async def save_note_to_wiki(
-    note_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> dict:
-    """将个人笔记显式存入知识库（用户自主选择，尊重隐私边界）。
-
-    生成的 analysis 页面归属当前用户的研究方向，与同方向 Wiki 一起被检索。
-    """
-    from app.models.note import Note
-
-    direction = current_user.research_direction
-    if not direction:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="请先在个人资料中设置研究方向",
-        )
-
-    result = await db.execute(
-        select(Note).where(Note.id == note_id, Note.user_id == current_user.id)
-    )
-    note = result.scalar_one_or_none()
-    if note is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="笔记不存在")
-
-    note_text = f"# {note.title}\n\n{note.content or ''}"
-    page = await wiki_service.save_analysis_to_wiki(
-        db,
-        title=note.title[:80] or "个人笔记",
-        content=note_text,
-        research_direction=direction,
-    )
-    logger.info("笔记存入知识库 note_id=%s slug=%s user=%s", note_id, page.slug, current_user.id)
-    return {"slug": page.slug, "url": f"/wiki/pages/{page.slug}", "title": page.title}
 
 
 @router.get("/pages/{slug}", response_class=HTMLResponse)
@@ -215,24 +170,6 @@ async def create_analysis_page(    title: str = Body(..., embed=True),
     return {"slug": page.slug, "url": f"/wiki/pages/{page.slug}"}
 
 
-@router.post("/pages/{slug}/approve")
-async def approve_wiki_page(
-    slug: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher", "admin")),
-) -> RedirectResponse:
-    """将质量门控标记的 needs_review 页面确认为可用（转正）。"""
-    result = await db.execute(select(WikiPage).where(WikiPage.slug == slug))
-    page = result.scalar_one_or_none()
-    if page is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在")
-    if page.status == "needs_review":
-        page.status = "completed"
-        await db.commit()
-        logger.info("Wiki 页面复核转正 slug=%s by=%s", slug, current_user.id)
-    return RedirectResponse(url=f"/wiki/pages/{slug}", status_code=303)
-
-
 @router.put("/pages/{slug}")
 async def update_wiki_page(
     slug: str,
@@ -277,9 +214,8 @@ async def save_analysis_from_message(
     避免大段文本在前端往返传输。
     """
     import re as _re
-
-    from app.models.conversation import Conversation
     from app.models.message import Message
+    from app.models.conversation import Conversation
 
     direction = current_user.research_direction
     if not direction:
@@ -310,17 +246,10 @@ async def save_analysis_from_message(
     if conv_result.scalar_one_or_none() is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该消息")
 
-    # 从"分析来源"标注行提取标题，格式：**分析来源：《标题》**；
-    # 普通回答无标注行，用正文首个非空行截断为标题
+    # 从"分析来源"标注行提取标题，格式：**分析来源：《标题》**
     content: str = message.content
     title_match = _re.search(r"\*\*分析来源：《(.+?)》\*\*", content)
-    if title_match:
-        title = title_match.group(1)
-    else:
-        first_line = next(
-            (line.strip() for line in content.splitlines() if line.strip()), ""
-        )
-        title = _re.sub(r"^[#>\s]+", "", first_line)[:40] or "对话沉淀"
+    title = title_match.group(1) if title_match else "精读分析"
 
     # 提取关联文献 ID（若会话绑定了文献）
     conv_result2 = await db.execute(

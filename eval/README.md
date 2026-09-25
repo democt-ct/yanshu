@@ -21,13 +21,9 @@
 
 ## 专项评测 runner（命令行，无界面）
 
-容器内运行，覆盖意图分流/多模态/合规/解析质量四条专线：
+容器内运行，覆盖多模态/合规/解析质量三条专线：
 
 ```bash
-# 意图分流黄金集：28 条典型问题 → 期望路由（casual/knowledge/literature、
-# 子模式、检索开关、低置信度降级、上下文检索 query），完全离线可重复
-python -m eval.intent_runner [--dataset intent_seed] [--verbose]
-
 # 内容合规：敏感词命中率/误报率，图片拦截率/误杀率（内置标注样本）
 python -m eval.compliance_runner [--verbose]
 
@@ -38,11 +34,6 @@ python -m eval.parse_quality_runner --dir /app/uploads [--pattern *.pdf]
 python -m eval.multimodal_runner
 ```
 
-- `intent_runner`：意图分流黄金集离线评测（数据集 `eval/datasets/intent_seed.jsonl`）。
-  每条用例为「典型问题 → 期望路由决策」：category/mode/检索开关，LLM 分支用例通过
-  `mock_llm` 字段注入 canned 响应（低置信度降级、need_web、survey 判定），
-  追问用例校验上下文检索 query 的历史拼接与自包含查询不被污染。全程不访问网络
-  与真实密钥，作为意图层的回归锁（`tests/test_eval_intent_runner.py`）。
 - `compliance_runner`：使用真实敏感词表（AC 自动机）与 VLM `safe` 字段判定，
   输出命中/拦截/误杀率；样本为固定标注集，可作回归基线。
 - `parse_quality_runner`：对真实 PDF 统计表格检测数（含无边框表格图注锚点方案）、

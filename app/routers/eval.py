@@ -34,10 +34,7 @@ async def eval_index(
 ) -> HTMLResponse:
     """评测首页：评测集概览 + 触发表单 + 最近运行记录。"""
     dataset_list = datasets.list_datasets()
-    creator = None if current_user.role == 'admin' else current_user.id
-    runs, total = await eval_service.list_eval_runs(
-        db, page=1, per_page=_PER_PAGE, created_by=creator
-    )
+    runs, total = await eval_service.list_eval_runs(db, page=1, per_page=_PER_PAGE)
     return templates.TemplateResponse(
         request,
         "eval/index.html",
@@ -106,10 +103,7 @@ async def eval_runs_fragment(
     page: int = Query(1, ge=1),
 ) -> HTMLResponse:
     """运行记录列表片段（有活动任务时前端轮询刷新）。"""
-    creator = None if current_user.role == 'admin' else current_user.id
-    runs, total = await eval_service.list_eval_runs(
-        db, page=page, per_page=_PER_PAGE, created_by=creator
-    )
+    runs, total = await eval_service.list_eval_runs(db, page=page, per_page=_PER_PAGE)
     return templates.TemplateResponse(
         request,
         "eval/runs_list.html",
@@ -132,10 +126,7 @@ async def eval_run_detail(
 ) -> HTMLResponse:
     """评测运行详情：Wiki 使用对比指标表 + 逐题明细。"""
     run = await eval_service.get_eval_run(db, run_id)
-    # 归属校验：仅创建者与 admin 可见；404 不泄露记录存在性
-    if run is None or (
-        run.created_by != current_user.id and current_user.role != "admin"
-    ):
+    if run is None:
         raise HTTPException(status_code=404, detail="评测记录不存在")
     return templates.TemplateResponse(
         request,
@@ -156,10 +147,7 @@ async def eval_run_detail_json(
 ) -> dict:
     """评测报告 JSON（完整指标，供导出/简历口径核对）。"""
     run = await eval_service.get_eval_run(db, run_id)
-    # 归属校验：仅创建者与 admin 可见；404 不泄露记录存在性
-    if run is None or (
-        run.created_by != current_user.id and current_user.role != "admin"
-    ):
+    if run is None:
         raise HTTPException(status_code=404, detail="评测记录不存在")
     if run.metrics is None:
         return {"run_id": str(run.id), "status": run.status, "metrics": None}

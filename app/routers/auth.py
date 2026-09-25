@@ -10,11 +10,6 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.schemas.auth import UserRegister
 from app.services import auth_service
-from app.services.captcha_service import generate_captcha, verify_captcha
-from app.services.rate_limit_service import (
-    check_login_rate_limit,
-    check_register_rate_limit,
-)
 from app.templating import templates
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -37,28 +32,10 @@ async def register(
     password: str = Form(...),
     role: str = Form(default="student"),
     research_direction: str = Form(default=""),
-    captcha_id: str = Form(default=""),
-    captcha_text: str = Form(default=""),
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """处理注册表单。"""
-    try:
-        await check_register_rate_limit(request, email)
-    except Exception:
-        return HTMLResponse(
-            content=(
-                '<div class="alert alert-danger alert-dismissible fade show" role="alert">'
-                '<i class="bi bi-exclamation-triangle me-2"></i>'
-                "注册请求过于频繁，请稍后再试"
-                '<button type="button" class="btn-close" data-bs-dismiss="alert"></button>'
-                "</div>"
-            ),
-            status_code=status.HTTP_200_OK,
-        )
-
     errors = []
-    if not verify_captcha(captcha_id, captcha_text):
-        errors.append("验证码错误或已过期")
 
     if role not in ("student", "teacher"):
         errors.append("无效的用户角色")
@@ -113,50 +90,14 @@ async def login_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "auth/login.html", {})
 
 
-@router.get("/captcha")
-async def captcha() -> dict:
-    """获取图形验证码：返回 {captcha_id, svg}，前端内联渲染 SVG。"""
-    captcha_id, svg = generate_captcha()
-    return {"captcha_id": captcha_id, "svg": svg}
-
-
-def _captcha_error_html() -> str:
-    return (
-        '<div class="alert alert-danger alert-dismissible fade show" role="alert">'
-        '<i class="bi bi-exclamation-triangle me-2"></i>'
-        "验证码错误或已过期，请重新输入"
-        '<button type="button" class="btn-close" data-bs-dismiss="alert"></button>'
-        "</div>"
-    )
-
-
 @router.post("/login")
 async def login(
     request: Request,
     email: str = Form(...),
     password: str = Form(...),
-    captcha_id: str = Form(default=""),
-    captcha_text: str = Form(default=""),
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
-    """处理登录表单：验证码 + 防爆破限流 + 密码校验。"""
-    try:
-        await check_login_rate_limit(request, email)
-    except Exception:
-        return HTMLResponse(
-            content=(
-                '<div class="alert alert-danger alert-dismissible fade show" role="alert">'
-                '<i class="bi bi-exclamation-triangle me-2"></i>'
-                "登录尝试过于频繁，请 5 分钟后再试"
-                '<button type="button" class="btn-close" data-bs-dismiss="alert"></button>'
-                "</div>"
-            ),
-            status_code=status.HTTP_200_OK,
-        )
-
-    if not verify_captcha(captcha_id, captcha_text):
-        return HTMLResponse(content=_captcha_error_html(), status_code=200)
-
+    """处理登录表单。"""
     user, error_msg = await auth_service.authenticate_user(db, email, password)
     if not user:
         error_html = (

@@ -949,23 +949,6 @@ async def get_recommended_papers(
     for papers in results:
         search_results.extend(papers)
 
-    # 核心期刊 Feed（beat 每日预取）置顶合并：推荐获得最新一期顶刊论文，
-    # 即使通用检索返回陈旧/不足结果。去重交给下方 paper_id 逻辑。
-    if research_direction:
-        try:
-            from app.services.journal_feed_service import get_direction_feed
-
-            feed_papers = await get_direction_feed(research_direction, limit=limit)
-            if feed_papers:
-                search_results = feed_papers + search_results
-                logger.info(
-                    "方向 %s 期刊 Feed 合并 %d 篇入候选池",
-                    research_direction,
-                    len(feed_papers),
-                )
-        except Exception as exc:
-            logger.warning("期刊 Feed 读取失败，跳过合并: %s", exc)
-
     # 严格模式：过滤掉非顶刊顶会论文
     if strict and research_direction and research_direction in STRICT_TOP_VENUES:
         top_venues = STRICT_TOP_VENUES[research_direction]

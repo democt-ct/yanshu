@@ -87,35 +87,6 @@ async def no_cache_middleware(request: Request, call_next):
     return response
 
 
-@app.middleware("http")
-async def csrf_origin_middleware(request: Request, call_next):
-    """CSRF 防护：写方法校验 Origin 同源（Cookie 均为 SameSite=Lax，此处纵深防御）。
-
-    - 非写方法（GET/HEAD/OPTIONS）不校验；
-    - 浏览器写请求必带 Origin：同源放行，跨源 403；
-    - 非浏览器客户端（无 Origin 头，如 curl/服务间调用）放行，由认证层保护。
-    """
-    if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
-        origin = request.headers.get("origin")
-        if origin:
-            from urllib.parse import urlparse
-
-            origin_host = urlparse(origin).netloc
-            host = request.headers.get("host", "")
-            if origin_host != host:
-                logger.warning(
-                    "CSRF 拦截: origin=%s host=%s path=%s",
-                    origin,
-                    host,
-                    request.url.path,
-                )
-                return JSONResponse(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    content={"detail": "跨站请求被拒绝"},
-                )
-    return await call_next(request)
-
-
 @app.get("/favicon.ico")
 async def favicon() -> Response:
     """返回空响应，避免浏览器 favicon 请求产生 404 日志。"""

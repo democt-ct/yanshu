@@ -145,21 +145,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 window.openQaRunModal(run.run_id);
             });
             bar.appendChild(openBtn);
-
-            // 反馈按钮：写入 qa_runs，驱动质量闭环
-            var group = document.createElement('span');
-            group.className = 'qa-feedback-group ms-2 align-baseline';
-            ['helpful', 'unhelpful'].forEach(function (fb) {
-                var fbBtn = document.createElement('button');
-                fbBtn.type = 'button';
-                fbBtn.className = 'qa-feedback-btn btn btn-link btn-sm p-0 me-1';
-                fbBtn.setAttribute('data-run-id', run.run_id);
-                fbBtn.setAttribute('data-feedback', fb);
-                fbBtn.title = fb === 'helpful' ? '有帮助' : '没帮助';
-                fbBtn.textContent = fb === 'helpful' ? '👍' : '👎';
-                group.appendChild(fbBtn);
-            });
-            bar.appendChild(group);
         }
         bubble.parentNode.insertBefore(bar, bubble.nextSibling);
     }
@@ -328,70 +313,6 @@ document.addEventListener('DOMContentLoaded', function () {
         var btn = target && target.closest ? target.closest('.qa-run-open-btn') : null;
         if (btn && btn.dataset && btn.dataset.requestId) {
             window.openQaRunModalByRequest(btn.dataset.requestId);
-        }
-    });
-
-    // "存知识库"按钮（事件委托：实时/历史统一走 from-message 接口）
-    document.addEventListener('click', function (e) {
-        var btn = e.target && e.target.closest ? e.target.closest('.qa-wiki-save-btn') : null;
-        if (!btn || btn.disabled || !btn.dataset.messageId) return;
-        var mid = btn.dataset.messageId;
-        btn.disabled = true;
-        btn.textContent = '保存中…';
-        fetch('/wiki/analysis/from-message', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message_id: mid })
-        }).then(function (r) {
-            if (!r.ok) return r.json().then(function (d) { throw new Error(d.detail || r.status); });
-            return r.json();
-        }).then(function (d) {
-            btn.textContent = '已存 Wiki';
-            var link = document.createElement('a');
-            link.href = d.url || ('/wiki/pages/' + d.slug);
-            link.className = 'btn btn-link btn-sm p-0 ms-1';
-            link.textContent = '查看';
-            btn.parentNode.appendChild(link);
-        }).catch(function (err) {
-            btn.disabled = false;
-            btn.textContent = '保存失败，重试';
-            console.error('存入知识库失败:', err);
-        });
-    });
-
-    // 回答反馈 👍/👎（事件委托：实时消息带 run_id，历史消息按 request_id 解析）
-    document.addEventListener('click', function (e) {
-        var btn = e.target && e.target.closest ? e.target.closest('.qa-feedback-btn') : null;
-        if (!btn || btn.disabled) return;
-        var feedback = btn.dataset.feedback;
-        var runId = btn.dataset.runId;
-        var reqId = btn.dataset.requestId;
-        var group = btn.closest('.qa-feedback-group');
-
-        function renderDone(text) {
-            if (group) group.innerHTML = '<span class="text-muted small">已记录反馈：' + text + '</span>';
-        }
-        function send(rid) {
-            fetch('/qa-runs/' + encodeURIComponent(rid) + '/feedback', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ feedback: feedback })
-            }).then(function (r) {
-                if (!r.ok) throw 0;
-                renderDone(feedback === 'helpful' ? '有帮助' : '没帮助');
-            }).catch(function () {
-                renderDone('反馈失败，请稍后再试');
-            });
-        }
-        if (runId) { send(runId); return; }
-        if (reqId) {
-            fetch('/qa-runs/by-request/' + encodeURIComponent(reqId) + '/json')
-                .then(function (r) { return r.ok ? r.json() : Promise.reject(0); })
-                .then(function (d) {
-                    if (!d.id) throw 0;
-                    send(d.id);
-                })
-                .catch(function () { renderDone('反馈暂不可用'); });
         }
     });
 
@@ -687,7 +608,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     '<div class="msg-actions">' +
                         '<button type="button" class="copy-answer-btn">复制</button>' +
                         '<button type="button" class="regenerate-btn">重新生成</button>' +
-                        '<button type="button" class="qa-wiki-save-btn btn btn-link btn-sm p-0 text-muted" disabled title="等回答生成后可存入知识库">存知识库</button>' +
                     '</div>' +
                 '</div>' +
             '</div>';
@@ -1012,7 +932,6 @@ document.addEventListener('DOMContentLoaded', function () {
         var answerText = '';
         var pendingCitations = [];
         var pendingRun = null;
-        var clarifyRendered = false;
         var hasReceivedData = false;
         var errorHandled = false;
         var retryCount = 0;
@@ -1087,13 +1006,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 hasReceivedData = true;
                 resetTimeout(false);
                 if (event.data === '[DONE]') {
-                    // 流结束后再完整渲染一次，确保最终格式正确；
-                    // 澄清气泡场景（answerText 为空）保留气泡，仅补运行指标
-                    if (assistant && !(clarifyRendered && !answerText)) {
+                    // 流结束后再完整渲染一次，确保最终格式正确
+                    if (assistant) {
                         assistant.content.innerHTML = renderMarkdown(answerText + '\n\n');
                         highlightCode(assistant.msgDiv);
-                    }
-                    if (assistant) {
                         if (pendingCitations.length > 0) {
                             appendCitations(assistant.msgDiv, pendingCitations);
                         }
@@ -1103,24 +1019,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                     finishStream();
                     evtSource.close();
-                    return;
-                }
-                if (event.data.startsWith('[CLARIFY]')) {
-                    // 策略层判定指代不明：渲染澄清气泡，等待 [RUN]/[DONE] 收尾
-                    var clarifyText;
-                    try {
-                        clarifyText = JSON.parse(event.data.substring(10));
-                    } catch (e) {
-                        clarifyText = event.data.substring(10);
-                    }
-                    clarifyRendered = true;
-                    hideTyping();
-                    if (!assistant) assistant = appendAssistantMessage();
-                    assistant.content.innerHTML =
-                        '<div class="chat-clarify"><i class="bi bi-patch-question me-2"></i>'
-                        + escapeHtml(clarifyText)
-                        + '</div>';
-                    scrollToBottom();
                     return;
                 }
                 if (event.data.startsWith('[ERROR]')) {
@@ -1147,21 +1045,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     } catch (e) {
                         console.error('解析引用失败:', e);
                         pendingCitations = [];
-                    }
-                    return;
-                }
-                if (event.data.startsWith('[MSG_ID]')) {
-                    try {
-                        var mid = JSON.parse(event.data.substring(9)).message_id;
-                        if (assistant && mid) {
-                            var saveBtn = assistant.msgDiv.querySelector('.qa-wiki-save-btn');
-                            if (saveBtn) {
-                                saveBtn.disabled = false;
-                                saveBtn.setAttribute('data-message-id', mid);
-                            }
-                        }
-                    } catch (e) {
-                        console.error('解析 MSG_ID 失败:', e);
                     }
                     return;
                 }
@@ -1217,7 +1100,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                     answerText = '';
                     pendingCitations = [];
-                    clarifyRendered = false;
                     hasReceivedData = false;
                     errorHandled = false;
                     window.stopRequested = false;

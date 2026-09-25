@@ -143,10 +143,9 @@ class TestFetchAndStoreUrl:
 
         client = AsyncMock()
         client.get.return_value = response
-        with patch.object(
-            web_import_service, "get_async_client", return_value=client
-        ), pytest.raises(web_import_service.WebImportError):
-            await web_import_service.fetch_and_store_url("https://example.com/x.pdf", tmp_path)
+        with patch.object(web_import_service, "get_async_client", return_value=client):
+            with pytest.raises(web_import_service.WebImportError):
+                await web_import_service.fetch_and_store_url("https://example.com/x.pdf", tmp_path)
 
     @pytest.mark.asyncio
     async def test_network_error_wrapped(self, tmp_path):
@@ -154,7 +153,6 @@ class TestFetchAndStoreUrl:
 
         client = AsyncMock()
         client.get.side_effect = httpx.ConnectError("boom")
-        with patch.object(
-            web_import_service, "get_async_client", return_value=client
-        ), pytest.raises(web_import_service.WebImportError):
-            await web_import_service.fetch_and_store_url("https://example.com/", tmp_path)
+        with patch.object(web_import_service, "get_async_client", return_value=client):
+            with pytest.raises(web_import_service.WebImportError):
+                await web_import_service.fetch_and_store_url("https://example.com/", tmp_path)
