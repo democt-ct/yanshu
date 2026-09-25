@@ -1530,6 +1530,7 @@ async def _stream_llm_with_retry(
     request_payload = dict(payload)
     for attempt in range(3):
         attempt_yielded = False
+        in_think = False  # MiniMax M3：content 流内嵌 <think> 思考段的状态
         try:
             async with client.stream(
                 "POST",
@@ -1583,6 +1584,24 @@ async def _stream_llm_with_retry(
                         continue  # 部分供应商（如商汤）流末尾有空 choices 的 usage 块
                     delta = choices[0].get("delta", {})
                     content = delta.get("content")
+                    # MiniMax M3 等模型把思考过程以 <think>...</think> 内嵌在
+                    # content 流中：进入 think 后缓冲丢弃，直到闭合才恢复推送。
+                    if content:
+                        if in_think:
+                            closed = content.find("</think>")
+                            if closed == -1:
+                                continue
+                            in_think = False
+                            content = content[closed + len("</think>"):]
+                        opened = content.find("<think>")
+                        if opened != -1:
+                            closed = content.find("</think>", opened)
+                            if closed != -1:
+                                in_think = False
+                                content = content[:opened] + content[closed + len("</think>"):]
+                            else:
+                                in_think = True
+                                content = content[:opened]
                     # reasoning_content 是供应商返回的内部推理，不属于面向用户的回答。
                     # 无论 content 是否暂时为空，都不能把它回传或持久化到会话记录中。
                     if content:
@@ -1825,3 +1844,13 @@ def format_citation_text(citation: dict[str, Any]) -> str:
 def format_citations_text(citations: list[dict[str, Any]]) -> list[str]:
     """将结构化引用列表格式化为文本列表（兼容旧数据）。"""
     return [format_citation_text(c) for c in citations]
+
+def strip_think_tags(content: str) -> str:
+    """移除推理模型内嵌在 content 里的 <think>...</think> 思考段。
+
+    MiniMax M3 等模型把思考过程内嵌在 content（而非独立 reasoning 字段），
+    JSON 解析前必须清理，否则解析失败。
+    """
+    import re as _re
+
+    return _re.sub(r"<think>.*?</think>", "", content, flags=_re.DOTALL).strip()

@@ -275,8 +275,10 @@ async def _llm_completion(prompt: str, *, temperature: float = 0.3, timeout: flo
 
 
 def _extract_json(content: str) -> dict[str, Any]:
-    """剥离可能的 markdown 代码块后解析 JSON。"""
-    content = content.strip()
+    """剥离 <think> 思考段与 markdown 代码块后解析 JSON。"""
+    from app.services.rag_service import strip_think_tags
+
+    content = strip_think_tags(content).strip()
     if content.startswith("```"):
         content = re.sub(r"^```(?:json)?\s*", "", content)
         content = re.sub(r"\s*```$", "", content)

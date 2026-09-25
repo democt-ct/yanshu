@@ -517,7 +517,7 @@ async def search_papers(
     # 在排序和截断前跨来源合并。否则同一论文会反复占用候选池，顶刊筛选
     # 可能因候选被重复记录挤占而误报为空。
     merged_papers = _merge_academic_papers(all_raw)
-    query_groups = _query_terms(build_academic_queries(keyword))
+    query_groups = _query_terms(await build_academic_queries(keyword))
     all_papers: list[dict[str, Any]] = []
     for paper in merged_papers:
         relevance = score_paper_relevance(paper, query_groups)
@@ -843,16 +843,78 @@ def _match_venue(venue: str, top_venues: list[str]) -> bool:
     return _match_top_venue(venue, top_venues) is not None
 
 
-def build_academic_queries(keyword: str) -> list[str]:
-    """将常见中文研究主题扩展为适合学术 API 的英文短语。
+_TRANSLATE_CACHE: dict[str, list[str]] = {}
 
-    不进行模型改写：无法识别的主题保留原查询，避免产生看似合理但偏题的词。
+
+async def translate_query_to_english(keyword: str) -> list[str] | None:
+    """用 LLM 把中文研究主题翻译为英文学术检索短语（2~3 个变体）。
+
+    结果按查询词缓存（进程内）；失败返回 None，调用方回退词表/原查询。
+    """
+    import re as _re
+
+    key = keyword.strip().lower()
+    if not key or not _re.search(r"[一-鿿]", key):
+        return None  # 非中文无需翻译
+    if key in _TRANSLATE_CACHE:
+        return _TRANSLATE_CACHE[key]
+    if not settings.llm_api_key:
+        return None
+
+    prompt = (
+        "把下面的中文研究主题翻译成 2~3 个适合学术数据库检索的英文短语"
+        "（使用学术界标准术语，每行一个，不要编号和解释）：\n\n"
+        f"{keyword.strip()}"
+    )
+    try:
+        from app.services.rag_service import strip_think_tags
+
+        client = get_async_client()
+        resp = await client.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+            json={
+                "model": settings.llm_model,
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+                "temperature": 0.0,
+                "max_tokens": 400,
+            },
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        content = strip_think_tags(resp.json()["choices"][0]["message"]["content"])
+        queries = [
+            q.strip()
+            for q in content.splitlines()
+            if q.strip() and _re.search(r"[a-zA-Z]{3,}", q)
+        ]
+        queries = [re.sub(r"^\d+[.、)\s]*", "", q).strip() for q in queries][:3]
+        if not queries:
+            return None
+        _TRANSLATE_CACHE[key] = queries
+        logger.info("中文检索词翻译 %r -> %s", keyword.strip()[:30], queries)
+        return queries
+    except Exception as exc:
+        logger.warning("检索词翻译失败 %r: %s", keyword.strip()[:30], exc)
+        return None
+
+
+async def build_academic_queries(keyword: str) -> list[str]:
+    """将中文研究主题扩展为适合学术 API 的英文短语。
+
+    优先 LLM 翻译（自动覆盖任何中文主题）；翻译失败时回退词表；
+    英文查询原样返回。
     """
     normalized = keyword.strip().lower()
     queries: list[str] = []
-    for chinese_term, aliases in _ACADEMIC_QUERY_ALIASES.items():
-        if chinese_term in normalized:
-            queries.extend(aliases)
+    translated = await translate_query_to_english(keyword)
+    if translated:
+        queries.extend(translated)
+    if not queries:
+        for chinese_term, aliases in _ACADEMIC_QUERY_ALIASES.items():
+            if chinese_term in normalized:
+                queries.extend(aliases)
     if not queries:
         queries.append(keyword.strip())
     return list(dict.fromkeys(query for query in queries if query))
@@ -1050,7 +1112,7 @@ async def search_top_papers(
     warnings: list[str] = []
 
     # 具体主题优先使用可识别的英文学术短语；方向不替代用户的主题词。
-    academic_query = build_academic_queries(keyword)[0]
+    academic_query = (await build_academic_queries(keyword))[0]
 
     # 1. OpenAlex 是唯一的结构化论文 API 来源。
     try:
@@ -1095,7 +1157,7 @@ async def search_top_papers(
         }
 
     # 关键词相关性过滤
-    query_groups = _query_terms(build_academic_queries(keyword))
+    query_groups = _query_terms(await build_academic_queries(keyword))
     filtered_papers = []
     for paper in all_papers:
         paper["relevance_score"] = score_paper_relevance(paper, query_groups)
@@ -1426,7 +1488,7 @@ async def search_academic(
     fresh: bool = False,
 ) -> dict[str, Any]:
     """统一学术搜索：返回结构化结果，或仅生成外部检索跳转入口。"""
-    academic_query = build_academic_queries(query)[0]
+    academic_query = (await build_academic_queries(query))[0]
     if search_mode not in SEARCH_MODES:
         search_mode = "structured"
     time_range = normalize_academic_time_range(time_range)
@@ -1533,7 +1595,7 @@ async def search_academic(
                 _source_state(source_id, status=source_status["status"], count=source_status["result_count"])
             )
 
-    query_groups = _query_terms(build_academic_queries(query))
+    query_groups = _query_terms(await build_academic_queries(query))
     relevant = _filter_and_score_academic_papers(all_papers, query_groups, from_year)
 
     # X-MOL 记录通常没有可用于顶刊判定的 venue，因此顶刊模式下不会增加

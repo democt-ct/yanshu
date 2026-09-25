@@ -600,7 +600,11 @@ async def _llm_analyze_query(
     )
     response.raise_for_status()
     content = response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-    data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip()))
+    from app.services.rag_service import strip_think_tags
+
+    data = json.loads(
+        re.sub(r"^```(?:json)?\s*|\s*```$", "", strip_think_tags(content))
+    )
     if not isinstance(data, dict):
         raise ValueError("原子分析结果不是对象")
     # 旧网关/旧缓存仍可能返回 category/mode JSON：交给兼容分类器处理。
@@ -786,7 +790,9 @@ async def _llm_classify(
             .get("content", "")
             .strip()
         )
-        parsed = json.loads(content)
+        from app.services.rag_service import strip_think_tags
+
+        parsed = json.loads(strip_think_tags(content))
         cat = parsed.get("category", "knowledge")
         mode = parsed.get("mode", "default")
         need_web = bool(parsed.get("need_web", False))
@@ -961,7 +967,9 @@ async def classify_recommendation_intent(query: str) -> dict[str, Any]:
             .get("content", "")
             .strip()
         )
-        parsed = json.loads(content)
+        from app.services.rag_service import strip_think_tags
+
+        parsed = json.loads(strip_think_tags(content))
         intent = parsed.get("intent", "not_recommendation")
         confidence = float(parsed.get("confidence", 0.0))
         if intent in {"recommend_recent", "recommend_classic", "recommend_balanced", "not_recommendation"}:
