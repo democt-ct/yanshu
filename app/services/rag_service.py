@@ -1,5 +1,6 @@
 """RAG 服务：检索相关分块并调用 LLM 生成回答。"""
 
+
 import asyncio
 import json
 import logging
@@ -19,6 +20,16 @@ from app.models.wiki_page import WikiPage
 from app.services import document_service, search_service
 from app.services.embedding_service import embed_text, embed_texts
 from app.services.http_client import get_async_client
+from app.services.rag_prompts import (  # noqa: F401 — 历史导入路径兼容
+    DEEP_READING_PROMPT,
+    GENERAL_PROMPT,
+    NO_CONTEXT_PROMPT,
+    QA_VALIDATION_PROMPT,
+    QUERY_REWRITE_PROMPT,
+    SURVEY_PROMPT,
+    SYSTEM_PROMPT,
+    WRITING_PROMPT,
+)
 from app.services.rerank_service import rerank_chunks
 from app.services.stop_signal_service import StopSignal
 from app.services.wiki_markdown import strip_wiki_frontmatter
@@ -88,184 +99,29 @@ def _get_domain_line(research_direction: str | None) -> str:
     return f"你是实验室管理系统的智能学术助手，专注于{expertise}领域。"
 
 
-SYSTEM_PROMPT = """{domain_line}
 
-回答策略（必须严格遵守）：
-1. 综合利用下面提供的本地文献、联网搜索结果以及你自身的专业知识来回答。
-2. 【实验室知识库】是本研究方向沉淀的可靠二手知识（Wiki），回答时优先参考；与文献原文冲突时说明差异。
-3. 本地文献或联网结果不足时，直接基于你的专业知识补充回答，不要以"未能检索到相关信息"或"无法回答"拒绝用户。
-4. 对于网络文献，优先参考顶刊顶会（CCF-A/B、中科院一区如 CVPR/ICCV/NeurIPS/ICML/IEEE TPAMI 等）的结论。
-5. 回答要有深度：结论 → 原理/机制 → 具体方法/数据 → 你的判断或建议。
 
-长度要求：
-- 回答正文控制在 **500~1000 字**，逻辑清晰即可，不要为凑字数而重复填充。
-- 问题简单时可在 500 字内完成，复杂技术问题可适当超过但不要超过 1200 字。
 
-格式要求（必须严格遵守）：
-1. 整体结构：先给出核心结论，再分点展开，最后总结或给出建议。
-2. 标题：仅使用 2-3 个 ## 二级标题，不要滥用；每个标题独占一行，标题后空一行再接正文。小标题使用 **加粗文本** 而非 ###。
-3. 列表：分点说明用 "- " 无序列表，流程/排名用 "1. " 有序列表；列表项各占一行。
-4. 段落：段落间用空行分隔；段落与列表之间也用空行分隔。
-5. 引用：正文中**不要出现 [1]、[2] 等引用标记**，系统会在回答下方单独列出引用来源。
-6. 禁止：不输出思考过程，不使用 <response>/<think> 标签，不使用四级及以下标题，不在正文输出"【引用来源】"。
 
-{context_section}
 
-用户问题：{query}"""
 
-GENERAL_PROMPT = """你是实验室管理系统的智能学术助手，性格友好、简洁。请直接回答用户的问题，不要检索文献，不要编造引用。
 
-格式要求：
-- 回答简洁自然，像日常对话一样。
-- 可以适当使用 Markdown 列表或加粗，但不要使用 [1] 等引用标记。
-- 不要输出思考过程。
 
-用户问题：{query}"""
-
-NO_CONTEXT_PROMPT = """{domain_line}本次未能检索到直接相关的本地文献或联网结果。请基于你的专业知识直接回答，不要用“未找到相关资料”之类的话拒绝用户。
-
-回答策略：
-- 综合你掌握的专业知识给出完整、有深度的回答，不要以"未找到相关资料"拒绝。
-- 不要编造引用或虚构文献来源；如需举例可说"例如……"而非虚构作者和标题。
-- 如确需说明检索情况，在回答末尾用一句简短提示即可（例如「本次未检索到直接相关的文献，以上基于领域知识整理」），不要在回答开头声明检索失败。
-- 如果问题确实超出你的知识范围，说明局限并给出可能的解决思路。
-
-长度要求：回答控制在 **500~1000 字**，逻辑清晰，不要填充冗余内容。
-
-格式要求：
-- 直接给出答案，不输出思考过程。
-- 可适当使用 ## 二级标题、"- " 列表或 **加粗文本**。
-- 不要使用 [1] 等引用标记。
-
-用户问题：{query}"""
-
-DEEP_READING_PROMPT = """你是资深科研导师，正在带学生精读一篇学术论文。下方提供的是该论文的**完整全文**（非检索片段），请基于原文做一次有深度、可落地的结构化精读，覆盖论文标准的五章结构，重点深挖第三章（方法与创新）。
-
-核心要求（务必做到）：
-- **深挖而非罗列**：不要复述摘要或章节标题，要讲清楚"作者到底怎么想、怎么做、为什么有效"。
-- **紧扣原文证据**：涉及方法名称、公式思想、数据集、指标数字时，必须来自下方原文；原文没写的绝不编造，可注明"原文未明确说明"。
-- **创新点全部呈现**：第三章的创新点数量以原文为准，一条不少，每条三层深挖。
-- **有观点**：在忠于原文的基础上，给出你作为导师的判断（创新程度、说服力、适用边界）。
-
-各章篇幅权重：第一章（从简）→ 第二章（中等）→ **第三章（最重，主体篇幅）** → 第四章（有数字）→ 第五章（从简但有观点）。
-
-请严格按以下五章结构输出（使用 Markdown）：
-
----
-
-## 第一章　引言
-
-用 2~3 句说清楚：这篇论文针对什么任务或问题，作者提出该工作的动机与背景，以及本文工作的核心贡献方向。
-
-## 第二章　相关工作
-
-梳理与本文直接相关的已有方法脉络（按技术路线分 2~3 组，每组 1~2 句），重点说明现有方法在什么问题上存在不足，本文是在哪个缺口切入的。
-
-## 第三章　方法与创新（核心，充分展开）
-
-**【总体架构】** 用 3~5 句描述论文的整体方法框架/流程/核心机制，让人对方法有全局认识。
-
-**【创新点逐条深挖】**（以下按原文的创新点数量全部列出，一条不省）
-
-对每一个创新点，严格按三层分析：
-
-> **创新点 N：〈创新点名称〉**
-> - **是什么**：该模块/机制/策略的名称与在整体方法中的定位。
-> - **怎么做**：技术实现的关键设计——结构/输入输出/关键步骤或公式核心思想，讲到"能让同行复述出来"的程度。
-> - **为什么有效**：它针对的是已有方法的哪个具体缺陷，解决了什么问题，带来什么提升，尽量结合原文动机描述或对应实验数据。
-
-**【端到端流程】**（如原文有完整的网络或算法流程）串讲从输入到输出的关键节点。
-
-## 第四章　实验
-
-- **数据集与对比基线**：在哪些数据集上验证，与哪些代表性方法对比。
-- **核心指标**：列出最有说服力的 2~4 个指标及提升幅度（有具体数字必须给出，如"COCO mAP 提升 2.3%"）。
-- **消融实验**：哪个创新点贡献最大，有无反直觉的实验结论值得关注。
-- **可视化/定性分析**（如原文有）：一句话说明其说明的问题。
-
-## 第五章　结论与展望
-
-- 作者的核心结论（1~2 句，聚焦贡献）。
-- 方法的局限或适用边界（结合原文；若原文未提，基于专业判断并注明）。
-- **导师视角**：这篇论文的创新程度评价，最值得借鉴的设计思想，以及可延伸的研究方向。
-
----
-
-篇幅要求：分析正文控制在 **1500~2500 字**，第三章占主体篇幅，其余章节从简但不缺要素；逻辑清晰，不为凑字数重复填充。
-
-{context_section}
-
-用户问题：{query}"""
-
-SURVEY_PROMPT = """你是实验室管理系统的智能学术助手，正在为用户生成一篇结构化的文献综述。
-
-请综合下方提供的本地文献和联网论文，生成一篇完整的综述文章，覆盖以下结构：
-
-## 研究背景
-
-简述该研究方向的重要性和应用价值（2~3句）。
-
-## 研究现状与主流方法
-
-将现有方法按技术路线或思路归类（2~4类），每类用1~2句说明代表性工作和核心思路。
-
-## 各方向对比分析
-
-用表格或列表对比各类方法的优劣、适用场景、典型指标表现。
-
-## 发展趋势
-
-基于近年论文分析该方向的主要技术趋势（轻量化、多模态融合、自监督等）。
-
-## 研究空白与未来方向
-
-指出当前尚未解决的问题和值得探索的方向。
-
----
-
-**注意**：
-- 严格基于下方文献内容，不要捏造未出现的论文或数据。
-- 如下方文献不足以覆盖某节，可基于专业知识补充，但请标注"（基于专业知识补充）"。
-- 综述文字控制在 800~1200 字。
-
-{context_section}
-
-用户问题：{query}"""
-
-WRITING_PROMPT = """你是实验室管理系统的智能学术写作助手，帮助用户撰写或润色学术论文内容。
-
-请根据用户需求，结合下方提供的参考文献上下文，生成相应的学术文字。
-
-写作要求：
-1. 语言风格：正式学术语气，逻辑严密，表述简洁。
-2. 内容依据：优先基于下方文献内容，不虚构数据或方法名；没有相关文献时基于专业知识撰写。
-3. 格式：直接输出所需内容，不要加"以下是……"等引导句。
-4. 引用：不在正文中插入 [1] 等引用标记，系统会单独列出引用来源。
-5. 长度：按用户需求控制，默认 200~400 字；用户若要求"详细"则可到 600~800 字。
-
-常见写作场景：
-- **摘要**：背景→问题→方法→结果→意义，控制在 250 字以内。
-- **相关工作**：按技术路线分组介绍已有方法，每组 2~3 篇代表性工作，最后指出与本工作的关系。
-- **引言**：研究背景→现有方法局限→本文贡献→文章结构。
-- **实验分析**：数据集→对比实验→消融实验→结果分析。
-- **润色/修改**：保留原意，提升语言流畅度和学术规范性。
-
-{context_section}
-
-用户需求：{query}"""
-
-QUERY_REWRITE_PROMPT = """你是学术检索优化助手。请针对用户的原始问题，生成 {count} 个更适合学术文献检索的查询变体。
-
-原始问题：{query}
-
-要求：
-- 每个变体单独一行，不要编号。
-- 保留核心专业术语（中英文均可）。
-- 如果原始问题已经非常适合检索，可原样返回作为第一个变体。
-- 不要解释，只输出变体。
-
-变体："""
-
+# 问题类型 → 回答结构指引（回答 profile 基座）：检索已按类型分化，
+# 生成侧按同一类型注入简短结构要求；未识别类型不注入，行为与旧版一致。
+ANSWER_PROFILE_GUIDANCE: dict[str, str] = {
+    "experiment_detail": (
+        "回答必须优先给出具体数值、对应数据集与对比基线，"
+        "并注明数值来自哪篇文献；原文未提供的数字不要编造。"
+    ),
+    "comparison": (
+        "回答用表格或分组列表对比各方法的机制、数据集与指标，"
+        "每一项结论标注来源文献；比较维度对齐后再下结论。"
+    ),
+    "concept": "先用一两句话给出核心定义，再按需展开原理；避免过度展开。",
+    "document_qa": "紧扣被分析文献的原文证据展开，区分「原文内容」与「你的判断」。",
+    "survey": "按技术路线归类梳理，给出代表工作、对比与尚未解决的问题。",
+}
 
 async def rewrite_query_for_rag(
     query: str, count: int = 3, stop_signal: StopSignal | None = None
@@ -1226,6 +1082,7 @@ async def retrieve_context(
     rewrite_query: bool = False,
     stop_signal: StopSignal | None = None,
     hybrid_keyword: bool | None = None,
+    query_vectors: list[list[float]] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """同时检索本地文献、wiki 页面和联网搜索结果。
 
@@ -1243,6 +1100,8 @@ async def retrieve_context(
         stop_signal: 可选的取消信号，设置后提前终止检索。
         hybrid_keyword: 是否启用关键词互补检索。默认 None 表示跟随
                        RAG_HYBRID_KEYWORD_ENABLED；显式指定可覆盖（评测对比用）。
+        query_vectors: 预计算的查询向量（调用方在意图 LLM 分类期间投机生成）。
+                       首个向量对应原始查询 query；启用改写时仅为变体补齐 embedding。
 
     Returns:
         (本地上下文列表, 联网搜索结果列表)
@@ -1263,6 +1122,7 @@ async def retrieve_context(
         rewrite_query=rewrite_query,
         stop_signal=stop_signal,
         hybrid_keyword=hybrid_keyword,
+        query_vectors=query_vectors,
     )
 
 
@@ -1279,6 +1139,7 @@ async def _retrieve_context_internal(
     rewrite_query: bool = False,
     stop_signal: StopSignal | None = None,
     hybrid_keyword: bool | None = None,
+    query_vectors: list[list[float]] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """retrieve_context 的内部实现，负责实际的检索逻辑。"""
     if stop_signal and stop_signal.is_set():
@@ -1315,7 +1176,14 @@ async def _retrieve_context_internal(
     # 并行生成所有查询变体的 embedding，减少多次 API 调用带来的串行延迟
     if stop_signal and stop_signal.is_set():
         return [], []
-    query_vectors = await embed_texts(queries)
+    # 调用方可能已在意图 LLM 分类期间投机预计算首查询向量（与分类并行）；
+    # 提供时只为改写变体补齐 embedding，首向量恒对应 queries[0]（原始查询）。
+    if query_vectors is not None:
+        head_vectors = list(query_vectors[:1])
+        variant_vectors = await embed_texts(queries[1:]) if len(queries) > 1 else []
+        query_vectors = head_vectors + variant_vectors
+    else:
+        query_vectors = await embed_texts(queries)
 
     async def _retrieve_for_query(
         q: str, qv: list[float]
@@ -1415,6 +1283,7 @@ async def stream_answer(
     research_direction: str | None = None,
     validation_out: dict[str, Any] | None = None,
     intent_category: str | None = None,
+    question_type: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """流式生成回答。
 
@@ -1485,6 +1354,15 @@ async def stream_answer(
             "政策、工具用法或常规知识补充；不要把网页资料描述成论文、期刊或学术引用。"
         )
     context_section = "\n\n".join(parts) if parts else ""
+
+    # 回答 profile：按问题类型注入结构指引（与检索侧的类型驱动参数同一来源）
+    profile_guidance = ANSWER_PROFILE_GUIDANCE.get(question_type or "")
+    if profile_guidance:
+        context_section = (
+            f"{context_section}\n\n【回答要点】{profile_guidance}"
+            if context_section
+            else f"【回答要点】{profile_guidance}"
+        )
 
     has_context_sources = bool(local_items or web_papers or general_web_results)
     domain_line = _get_domain_line(research_direction)
@@ -1586,8 +1464,9 @@ async def stream_answer(
         "temperature": 0.3,
         "max_tokens": max_tokens,
         # 推理型模型在长检索上下文下可能把输出预算全部消耗在 reasoning_content，
-        # 最终 content 为空。降低推理强度，优先保证面向用户的正文输出。
-        "reasoning_effort": "low",
+        # 最终 content 为空。强度可配（RAG_REASONING_EFFORT），在不吞预算的前提下
+        # 尽量保留推理深度；不支持该参数的网关走移除参数后的重试。
+        "reasoning_effort": settings.rag_reasoning_effort,
     }
 
     # 并发控制：按模式取信号量，满则排队等待；超时提示繁忙而非报错。
@@ -1651,6 +1530,7 @@ async def _stream_llm_with_retry(
     request_payload = dict(payload)
     for attempt in range(3):
         attempt_yielded = False
+        in_think = False  # MiniMax M3：content 流内嵌 <think> 思考段的状态
         try:
             async with client.stream(
                 "POST",
@@ -1699,8 +1579,29 @@ async def _stream_llm_with_retry(
                         data: dict[str, Any] = json.loads(line)
                     except Exception:
                         continue
-                    delta = data.get("choices", [{}])[0].get("delta", {})
+                    choices = data.get("choices") or []
+                    if not choices:
+                        continue  # 部分供应商（如商汤）流末尾有空 choices 的 usage 块
+                    delta = choices[0].get("delta", {})
                     content = delta.get("content")
+                    # MiniMax M3 等模型把思考过程以 <think>...</think> 内嵌在
+                    # content 流中：进入 think 后缓冲丢弃，直到闭合才恢复推送。
+                    if content:
+                        if in_think:
+                            closed = content.find("</think>")
+                            if closed == -1:
+                                continue
+                            in_think = False
+                            content = content[closed + len("</think>"):]
+                        opened = content.find("<think>")
+                        if opened != -1:
+                            closed = content.find("</think>", opened)
+                            if closed != -1:
+                                in_think = False
+                                content = content[:opened] + content[closed + len("</think>"):]
+                            else:
+                                in_think = True
+                                content = content[:opened]
                     # reasoning_content 是供应商返回的内部推理，不属于面向用户的回答。
                     # 无论 content 是否暂时为空，都不能把它回传或持久化到会话记录中。
                     if content:
@@ -1742,24 +1643,6 @@ async def _stream_llm_with_retry(
         raise LLMStreamError("调用 AI 服务时出错，请稍后重试") from last_exc
 
 
-QA_VALIDATION_PROMPT = """你是事实核对员。请核对下面的【回答】是否与【参考资料】一致。
-
-核对要点：
-- 回答中提及的文献、作者、数据来源是否真实存在于参考资料中（不得编造）。
-- 回答的关键论断是否与参考资料明显矛盾。
-- 参考资料未覆盖的内容（模型基于自身知识的补充）不算问题。
-
-只输出 JSON，不要输出任何其他内容：
-{{"pass": true, "issues": []}}
-发现问题时：
-{{"pass": false, "issues": ["问题1", "问题2"]}}
-issues 最多 3 条，每条一句话，用面向用户的中文描述。
-
-【参考资料】
-{context}
-
-【回答】
-{answer}"""
 
 
 def _build_validation_context_digest(
@@ -1961,3 +1844,13 @@ def format_citation_text(citation: dict[str, Any]) -> str:
 def format_citations_text(citations: list[dict[str, Any]]) -> list[str]:
     """将结构化引用列表格式化为文本列表（兼容旧数据）。"""
     return [format_citation_text(c) for c in citations]
+
+def strip_think_tags(content: str) -> str:
+    """移除推理模型内嵌在 content 里的 <think>...</think> 思考段。
+
+    MiniMax M3 等模型把思考过程内嵌在 content（而非独立 reasoning 字段），
+    JSON 解析前必须清理，否则解析失败。
+    """
+    import re as _re
+
+    return _re.sub(r"<think>.*?</think>", "", content, flags=_re.DOTALL).strip()

@@ -1,9 +1,9 @@
-"""问答观测路由：RAG 问答运行记录的列表、详情与在线指标页。"""
+"""问答观测路由：RAG 问答运行记录的列表、详情、在线指标页与用户反馈。"""
 
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,11 +13,13 @@ from app.dependencies import get_current_user
 from app.models.user import User
 from app.services.qa_run_service import (
     ALL_STATUSES,
+    FEEDBACK_VALUES,
     STATUS_LABELS,
     compute_qa_metrics,
     get_qa_run,
     get_qa_run_by_request_id,
     list_qa_runs,
+    record_feedback,
     serialize_qa_run,
 )
 from app.templating import templates
@@ -26,6 +28,37 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/qa-runs", tags=["qa-runs"])
 
 _PER_PAGE = 20
+
+
+@router.post("/{run_id}/feedback")
+async def submit_qa_feedback(
+    run_id: UUID,
+    feedback: str = Body(...),
+    reason: str | None = Body(None),
+    note: str | None = Body(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """记录用户对一次问答的反馈（helpful/unhelpful），仅本人可反馈。"""
+    if feedback not in FEEDBACK_VALUES:
+        raise HTTPException(status_code=422, detail="feedback 取值无效")
+    run = await record_feedback(
+        db,
+        run_id,
+        current_user.id,
+        feedback=feedback,
+        reason=reason,
+        note=note,
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="问答记录不存在")
+    logger.info(
+        "问答反馈已记录 run_id=%s feedback=%s reason=%s",
+        run_id,
+        feedback,
+        run.feedback_reason,
+    )
+    return {"id": str(run.id), "feedback": run.feedback}
 
 
 @router.get("", response_class=HTMLResponse)

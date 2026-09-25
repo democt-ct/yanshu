@@ -62,3 +62,34 @@ def enrich_recommendation_rules(self) -> dict[str, int]:
     except Exception as exc:
         logger.exception("离线富化推荐规则失败")
         raise self.retry(exc=exc) from exc
+
+async def _refresh_all_feeds_async() -> dict[str, int]:
+    """刷新全部研究方向的核心期刊 Feed。"""
+    from app.constants import RESEARCH_DIRECTIONS
+    from app.services.journal_feed_service import refresh_direction_feed
+
+    counts: dict[str, int] = {}
+    for direction in RESEARCH_DIRECTIONS:
+        key = direction[0]
+        try:
+            counts[key] = await refresh_direction_feed(key)
+        except Exception as exc:
+            logger.exception("方向 %s 期刊 Feed 刷新失败: %s", key, exc)
+            counts[key] = 0
+    return counts
+
+
+@celery_app.task(bind=True, max_retries=1, default_retry_delay=600)
+def refresh_journal_feeds(self) -> dict[str, int]:
+    """每日拉取各方向核心期刊最新论文，写入推荐候选池缓存。"""
+    try:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(_refresh_all_feeds_async())
+        finally:
+            loop.close()
+    except Exception as exc:
+        logger.exception("期刊 Feed 刷新任务失败: %s", exc)
+        raise
+

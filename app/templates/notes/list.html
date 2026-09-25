@@ -40,6 +40,7 @@
         {% if notes %}
         <div class="list-group" id="notes-list">
             {% for note in notes %}
+            <div class="note-row position-relative">
             <a href="/notes/{{ note.id }}" class="list-group-item list-group-item-action">
                 <div class="d-flex w-100 justify-content-between align-items-start">
                     <div class="flex-grow-1">
@@ -58,6 +59,12 @@
                     <small class="text-muted ms-3 flex-shrink-0">{{ note.updated_at.strftime('%Y-%m-%d') }}</small>
                 </div>
             </a>
+            <button type="button" class="note-wiki-save-btn btn btn-sm btn-outline-secondary position-absolute"
+                    style="top:0.6rem;right:0.6rem;" data-note-id="{{ note.id }}"
+                    title="将此笔记存入本方向知识库，可被 AI 问答检索">
+                <i class="bi bi-journal-plus me-1"></i>存知识库
+            </button>
+            </div>
             {% endfor %}
         </div>
         {% else %}
@@ -105,5 +112,35 @@
         });
     }
 })();
+</script>
+<script>
+document.addEventListener('click', function (e) {
+    var btn = e.target.closest ? e.target.closest('.note-wiki-save-btn') : null;
+    if (!btn || btn.disabled) return;
+    e.preventDefault();
+    e.stopPropagation();
+    btn.disabled = true;
+    btn.innerHTML = '<i class="bi bi-hourglass me-1"></i>保存中…';
+    fetch('/wiki/analysis/from-note/' + encodeURIComponent(btn.dataset.noteId), { method: 'POST' })
+        .then(function (r) {
+            if (!r.ok) return r.json().then(function (d) { throw new Error(d.detail || r.status); });
+            return r.json();
+        })
+        .then(function (d) {
+            btn.innerHTML = '<i class="bi bi-check-lg me-1"></i>已存知识库';
+            btn.classList.remove('btn-outline-secondary');
+            btn.classList.add('btn-success');
+            var link = document.createElement('a');
+            link.href = d.url || ('/wiki/pages/' + d.slug);
+            link.className = 'btn btn-link btn-sm';
+            link.target = '_blank';
+            link.textContent = '查看';
+            btn.parentNode.appendChild(link);
+        })
+        .catch(function (err) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>' + (err.message || '保存失败');
+        });
+});
 </script>
 {% endblock %}

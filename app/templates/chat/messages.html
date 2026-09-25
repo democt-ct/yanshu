@@ -45,9 +45,21 @@
             {% endif %}
             <div class="msg-actions">
                 <button type="button" class="copy-btn">复制</button>
+                {% if message.role == 'assistant' %}
+                <button type="button" class="qa-wiki-save-btn btn btn-link btn-sm p-0 text-muted ms-2"
+                        data-message-id="{{ message.id }}">存知识库</button>
+                {% endif %}
                 {% if message.role == 'assistant' and message.request_id %}
                 <button type="button" class="qa-run-open-btn btn btn-link btn-sm p-0 text-muted ms-2"
                         data-request-id="{{ message.request_id }}">查看观测</button>
+                <span class="qa-feedback-group ms-2">
+                    <button type="button" class="qa-feedback-btn btn btn-link btn-sm p-0 text-decoration-none"
+                            data-request-id="{{ message.request_id }}" data-feedback="helpful"
+                            title="有帮助">👍</button>
+                    <button type="button" class="qa-feedback-btn btn btn-link btn-sm p-0 text-decoration-none"
+                            data-request-id="{{ message.request_id }}" data-feedback="unhelpful"
+                            title="没帮助">👎</button>
+                </span>
                 {% endif %}
             </div>
         </div>

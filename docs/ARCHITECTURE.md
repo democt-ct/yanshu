@@ -388,6 +388,8 @@ users ──1:N── documents ──1:N── document_chunks
 
 ### 5.1 认证 `/auth`
 
+登录/注册均需图形验证码（纯 SVG 生成，Redis 一次性存储 5 分钟，降级进程内字典）；登录按 IP+邮箱限流 10 次/5 分钟、注册 5 次/小时。详见 `app/services/captcha_service.py`。
+
 | 方法 | 路径               | 响应     | 说明                  |
 | ---- | ------------------ | -------- | --------------------- |
 | GET  | `/auth/login`    | HTML     | 登录页面              |
@@ -545,29 +547,62 @@ users ──1:N── documents ──1:N── document_chunks
 > （如 SiliconFlow `/v1/rerank`）；未配置时回退 embedding 接入配置。
 > embedding 切到本地模型后，精排必须显式指向仍能提供 rerank 的外部服务。
 
-### 6.3 rag_service — RAG 检索与问答
+### 6.3 rag_service — RAG 检索与问答（意图分层分流）
+
+#### 意图分析与策略（intent_service，规则 → LLM → 策略校验）
 
 ```
-输入: query (str), document_ids (List[UUID] | None), conversation_id
+Layer 1（~0ms 规则层）: 高精度关键词/正则，覆盖寒暄、精读、推荐、文献检索、综述、
+                        写作、时效/事实核验等确定场景；只建立硬约束，不处理所有自然语言
+Layer 2（LLM 原子分析）: 灰色地带输出 QueryAnalysis JSON：resolved_query、question_type、
+                        needs_local_docs/wiki/academic_search/general_web/full_document/
+                        citations/clarification、answer_depth、confidence、reasons；
+                        输入含方向、联网开关、最近历史；Redis key 含方向与历史摘要哈希
+Layer 3（策略校验）:     生成 RetrievalPlan；联网关闭、未绑定全文、casual 冲突、低置信度
+                        技术问题等由后端代码覆盖/补默认值，不直接信任 LLM 开关；
+                        需澄清时主 SSE 在检索前发 [CLARIFY] 事件并正常 RUN+DONE 收尾
+执行:                     chat_stream_with_history 直接消费 RetrievalPlan 的 resolved_query、
+                        use_wiki、use_*、use_full_document、show_citations 字段；
+                        需澄清时前端渲染琥珀色澄清气泡（chat-clarify），话术落库；
+                        灰区推荐（规则未命中但判定为 recommendation）在主链路内走
+                        推荐流并补写 qa_runs；experiment_detail 类型放宽单篇片段
+                        上限（max_chunks_per_doc 3→8，实测 recall/MRR/NDCG 全面提升），
+                        混合关键词经对照确认为净负贡献，维持默认关闭
+兼容:                     全部问答路径（主链路/旧 /chat/stream/文献库洞察）均经
+                        analyze_query → RetrievalPlan，无剩余 classify_intent 调用方；
+                        plan 映射回 IntentDecision 供 qa_runs 旧字段与生成层使用；
+                        生成侧按 question_type 注入回答结构指引（ANSWER_PROFILE_GUIDANCE）；
+                        qa_runs 支持用户反馈（POST /qa-runs/{id}/feedback，
+                        迁移 d5e6f7a8b9c0），指标页含反馈数与好评率
+```
+
+#### 主链路（chat_stream_with_history，SSE）
+
+```
+输入: query, conversation_id, document_ids(挂载文献), include_web, rewrite_query
 流程:
-  1. 对 query 调用 embedding_service 生成向量
-  2. pgvector 相似度检索:
-     SELECT chunk_id, content, metadata, document_id,
-            1 - (embedding <=> query_embedding) AS similarity
-     FROM document_chunks
-     WHERE document_id = ANY($1)  -- 限定文献范围
-     ORDER BY embedding <=> query_embedding
-     LIMIT 5
-  3. 构建 messages:
-     system: "You are an academic research assistant. Answer the user's question
-              based on the provided literature excerpts. Cite sources when possible."
-     context: [chunk1.content, chunk2.content, ...]
-     user: query
-  4. 调用 LLM chat/completions (stream=True)
-  5. SSE 逐 token 推送至浏览器
-  6. 流结束后保存 user message + assistant message（含 citations 引用信息）
+  1. 保存用户消息、加载历史（>10 条时 LLM 压缩为摘要 + 最近 8 条）
+  2. 投机并行：意图 LLM 分类进行期间，预先启动查询 embedding 任务
+     （文献类路径必然需要；判为 knowledge/casual/精读则取消）
+  3. 分类结果决定检索路径；追问含指代信号（"那它的缺点呢"）时，
+     检索 query 拼入最近两条用户消息（_build_contextual_retrieval_query），
+     生成侧仍用原始问题
+  4. retrieve_context：向量检索（预计算向量）+ 可选混合关键词（RRF）+ rerank 精排
+     （bge-reranker-v2-m3，候选 15 → top 6）+ Wiki 页（预算优先）+ 可选联网论文；
+     网页快照来源带 weak_source 标记降权
+  5. 按意图子模式选 prompt（SYSTEM/DEEP_READING/SURVEY/WRITING），
+     回答长度按问题复杂度自适应（简单 ≤300 字，复杂可到 2000 字），
+     max_tokens=RAG_MAX_TOKENS(4096)，reasoning_effort 可配（默认 medium）
+  6. SSE 逐 token 推送；生成后校验（有检索上下文时核对答案与资料一致性，
+     问题列表作为校验提示追加）；[CITATIONS]/[RUN]/[DONE] 事件收尾
+  7. 回答落库；knowledge 类且无历史的问答写入 Redis 缓存（TTL 2h）
 输出: SSE stream (text/event-stream)
 ```
+
+问答观测：每次 RAG 问答写入 `qa_runs`（状态 completed/stopped/failed/retrieval_failed/
+cached，检索与首 token 耗时，上下文标题，校验结论，错误信息），断连/中止场景取消安全
+落库；用户停止时部分回答落库并带「（生成已停止）」标记。详见 5.4 的观测接口与
+`app/services/qa_run_service.serialize_qa_run`。
 
 ### 6.4 search_service — 学术搜索
 
@@ -601,6 +636,35 @@ users ──1:N── documents ──1:N── document_chunks
   3. 取 top-3 关键词依次调用 search_service
   4. 汇总结果，过滤已收藏论文
 输出: { recommendations: [{paper_id, title, ...}, ...] }
+```
+
+### 6.6 wiki_service — Wiki 生成与质量门控
+
+```
+消化入口: ingest_document(db, document, text)
+  1. 开关与长度检查（WIKI_GENERATION_ENABLED / WIKI_MIN_TEXT_LENGTH）
+  2. analyze_document:
+     - 文本 > WIKI_MAPREDUCE_MIN_CHARS(8000) → map-reduce 分层分析：
+       按段落分批（WIKI_MAP_BATCH_CHARS=6000，上限 12 批，并发 3），
+       map 每批抽取事实卡片（facts/entities/逐字 quotes），
+       reduce 综合为结构化 JSON（summary/entities/topics/key_points/quotes）；
+       单批失败只丢该批，全败/reduce 失败回退单次调用，401 回退伪模式
+     - 短文献直接单次调用（前 8000 字符）
+  3. validate_analysis 可溯源门控：quotes 去空白后必须是原文子串、
+     entities 名称必须出现在原文、key_points 丢弃空串与伪模式占位；
+     只丢字段不中断流水线
+  4. score_analysis 质量评分门控（WIKI_REVIEW_GATE_ENABLED，阈值 0.6）：
+     LLM 按忠实性+相关性整体评分，低于阈值 → 本次产出的素材/实体/主题页
+     状态落 needs_review（不进 RAG 检索，列表带「待复核」徽章），
+     教师/管理员经 POST /wiki/pages/{slug}/approve 复核转正；
+     LLM 不可用/评分失败一律 fail-open 放行
+  5. 页面生成：素材摘要页按 document_id 复用（防跨天重建重复）、
+     实体/主题页基于分析产出实质内容（evidence/出处/key_points），
+     存量旧模板空壳页（is_placeholder_wiki_content 识别）在再次命中时整体重建；
+     列表对空壳打「占位」徽章
+  6. 生成 embedding、重建双向链接、更新索引/日志页（恒为 completed）
+重建: POST /wiki/rebuild/{document_id} 投递 Celery regenerate_wiki（长任务不占 HTTP）；
+      批量重建: python -m app.management.rebuild_wiki_all [--dry-run] [--limit N]（含源文件预检）
 ```
 
 ---

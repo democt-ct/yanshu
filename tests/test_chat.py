@@ -176,16 +176,20 @@ class TestStreamChat:
         mock_conv.id = conv_id
         mock_conv.document_ids = []
 
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
-        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.record_qa_run", new_callable=AsyncMock), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", False, False, False, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", False, False, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", False, False, False, False, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_session = AsyncMock()
             mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
@@ -212,7 +216,7 @@ class TestStreamChat:
         mock_user,
     ):
         """普通知识联网问答应检索网页资料，而不是走联网论文检索。"""
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         conv_id = uuid4()
         mock_conv = MagicMock()
@@ -220,16 +224,19 @@ class TestStreamChat:
         mock_conv.document_ids = []
         web_results = [{"title": "YOLO docs", "url": "https://example.com/yolo", "snippet": "YOLO"}]
 
-        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_general_web_results", new_callable=AsyncMock) as mock_web, \
              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", False, False, True, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", False, False, False, True, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", False, False, False, True, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_web.return_value = web_results
             mock_session = AsyncMock()
@@ -249,7 +256,7 @@ class TestStreamChat:
 
         assert response.status_code == 200
         assert "正在联网检索资料" in response.text
-        mock_web.assert_awaited_once_with("什么是YOLO", limit=3)
+        mock_web.assert_awaited_once_with("test query", limit=3)
         mock_context.assert_not_awaited()
         assert mock_stream.call_args.kwargs["general_web_results"] == web_results
         assert mock_stream.call_args.kwargs["use_knowledge_base"] is True
@@ -261,23 +268,26 @@ class TestStreamChat:
         mock_user,
     ):
         """常规知识问答不触发联网检索：无检索状态、无网页调用，直接进入流式生成。"""
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         conv_id = uuid4()
         mock_conv = MagicMock()
         mock_conv.id = conv_id
         mock_conv.document_ids = []
 
-        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_general_web_results", new_callable=AsyncMock) as mock_web, \
              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", False, False, False, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", False, False, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", False, False, False, False, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_session = AsyncMock()
             mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
@@ -500,23 +510,191 @@ class TestStopSignalService:
         assert _is_redis_stop_payload_stopped("true") is True
 
 
-class TestRetrievalFailureSSE:
-    """检索失败时的 SSE 错误协议（不再静默降级为空上下文回答）。"""
+class TestSpeculativeEmbedding:
+    """会话式问答：查询 embedding 与意图 LLM 分类并行（投机执行）。"""
+
+    def _conversational_patches(self, mock_conv):
+        mock_stop = MagicMock()
+        mock_stop.register = AsyncMock(return_value=MagicMock())
+        mock_stop.unregister = AsyncMock()
+        context_managers = [
+            patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv),
+            patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]),
+            patch("app.routers.chat.add_message", new_callable=AsyncMock),
+            patch("app.routers.chat.record_qa_run", new_callable=AsyncMock),
+            patch("app.routers.chat.stop_signal_service", mock_stop),
+            patch("app.routers.chat.AsyncSessionLocal"),
+        ]
+        return context_managers
+
+    @staticmethod
+    def _setup_mock_env(mock_session_factory):
+        mock_session = AsyncMock()
+        mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        async def _fake_stream():
+            yield "data: \"answer\"\n\n"
+            yield "data: [DONE]\n\n"
+
+        return _fake_stream
 
     @pytest.mark.asyncio
-    async def test_retrieval_failure_yields_sse_error(self, authenticated_client, mock_user):
-        """数据库检索抛异常时，问答流应产生 [ERROR]，且不进入回答生成。"""
-        from app.services.intent_service import IntentDecision
+    async def test_literature_stream_reuses_speculative_vectors(self, authenticated_client, mock_user):
+        """文献类问答：embedding 在分类期间投机完成，预计算向量传入检索。"""
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         conv_id = uuid4()
         mock_conv = MagicMock()
         mock_conv.id = conv_id
         mock_conv.document_ids = []
 
-        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create,              patch("app.routers.chat.add_message", new_callable=AsyncMock),              patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream,              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+        with patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.embed_texts", new_callable=AsyncMock) as mock_embed,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream:
+            mock_route.return_value = (
+                QueryAnalysis("钢材表面缺陷的深度学习检测方法", "document_qa", True, True, True, False, False, True, False, "normal", 0.9, None, ("测试",)),
+                RetrievalPlan("钢材表面缺陷的深度学习检测方法", True, True, True, False, False, True, False, "document_qa", "normal", 0.9, "测试"),
+            )
+            mock_embed.return_value = [[0.1] * 8]
+            mock_context.return_value = ([], [])
+            mock_stream.return_value = self._setup_mock_env(MagicMock())()
+            patches = self._conversational_patches(mock_conv)
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+                response = authenticated_client.get(
+                    f"/chat/conversations/{conv_id}/stream?query=钢材表面缺陷的深度学习检测方法",
+                    headers={"Accept": "text/event-stream"},
+                )
+
+        assert response.status_code == 200
+        mock_embed.assert_awaited_once_with(["钢材表面缺陷的深度学习检测方法"])
+        assert mock_context.await_args.kwargs["query_vectors"] == [[0.1] * 8]
+
+    @pytest.mark.asyncio
+    async def test_knowledge_stream_cancels_speculative_embedding(self, authenticated_client, mock_user):
+        """知识类问答：投机 embedding 被取消，不进入本地检索。"""
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.embed_texts", new_callable=AsyncMock) as mock_embed,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream:
+            mock_route.return_value = (
+                QueryAnalysis("什么是YOLO", "concept", False, False, False, False, False, False, False, "normal", 0.9, None, ("测试",)),
+                RetrievalPlan("什么是YOLO", False, False, False, False, False, False, False, "concept", "normal", 0.9, "测试"),
+            )
+            mock_embed.return_value = [[0.1] * 8]
+            mock_stream.return_value = self._setup_mock_env(MagicMock())()
+            patches = self._conversational_patches(mock_conv)
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+                response = authenticated_client.get(
+                    f"/chat/conversations/{conv_id}/stream?query=什么是YOLO",
+                    headers={"Accept": "text/event-stream"},
+                )
+
+        assert response.status_code == 200
+        assert "data: [DONE]" in response.text
+        mock_context.assert_not_awaited()
+
+
+class TestQuestionTypeDrivenRetrieval:
+    """问题类型驱动检索参数：实验数字类放宽单篇片段上限。"""
+
+    @pytest.mark.asyncio
+    async def test_experiment_detail_uses_relaxed_chunk_cap(self, authenticated_client, mock_user):
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.embed_texts", new_callable=AsyncMock) as mock_embed,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream:
+            mock_route.return_value = (
+                QueryAnalysis("它在NEU-DET上的mAP是多少", "experiment_detail", True, True, False, False, False, True, False, "detailed", 0.9, None, ("测试",)),
+                RetrievalPlan("它在NEU-DET上的mAP是多少", True, True, False, False, False, True, False, "experiment_detail", "detailed", 0.9, "测试"),
+            )
+            mock_embed.return_value = [[0.1] * 8]
+            mock_context.return_value = ([], [])
+            mock_stream.return_value = TestSpeculativeEmbedding._setup_mock_env(MagicMock())()
+            mock_stop = MagicMock()
+            mock_stop.register = AsyncMock(return_value=MagicMock())
+            mock_stop.unregister = AsyncMock()
+            with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv),                  patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]),                  patch("app.routers.chat.add_message", new_callable=AsyncMock),                  patch("app.routers.chat.record_qa_run", new_callable=AsyncMock),                  patch("app.routers.chat.stop_signal_service", mock_stop),                  patch("app.routers.chat.AsyncSessionLocal"):
+                response = authenticated_client.get(
+                    f"/chat/conversations/{conv_id}/stream?query=它在NEU-DET上的mAP是多少",
+                    headers={"Accept": "text/event-stream"},
+                )
+
+        assert response.status_code == 200
+        assert mock_context.await_args.kwargs["max_chunks_per_doc"] == 8
+        assert mock_context.await_args.kwargs["include_wiki"] is True
+
+
+class TestClarificationFlow:
+    """策略层判定需澄清时，应在检索前返回澄清事件而非强行回答。"""
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_query_yields_clarify_event(self, authenticated_client, mock_user):
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.embed_texts", new_callable=AsyncMock) as mock_embed,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream:
+            mock_route.return_value = (
+                QueryAnalysis("它效果怎么样", "unclear", False, False, False, False, False, False, True, "normal", 0.45, "你指的是哪篇文献？", ("指代不明",)),
+                RetrievalPlan("它效果怎么样", False, False, False, False, False, False, True, "unclear", "normal", 0.45, "需要先澄清问题对象或范围"),
+            )
+            mock_embed.return_value = [[0.1] * 8]
+            mock_stream.return_value = self._iter_done()
+            mock_stop = MagicMock()
+            mock_stop.register = AsyncMock(return_value=MagicMock())
+            mock_stop.unregister = AsyncMock()
+            with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+                 patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+                 patch("app.routers.chat.add_message", new_callable=AsyncMock), \
+                 patch("app.routers.chat.record_qa_run", new_callable=AsyncMock), \
+                 patch("app.routers.chat.stop_signal_service", mock_stop), \
+                 patch("app.routers.chat.AsyncSessionLocal"):
+                response = authenticated_client.get(
+                    f"/chat/conversations/{conv_id}/stream?query=它效果怎么样",
+                    headers={"Accept": "text/event-stream"},
+                )
+
+        assert response.status_code == 200
+        assert "[CLARIFY]" in response.text
+        mock_context.assert_not_awaited()
+        mock_stream.assert_not_called()
+
+    @staticmethod
+    def _iter_done():
+        async def _gen():
+            yield "data: \"answer\"\n\n"
+            yield "data: [DONE]\n\n"
+        return _gen()
+
+
+class TestRetrievalFailureSSE:
+    """检索失败时的 SSE 错误协议（不再静默降级为空上下文回答）。"""
+
+    @pytest.mark.asyncio
+    async def test_retrieval_failure_yields_sse_error(self, authenticated_client, mock_user):
+        """数据库检索抛异常时，问答流应产生 [ERROR]，且不进入回答生成。"""
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create,              patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv),              patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]),              patch("app.routers.chat.add_message", new_callable=AsyncMock),              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route,              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context,              patch("app.routers.chat._stream_answer_for_conversation") as mock_stream,              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", True, False, False, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", True, True, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", True, True, False, False, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_context.side_effect = RuntimeError("db down")
             mock_session = AsyncMock()
@@ -700,3 +878,76 @@ class TestValidationNoticePersistence:
         cached_payload = mock_cache.set_json.await_args.args[1]
         assert "校验提示" in cached_payload["answer"]
         assert any("[DONE]" in event for event in events)
+
+class TestCompressMemoryCard:
+    """早期对话压缩为结构化实体记忆卡。"""
+
+    @staticmethod
+    def _fake_llm(content):
+        resp = MagicMock()
+        resp.json.return_value = {"choices": [{"message": {"content": content}}]}
+        client = MagicMock()
+        client.post = AsyncMock(return_value=resp)
+        return client
+
+    _CARD_JSON = (
+        '{"topic": "SA-FPN 论文讨论",'
+        '"methods": ["SA-FPN", "特征金字塔网络"],'
+        '"datasets": ["NEU-DET"],'
+        '"conclusions": ["小目标检测 mAP 提升 3.1%"],'
+        '"open_questions": ["在其它数据集的泛化性"],'
+        '"summary": "讨论了 SA-FPN 的结构与实验结果"}'
+    )
+
+    @pytest.mark.asyncio
+    async def test_structured_card_rendered(self):
+        from app.routers.chat import _compress_old_messages
+
+        old_msgs = [
+            {"role": "user", "content": "介绍一下 SA-FPN 这篇论文"},
+            {"role": "assistant", "content": "SA-FPN 是……"},
+        ]
+        with patch("app.services.http_client.get_async_client",
+                   return_value=self._fake_llm(self._CARD_JSON)):
+            msg = await _compress_old_messages(old_msgs)
+
+        assert msg["role"] == "system"
+        text = msg["content"]
+        assert "【早期对话记忆】" in text
+        assert "主题：SA-FPN 论文讨论" in text
+        assert "讨论方法：SA-FPN、特征金字塔网络" in text
+        assert "数据集：NEU-DET" in text
+        assert "小目标检测 mAP 提升 3.1%" in text
+        assert "未决问题：在其它数据集的泛化性" in text
+        assert "摘要：讨论了 SA-FPN 的结构与实验结果" in text
+
+    @pytest.mark.asyncio
+    async def test_invalid_json_falls_back_to_flat_text(self):
+        from app.routers.chat import _compress_old_messages
+
+        old_msgs = [{"role": "user", "content": "讨论内容"}]
+        with patch("app.services.http_client.get_async_client",
+                   return_value=self._fake_llm("这不是 JSON，只是一段摘要文字。")):
+            msg = await _compress_old_messages(old_msgs)
+
+        assert msg["role"] == "system"
+        assert "【早期对话记忆】" in msg["content"]
+        assert "只是一段摘要文字" in msg["content"]
+
+    @pytest.mark.asyncio
+    async def test_empty_content_returns_none(self):
+        from app.routers.chat import _compress_old_messages
+
+        old_msgs = [{"role": "user", "content": "讨论内容"}]
+        with patch("app.services.http_client.get_async_client",
+                   return_value=self._fake_llm("")):
+            assert await _compress_old_messages(old_msgs) is None
+
+    @pytest.mark.asyncio
+    async def test_no_api_key_returns_none(self):
+        from app.routers.chat import _compress_old_messages
+
+        with patch("app.routers.chat.settings") as mock_settings:
+            mock_settings.llm_api_key = None
+            assert await _compress_old_messages([{"role": "user", "content": "x"}]) is None
+

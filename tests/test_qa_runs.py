@@ -13,6 +13,7 @@ from app.models.document_chunk import DocumentChunk
 from app.models.qa_run import QaRun
 from app.models.user import User
 from app.models.wiki_page import WikiPage
+from app.services.qa_run_service import compute_qa_metrics
 
 
 @pytest.fixture
@@ -273,7 +274,7 @@ class TestQaRunEndpointRecording:
     @pytest.mark.asyncio
     async def test_retrieval_failure_records_run(self, authenticated_client, mock_user):
         """检索抛异常：写入一行 retrieval_failed 记录。"""
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         conv_id = uuid4()
         mock_conv = MagicMock()
@@ -281,14 +282,17 @@ class TestQaRunEndpointRecording:
         mock_conv.document_ids = []
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
              patch("app.routers.chat.record_qa_run", new_callable=AsyncMock) as mock_record, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", True, False, False, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", True, True, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", True, True, False, False, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_context.side_effect = RuntimeError("db down")
             mock_session = AsyncMock()
@@ -305,12 +309,13 @@ class TestQaRunEndpointRecording:
         fields = mock_record.await_args.args[0]
         assert fields["status"] == "retrieval_failed"
         assert fields["error"] == "检索失败，请稍后重试"
-        assert fields["intent_category"] == "knowledge"
+        # 计划含本地检索 → 映射为 literature（本地检索必属文献类）
+        assert fields["intent_category"] == "literature"
 
     @pytest.mark.asyncio
     async def test_cache_hit_records_run(self, authenticated_client, mock_user):
         """缓存命中：写入一行 cached 记录且 cache_hit=True。"""
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         conv_id = uuid4()
         mock_conv = MagicMock()
@@ -322,14 +327,17 @@ class TestQaRunEndpointRecording:
         mock_cache.set_json = AsyncMock()
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
-             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.get_search_cache", return_value=mock_cache), \
              patch("app.routers.chat.record_qa_run", new_callable=AsyncMock) as mock_record, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", False, False, False, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", False, False, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", False, False, False, False, False, False, False, "concept", "normal", 0.9, "test"),
             )
             mock_session = AsyncMock()
             mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
@@ -361,8 +369,6 @@ class TestQaMetrics:
     @pytest.mark.asyncio
     async def test_metrics_aggregation(self):
         """已知数据下的百分比与分位数。"""
-        from app.services.qa_run_service import compute_qa_metrics
-
         runs = [
             _make_run(total_ms=100, cache_hit=True, status="cached", validation_passed=None),
             _make_run(total_ms=200, no_context=True, validation_passed=None),
@@ -385,8 +391,6 @@ class TestQaMetrics:
     @pytest.mark.asyncio
     async def test_metrics_empty(self):
         """无数据时比率为 0、分位数为 None，不抛除零。"""
-        from app.services.qa_run_service import compute_qa_metrics
-
         metrics = await compute_qa_metrics(self._db_with_runs([]), days=7)
         assert metrics["total"] == 0
         assert metrics["cache_hit_rate"] == 0.0
@@ -602,7 +606,7 @@ class TestRunEventEmission:
     @pytest.mark.asyncio
     async def test_cache_hit_emits_run_event(self, authenticated_client, mock_user):
         """缓存命中路径：SSE 含 [RUN]（status=cached），缓存消息落库带 request_id。"""
-        from app.services.intent_service import IntentDecision
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
 
         conv_id = uuid4()
         mock_conv = MagicMock()
@@ -614,14 +618,17 @@ class TestRunEventEmission:
         mock_cache.set_json = AsyncMock()
 
         with patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
              patch("app.routers.chat.add_message", new_callable=AsyncMock) as mock_add, \
-             patch("app.routers.chat.classify_intent", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.get_search_cache", return_value=mock_cache), \
              patch("app.routers.chat.record_qa_run", new_callable=AsyncMock), \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
-            mock_route.return_value = IntentDecision(
-                "knowledge", "default", False, False, False, "test"
+            mock_route.return_value = (
+                QueryAnalysis("test query", "concept", False, False, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("test query", False, False, False, False, False, False, False, "concept", "normal", 0.9, "test"),
             )
             self._patches(mock_session_factory)
 
@@ -809,3 +816,139 @@ class TestQaRunJsonEndpoints:
             response = authenticated_client.get("/qa-runs/by-request/req-x/json")
 
         assert response.status_code == 404
+
+
+class TestQaFeedback:
+    """问答反馈 API：本人可反馈、他人 404、非法值 422。"""
+
+    @staticmethod
+    def _make_run(user_id):
+        from unittest.mock import MagicMock
+
+        from app.models.qa_run import QaRun
+
+        run = MagicMock(spec=QaRun)
+        run.id = "00000000-0000-0000-0000-00000000f00d"
+        run.user_id = user_id
+        run.feedback = None
+        run.feedback_reason = None
+        run.feedback_note = None
+        run.feedback_at = None
+        return run
+
+    @pytest.mark.asyncio
+    async def test_feedback_recorded_for_owner(self, authenticated_client, mock_user):
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        run = self._make_run(mock_user.id)
+
+        async def _fake_execute(stmt, *a, **kw):
+            result = MagicMock()
+            result.scalar_one_or_none.return_value = run
+            return result
+
+        mock_db = AsyncMock()
+        mock_db.execute = _fake_execute
+        mock_db.commit = AsyncMock()
+        mock_db.refresh = AsyncMock()
+
+        with patch("app.database.get_db"):
+            pass
+
+        from app.routers.qa_runs import submit_qa_feedback
+
+        result = await submit_qa_feedback(
+            run.id,
+            feedback="helpful",
+            reason=None,
+            note="回答很专业",
+            db=mock_db,
+            current_user=mock_user,
+        )
+
+        assert result["feedback"] == "helpful"
+        assert run.feedback == "helpful"
+        assert run.feedback_note == "回答很专业"
+        assert run.feedback_at is not None
+        mock_db.commit.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_feedback_rejected_for_other_user(self, authenticated_client, mock_user):
+        import uuid as uuid_mod
+
+        from fastapi import HTTPException
+
+        from app.routers.qa_runs import submit_qa_feedback
+
+        other_id = uuid_mod.uuid4()
+        run = self._make_run(other_id)
+
+        mock_db = AsyncMock()
+        result_mock = MagicMock()
+        result_mock.scalar_one_or_none.return_value = run
+        mock_db.execute = AsyncMock(return_value=result_mock)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await submit_qa_feedback(
+                run.id,
+                feedback="helpful",
+                reason=None,
+                note=None,
+                db=mock_db,
+                current_user=mock_user,
+            )
+
+        assert exc_info.value.status_code == 404
+        mock_db.commit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_feedback_invalid_value_rejected(self, authenticated_client, mock_user):
+        from fastapi import HTTPException
+
+        from app.routers.qa_runs import submit_qa_feedback
+
+        with pytest.raises(HTTPException) as exc_info:
+            await submit_qa_feedback(
+                "00000000-0000-0000-0000-00000000f00d",
+                feedback="amazing",
+                reason=None,
+                note=None,
+                db=AsyncMock(),
+                current_user=mock_user,
+            )
+
+        assert exc_info.value.status_code == 422
+
+
+class TestMetricsPageRendering:
+    """指标页渲染：error_stage 分布与反馈卡片。"""
+
+    @pytest.mark.asyncio
+    async def test_metrics_page_renders_with_error_stages(self, authenticated_client, mock_user):
+        fake_metrics = {
+            "days": 7,
+            "total": 2,
+            "cache_hit_rate": 0.0,
+            "no_context_rate": 0.0,
+            "validated_count": 0,
+            "validation_failure_rate": 0.0,
+            "stop_rate": 0.0,
+            "feedback_count": 1,
+            "feedback_helpful_rate": 1.0,
+            "error_stage_dist": {"retrieval": 2, "generation": 1},
+            "p50_ms": 100,
+            "p95_ms": 200,
+            "status_dist": {},
+            "direction_dist": {},
+            "status_labels": {},
+        }
+        with patch(
+            "app.routers.qa_runs.compute_qa_metrics",
+            new=AsyncMock(return_value=fake_metrics),
+        ):
+            response = authenticated_client.get("/qa-runs/metrics")
+
+        assert response.status_code == 200
+        assert "retrieval：2" in response.text
+        assert "generation：1" in response.text
+        assert "好评率" in response.text

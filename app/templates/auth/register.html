@@ -70,6 +70,22 @@
                         </select>
                         <div class="form-text">选择后，智能问答将基于该方向的文献进行回答。</div>
                     </div>
+
+                    <div class="mb-3">
+                        <label for="captcha_text" class="form-label">验证码</label>
+                        <div class="input-group">
+                            <span class="captcha-box border-end-0 d-inline-flex align-items-center justify-content-center"
+                                  id="captcha-img" style="min-width:120px;cursor:pointer;user-select:none"
+                                  title="点击刷新验证码"></span>
+                            <input type="hidden" id="captcha_id" name="captcha_id">
+                            <input type="text" class="form-control border-start-0" id="captcha_text"
+                                   name="captcha_text" required maxlength="4" autocomplete="off"
+                                   placeholder="输入图中字符" style="text-transform:uppercase">
+                            <button class="btn btn-outline-secondary" type="button" id="captcha-refresh" tabindex="-1" title="刷新验证码">
+                                <i class="bi bi-arrow-clockwise"></i>
+                            </button>
+                        </div>
+                    </div>
                     <div class="d-grid">
                         <button type="submit" class="btn btn-primary btn-lg" id="register-btn">
                             {{ icon('person-plus', size=6) }}
@@ -129,4 +145,32 @@
     });
 })();
 </script>
+<script>
+// 图形验证码：加载/刷新（一次性 token，提交后无论成败均需刷新）
+var captchaId = "";
+function refreshCaptcha() {
+    fetch("/auth/captcha").then(function (r) { return r.json(); }).then(function (d) {
+        captchaId = d.captcha_id;
+        var idInput = document.getElementById("captcha_id");
+        if (idInput) idInput.value = captchaId;
+        var box = document.getElementById("captcha-img");
+        if (box) box.innerHTML = d.svg;
+    });
+}
+document.addEventListener("DOMContentLoaded", function () {
+    refreshCaptcha();
+    var btn = document.getElementById("captcha-refresh");
+    if (btn) btn.addEventListener("click", refreshCaptcha);
+    var box = document.getElementById("captcha-img");
+    if (box) box.addEventListener("click", refreshCaptcha);
+    var form = document.getElementById("login-form") || document.getElementById("register-form");
+    if (form) {
+        form.addEventListener("htmx:afterRequest", function () {
+            // 失败/成功后都换新码（成功会跳转，无所谓）
+            refreshCaptcha();
+        });
+    }
+});
+</script>
 {% endblock %}
+

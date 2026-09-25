@@ -1,5 +1,570 @@
 # 项目修改日志
 
+## 2026-09-12 LLM 切换 MiniMax M3 + 中文检索词自动翻译
+
+用户确认放弃多模型分流方案，单模型 MiniMax-M3 承担全部 LLM 任务（问答/意图
+分析/Wiki 分析/翻译），最大限度发挥模型性能。
+
+- **切换**：`api.minimax.chat/v1` + MiniMax-M3（实测 1.5s 出结果、中文好、
+  JSON 准确）。关键适配：M3 把思考过程以 `<think>...</think>` **内嵌在
+  content 流里**（非独立 reasoning 字段）——①流式解析器加 think 状态机
+  （进入 think 缓冲丢弃，闭合后恢复推送，局部变量防跨请求污染）；
+  ②非流式 JSON 解析（意图分析/记忆卡/Wiki 评分）统一加
+  `strip_think_tags` 清理；③recommendation 总结流式解析同步兼容。
+- **中文检索词自动翻译**：`build_academic_queries` 改 async——优先 M3 翻译
+  （2~3 个英文学术短语，进程内缓存），失败回退原词表，英文原样返回；
+  5 处调用点 await 化。**替换了 8 组硬编码词表的扩展方式**：任何中文主题
+  自动可检索（实测"桥梁裂缝检测"→ 3 个标准英文短语，词表时代覆盖不了）。
+- **Prompt 精简**：SYSTEM_PROMPT 删除 6 条死板格式令（标题数/列表格式/
+  字数区间），保留引用规范与"不输出思考过程"——强模型给自由度。
+- **验证**：真实流式（无 think 泄漏）/ 翻译 / 全量 pytest **613 passed**，
+  ruff 零告警。
+
+## 2026-09-12 知识沉淀接线：笔记与问答回流知识库
+
+- **设计立场**：此前知识沉淀只在"上传文献"时发生，学生日常使用（问答、笔记）
+  产生的知识全部流失。本批打通两条沉淀入口（均为用户显式选择，尊重隐私边界）。
+- **笔记 → 知识库**：新端点 `POST /wiki/analysis/from-note/{note_id}`
+  （本人校验 404、归属当前用户研究方向），笔记列表每行新增"存知识库"按钮
+  （绝对定位避免嵌套链接），保存后原地变"已存知识库 + 查看"。
+- **问答 → 知识库**：①流水线持久化后下发 `[MSG_ID]` 事件（精读 ANALYSIS_DONE
+  之外新增的通用消息 ID 下发）；②回答操作行加"存知识库"按钮（实时消息
+  MSG_ID 到达后启用，历史消息直接带 message.id），委托事件调用既有
+  from-message 接口；③from-message 标题回退改进——非精读消息用正文首行
+  截断为标题（原固定"精读分析"对普通回答无意义）。
+- **效果**：存入的 analysis 页面进入 Wiki 检索池（completed 状态即可被 RAG
+  召回）——"使用即沉淀"成立：问答确认的结论、用户笔记的理解，同方向后续
+  提问都能引用。
+- **验证**：全量 pytest **613 passed**，ruff 零告警。
+
+## 2026-09-12 核心期刊 Feed：每日拉取顶刊最新论文入推荐候选池
+
+- **背景**：用户问"能否用 Playwright 抓期刊主页"——评估结论：期刊主页反爬强、
+  数据与元数据 API 重复，不值；改用 **Crossref 官方期刊接口**（更稳更合规）。
+- **实现**：`app/services/journal_feed_service.py`——按 journal_profiles 表的
+  directions 关联取核心期刊（IEEE Trans 等 9 本），首次自动用 Crossref
+  /journals?query 按名称解析 ISSN 落库（注意：该端点 title 字段可能残缺，
+  相关度排序可靠，取 top-1 ISSN）；拉取走 /journals/{issn}/works 按发表日期
+  倒序（不含预印本，type 天然限定期刊论文）。Celery beat 每日刷新全部方向，
+  缓存 `journal_feed:{direction}` TTL 24h。
+- **推荐接入**：`get_recommended_papers` 检索完成后将 Feed 论文**置顶合并**进
+  候选池（去重/venue 白名单过滤照常生效）——推荐获得最新一期顶刊论文。
+- **爬坑记录**：①OpenAlex 按源 ID 拉取方案因该 IP 429 惩罚窗口长被放弃
+  （突发 /sources 解析请求烧掉了信用）；②Crossref /journals 的 title 残缺
+  导致名称匹配永远失败——改取 top-1 ISSN 解决；③heredoc/Write 工具写
+  含 
+ 的代码会损坏字面转义，用 chr(92)+行拼接规避。
+- **验证**：真实拉取 object_detection → TPAMI 最新 40 篇（2026 年新刊）
+  缓存成功；全量 pytest **611 passed**，ruff 零告警。
+- **遗留**：beat 任务的 celery-beat 容器当前 Exited，需在部署时拉起才能
+  自动刷新（手动触发：`refresh_journal_feeds.delay()`）。
+
+## 2026-09-12 对话记忆升级：早期压缩从平铺摘要改为结构化实体记忆卡
+
+- **改动**：`_compress_old_messages` 重写——早期对话（>10 条部分）不再压缩为
+  2~3 句平铺摘要，而是结构化实体记忆卡 JSON（主题/讨论方法/数据集/已确认结论
+  含具体数值/未决问题/摘要），渲染为分行的【早期对话记忆】系统消息注入生成与
+  查询理解两条链路。卡片保留方法名/数据集名/具体数值，主题解析与推荐关键词
+  提取都能吃到实体词（此前 500 字平铺摘要会稀释掉这些锚点）。
+- **商汤适配**：max_tokens 200→1500（推理预算），JSON 解析失败退化为平铺文本
+  摘要（不丢信息），空 content 返回 None（调用方退简单截断）。
+- **测试**：新增 4 用例（结构化渲染/非法 JSON 退化/空内容 None/无 key None）；
+  真实 LLM 验证卡片产出完整（主题/方法/数据集/数值结论/摘要齐备）。
+- **验证**：全量 pytest **608 passed**，ruff 零告警。
+
+## 2026-09-12 上下文管理重构：有历史即结合历史（删除指代词门控）+ 原子分析预算修复
+
+- **架构修正（用户指出设计错误）**：此前用指代词表（"这个/它/还是"…）猜测哪句话
+  需要结合历史——省略式追问（"很难推荐文章"五个字，零指代词）完全漏掉。正确架构
+  是**上下文默认存在**：只要有对话历史，检索/知识类问题一律结合历史解析主题，
+  由 LLM 自行判断是延续上文还是新话题（自包含问题解析结果即原查询），指代词
+  门控与 `_needs_context_resolution` 删除。
+- **原子分析预算再修**：商汤推理模型 reasoning 长度随任务复杂度增长不可控，
+  700 仍会被长推理耗尽（content 间歇为空 → JSONDecodeError），放宽到 1500。
+  实测三种场景全对：省略式追问/指代追问解析出历史主题；自包含查询保持原样。
+- **验证**：全量 pytest **604 passed**（新增无指代词解析/自包含不改写两用例）。
+
+## 2026-09-12 修复：推荐/检索命中规则层时上下文丢失（用户实测反馈）
+
+- **现象**：用户先讨论某论文，再说"还是这句话，很难推荐文章"——推荐结果
+  与历史完全无关，感觉"不带上下文"。
+- **根因**（P0 合一引入的回归）：规则层命中推荐/检索后直接短路，带历史的
+  原子分析只对灰色地带运行——规则命中的 resolved_query 恒为原始查询，
+  指代主题（SA-FPN）全部丢失。
+- **修复**：规则层命中 literature 且问题含指代信号、存在历史用户消息时，
+  补调原子分析**只取 resolved_query**（路径决策仍由规则层定）；推荐分支
+  的 hint 优先用解析后主题，启发式拼接降为兜底。解析失败安全回退原查询。
+- **商汤适配三连**：①推理模型把 max_tokens 预算耗尽在 reasoning 导致 content
+  为空——意图分析预算 300/80/60 → 700/400/400；②推理延迟波动（6.4s~8s+）
+  ——原子分析超时 5s→15s、旧分类兜底 5s→10s；③prompt 明确 resolved_query
+  必须是可直接检索的问句（首次返回的是用户心理描述，稀释关键词）。
+- **验证**：真实 LLM 端到端——"还是这句话，很难推荐文章" + SA-FPN 历史 →
+  解析为"SA-FPN 尺度感知注意力特征金字塔网络相关论文推荐，深度学习目标检测
+  领域" ✓；新增 3 个回归测试（解析成功/无历史不触发/失败回退）；
+  全量 pytest **602 passed, 1 skipped**。
+
+## 2026-09-11 结构整改第二批：观测 UI 补齐 + search_service 拆包
+
+- **观测 UI 补齐**：qa_runs 详情页错误卡片显示出错环节徽章（retrieval/generation/
+  persist → 中文），指标页新增用户反馈卡片（反馈数 + 好评率）。
+- **search_service 拆包（2076→1607 行）**：6 个上游来源客户端（arXiv/Semantic
+  Scholar/Crossref/DBLP/PubMed）+ 重试机制 + DOI/落地页归一化 helper（22 个顶层
+  定义，约 470 行）抽至 `app/services/academic_sources.py`；search_service 顶部
+  re-export 保持全部历史导入路径，业务调用方与大部分测试零改动。
+- **测试**：搬移客户端的用例 patch 目标更新为 academic_sources.get_async_client
+  （search_searxng 仍留在 search_service，目标不变）。
+- **验证**：ruff 零告警；全量 pytest **595 passed, 1 skipped**。
+- **遗留**：search_service 剩余 1607 行为编排/融合/排序/统一入口，职责内聚度
+  可接受；如继续拆分建议按"relevance 排序 / unified 编排"再分两块（低优先级）。
+
+## 2026-09-11 LLM 切换商汤尝试：配额不足回退 DeepSeek + 事故恢复记录
+
+- **切换尝试**：商汤 token.sensenova.cn/v1（OpenAI 兼容，sensenova-6.8-flash-lite）
+  直连验证通过（含 reasoning_effort 参数、中文问答、流式）；但该 key 的
+  **RPM/TPM 配额极低**——连续两三个请求即触发 429 "inference exceeds tpm/rpm
+  limit"，多用户场景不可用。
+- **回退**：切回 DeepSeek。**事故与恢复（如实记录）**：改写 .env 时用商汤 key
+  覆盖了原 DeepSeek key，回退时才发现真实 key 未留底，首次恢复用了占位值导致
+  401；最终从仍存活的旧 celery-beat 容器元数据（docker inspect Config.Env）
+  找回原始 key 并恢复服务（管道验证 317 tokens 正常）。
+- **教训**：①轮换密钥前必须先备份旧值；②compose 的 env_file 在容器创建时固化，
+  `restart` 不重读 .env，改配置必须 `up -d --force-recreate`（本次商汤切换
+  "看似生效实则仍走 DeepSeek"即踩此坑）。
+- **商汤配置已注释保留在 .env**（SENSETIME_LLM_*），控制台提升 RPM/TPM 配额后
+  改三行即可切回；也可做"商汤主 + DeepSeek 429 自动兜底"双通道（待定）。
+
+## 2026-09-11 修复：登录/注册验证码不显示（Jinja2 块外内容被丢弃）
+
+- **现象**：登录页验证码框空白，无字符显示；浏览器实测确认验证码脚本从未执行
+  （6 个 script 块中均无验证码代码，全局 captchaId 未定义）。
+- **根因**：`login.html`/`register.html` 均继承 `base.html`，验证码脚本被追加在
+  **`{% endblock %}` 之后**——Jinja2 继承模板中块外内容不参与渲染，直接丢弃。
+- **修复**：验证码脚本移入各页 `{% block extra_js %}` 块内（register 原散落在块外的
+  脚本文本一并包裹 `<script>` 移入）；顺带修复 login 修复过程中产生的
+  `<script><script>` 嵌套。
+- **验证**：Tabbit 浏览器实测——login 渲染验证码 "fvp8"、register 渲染 "wgfe"，
+  captcha_id 隐藏域回填，无页面脚本错误；全量 pytest 595 passed。
+- **教训**：Jinja2 继承模板中，任何新增脚本/内容必须放进对应 block，
+  文件末尾追加的内容（endblock 之后）会被静默丢弃，不报任何错误。
+
+## 2026-09-11 502 排障：nginx 上游 IP 缓存漂移 + 动态解析加固
+
+- **现象**：浏览器访问 127.0.0.1 报 502；app 直连 127.0.0.1:8000 正常（200）。
+- **根因**：nginx `upstream app { server app:8000; }` 启动时解析一次主机名并缓存 IP；
+  当天重启 app/celery 容器后容器 IP 变化，nginx（17h 未重启）仍连接旧 IP
+  `172.19.0.8:8000` → `connect() Host is unreachable` → 502。
+- **处理**：① 重启 nginx 立即恢复；② **配置加固**——改用
+  `resolver 127.0.0.11 valid=10s`（Docker 内置 DNS）+ server 块内
+  `set $app_upstream http://app:8000;` + `proxy_pass $app_upstream;`（4 处 location），
+  每次请求动态解析，此后 app 容器重启不再触发 502。注意 `set` 只能在 server/location
+  上下文，放 http 层会导致 nginx 拒启（首次踩坑已回滚修正）。
+- **验证**：root/login/health 均 200，app/celery/nginx 全部 healthy。
+- **教训**：重启 app/celery（IP 漂移）后若 nginx 出现 502 且直连 8000 正常，
+  优先怀疑 nginx 上游 IP 缓存——以后有动态解析不再复发。
+
+## 2026-09-11 学生侧功能收口：反馈闭环 UI + Wiki 角色门控
+
+- **回答反馈按钮（学生侧最后一块）**：实时回答的观测条与历史消息操作行均新增
+  👍/👎 反馈按钮——实时消息带 run_id 直达、历史消息按 request_id 经
+  /qa-runs/by-request 解析；写入既有反馈 API，成功后原地显示"已记录反馈"。
+  事件委托实现（消息区可 HTMX 局部刷新）。
+- **观测页反馈展示**：运行记录列表新增"反馈"列、详情页展示反馈与原因；
+  指标接口已含反馈数/好评率（基座轮就绪）。
+- **Wiki 复核角色门控**：待复核页面的"复核确认"按钮仅教师/管理员可见
+  （服务端路由本就校验角色，双保险）；学生仅见待复核提示条。
+- **验证**：全量 pytest **595 passed, 1 skipped**，ruff 零告警。
+- **学生侧至此全部收口**：注册验证码 → 登录 → 个人文献上传 → 问答（澄清/
+  引用/反馈）→ 文献库洞察 → 收藏/笔记 → Wiki 浏览 → 观测自查。遗留仅剩
+  comparison 检索策略（待语料）与反馈数据的持续运营。
+
+## 2026-09-11 夜间优化批次：认证加固 + 隔离修复 + 可追溯 + UI（用户直接授权执行）
+
+用户点名六项需求，全部完成，7 个 commit：
+
+1. **登录/注册图形验证码 + 防爆破限流**：`captcha_service` 纯 SVG 生成（零依赖），
+   Redis 一次性存储（5 分钟 TTL，防重放），Redis 不可用降级进程内字典；
+   登录限流 10 次/5 分钟（IP+邮箱）、注册 5 次/小时。前端点击图片/按钮刷新，
+   失败后自动换新码。修复内存兜底键前缀不一致 bug。
+2. **多用户隔离审计与修复**：**修复 eval_runs 越权**——列表按创建者过滤
+   （admin 例外）、详情/JSON 归属校验（否则 404 不泄露存在性）。审计结论：
+   bookmarks/notes/documents 均有 user_id 隔离 ✓；resources 为教师共享资产属
+   设计内共享 ✓；Wiki 按"研究方向共享"为设计决策 ✓；qa_runs JSON 接口已校验
+   归属 ✓。系统定位：**单实例多用户 + 方向级共享，非组织级多租户**（实验室场景够用）。
+3. **出错来源可追溯**：`qa_runs.error_stage`（迁移 e6f7a8b9c0d1，dev 库已升级）
+   标注失败环节 retrieval/generation/persist，序列化透出，明早可按环节聚合定位。
+4. **健康检查确认**：/health/live + /health/ready（DB+Redis 探测）已存在且符合
+   AGENTS 要求，无需改动。
+5. **对话界面**：联网开关从独立行移入输入框工具片（回形针旁，开启态高亮，
+   窄屏只留图标），输入区更紧凑。
+6. **回复链路复查**：自适应长度/reasoning_effort 配置/4096 token/类型驱动检索
+   与回答结构全部在位且有测试守护，无回归。
+
+稳定性强化：conftest 全局绕过限流（修复共享 Redis 滑动窗口导致的批量测试
+429 污染，限流器本身仍专项测试）。
+
+**验证**：每项独立提交并全量 pytest（最终 **595 passed, 1 skipped**）、ruff 零告警；
+登录页验证码已实际渲染（curl 确认 captcha-img 存在）。
+**待推送**：本地 12 个 commit（需代理开启）。
+**遗留（下批候选）**：反馈按钮 UI（后端 API 已就绪）、comparison 检索策略待语料、
+research_agent 独立计划（设计如此）。
+
+## 2026-09-11 代码结构审查整改（P0-P2 依次落地）
+
+代码结构审查发现 6 个文件超出 AGENTS.md 的 400 行红线，chat.py 双流水线分叉为
+最大风险。按优先级依次整改：
+
+- **P0 双流水线合一（chat.py 1711→1397 行）**：新增 `_qa_event_stream` 统一 SSE
+  编排（分析→检索→生成→落库→澄清→灰区推荐，全系统唯一一份），两个流式端点
+  变薄包装（差异仅在会话是否新建/有无历史）。顺带修复投机 embedding 与
+  plan.resolved_query 不一致的隐患（不一致时取消重嵌）。删除已被 plan 接管的
+  `_build_contextual_retrieval_query`。
+- **P1 intent_service 删除无调用方兼容层（1071→952 行）**：
+  classify_chat_route/ChatRouteDecision/should_show_citations/needs_knowledge_base/
+  is_non_knowledge_query/should_use_web_search_for_chat/force_web_search/
+  _analysis_to_legacy_decision 全部移除（P0 后均无业务调用方），
+  analyze_query→RetrievalPlan 成为唯一入口。
+- **P1 RAG prompt 抽离（rag_service 2004→1824 行）**：8 个 prompt 常量迁至
+  `rag_prompts.py`，原模块 re-export 保持历史导入路径兼容。
+- **P2 chat.html 内联样式迁入 `static/css/chat.css`（1219→198 行）**。
+- **测试**：意图黄金集 runner 的指代用例改走 plan 断言（rq-01/02 改为原子 mock，
+  新增澄清标志校验）；旧流水线用例补 get_conversation/get_messages patch；
+  删除 14 个废弃 helper 的测试。教训：pip 全局配置含失效镜像（pypi.mirrors.bfu）
+  会让清华/阿里源安装中断，用 `PIP_CONFIG_FILE` 指向空配置隔离；
+  Write 工具写代码文件时 `
+` 需双写转义。
+- **验证**：每步 ruff 零告警 + 全量 pytest（最终 **592 passed, 1 skipped**，
+  较整改前 -14 个废弃测试）；本地 Docker 全栈健康。
+- **遗留**：rag_service 剩余 1824 行的检索/生成进一步分模块（本次已完成 prompts
+  抽离，收益最大的部分）；research_agent 保持独立计划（设计如此）；
+  本地 5 个 commit 未推送。
+
+## 2026-09-09 策略基座收口：全路径统一 + 反馈/回答结构基座
+
+- **全问答路径统一到原子策略**：旧 `/chat/stream` 与文献库洞察不再走
+  `classify_intent` 适配层，直接 `analyze_query → RetrievalPlan`（洞察
+  include_web=False）；`needs_knowledge_base` 已无业务调用方（仅测试引用）。
+- **反馈闭环数据基座（功能后端先行，UI 后续）**：`qa_runs` 新增
+  feedback/feedback_reason/feedback_note/feedback_at 四列
+  （迁移 `d5e6f7a8b9c0`，已在 dev 库升级验证，含部分索引）；新增
+  `POST /qa-runs/{run_id}/feedback`（本人校验、枚举受限、幂等覆盖），
+  序列化与指标聚合加入反馈数/好评率。前端按钮后续接入。
+- **回答 profile 基座**：`ANSWER_PROFILE_GUIDANCE` 按 question_type 注入
+  回答结构指引（experiment_detail 强调数值+数据集+来源、comparison 表格对比等），
+  经 `stream_answer(question_type=...)` 注入 prompt；chat 两条链路与计划打通。
+- **OpenAlex mailto 配置化**：新增 `OPENALEX_MAILTO`（默认占位值不变），
+  取代硬编码占位邮箱。
+- **测试稳定化**：意图/聊天/QA 观测共 9 个用例原先 patch `classify_intent`
+  或隐式依赖真实 LLM/Redis 缓存，统一改为补丁 `analyze_query`/意图模块 settings；
+  `test_intent_service.py` 增加模块级 autouse 夹具（默认置空 key + no-op 意图
+  缓存），灰区行为确定性，原子 LLM 分支由显式 patch 的用例覆盖。
+- **验证**：迁移已在 dev 库升级（c9e2f3a4b5d6 → d5e6f7a8b9c0）；
+  `ruff check app tests eval` 零告警；全量 `pytest` **606 passed, 1 skipped**。
+- **遗留**：反馈 UI（聊天回答底部 👍/👎）未做，属使用层；research_agent 保持
+  独立 allow-list 计划（设计如此，不并入）；comparison 检索策略待语料扩充验证。
+
+## 2026-09-09 原子化策略第三阶段：澄清前端 + 灰区推荐 + 问题类型驱动检索
+
+- **[CLARIFY] 前端闭环**：chat.js 新增澄清事件分支——琥珀色澄清气泡
+  （`.chat-clarify`），[DONE] 时保留气泡不重渲染，重试状态复位；
+  chat.html 样式与 `?v=45` 版本号同步；后端澄清话术落库为助手消息
+  （`> 🤔 **需要澄清**：…`），刷新会话历史不丢。
+- **灰区推荐并入主链路**：前置规则快路径保持不变；规则未命中但原子分析判定
+  `question_type=recommendation` 时，主链路内直接走推荐流
+  （get_recommended_papers + 推荐 SSE），并补写 qa_runs（此前灰区推荐无观测）。
+  挂载文献时原子分析已强制 document_qa，不会与推荐冲突。
+- **问题类型驱动检索**：`experiment_detail` 类型放宽单篇片段上限
+  （max_chunks_per_doc 3→8），其余类型维持 3。依据本轮在有效语料上的对照实验：
+  chunk_recall 0.36→0.50、MRR 0.79→0.88、NDCG 0.43→0.55，上下文覆盖 0.49→0.58，
+  代价仅 Wiki 页排序略后移。
+- **重要勘误（上次检索实验）**：此前基线是在删除 4 篇文献**之前**生成的黄金集上
+  跑的，部分目标论文已不存在，数据失真；且当时"混合关键词无效果"的结论在本轮
+  有效语料上反转为**有害**（MRR 0.79→0.71）——关键词候选稀释 rerank 排序，
+  `RAG_HYBRID_KEYWORD_ENABLED=false` 的默认值维持正确。黄金集已按当前语料重新
+  生成（15 题，`eval/datasets/local/golden_seed.jsonl`，不入库）。
+- **测试**：新增澄清流程（CLARIFY 事件、不触发检索/生成）、experiment_detail
+  放宽上限、灰区推荐接线（投机 embedding 用例改为补丁 analyze_query，消除对
+  真实 LLM 的隐式依赖）。
+- **验证**：Docker 内 `ruff check app tests eval` 通过；全量 `pytest` **603 passed,
+  1 skipped**。
+- **遗留**：comparison 类型因当前语料仅 2 篇共享文献暂无法有效验证（参数入口已留）；
+  语料扩充后应重跑基线。
+
+## 2026-09-09 原子化问答策略第二阶段：主链路直接消费 RetrievalPlan
+
+- **会话主链路迁移**：`chat_stream_with_history` 改调 `analyze_query()`，直接使用
+  `RetrievalPlan` 控制执行——`resolved_query` 作为统一检索 query（追问指代由
+  LLM/策略解析，替代旧 `_build_contextual_retrieval_query` 的启发式拼接）；
+  `use_wiki` 真正传入 `retrieve_context(include_wiki=...)`；`show_citations`、
+  `use_academic_search`、`use_general_web`、`use_full_document` 全部由计划驱动。
+  旧 `intent_category`/`answer_mode` 观测字段由 `retrieval_plan_to_intent_decision`
+  映射，qa_runs 表结构不变。
+- **澄清闭环**：策略层判定 `needs_clarification` 时，流式接口在检索前返回
+  `data: [CLARIFY] {question}` 事件（LLM 给出的澄清问题，无则用默认文案），
+  并正常收尾（RUN+DONE）——不再对指代不明的输入强行回答或空检索。
+- **全文语义修正**：规则层高置信精读（confidence=1.0）无挂载文献时仍保留全文意图，
+  由生成层输出"未找到可分析论文"引导（保持既有 UX）；仅 LLM 不确定的建议
+  （confidence<1.0）才转澄清。
+- **测试**：投机 embedding 两个用例改为打补丁 `analyze_query`（消除对真实 LLM/缓存
+  的隐式依赖）；新增澄清流程用例（CLARIFY 事件、不触发检索/生成）。
+- **验证**：Docker 内 `ruff check app tests eval` 通过；全量 `pytest` **602 passed,
+  1 skipped**。
+- **遗留**：`[CLARIFY]` 前端尚未消费（需在 chat 模板把事件渲染成追问气泡）；
+  兼容 `/chat/stream`、library 洞察、research_agent 仍走适配层；推荐时间偏好旁路
+  未并入计划。
+
+## 2026-09-09 原子化问答策略第一阶段（规则 + LLM + 策略校验）
+
+- **目标**：降低 category 三分类误判对整条问答链路的影响。新增不可变内部 DTO
+  `QueryAnalysis`（问题解析、question_type、各检索能力、全文/引用/澄清、深度、
+  confidence）和 `RetrievalPlan`（策略层最终检索/回答计划）。
+- **规则层**：确定性场景继续零延迟处理（寒暄、精读、推荐、文献检索、综述、写作、
+  实时事实），不扩大到模糊自然语言。
+- **LLM 层**：灰区新增原子化 JSON prompt，输入方向、联网开关、最近历史，独立判断
+  local/wiki/academic/general_web/full_document/citations/clarification 等字段；
+  缓存 key 为 `query-analysis:v1:{direction}:{query+history hash}`，不跨方向/历史串结果。
+  旧 category/mode 响应会安全回退既有分类器。
+- **策略层**：`_build_retrieval_plan` 强制执行联网开关、全文绑定、casual 冲突、
+  低置信度技术问题本地兜底，输出 `RetrievalPlan`；旧 `classify_intent` 仍返回
+  `IntentDecision`，不改 qa_runs 数据表和旧调用方契约。挂载文献规则统一进入分析入口。
+- **接入**：chat 两条入口向 `classify_intent` 传入 `document_ids` 和历史消息；
+  生成/观测暂保留 category/answer_mode 兼容字段，后续可逐步迁移 `plan` 消费。
+- **测试**：新增原子规则计划、联网关闭覆盖、全文未绑定转澄清、完整原子 LLM JSON
+  解析 4 个回归用例；原有意图/聊天/RAG/QA 观测测试全部兼容。
+- **验证**：Docker 内 `ruff check app tests eval` 通过；全量 `pytest` **601 passed,
+  1 skipped**。
+- **后续**：迁移 chat 直接消费 RetrievalPlan（并让澄清问题真正返回前端）；统一推荐
+  旁路；扩展 QA 反馈/评测字段。详见 `docs/ARCHITECTURE.md` 6.3。
+
+## 2026-09-09 数据库清理 + 推送收口（用户授权执行）
+
+- **删除 4 篇源文件丢失的文献**（6646027b/3da60b29/ce49cba1/ad11fbae，此前重建报
+  `no such file`）：按删除规范先删其 Wiki source 页及 wiki_links（无 FK 级联，手工
+  先删链接再删页），再走 `document_service.delete_document`（清分块+记录）；磁盘
+  文件本已不存在。文献剩 4 篇（2 共享有文件 + 2 个人）。
+- **清理 131 个历史空壳实体/主题页**（旧模板占位内容，与
+  `is_placeholder_wiki_content` 同口径匹配），关联链接一并删除后
+  `rebuild_wiki_links` 重建链接图，孤儿链接 0。Wiki 现存 18 页
+  （source 2 / entity 10 / topic 6 / index+log 各 1，全部为实质内容）。
+- **推送**：夜间系列 9 个 commit rebase 到远程新提交 9ba504d（其删除了
+  app/test_recommendation_trace.py，lint 提交按"接受删除"解决冲突）后推送至
+  origin/main（9ba504d..43fd9d0）。
+- **定时任务已停**：候选项清单执行完毕，夜间自动化（automation-dbf9db81）删除；
+  后续如需再跑，用 qa_runs 指标或评测基线构造新清单即可。
+- **验证**：清理后全量 `pytest` **597 passed, 1 skipped**。
+
+## 2026-09-09 检索质量基线评测（夜间迭代 #8，候选 a 补全）
+
+- **做了什么**：用真实语料生成检索黄金集并跑通生产检索链路的基线评测——
+  `python -m eval.build_golden_dataset --chunk-questions 12 --wiki-questions 8`
+  从 6 篇共享文献的分块与 Wiki 源页生成 20 道「只能依据该片段回答」的黄金题
+  （片段即黄金标注，避免循环评测；数据集在 `eval/datasets/local/golden_seed.jsonl`，
+  gitignore 不入库），随后 `eval.runner.run_evaluation` 以 top_k=8、
+  max_chunks_per_doc=3 跑「无 Wiki vs 有 Wiki」双模式对比。
+- **基线数字（top-8，20 题，样本小仅供纵向对比）**：
+  - 文档级召回 `doc_recall@8` = **0.45**（近半黄金题的目标文献进了上下文）；
+  - 片段级 `chunk_mrr@8` = **0.25**、`chunk_ndcg@8` = **0.16**、`chunk_recall@8` = 0.14
+    ——命中片段存在但排序偏后；
+  - Wiki 页对 Wiki 类问题贡献显著：`wiki_recall@8` = 0.375、`wiki_ndcg@8` = 0.33；
+  - 上下文覆盖率（黄金条目占上下文比例）0.083 → **0.233（+0.15）**，Wiki 加入未
+    挤占文献分块（chunk 指标 delta=0）。
+- **解读**：瓶颈在**片段排序**而非文档召回——与历史结论一致（rerank 是最大杠杆，
+  见 docs/LEARNING.md），下一步可用本数据集验证调参（rerank 候选数/top_n、
+  max_chunks_per_doc）的收益，或经 `/eval` 界面跑完整报告（含逐题明细导出）。
+- **验证**：本操作为运营性生成与评测（沿用第 3 轮真实 LLM 先例）；代码零改动，
+  全量 `pytest` 597 passed、ruff 零告警（上轮状态未变）。
+- **遗留**：候选 a-f 保持收口；131 个历史空壳页处置、3 篇缺源文件文献仍待用户决策。
+
+## 2026-09-09 ARCHITECTURE 文档补全（夜间迭代 #7，清单收口）
+
+- **6.3 rag_service 重写**：原描述停留在早期简化流程（固定 5 chunk + 英文 system
+  prompt）。现按当前实现记录——意图三层分流（规则层/LLM 层/低置信度降级、缓存按
+  方向隔离）、五种子模式、投机 embedding 并行、上下文检索 query 拼历史、
+  向量+混合关键词+rerank 检索链、按模式选 prompt 与长度自适应、生成后校验、
+  qa_runs 观测字段与停止/断连的取消安全落库。
+- **新增 6.6 wiki_service 节**：此前 Wiki 生成在架构文档中完全缺失。现完整记录
+  map-reduce 分层分析（批次/并发/容错/回退）、validate_analysis 可溯源门控、
+  score_analysis 质量评分门控（needs_review 不进 RAG、复核转正、fail-open）、
+  实质内容生成与存量空壳治理（占位徽章 + 重建命令）。
+- **验证（本机 Docker 栈，2026-09-09）**：文档改动；`ruff check app tests eval`
+  通过、全量 `pytest` **597 passed, 1 skipped**（确认未影响代码）。
+- **夜间候选项 a-f 全部完成，清单收口**。后续候选改进可从 qa_runs 指标
+  （缓存命中率/停止率/p95）和评测黄金集扩展（检索质量黄金集）中按数据择优。
+
+## 2026-09-09 lint 基线清零（夜间迭代 #6）
+
+- **结果**：`ruff check app tests eval` 从 12 处历史告警降到 **0**，全部为不改行为的
+  等价变换（imports 排序/删除未用导入/嵌套 with 合并/嵌套 if 合并/f-string 修正/
+  zip 显式 strict=False）。
+- **要点**：
+  - `journal_service` 子串匹配的嵌套 if 合并为 `and` 短路（比例计算仅在子串命中后
+    执行，除零语义不变）；
+  - `intent_service.should_show_citations` 尾部双 return 合并为 `bool(...)`；
+  - `test_document_audit` 的 zip 补显式 `strict=False`（保持原行为）；
+  - `browser_academic_search_service` 的 semaphore 与 playwright 上下文合并；
+  - 其余为导入排序（含函数内 app/redis 分组）与未用导入清理。
+- **验证（本机 Docker 栈，2026-09-09）**：`ruff check app tests eval` 全部通过；
+  全量 `pytest` **597 passed, 1 skipped**——行为零变化。
+- **遗留**：候选项 f（ARCHITECTURE 文档补全）为清单最后一项。另注：容器内
+  `ruff --fix` 的写入不会落回宿主机卷，后续清 lint 需在宿主机侧修改。
+
+## 2026-09-09 Wiki 质量评分门控 needs_review（夜间迭代 #5）
+
+- **功能**：LLM 消化产出 Wiki 页面后增加一道整体质量评分（忠实性+相关性，单次
+  轻量 LLM 调用）。评分低于 `WIKI_REVIEW_SCORE_THRESHOLD`（默认 0.6）时，本次分析
+  产出的素材/实体/主题页落 `needs_review` 状态：
+  - **不进 RAG**（检索仅取 completed，未确认内容不喂 AI 回答）；
+  - **列表可见**并带「待复核」徽章；
+  - 详情页顶部显示待复核说明，教师/管理员点击「复核确认」（POST
+    `/wiki/pages/{slug}/approve`，303 转回详情页）转正为 completed。
+- **fail-open 原则**：未配置 LLM key、评分调用失败或 JSON 解析失败时一律放行
+  （score=1.0），质量门控永不阻断生成流水线；评分依据为分析摘要 + 原文前 3000
+  字符节选，prompt 输出 `{score, issues[]}`，低分与 issues 记 warning 日志。
+- **配置**：`WIKI_REVIEW_GATE_ENABLED`（默认开）、`WIKI_REVIEW_SCORE_THRESHOLD`
+  （默认 0.6），已写入 `.env.example`。
+- **测试**：`test_wiki.py` 新增 8 用例——低分页面整体落 needs_review、评分失败
+  fail-open、无 key 跳过评分、LLM JSON 解析、摘要构造、转正路由（转正/幂等
+  noop/404）。
+- **验证（本机 Docker 栈，2026-09-09）**：全量 `pytest` **597 passed, 1 skipped**；
+  改动文件 ruff 全部通过。
+- **遗留**：候选项 e（lint 清理）/ f（ARCHITECTURE 文档）未动。
+
+## 2026-09-09 问答首延迟优化：查询 embedding 与意图分类并行（夜间迭代 #4）
+
+- **问题**：灰色地带查询的链路是「意图 LLM 分类（最长 5s）→ embed_texts → 向量检索」
+  完全串行；而文献类路径必然需要查询 embedding，与分类之间没有数据依赖，
+  可以并行。
+- **投机 embedding**（`chat_stream_with_history`）：在意图分类**之前**用上下文检索
+  query（追问拼接后的）启动 `embed_texts` 任务；分类完成后——文献类路径直接取
+  预计算向量传入 `retrieve_context`，knowledge/casual/精读路径取消任务（已完成的
+  弃用，done_callback 消费异常避免告警）。灰色查询可省去约一次 embedding 的
+  串行等待（本地 Ollama 约 0.2-0.5s，外部 API 更高）；确定性路径（规则层命中）
+  仍走原逻辑。
+- **`retrieve_context` 新增 `query_vectors` 参数**：首向量恒对应原始查询；启用查询
+  改写时仅为变体补齐 embedding，不重复计算。旧调用方不传该参数时行为不变。
+- **测试**：`test_rag_service.py` 新增 2 用例（预计算向量跳过 embedding 且正确下传；
+  改写场景首向量覆盖原始查询、变体单独补齐）；`test_chat.py` 新增 2 用例
+  （文献类流把投机向量传给检索；知识类流取消投机且不进检索）。
+- **范围**：仅改造主链路 `chat_stream_with_history`；旧版 `/chat/stream`（无历史）
+  维持内部 embedding，行为不变。
+- **验证（本机 Docker 栈，2026-09-09）**：全量 `pytest` **589 passed, 1 skipped**；
+  改动文件 ruff 零告警。
+- **遗留**：旧版 /chat/stream 未并行化（无历史场景收益小）；推荐时间偏好 LLM 判定
+  （默认关闭）仍在检索前串行；候选项 d（needs_review 评分门控）/ e（lint）/
+  f（ARCHITECTURE 文档）未动。
+
+## 2026-09-09 Wiki 批量重建 + source 页去重（夜间迭代 #3）
+
+- **source 页跨天重复修复**：素材摘要页 slug 原为 `日期-标题`，跨天重建同一文献会
+  生成重复 source 页。`generate_wiki_pages` 现在先按 `document_id` 查找已有 source
+  页，命中则原地重建内容（status/error_message 复位），未命中才走原新建路径。
+- **批量重建命令** `app/management/rebuild_wiki_all.py`：对非临时、shared 且过审
+  （auto_approved/confirmed）的文献逐篇投递 `regenerate_wiki` Celery 任务，
+  支持 `--dry-run` / `--limit`。投递与 document_tasks 的 Wiki 生成条件保持一致。
+  容器内用法：`python -m app.management.rebuild_wiki_all [--dry-run] [--limit N]`。
+- **测试**：source 页复用/回退新建（test_wiki.py）；管理脚本 dry-run 不投递、
+  按文档投递且尊重 limit、SQL 过滤条件（test_rebuild_wiki_management.py）。
+  注意：本仓库对 `AsyncMock` 数据库的既有约定是必须显式设置 `execute.return_value`，
+  裸 AsyncMock 的链式调用在本 Python 3.12 环境返回协程导致 AttributeError。
+- **存量治理执行（含两次波折，如实记录）**：
+  1. 首次批量投递后发现问题：**Celery worker 是旧进程，内存中仍是旧代码**，前几个
+     任务按旧逻辑产生了 4 个重复 source 页和若干新占位页。已重启 celery-worker 加载
+     新代码，删除重复 source 页（每文献保留最早一篇）及其 wiki_links，恢复 source=6。
+  2. 重新投递 6 篇：LGP-DETR 等源文件完好的文献用新代码重建成功（source 按
+     document_id 复用，不再新增重复页）；实体/主题实质内容页从 2 增至 16。
+  3. **发现历史脏数据**：3 篇文献的 PDF 源文件在磁盘上不存在，重建必然失败
+     （`no such file`）。管理脚本已加文件预检——缺文件的目标单独报告、不投递。
+  4. 剩余 131 个空壳页无法靠重建治愈：它们是历史多次消化累积的实体/主题名，新一轮
+     分析不会再次提到（每篇最多 5 实体/3 主题）。处置留待用户决策：恢复缺失源文件
+     后重建，或直接清理这些零内容占位页（列表已打"占位"徽章）。
+- **验证（本机 Docker 栈，2026-09-09）**：全量 `pytest` **585 passed, 1 skipped**；
+  改动文件 ruff 全部通过。生产验证：重建后 source 恒为 6（去重生效）、实体页
+  实质内容抽查达标（evidence + 出处）。
+- **遗留**：3 篇缺源文件文献待用户核实（删除记录或补文件）；131 个历史空壳页处置
+  决策（清理需用户确认）；候选项 b（问答延迟优化）/ d（needs_review 评分门控）/
+  e（其余 lint）/ f（ARCHITECTURE 文档）未动。
+
+## 2026-09-09 Wiki 实体/主题页空壳治理（夜间迭代 #2）
+
+- **问题**：Wiki 的 entity/topic 页创建时只写模板占位文案（"（这个实体的基本介绍）"
+  等），更新时只追加"新素材补充了…"。实测本机库 139 个实体/主题页 **100% 是空壳**，
+  用户浏览 Wiki 时直接可见（好在 RAG 检索只取 source/analysis 页，不影响问答）。
+- **实质内容生成**（`_build_entity_page` / `_build_topic_page`）：新页面基于分析结果
+  产出实质内容——实体页写入 evidence 简介与出处（《来源文献》）、同素材相关实体
+  链接；主题页写入 source_summary、编号化 key_points、素材汇总表、关键概念链接、
+  contradictions。数据缺失的节直接省略，不再写占位文案；伪模式 evidence 不落页。
+  `generate_wiki_pages` 注入 `_source_title` 供 builder 引用（分析副本，不改调用方）。
+- **存量空壳治愈**：更新路径用新增的 `is_placeholder_wiki_content`（按旧模板唯一
+  占位文案识别）判断——空壳页在再次消化命中同名实体/主题时**整体重建**为实质内容，
+  而不是继续追加。因此对存量文献执行一次 `/wiki/rebuild/{document_id}` 即可治愈
+  该文献的全部空壳页。
+- **列表标记**：Wiki 列表对仍是空壳的页面打"占位"徽章（悬停提示可重建），
+  帮助用户区分哪些页面有待更新。
+- **顺手清理**（本轮触及文件内的 4 处历史 lint）：test_wiki.py 未用 import 与嵌套
+  with、wiki_service UUID 解析改 contextlib.suppress、wiki 路由函数内 import 排序。
+- **验证（本机 Docker 栈，2026-09-09）**：全量 `pytest` **579 passed, 1 skipped**；
+  改动文件 ruff 全部通过。真实库空壳检测覆盖 139/139。
+- **遗留**：存量页需按文献逐个触发重建（或做批量重建管理命令，下轮候选）；
+  候选项 b（延迟优化）/ d（needs_review 门控）/ e（其余 lint）/ f（文档）未动。
+
+## 2026-09-09 意图分流黄金集评测（夜间迭代 #1）
+
+- **目标**：把意图分流行为变成可重复的离线回归锁——此前意图层（最近改动最密集）
+  没有任何系统性评测，回归全靠手测。
+- **黄金数据集** `eval/datasets/intent_seed.jsonl`（28 条，可提交）：每条为
+  「典型问题 → 期望路由决策」，覆盖 casual（4）、knowledge 不联网（3）、时效信号
+  联网（2）、联网开关关闭（1）、literature 检索（3）、recommendation（2）、survey（2）、
+  writing（2）、deep_reading（2）、LLM 分支（4：低置信度降级/高置信度保持/
+  need_web/survey 判定，经 `mock_llm` 字段注入 canned 响应）、上下文检索 query
+  （3：指代拼历史/换话题/自包含不污染）。
+- **离线 runner** `eval/intent_runner.py`：`python -m eval.intent_runner` 输出
+  分类别通过率与失败明细，失败时退出码 1。确定性保证——意图 Redis 缓存替换为
+  no-op、无 mock 的灰色用例强制离线（llm_api_key 置空 → 固定回退 knowledge）、
+  mock 用例走注入式 LLM 客户端，全程不访问网络与真实密钥。
+- **回归测试** `tests/test_eval_intent_runner.py`：种子集全通过断言（意图层回归
+  锁）+ 期望不符报告 + id 重复检测 + 检索 query 污染反向保护。
+- **顺手修复（黄金集抓到的真实缺口）**：`is_survey_request` 原来只匹配连续子串
+  （如"写一篇综述"），"帮我写一篇**目标检测**综述"这类主题词夹在中间的常见句式
+  漏判、落入灰色地带被默认成 knowledge（不检索不给引用）。新增正则
+  `(帮我写|写|生成|整理|做).{0,12}综述`，推荐排除词逻辑不变。
+- **验证（本机 Docker 栈，2026-09-09）**：黄金集 **28/28 通过（准确率 100%）**；
+  全量 `pytest` **572 passed, 1 skipped**；改动 Python 文件 ruff 无新增告警。
+- **遗留**：检索质量黄金集（真实语料 `build_golden_dataset`）与问答生成质量评测
+  待后续夜间轮次；候选项 b-f 未动。
+
+## 2026-09-06 问答链路体验治理（意图/检索/输出三项）
+
+用户反馈三类问题：意图分类"命中不明确导致错误"、体验不如网页版 AI、输出太短不专业。
+逐项治理：
+
+- **检索用上对话历史（P0）**：新增 `_build_contextual_retrieval_query`——当前问题含
+  指代/省略信号（"那它的缺点呢""换成医学图像呢"）时，把最近两条用户消息拼进检索
+  query；此前 RAG 只拿当前单句去检索，追问必然跑题。触发词刻意比推荐 hint 窄
+  （不含"相关/方向"等自包含高频词），避免历史噪声污染向量检索。生成侧仍用原始
+  query（历史已单独传入）。
+- **意图缓存按研究方向隔离（P0）**：缓存 key 由 `intent:v2:{md5(query)}` 升级为
+  `intent:v3:{direction}:{md5(query)}`，修复不同方向用户共享同一分类结果的问题；
+  `classify_intent` / `classify_chat_route` 新增 `research_direction` 参数，LLM 分类
+  prompt 现在携带方向标签。
+- **LLM 意图分类输出 confidence + 低置信度降级（P1）**：LLM 判 knowledge 且置信度
+  < `INTENT_CONFIDENCE_THRESHOLD`（默认 0.6）时，降级为附带本地文献检索的
+  literature/default——灰色问题有本地资料兜底，而非静默变成无检索自由回答。规则层
+  （高精度）不走降级。`max_tokens` 40→80 容纳 confidence 字段。
+- **输出解绑（P1）**：`RAG_MAX_TOKENS` 2048→4096（原值会把 500~1000 字正文 +
+  Markdown 开销拦腰截断）；`SYSTEM_PROMPT`/`NO_CONTEXT_PROMPT` 长度要求从固定
+  500~1000 字改为"按问题复杂度自适应（简单 ≤300 字，复杂可到 2000 字）"；
+  `reasoning_effort` 从硬编码 low 改为 `RAG_REASONING_EFFORT`（默认 medium），
+  不支持的网关仍走移除参数重试。
+- **推荐意图"只加不减"收敛（P2）**：规则未命中时，仅靠 LLM 判定推荐需置信度 ≥
+  `RECOMMENDATION_LLM_MIN_CONFIDENCE`（默认 0.7）；规则命中仍不可被 LLM 否决。
+  两个入口（有/无会话历史的 stream 端点）同步修改。
+- **测试**：`test_intent_service.py` 新增低置信度降级/高置信度保持/缓存方向隔离
+  3 个用例；`test_chat.py` 新增 `_build_contextual_retrieval_query` 3 个用例
+  （指代拼接/自包含不污染/无历史原样）。
+- **验证（本机 Docker 栈，2026-09-06）**：全量 `pytest` **568 passed, 1 skipped**；
+  改动文件 ruff 无新增告警（intent_service 仅剩历史遗留 SIM103）。
+- **新配置**：`RAG_MAX_TOKENS`、`RAG_REASONING_EFFORT`、`INTENT_CONFIDENCE_THRESHOLD`、
+  `RECOMMENDATION_LLM_MIN_CONFIDENCE`（均已写入 `.env.example`，不配置走默认值）。
+
 ## 2026-08-24 图块 VLM 描述真实接入 + 真实合规评测
 
 - **共享视觉助手**：抽取 `_call_vision_model`（图片解析 `_parse_image` 与图块描述共用）；

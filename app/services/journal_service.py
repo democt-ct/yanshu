@@ -352,20 +352,16 @@ async def match_journal(db: AsyncSession, venue_name: str | None) -> JournalProf
     result = await db.execute(select(JournalProfile))
     for j in result.scalars().all():
         name_lower = j.name.lower()
-        if name_lower in venue_lower:
-            if len(name_lower) / len(venue_lower) >= 0.75:
-                return j
-        elif venue_lower in name_lower:
-            if len(venue_lower) / len(name_lower) >= 0.75:
-                return j
+        if name_lower in venue_lower and len(name_lower) / len(venue_lower) >= 0.75:
+            return j
+        if venue_lower in name_lower and len(venue_lower) / len(name_lower) >= 0.75:
+            return j
         for alias in j.aliases or []:
             alias_lower = alias.lower()
-            if alias_lower in venue_lower:
-                if len(alias_lower) / len(venue_lower) >= 0.75:
-                    return j
-            elif venue_lower in alias_lower:
-                if len(venue_lower) / len(alias_lower) >= 0.75:
-                    return j
+            if alias_lower in venue_lower and len(alias_lower) / len(venue_lower) >= 0.75:
+                return j
+            if venue_lower in alias_lower and len(venue_lower) / len(alias_lower) >= 0.75:
+                return j
 
     return None
 

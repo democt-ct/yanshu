@@ -74,7 +74,9 @@ class RedisRateLimiter:
             return self._client
         try:
             from redis.asyncio import Redis
+
             from app.config import get_settings
+
             settings = get_settings()
             self._client = Redis.from_url(
                 settings.redis_url,
@@ -130,6 +132,9 @@ class RedisRateLimiter:
 # ---------------------------------------------------------------------------
 _stream_limiter = RedisRateLimiter(window_seconds=60)
 _stop_limiter = RedisRateLimiter(window_seconds=60)
+# 登录/注册爆破防护：按 IP+邮箱组合，5 分钟窗口
+_login_limiter = RedisRateLimiter(window_seconds=300)
+_register_limiter = RedisRateLimiter(window_seconds=3600)
 
 
 def _get_client_key(request: Request, user_id: str) -> str:
@@ -150,6 +155,28 @@ async def check_stream_rate_limit(request: Request, user_id: str | None = None) 
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="请求过于频繁，请稍后再试",
+        )
+
+
+async def check_login_rate_limit(request: Request, email: str = "") -> None:
+    """检查登录接口是否触发限流（防爆破），触发时抛 429。"""
+    key = _get_client_key(request, email)
+    if not await _login_limiter.is_allowed(key, max_requests=10):
+        logger.warning("登录接口限流触发: key=%s", key)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="登录尝试过于频繁，请 5 分钟后再试",
+        )
+
+
+async def check_register_rate_limit(request: Request, email: str = "") -> None:
+    """检查注册接口是否触发限流，触发时抛 429。"""
+    key = _get_client_key(request, email)
+    if not await _register_limiter.is_allowed(key, max_requests=5):
+        logger.warning("注册接口限流触发: key=%s", key)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="注册请求过于频繁，请稍后再试",
         )
 
 

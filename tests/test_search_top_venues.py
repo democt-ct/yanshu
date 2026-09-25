@@ -1,6 +1,6 @@
 """顶刊顶会搜索服务测试。"""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -17,7 +17,6 @@ from app.services.search_service import (
     _parse_openalex_results,
     _reconstruct_abstract_from_inverted_index,
     add_paper_insight,
-    build_academic_queries,
     classify_paper_tier,
     filter_papers_by_keywords,
     filter_top_venues,
@@ -335,7 +334,14 @@ class TestFilterPapersByKeywords:
 
 class TestStrictTopicMatching:
     def test_expands_metal_surface_defect_query(self):
-        assert build_academic_queries("推荐金属表面缺陷检测文章")[0] == "metal surface defect detection"
+        # 英文查询不走翻译直接返回；中文查询需要 LLM（hermetic 下回退词表）
+        import asyncio
+
+        from app.services import search_service as _ss
+
+        with patch.object(_ss.settings, "llm_api_key", None):
+            queries = asyncio.run(_ss.build_academic_queries("推荐金属表面缺陷检测文章"))
+        assert queries[0] == "metal surface defect detection"
 
     def test_rejects_generic_object_detection_paper(self):
         query_groups = [("metal", "surface", "defect", "detection")]
