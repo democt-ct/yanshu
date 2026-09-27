@@ -1,5 +1,28 @@
 # 项目修改日志
 
+## 2026-09-12 线上检索故障修复：embedding 供应商切换 + 降级架构
+
+- **故障**：线上检索报"检索失败"。根因：服务器 DashScope 账户欠费（Arrearage），
+  embedding API 400，而旧代码把 embedding 失败当作整个检索的致命错误。
+- **修复 A（降级架构）**：embedding 失败不再致命——检索自动降级为纯关键词模式
+  （chunks 跳过向量通道、wiki 走内置关键词兜底、关键词通道强制开启），
+  质量打折但检索可用。
+- **修复 B（供应商切换）**：服务器 embedding 从 DashScope（欠费）切到
+  SiliconFlow BAAI/bge-m3（免费，复用 rerank 的 key），实测单查询延迟 0.18s。
+  2C2G 服务器放弃本地 Ollama 方案（内存不够：bge-m3 1.2GB 模型 + 全部容器）。
+- **全量重嵌入**：`reembed_all` 管理脚本（不动分块只重算向量，分批+节流），
+  服务器执行 1074 chunks + 186 wiki pages 全部重嵌入完成。
+- **部署事故与恢复（如实记录）**：自动部署首次运行触发 caddy→nginx 切换 +
+  ollama 拉起（新 compose 与服务器旧部署形态冲突），且 override 的 caddy 缺
+  DOMAIN 环境变量导致 `{$DOMAIN}` 展开为空、caddy 崩溃循环、https 短暂中断。
+  处理：服务器本地 docker-compose.override.yml 禁用 ollama/nginx（2C2G 不跑
+  ollama，反代继续用 caddy 及其证书）、caddy 补 DOMAIN 环境变量恢复。
+- **验证**：线上检索端到端 0.57s（文献块 4 + Wiki 2，命中 SA-FPN）；
+  全量 pytest 613 passed。
+- **部署形态说明**：服务器 docker-compose.override.yml（未入库）禁用
+  ollama/nginx、定义 caddy（DOMAIN env + 证书卷）；自动部署 cron 每 5 分钟
+  同步 origin/main + 迁移 + 重建。
+
 ## 2026-09-12 LLM 切换 MiniMax M3 + 中文检索词自动翻译
 
 用户确认放弃多模型分流方案，单模型 MiniMax-M3 承担全部 LLM 任务（问答/意图
