@@ -1178,12 +1178,19 @@ async def _retrieve_context_internal(
         return [], []
     # 调用方可能已在意图 LLM 分类期间投机预计算首查询向量（与分类并行）；
     # 提供时只为改写变体补齐 embedding，首向量恒对应 queries[0]（原始查询）。
-    if query_vectors is not None:
-        head_vectors = list(query_vectors[:1])
-        variant_vectors = await embed_texts(queries[1:]) if len(queries) > 1 else []
-        query_vectors = head_vectors + variant_vectors
-    else:
-        query_vectors = await embed_texts(queries)
+    embedding_failed = False
+    try:
+        if query_vectors is not None:
+            head_vectors = list(query_vectors[:1])
+            variant_vectors = await embed_texts(queries[1:]) if len(queries) > 1 else []
+            query_vectors = head_vectors + variant_vectors
+        else:
+            query_vectors = await embed_texts(queries)
+    except Exception:
+        # embedding 服务故障不致命：降级为纯关键词检索（质量打折但可用）
+        logger.exception("查询 embedding 失败，本次检索降级为纯关键词模式")
+        embedding_failed = True
+        query_vectors = [None] * len(queries)
 
     async def _retrieve_for_query(
         q: str, qv: list[float]
@@ -1205,20 +1212,23 @@ async def _retrieve_context_internal(
             )
             try:
                 async with _db_lock:
-                    chunks = await retrieve_chunks(
-                        db,
-                        q,
-                        user_id,
-                        top_k=chunk_candidate_k,
-                        max_chunks_per_doc=max_chunks_per_doc,
-                        research_direction=research_direction,
-                        document_ids=document_ids,
-                        query_vector=qv,
-                    )
-                    if rerank_enabled:
-                        chunks = await rerank_chunks(q, chunks, top_n=rerank_top_n)
+                    chunks: list[Any] = []
+                    if not embedding_failed:
+                        chunks = await retrieve_chunks(
+                            db,
+                            q,
+                            user_id,
+                            top_k=chunk_candidate_k,
+                            max_chunks_per_doc=max_chunks_per_doc,
+                            research_direction=research_direction,
+                            document_ids=document_ids,
+                            query_vector=qv,
+                        )
+                        if rerank_enabled:
+                            chunks = await rerank_chunks(q, chunks, top_n=rerank_top_n)
                     wiki_pages: list[Any] = []
                     if include_wiki:
+                        # 传入 qv=None 时内部自带关键词兜底（embedding 故障安全）
                         wiki_pages = await retrieve_wiki_pages(
                             db,
                             q,
@@ -1227,7 +1237,8 @@ async def _retrieve_context_internal(
                             research_direction=research_direction,
                         )
                     keyword_chunks: list[Any] = []
-                    if hybrid_keyword:
+                    # 降级模式（embedding 故障）下关键词通道是唯一文献来源，强制开启
+                    if hybrid_keyword or embedding_failed:
                         keyword_chunks = await retrieve_chunks_keyword(
                             db,
                             q,
@@ -1259,7 +1270,9 @@ async def _retrieve_context_internal(
         return [], []
 
     context_item_limit = _positive_int_setting("rag_context_max_items", target_k)
-    keyword_results = [r[2] for r in results] if hybrid_keyword else None
+    keyword_results = (
+        [r[2] for r in results] if (hybrid_keyword or embedding_failed) else None
+    )
     local_items, web_papers = _rank_fused_context(
         results,
         keyword_results,
