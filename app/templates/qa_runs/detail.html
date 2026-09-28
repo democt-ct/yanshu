@@ -33,6 +33,8 @@
                     <dd class="col-7">{{ '开启' if run.include_web else '关闭' }}</dd>
                     <dt class="col-5 text-muted">缓存命中</dt>
                     <dd class="col-7">{{ '是' if run.cache_hit else '否' }}</dd>
+                    <dt class="col-5 text-muted">检索降级</dt>
+                    <dd class="col-7">{% if run.retrieval_degraded %}<span class="badge bg-warning bg-opacity-75 text-dark">关键词模式（embedding 故障）</span>{% else %}否{% endif %}</dd>
                     <dt class="col-5 text-muted">request_id</dt>
                     <dd class="col-7 text-break">{{ run.request_id }}</dd>
                 </dl>

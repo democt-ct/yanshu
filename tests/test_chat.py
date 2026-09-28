@@ -210,6 +210,68 @@ class TestStreamChat:
             assert "hello" in response.text
 
     @pytest.mark.asyncio
+    async def test_embedding_failure_degrades_instead_of_error(
+        self,
+        authenticated_client,
+        mock_user,
+    ):
+        """embedding 故障：不再 [ERROR] 检索失败，降级为关键词模式并附降级说明。"""
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        from app.routers.chat import DEGRADED_RETRIEVAL_NOTICE
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
+
+        async def _fake_retrieve_context(db, query, **kwargs):
+            status = kwargs.get("retrieval_status")
+            if status is not None:
+                status["embedding_degraded"] = True
+            return [], []
+
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.record_qa_run", new_callable=AsyncMock), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.add_message", new_callable=AsyncMock), \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.embed_texts", new_callable=AsyncMock, side_effect=RuntimeError("embedding down")), \
+             patch("app.routers.chat.retrieve_context", new_callable=AsyncMock, side_effect=_fake_retrieve_context) as mock_context, \
+             patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
+             patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+            mock_create.return_value = mock_conv
+            # use_local_docs=True 触发投机 embedding 与本地检索分支
+            mock_route.return_value = (
+                QueryAnalysis("LGP-DETR 指标", "experiment_detail", True, True, False, False, False, False, False, "normal", 0.9, None, ("test",)),
+                RetrievalPlan("LGP-DETR 指标", True, True, False, False, False, False, False, "experiment_detail", "normal", 0.9, "test"),
+            )
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            async def _fake_stream():
+                yield "data: \"降级后的回答\"\n\n"
+                yield "data: [DONE]\n\n"
+
+            mock_stream.return_value = _fake_stream()
+
+            response = authenticated_client.get(
+                "/chat/stream?query=LGP-DETR指标",
+                headers={"Accept": "text/event-stream"},
+            )
+
+        assert response.status_code == 200
+        assert "[ERROR]" not in response.text
+        # embedding 失败后传 None，交由检索层统一降级
+        assert mock_context.call_args.kwargs["query_vectors"] is None
+        assert isinstance(mock_context.call_args.kwargs["retrieval_status"], dict)
+        # 降级说明作为前置 notice 交给回答流（随消息持久化）
+        assert (
+            mock_stream.call_args.kwargs["retrieval_notice"] == DEGRADED_RETRIEVAL_NOTICE
+        )
+
+    @pytest.mark.asyncio
     async def test_general_web_route_uses_web_pages_not_academic_retrieval(
         self,
         authenticated_client,

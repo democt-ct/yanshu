@@ -80,6 +80,13 @@ _FILE_NAME_INVALID_CHARS = _re.compile(r'[\\/:*?"<>|]')
 _ALLOWED_EXTENSIONS = {"pdf", "docx", "txt"}
 _MAX_DISPLAY_NAME_LENGTH = 150
 
+# 检索降级说明：embedding 故障切换关键词检索时，作为回答的前置说明随消息持久化，
+# 用户在实时流与历史记录中都能看到本次结果为何质量可能打折
+DEGRADED_RETRIEVAL_NOTICE = (
+    "> ⚠️ **检索降级说明**：语义检索服务暂时不可用，本次已自动切换为关键词检索，"
+    "结果覆盖可能不全。\n\n"
+)
+
 
 def _chat_build_display_file_name(title: str | None, file_type: str, fallback: str) -> str:
     if title:
@@ -506,6 +513,7 @@ async def _finalize_qa_run(
         "wiki_count": fields.get("wiki_count", 0),
         "web_papers_count": fields.get("web_papers_count", 0),
         "cache_hit": bool(fields.get("cache_hit")),
+        "retrieval_degraded": bool(fields.get("retrieval_degraded")),
         "validation_passed": fields["validation_passed"],
     }
 
@@ -554,6 +562,7 @@ async def _stream_answer_for_conversation(
     run_info: dict[str, Any] | None = None,
     intent_category: str | None = None,
     question_type: str | None = None,
+    retrieval_notice: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """为指定会话流式生成回答并持久化助手消息。
 
@@ -561,6 +570,7 @@ async def _stream_answer_for_conversation(
 
     cache_key 非空时，普通知识问答成功生成后将答案写入 Redis 缓存，供同方向重复提问命中。
     run_info 非空时回填首 token 耗时、停止/失败状态、校验结果，并在结束时写入问答运行记录。
+    retrieval_notice 非空时作为前置说明随回答一起流式下发并持久化（检索降级提示）。
     """
     full_answer = ""
     citations: list[dict[str, Any]] = []
@@ -581,6 +591,12 @@ async def _stream_answer_for_conversation(
             full_answer += source_line
             _mark_first_token()
             yield f"data: {json.dumps(source_line, ensure_ascii=False)}\n\n"
+
+        # 检索降级：在回答正文前插入降级说明（随消息一起持久化，历史记录可见）
+        if retrieval_notice:
+            full_answer += retrieval_notice
+            _mark_first_token()
+            yield f"data: {json.dumps(retrieval_notice, ensure_ascii=False)}\n\n"
 
         async for token in stream_answer(
             query,
@@ -1147,7 +1163,17 @@ async def _qa_event_stream(
                         embed_texts([effective_retrieval_query])
                     )
                     embed_task.add_done_callback(_consume_embed_failure)
-                query_vectors = await embed_task
+                try:
+                    query_vectors = await embed_task
+                except Exception:
+                    # embedding 故障不再致命：传 None 交给检索层统一降级为
+                    # 关键词模式（降级状态经 retrieval_status 带出，见下）
+                    logger.warning(
+                        "投机 embedding 失败，检索将降级为关键词模式: query=%s",
+                        effective_retrieval_query[:60],
+                    )
+                    query_vectors = None
+                retrieval_status: dict[str, Any] = {}
                 local_items, web_papers = await retrieve_context(
                     db,
                     effective_retrieval_query,
@@ -1160,8 +1186,12 @@ async def _qa_event_stream(
                     rewrite_query=rewrite_query,
                     stop_signal=stop_signal,
                     query_vectors=query_vectors,
+                    retrieval_status=retrieval_status,
                 )
                 run_info["retrieve_ms"] = int((time.perf_counter() - retrieve_start) * 1000)
+                if retrieval_status.get("embedding_degraded"):
+                    # 降级对用户可见（回答前附说明）并写入观测记录
+                    run_info["retrieval_degraded"] = True
             except Exception:
                 yield "data: [ERROR] 检索失败，请稍后重试\n\n"
                 run_info["error_stage"] = "retrieval"
@@ -1251,6 +1281,9 @@ async def _qa_event_stream(
             run_info=run_info,
             intent_category=intent.category,
             question_type=plan.question_type,
+            retrieval_notice=(
+                DEGRADED_RETRIEVAL_NOTICE if run_info.get("retrieval_degraded") else None
+            ),
         ):
             yield chunk
     finally:

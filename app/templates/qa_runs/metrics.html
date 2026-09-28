@@ -41,16 +41,65 @@
     {{ metric_card('总请求数', metrics.total) }}
     {{ rate_card('缓存命中率', metrics.cache_hit_rate) }}
     {{ rate_card('无资料率', metrics.no_context_rate) }}
-    {{ rate_card('校验不通过率', metrics.validation_failure_rate, '共校验 ' ~ metrics.validated_count ~ ' 次') }}
+    {{ rate_card('检索降级率', metrics.degraded_rate, metrics.degraded_count ~ ' 次关键词兜底' if metrics.degraded_count else 'embedding 服务正常') }}
 </div>
 <div class="row">
+    {{ rate_card('校验不通过率', metrics.validation_failure_rate, '共校验 ' ~ metrics.validated_count ~ ' 次') }}
     {{ rate_card('停止率', metrics.stop_rate) }}
     {% if metrics.error_stage_dist %}
     {{ metric_card('出错环节', metrics.error_stage_dist | dictsort | map('join', '：') | join('、')) }}
     {% endif %}
     {{ metric_card('用户反馈', metrics.feedback_count ~ ' 次（好评率 ' ~ ((metrics.feedback_helpful_rate * 100) | round(0) | int) ~ '%）' if metrics.feedback_count else '暂无反馈') }}
-    {{ metric_card('P50 延迟', (metrics.p50_ms ~ ' ms') if metrics.p50_ms is not none else '-') }}
-    {{ metric_card('P95 延迟', (metrics.p95_ms ~ ' ms') if metrics.p95_ms is not none else '-') }}
+</div>
+<div class="row g-4">
+    <div class="col-md-4">
+        <div class="card border-0 shadow-sm">
+            <div class="card-body">
+                <h6 class="fw-bold mb-3">延迟分位</h6>
+                <dl class="row mb-0 small">
+                    <dt class="col-6 text-muted">总耗时 P50 / P95</dt>
+                    <dd class="col-6">{{ (metrics.p50_ms ~ ' ms') if metrics.p50_ms is not none else '-' }} / {{ (metrics.p95_ms ~ ' ms') if metrics.p95_ms is not none else '-' }}</dd>
+                    <dt class="col-6 text-muted">检索 P50 / P95</dt>
+                    <dd class="col-6">{{ (metrics.retrieve_p50_ms ~ ' ms') if metrics.retrieve_p50_ms is not none else '-' }} / {{ (metrics.retrieve_p95_ms ~ ' ms') if metrics.retrieve_p95_ms is not none else '-' }}</dd>
+                    <dt class="col-6 text-muted">首 token P50 / P95</dt>
+                    <dd class="col-6">{{ (metrics.first_token_p50_ms ~ ' ms') if metrics.first_token_p50_ms is not none else '-' }} / {{ (metrics.first_token_p95_ms ~ ' ms') if metrics.first_token_p95_ms is not none else '-' }}</dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card border-0 shadow-sm">
+            <div class="card-body">
+                <h6 class="fw-bold mb-3">上下文构成均值</h6>
+                <dl class="row mb-0 small">
+                    <dt class="col-6 text-muted">文献分块</dt>
+                    <dd class="col-6">{{ metrics.avg_chunks if metrics.avg_chunks is not none else '-' }}</dd>
+                    <dt class="col-6 text-muted">Wiki 页</dt>
+                    <dd class="col-6">{{ metrics.avg_wiki if metrics.avg_wiki is not none else '-' }}</dd>
+                    <dt class="col-6 text-muted">联网论文</dt>
+                    <dd class="col-6">{{ metrics.avg_web_papers if metrics.avg_web_papers is not none else '-' }}</dd>
+                </dl>
+                <p class="text-muted small mb-0 mt-2">统计有检索命中的请求。</p>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card border-0 shadow-sm">
+            <div class="card-body">
+                <h6 class="fw-bold mb-3">检索健康度</h6>
+                <p class="small mb-2">
+                    {% if metrics.degraded_count %}
+                    <span class="badge bg-warning bg-opacity-75 text-dark">降级 {{ metrics.degraded_count }} 次</span>
+                    embedding 故障期间检索切换为关键词模式，回答附降级说明。
+                    {% else %}
+                    <span class="badge bg-success bg-opacity-75">正常</span>
+                    统计期内无 embedding 降级。
+                    {% endif %}
+                </p>
+                <p class="text-muted small mb-0">降级说明会随消息持久化，历史可见。</p>
+            </div>
+        </div>
+    </div>
 </div>
 
 <div class="row g-4">

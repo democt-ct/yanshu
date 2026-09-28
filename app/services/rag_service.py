@@ -245,6 +245,8 @@ def _rank_fused_context(
     关键词只对"已入选向量候选"的分块加分——双通道同时命中排得更前；
     关键词独有（向量未召回）的条目不注入最终上下文，避免低精度关键词
     挤占向量命中的名额（v1 实测负贡献，见 docs/LEARNING.md）。
+    注意：embedding 故障的降级模式下关键词结果由调用方直接作为 chunks
+    候选传入（本函数不负责降级注入）。
     """
     rrf_k = 60
     local_scores: dict[str, float] = {}
@@ -1083,6 +1085,7 @@ async def retrieve_context(
     stop_signal: StopSignal | None = None,
     hybrid_keyword: bool | None = None,
     query_vectors: list[list[float]] | None = None,
+    retrieval_status: dict[str, Any] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """同时检索本地文献、wiki 页面和联网搜索结果。
 
@@ -1093,18 +1096,20 @@ async def retrieve_context(
         include_web: 是否启用联网搜索。默认 False；开启时会并发检索顶刊顶会/通用学术 API。
                      知识库检索结果仅作为辅助参考，不应因本地资料不足而拒绝回答。
         include_wiki: 是否启用知识库 Wiki 检索。默认 True；评测 Wiki 对问答质量的影响时
-                     可关闭（关闭后上下文只含文献分块，与纯文献 RAG 行为一致）。
+                      可关闭（关闭后上下文只含文献分块，与纯文献 RAG 行为一致）。
         max_chunks_per_doc: 单篇文献最多保留的分块数（去重上限）。调大可提升
                            片段级召回，代价是同一篇文献占据更多上下文名额。
-        rewrite_query: 是否启用查询改写。默认 False；开启时会生成多个检索变体并合并结果。
+        rewrite_query: 是否启用查询改写。默认 False；开启后会生成多个检索变体并合并结果。
         stop_signal: 可选的取消信号，设置后提前终止检索。
         hybrid_keyword: 是否启用关键词互补检索。默认 None 表示跟随
                        RAG_HYBRID_KEYWORD_ENABLED；显式指定可覆盖（评测对比用）。
         query_vectors: 预计算的查询向量（调用方在意图 LLM 分类期间投机生成）。
                        首个向量对应原始查询 query；启用改写时仅为变体补齐 embedding。
+        retrieval_status: 可选的输出字典，用于把检索内部状态带给上层（面向用户提示
+                          与观测记录）：embedding 故障降级时写入 "embedding_degraded"=True。
 
     Returns:
-        (本地上下文列表, 联网搜索结果列表)
+        (本地上下文列表, 联网搜索结果)
 
     Raises:
         Exception: 检索失败不再静默降级为空上下文，直接抛给上层走 [ERROR] 协议。
@@ -1123,6 +1128,7 @@ async def retrieve_context(
         stop_signal=stop_signal,
         hybrid_keyword=hybrid_keyword,
         query_vectors=query_vectors,
+        retrieval_status=retrieval_status,
     )
 
 
@@ -1140,6 +1146,7 @@ async def _retrieve_context_internal(
     stop_signal: StopSignal | None = None,
     hybrid_keyword: bool | None = None,
     query_vectors: list[list[float]] | None = None,
+    retrieval_status: dict[str, Any] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """retrieve_context 的内部实现，负责实际的检索逻辑。"""
     if stop_signal and stop_signal.is_set():
@@ -1191,6 +1198,8 @@ async def _retrieve_context_internal(
         logger.exception("查询 embedding 失败，本次检索降级为纯关键词模式")
         embedding_failed = True
         query_vectors = [None] * len(queries)
+        if retrieval_status is not None:
+            retrieval_status["embedding_degraded"] = True
 
     async def _retrieve_for_query(
         q: str, qv: list[float]
@@ -1248,6 +1257,17 @@ async def _retrieve_context_internal(
                             document_ids=document_ids,
                             user_id=user_id,
                         )
+                        if embedding_failed and keyword_chunks:
+                            # 降级模式下向量候选为空，关键词结果必须作为一等分块候选
+                            # 进入融合——仅作 boost 会被"只加权向量已召回条目"的
+                            # 规则全部丢弃，导致降级后文献分块永远进不了上下文。
+                            # rerank 独立于 embedding 供应商，可用则精排关键词候选，
+                            # 失败自动回退关键词原顺序。
+                            chunks = (
+                                await rerank_chunks(q, keyword_chunks, top_n=rerank_top_n)
+                                if rerank_enabled
+                                else keyword_chunks
+                            )
             except BaseException:
                 if web_task is not None:
                     web_task.cancel()
@@ -1270,8 +1290,10 @@ async def _retrieve_context_internal(
         return [], []
 
     context_item_limit = _positive_int_setting("rag_context_max_items", target_k)
+    # 降级模式下关键词分块已作为 chunks 注入（entry[2] 与 entry[0] 相同），
+    # 不再重复传入 boost；混合模式仍只对向量候选 boost
     keyword_results = (
-        [r[2] for r in results] if (hybrid_keyword or embedding_failed) else None
+        [r[2] for r in results] if (hybrid_keyword and not embedding_failed) else None
     )
     local_items, web_papers = _rank_fused_context(
         results,

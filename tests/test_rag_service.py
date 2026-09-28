@@ -635,6 +635,128 @@ class TestRetrieveContextWithRewrite:
         assert web_papers == []
         mock_wiki.assert_not_awaited()
 
+
+class TestDegradedRetrieval:
+    """embedding 故障降级模式：关键词分块必须进入最终上下文，状态传出。"""
+
+    def _base_patches(self, *, rerank_enabled: bool, keyword_chunks, wiki_pages):
+        """构造降级测试通用 patch 上下文（embedding 恒失败）。"""
+        mock_settings = MagicMock()
+        mock_settings.top_k = 5
+        mock_settings.rag_hybrid_keyword_enabled = False
+        mock_settings.rag_rerank_enabled = rerank_enabled
+        embed_mock = AsyncMock(side_effect=RuntimeError("embedding service down"))
+        vector_mock = AsyncMock()
+        keyword_mock = AsyncMock(return_value=keyword_chunks)
+        wiki_mock = AsyncMock(return_value=wiki_pages)
+        web_mock = AsyncMock(return_value=[])
+        return {
+            "settings": patch("app.services.rag_service.settings", new=mock_settings),
+            "embed": patch("app.services.rag_service.embed_texts", new=embed_mock),
+            "vector": patch(
+                "app.services.rag_service.retrieve_chunks", new=vector_mock
+            ),
+            "keyword": patch(
+                "app.services.rag_service.retrieve_chunks_keyword", new=keyword_mock
+            ),
+            "wiki": patch(
+                "app.services.rag_service.retrieve_wiki_pages", new=wiki_mock
+            ),
+            "web": patch(
+                "app.services.rag_service.retrieve_web_papers", new=web_mock
+            ),
+        }
+
+    @pytest.mark.asyncio
+    async def test_embedding_failure_injects_keyword_chunks(self):
+        """降级模式下关键词分块作为一等候选进入最终上下文（而非被融合丢弃）。"""
+        kw1 = _make_chunk("keyword hit one", {"document_id": "doc-1"})
+        kw1.id = "kw-1"
+        kw2 = _make_chunk("keyword hit two", {"document_id": "doc-1"})
+        kw2.id = "kw-2"
+        wiki = _make_wiki_page("知识库页", "wiki content")
+        patches = self._base_patches(
+            rerank_enabled=False, keyword_chunks=[kw1, kw2], wiki_pages=[wiki]
+        )
+        with patches["settings"], patches["embed"], patches["vector"], patches[
+            "keyword"
+        ], patches["wiki"], patches["web"]:
+            status: dict = {}
+            local_items, web_papers = await retrieve_context(
+                AsyncMock(),
+                query="LGP-DETR 指标",
+                user_id="550e8400-e29b-41d4-a716-446655440000",
+                include_wiki=True,
+                retrieval_status=status,
+            )
+
+        non_wiki = [i for i in local_items if not isinstance(i, WikiPage)]
+        assert kw1 in non_wiki and kw2 in non_wiki
+        assert wiki in local_items  # Wiki 关键词兜底仍生效
+        assert web_papers == []
+        assert status.get("embedding_degraded") is True
+        patches["vector"].new.assert_not_awaited()  # 向量通道不再调用
+
+    @pytest.mark.asyncio
+    async def test_embedding_failure_reranks_keyword_candidates(self):
+        """降级模式下开启 rerank 时，关键词候选交由精排（失败回退原顺序）。"""
+        kw1 = _make_chunk("keyword hit one", {"document_id": "doc-1"})
+        kw1.id = "kw-1"
+        patches = self._base_patches(
+            rerank_enabled=True, keyword_chunks=[kw1], wiki_pages=[]
+        )
+        with patch(
+            "app.services.rag_service.rerank_chunks", new_callable=AsyncMock
+        ) as mock_rerank, patches["settings"], patches["embed"], patches["vector"], patches[
+            "keyword"
+        ], patches["wiki"], patches["web"]:
+            mock_rerank.side_effect = lambda q, chunks, top_n=None: chunks[:top_n]
+            local_items, _ = await retrieve_context(
+                AsyncMock(),
+                query="LGP-DETR 指标",
+                user_id="550e8400-e29b-41d4-a716-446655440000",
+            )
+
+        assert kw1 in local_items
+        mock_rerank.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_normal_mode_does_not_set_degraded_status(self):
+        """embedding 正常时状态字典不携带降级标记。"""
+        kw1 = _make_chunk("keyword hit", {"document_id": "doc-1"})
+        kw1.id = "kw-1"
+        wiki = _make_wiki_page("知识库页", "wiki content")
+        mock_settings = MagicMock()
+        mock_settings.top_k = 5
+        mock_settings.rag_hybrid_keyword_enabled = False
+        mock_settings.rag_rerank_enabled = False
+        with patch("app.services.rag_service.settings", mock_settings), patch(
+            "app.services.rag_service.embed_texts",
+            new_callable=AsyncMock,
+            return_value=[[0.1] * 1024],
+        ), patch(
+            "app.services.rag_service.retrieve_chunks",
+            new_callable=AsyncMock,
+            return_value=[],
+        ), patch(
+            "app.services.rag_service.retrieve_wiki_pages",
+            new_callable=AsyncMock,
+            return_value=[wiki],
+        ), patch(
+            "app.services.rag_service.retrieve_web_papers",
+            new_callable=AsyncMock,
+            return_value=[],
+        ):
+            status: dict = {}
+            await retrieve_context(
+                AsyncMock(),
+                query="test",
+                user_id="550e8400-e29b-41d4-a716-446655440000",
+                retrieval_status=status,
+            )
+
+        assert "embedding_degraded" not in status
+
     @pytest.mark.asyncio
     async def test_retrieve_context_filters_dangerous_web_urls(self):
         """build_citations_list 应对危险 URL 进行过滤，防止 XSS。"""

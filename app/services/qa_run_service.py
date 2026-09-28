@@ -66,6 +66,7 @@ def serialize_qa_run(run: QaRun) -> dict[str, Any]:
         "context_titles": run.context_titles or [],
         "cache_hit": run.cache_hit,
         "no_context": run.no_context,
+        "retrieval_degraded": run.retrieval_degraded,
         "retrieve_ms": run.retrieve_ms,
         "first_token_ms": run.first_token_ms,
         "total_ms": run.total_ms,
@@ -234,6 +235,7 @@ async def compute_qa_metrics(db: AsyncSession, days: int = 7) -> dict[str, Any]:
     total = len(runs)
     cached = sum(1 for r in runs if r.cache_hit)
     no_context = sum(1 for r in runs if r.no_context)
+    degraded = sum(1 for r in runs if r.retrieval_degraded)
     validated = [r for r in runs if r.validation_passed is not None]
     validation_failed = sum(1 for r in runs if r.validation_passed is False)
     stopped = sum(1 for r in runs if r.status == STATUS_STOPPED)
@@ -247,6 +249,18 @@ async def compute_qa_metrics(db: AsyncSession, days: int = 7) -> dict[str, Any]:
             error_stage_dist[r.error_stage] = error_stage_dist.get(r.error_stage, 0) + 1
 
     latencies = sorted(r.total_ms for r in runs if r.total_ms is not None)
+    # 检索与生成分环节延迟：定位慢在检索还是首 token（生成）
+    retrieve_latencies = sorted(r.retrieve_ms for r in runs if r.retrieve_ms is not None)
+    first_token_latencies = sorted(
+        r.first_token_ms for r in runs if r.first_token_ms is not None
+    )
+    # 上下文构成均值：观察检索命中量趋势（质量恶化时通常先掉命中数）
+    retrieved_runs = [
+        r for r in runs if r.chunks_count or r.wiki_count or r.web_papers_count
+    ]
+
+    def _avg(values: list[int]) -> float | None:
+        return round(sum(values) / len(values), 1) if values else None
 
     status_dist: dict[str, int] = {}
     for r in runs:
@@ -262,6 +276,8 @@ async def compute_qa_metrics(db: AsyncSession, days: int = 7) -> dict[str, Any]:
         "total": total,
         "cache_hit_rate": cached / total if total else 0.0,
         "no_context_rate": no_context / total if total else 0.0,
+        "degraded_count": degraded,
+        "degraded_rate": degraded / total if total else 0.0,
         "validated_count": len(validated),
         "validation_failure_rate": (
             validation_failed / len(validated) if validated else 0.0
@@ -274,6 +290,13 @@ async def compute_qa_metrics(db: AsyncSession, days: int = 7) -> dict[str, Any]:
         ),
         "p50_ms": _percentile(latencies, 0.50),
         "p95_ms": _percentile(latencies, 0.95),
+        "retrieve_p50_ms": _percentile(retrieve_latencies, 0.50),
+        "retrieve_p95_ms": _percentile(retrieve_latencies, 0.95),
+        "first_token_p50_ms": _percentile(first_token_latencies, 0.50),
+        "first_token_p95_ms": _percentile(first_token_latencies, 0.95),
+        "avg_chunks": _avg([r.chunks_count for r in retrieved_runs]),
+        "avg_wiki": _avg([r.wiki_count for r in retrieved_runs]),
+        "avg_web_papers": _avg([r.web_papers_count for r in retrieved_runs]),
         "status_dist": status_dist,
         "direction_dist": direction_dist,
         "status_labels": STATUS_LABELS,

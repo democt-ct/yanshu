@@ -183,6 +183,44 @@ class TestQaRunRecording:
         assert "t0" not in fields
 
     @pytest.mark.asyncio
+    async def test_degraded_run_records_flag_and_notice(self):
+        """检索降级：retrieval_degraded 落库，降级说明随回答前置下发并持久化。"""
+        from app.routers.chat import DEGRADED_RETRIEVAL_NOTICE, _stream_answer_for_conversation
+
+        async def fake_stream_answer(*args, **kwargs):
+            yield "回答正文"
+
+        run_info = self._run_info()
+        run_info["retrieval_degraded"] = True
+        chunks: list[str] = []
+
+        with patch("app.routers.chat.stream_answer", fake_stream_answer), patch(
+            "app.routers.chat.AsyncSessionLocal"
+        ) as mock_session_factory, patch(
+            "app.routers.chat.add_message", new_callable=AsyncMock
+        ) as mock_add_message, patch(
+            "app.routers.chat.record_qa_run", new_callable=AsyncMock
+        ) as mock_record:
+            self._patches(mock_session_factory)
+            async for sse in _stream_answer_for_conversation(
+                uuid4(), "问题", [], [],
+                run_info=run_info,
+                retrieval_notice=DEGRADED_RETRIEVAL_NOTICE,
+            ):
+                chunks.append(sse)
+
+        # 降级说明先于回答正文下发
+        joined = "".join(chunks)
+        assert "检索降级说明" in joined
+        # 落库内容包含降级说明（历史记录可见）
+        saved_content = mock_add_message.await_args.args[3]
+        assert saved_content.startswith(DEGRADED_RETRIEVAL_NOTICE)
+        assert "回答正文" in saved_content
+        # 观测记录携带降级标记
+        fields = mock_record.await_args.args[0]
+        assert fields["retrieval_degraded"] is True
+
+    @pytest.mark.asyncio
     async def test_stopped_run_recorded(self):
         """用户停止：写入一行 stopped 记录。"""
         from app.routers.chat import _stream_answer_for_conversation
@@ -389,13 +427,55 @@ class TestQaMetrics:
         assert metrics["direction_dist"] == {"object_detection": 4}
 
     @pytest.mark.asyncio
+    async def test_metrics_degraded_and_stage_latencies(self):
+        """检索降级计数与分环节延迟、上下文构成均值。"""
+        runs = [
+            _make_run(
+                total_ms=1000,
+                retrieval_degraded=True,
+                retrieve_ms=100,
+                first_token_ms=900,
+                chunks_count=4,
+                wiki_count=2,
+                web_papers_count=0,
+            ),
+            _make_run(total_ms=2000, retrieve_ms=300, first_token_ms=1500, chunks_count=2),
+            _make_run(
+                total_ms=3000,
+                status="retrieval_failed",
+                retrieve_ms=None,
+                chunks_count=0,
+                wiki_count=0,
+                web_papers_count=0,
+            ),
+        ]
+        metrics = await compute_qa_metrics(self._db_with_runs(runs), days=7)
+
+        assert metrics["degraded_count"] == 1
+        assert metrics["degraded_rate"] == 1 / 3
+        # 分环节延迟只统计有值的请求
+        assert metrics["retrieve_p50_ms"] == 100
+        assert metrics["retrieve_p95_ms"] == 300
+        assert metrics["first_token_p50_ms"] == 900
+        assert metrics["first_token_p95_ms"] == 1500
+        # 上下文构成只统计有检索命中的请求（前两条；第二条沿用默认 wiki=1/论文=2）
+        assert metrics["avg_chunks"] == 3.0
+        assert metrics["avg_wiki"] == 1.5
+        assert metrics["avg_web_papers"] == 1.0
+
+    @pytest.mark.asyncio
     async def test_metrics_empty(self):
         """无数据时比率为 0、分位数为 None，不抛除零。"""
         metrics = await compute_qa_metrics(self._db_with_runs([]), days=7)
         assert metrics["total"] == 0
         assert metrics["cache_hit_rate"] == 0.0
+        assert metrics["degraded_count"] == 0
+        assert metrics["degraded_rate"] == 0.0
         assert metrics["p50_ms"] is None
         assert metrics["p95_ms"] is None
+        assert metrics["retrieve_p50_ms"] is None
+        assert metrics["first_token_p50_ms"] is None
+        assert metrics["avg_chunks"] is None
 
     def test_percentile_nearest_rank(self):
         from app.services.qa_run_service import _percentile
@@ -485,11 +565,20 @@ class TestQaRunsPages:
             "total": 4,
             "cache_hit_rate": 0.25,
             "no_context_rate": 0.1,
+            "degraded_count": 1,
+            "degraded_rate": 0.25,
             "validated_count": 2,
             "validation_failure_rate": 0.5,
             "stop_rate": 0.05,
             "p50_ms": 200,
             "p95_ms": 400,
+            "retrieve_p50_ms": 100,
+            "retrieve_p95_ms": 300,
+            "first_token_p50_ms": 900,
+            "first_token_p95_ms": 1500,
+            "avg_chunks": 3.0,
+            "avg_wiki": 1.0,
+            "avg_web_papers": 2.0,
             "status_dist": {"completed": 3, "cached": 1},
             "direction_dist": {"object_detection": 4},
             "status_labels": {"completed": "已完成", "cached": "缓存命中"},
@@ -930,6 +1019,8 @@ class TestMetricsPageRendering:
             "total": 2,
             "cache_hit_rate": 0.0,
             "no_context_rate": 0.0,
+            "degraded_count": 0,
+            "degraded_rate": 0.0,
             "validated_count": 0,
             "validation_failure_rate": 0.0,
             "stop_rate": 0.0,
@@ -938,6 +1029,13 @@ class TestMetricsPageRendering:
             "error_stage_dist": {"retrieval": 2, "generation": 1},
             "p50_ms": 100,
             "p95_ms": 200,
+            "retrieve_p50_ms": 50,
+            "retrieve_p95_ms": 80,
+            "first_token_p50_ms": 400,
+            "first_token_p95_ms": 600,
+            "avg_chunks": 2.0,
+            "avg_wiki": 1.0,
+            "avg_web_papers": 0.0,
             "status_dist": {},
             "direction_dist": {},
             "status_labels": {},

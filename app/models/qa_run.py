@@ -40,6 +40,8 @@ class QaRun(BaseModel):
     context_titles: Mapped[list[str]] = mapped_column(JSONB, default=list)
     cache_hit: Mapped[bool] = mapped_column(Boolean, default=False)
     no_context: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 检索降级：embedding 故障时自动切换关键词检索（回答附降级说明，对用户可见）
+    retrieval_degraded: Mapped[bool] = mapped_column(Boolean, default=False)
 
     # 耗时（毫秒）
     retrieve_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)

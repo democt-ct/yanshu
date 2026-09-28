@@ -600,9 +600,14 @@ Layer 3（策略校验）:     生成 RetrievalPlan；联网关闭、未绑定�
 ```
 
 问答观测：每次 RAG 问答写入 `qa_runs`（状态 completed/stopped/failed/retrieval_failed/
-cached，检索与首 token 耗时，上下文标题，校验结论，错误信息），断连/中止场景取消安全
-落库；用户停止时部分回答落库并带「（生成已停止）」标记。详见 5.4 的观测接口与
-`app/services/qa_run_service.serialize_qa_run`。
+cached，检索与首 token 耗时，上下文标题，校验结论，错误信息，`retrieval_degraded`
+降级标记），断连/中止场景取消安全落库；用户停止时部分回答落库并带「（生成已停止）」
+标记。详见 5.4 的观测接口与 `app/services/qa_run_service.serialize_qa_run`。
+
+检索降级：embedding 故障时路由层传入 `query_vectors=None`，`retrieve_context`
+内部降级为关键词检索（关键词分块作为一等候选注入融合，可选 rerank 精排；
+Wiki 走内置关键词兜底），降级状态经 `retrieval_status` 出参带出——回答正文
+前置"检索降级说明"块（随消息持久化），并写入 qa_runs 的 `retrieval_degraded`。
 
 ### 6.4 search_service — 学术搜索
 
