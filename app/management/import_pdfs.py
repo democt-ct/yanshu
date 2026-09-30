@@ -93,26 +93,27 @@ async def _run(directory: Path, owner_email: str, limit: int | None) -> dict[str
                 stats["skipped_scanned"] += 1
                 continue
 
+            import shutil
+
+            # 先落位文件再建记录投递，避免任务抢先启动找不到文件
+            dest = Path(get_settings().upload_dir) / pdf.name
+            shutil.move(str(pdf), str(dest))
+
             async with AsyncSessionLocal() as db:
-                dest_dir = Path(get_settings().upload_dir)
                 document = await create_document_record(
                     db,
                     user_id=user_id,
                     title=title[:255],
                     journal=None,
                     description=None,
-                    file_path=dest_dir / pdf.name,
+                    file_path=dest,
                     file_name=pdf.name,
-                    file_size=pdf.stat().st_size,
+                    file_size=dest.stat().st_size,
                     file_type="pdf",
                     research_direction=user.research_direction or "object_detection",
                     visibility="shared",
                 )
-
-            # 文件从 imports 目录移动到 uploads 存储目录
-            import shutil
-
-            shutil.move(str(pdf), str(get_settings().upload_dir / pdf.name))
+                await db.commit()
 
             process_document.delay(str(document.id))
             stats["imported"] += 1
