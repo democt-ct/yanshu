@@ -120,11 +120,27 @@ def build_context_titles(
     return deduped[:limit]
 
 
+# QaRun 的真实列名集合：入库前过滤掉纯观测用的键（generate_ms / validate_ms /
+# persist_ms 等只服务于时间线，不是表字段）。此前这些键直接漏进 `QaRun(**fields)`
+# 导致每次写入都抛 TypeError、观测记录全丢。
+_QA_RUN_COLUMNS: frozenset[str] = frozenset(c.name for c in QaRun.__table__.columns)
+
+
+def filter_qa_run_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    """只保留 QaRun 真实存在的列，避免观测埋点新增键炸掉整条记录。"""
+    return {key: value for key, value in fields.items() if key in _QA_RUN_COLUMNS}
+
+
 async def record_qa_run(fields: dict[str, Any]) -> None:
     """写入一条问答运行记录（独立 session）；失败只记日志，不影响回答。"""
+    payload = filter_qa_run_fields(fields)
+    dropped = set(fields) - set(payload)
+    if dropped:
+        # 只记键名不记值：这些是观测键，出现即说明调用方多传了字段
+        logger.debug("问答记录忽略非表字段: %s", sorted(dropped))
     try:
         async with AsyncSessionLocal() as session:
-            session.add(QaRun(**fields))
+            session.add(QaRun(**payload))
             await session.commit()
     except Exception:
         logger.exception("写入问答运行记录失败 request_id=%s", fields.get("request_id"))
@@ -133,16 +149,23 @@ async def record_qa_run(fields: dict[str, Any]) -> None:
 async def list_qa_runs(
     db: AsyncSession,
     *,
+    user_id: UUID | None = None,
     direction: str | None = None,
     status: str | None = None,
     validation_failed: bool = False,
     page: int = 1,
     per_page: int = 20,
 ) -> tuple[list[QaRun], int]:
-    """分页查询问答运行记录，按创建时间倒序。"""
+    """分页查询问答运行记录，按创建时间倒序。
+
+    user_id 传入时只返回该用户的记录（列表页隐私口径与详情 JSON 一致）；
+    不传返回全部——仅限内部聚合/脚本，页面路由必须传。
+    """
     stmt = select(QaRun)
     count_stmt = select(func.count()).select_from(QaRun)
     filters = []
+    if user_id is not None:
+        filters.append(QaRun.user_id == user_id)
     if direction:
         filters.append(QaRun.research_direction == direction)
     if status:

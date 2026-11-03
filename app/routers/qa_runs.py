@@ -11,6 +11,13 @@ from app.constants import DIRECTION_LABELS
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.user import User
+from app.services.pipeline_service import (
+    KIND_LABELS,
+    RUN_STATUS_LABELS,
+    list_pipeline_runs,
+    pipeline_summary,
+    stage_label,
+)
 from app.services.qa_run_service import (
     ALL_STATUSES,
     FEEDBACK_VALUES,
@@ -68,8 +75,12 @@ async def qa_runs_page(
     current_user: User = Depends(get_current_user),
     notice: str | None = Query(None),
 ) -> HTMLResponse:
-    """问答运行记录页（首屏列表，筛选后走 HTMX 片段刷新）。"""
-    runs, total = await list_qa_runs(db, page=1, per_page=_PER_PAGE)
+    """问答运行记录页（首屏列表，筛选后走 HTMX 片段刷新）。
+
+    与详情 JSON 同一隐私口径：仅本人可见。列表页此前未按用户过滤，
+    会把其他用户的提问摘要展示出来，属于越权（PLAN §10-3）。
+    """
+    runs, total = await list_qa_runs(db, user_id=current_user.id, page=1, per_page=_PER_PAGE)
     return templates.TemplateResponse(
         request,
         "qa_runs/index.html",
@@ -103,6 +114,7 @@ async def qa_runs_htmx_fragment(
     """HTMX 运行记录列表片段（筛选/分页刷新）。"""
     runs, total = await list_qa_runs(
         db,
+        user_id=current_user.id,
         direction=direction or None,
         status=status or None,
         validation_failed=validation_failed,
@@ -121,6 +133,39 @@ async def qa_runs_htmx_fragment(
             "current_status": status,
             "current_validation_failed": validation_failed,
             "status_labels": STATUS_LABELS,
+        },
+    )
+
+
+@router.get("/pipeline", response_class=HTMLResponse)
+async def pipeline_runs_page(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    kind: str | None = Query(None),
+    limit: int = Query(20, ge=5, le=100),
+) -> HTMLResponse:
+    """执行时间线：最近若干次任务与每步耗时，出错步骤高亮。
+
+    与 qa_runs 的区别：qa_runs 记"一次问答的结果指标"，这里记"一次任务
+    经过的每个节点多久、卡在哪"。深度检索/文档生成后续也写同一套表。
+    """
+    runs = await list_pipeline_runs(
+        db, user_id=current_user.id, kind=kind or None, limit=limit
+    )
+    summary = await pipeline_summary(db, days=7)
+    return templates.TemplateResponse(
+        request,
+        "qa_runs/pipeline.html",
+        {
+            "user": current_user,
+            "runs": runs,
+            "summary": summary,
+            "current_kind": kind or "",
+            "limit": limit,
+            "kind_labels": KIND_LABELS,
+            "run_status_labels": RUN_STATUS_LABELS,
+            "stage_label": stage_label,
         },
     )
 

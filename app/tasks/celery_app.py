@@ -25,6 +25,7 @@ celery_app = Celery(
         "app.tasks.document_tasks",
         "app.tasks.recommendation_tasks",
         "app.tasks.eval_tasks",
+        "app.tasks.pipeline_tasks",
     ],
 )
 
@@ -49,6 +50,10 @@ celery_app.conf.update(
         "refresh-journal-feeds-daily": {
             "task": "app.tasks.recommendation_tasks.refresh_journal_feeds",
             "schedule": 86400.0,  # 每天一次：核心期刊最新论文入推荐候选池
+        },
+        "purge-pipeline-history-daily": {
+            "task": "app.tasks.pipeline_tasks.purge_pipeline_history",
+            "schedule": 86400.0,  # 每天一次：清理超过保留期的流水线观测记录
         },
     },
 )

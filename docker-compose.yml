@@ -25,6 +25,9 @@ services:
       - ./alembic:/app/alembic:ro
       - ./alembic.ini:/app/alembic.ini:ro
       - ./tests:/app/tests:ro
+      # sandbox 测试按路径加载 sandbox/server.py；不挂这个目录，
+      # tests/test_sandbox_server.py 会直接 FileNotFoundError。
+      - ./sandbox:/app/sandbox:ro
       - ./eval:/app/eval
     ports:
       - "127.0.0.1:8000:8000"
@@ -33,8 +36,11 @@ services:
         condition: service_healthy
       redis:
         condition: service_started
+      sandbox:
+        condition: service_started
     networks:
       - lab-network
+      - sandbox-net
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 
   celery-worker:
@@ -70,6 +76,9 @@ services:
     volumes:
       - uploads:/app/uploads
       - ./app:/app/app:ro
+      # beat 加载 celery_app 时会连带导入 eval_tasks（依赖 eval.runner），
+      # 缺这个挂载会让 beat 启动即崩（ModuleNotFoundError: eval）。
+      - ./eval:/app/eval:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -132,12 +141,47 @@ services:
     environment:
       # 模型常驻内存，避免每次请求首次加载
       - OLLAMA_KEEP_ALIVE=24h
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_KV_CACHE_TYPE=q8_0
     volumes:
       - ollama-models:/root/.ollama
-    ports:
-      - "127.0.0.1:11434:11434"
+    gpus: all
     networks:
       - lab-network
+    restart: unless-stopped
+
+  # Ollama 兼容代理：对外（宿主机）统一 127.0.0.1:11434，转发给 lab-ollama；
+  # 兼容不认识的 reasoning_effort（AutoClaw 发 high 会 500 重试死循环→转 none）并压过大输出上限。
+  # 2026-11-02 AutoClaw 加，详情见同目录 ollama-proxy.mjs 头注释。
+  ollama-proxy:
+    image: node:24-alpine
+    container_name: lab-ollama-proxy
+    volumes:
+      - ./ollama-proxy.mjs:/proxy.mjs:ro
+    ports:
+      - "127.0.0.1:11434:11434"
+    depends_on:
+      - ollama
+    networks:
+      - lab-network
+    command: ["node", "/proxy.mjs"]
+    restart: unless-stopped
+
+  # Agent 代码执行沙箱：只挂 internal 网络（物理断网），app 经 sandbox-net 访问。
+  # 容器只读 + tmpfs 工作区 + 资源限额 + pids 上限，跑炸也只影响本容器。
+  sandbox:
+    build: ./sandbox
+    container_name: lab-sandbox
+    environment:
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
+    read_only: true
+    tmpfs:
+      - /tmp/sandbox:size=64m,mode=1777
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 64
+    networks:
+      - sandbox-net
     restart: unless-stopped
 
 volumes:
@@ -150,3 +194,7 @@ volumes:
 networks:
   lab-network:
     driver: bridge
+  # 沙箱专用内部网络：internal=true 无出网网关，沙箱容器物理断网
+  sandbox-net:
+    driver: bridge
+    internal: true

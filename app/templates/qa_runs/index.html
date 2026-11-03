@@ -4,7 +4,7 @@
 
 {% block page_header %}
 {% from "macros/ui.html" import page_header %}
-{{ page_header('问答观测', [('问答观测', '/qa-runs')], action='<a href="/qa-runs/metrics" class="btn btn-outline-primary btn-sm">在线指标</a>') }}
+{{ page_header('问答观测', [('问答观测', '/qa-runs')], action='<a href="/qa-runs/metrics" class="btn btn-outline-primary btn-sm me-2">在线指标</a><a href="/qa-runs/pipeline" class="btn btn-outline-primary btn-sm">执行时间线</a>') }}
 {% endblock %}
 
 {% block content %}
