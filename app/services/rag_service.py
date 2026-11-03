@@ -1573,6 +1573,10 @@ async def stream_answer(
                 validation_out["validated"] = bool(settings.qa_validation_enabled)
                 validation_out["issues"] = issues
             if issues:
+                # 自动升级·自评级（PLAN 模块 D）：证据不足只提示建议切智能体，
+                # 不自动二次跑（重跑耗时翻倍）；观测侧记 escalation_suggested
+                if validation_out is not None:
+                    validation_out["escalation_suggested"] = True
                 yield _format_validation_notice(issues)
     finally:
         if acquired:
@@ -1808,9 +1812,17 @@ async def validate_answer_with_context(
 
 
 def _format_validation_notice(issues: list[str]) -> str:
-    """将校验发现的问题格式化为追加在回答末尾的校验提示（Markdown 引用块）。"""
+    """将校验发现的问题格式化为追加在回答末尾的校验提示（Markdown 引用块）。
+
+    证据不足时附升级建议（PLAN 模块 D 自评级）：只提示、不自动二次跑——
+    自动重跑耗时翻倍（60s+），体验反而差；用户可切智能体模式深挖。
+    """
     lines = "\n".join(f"> {i}. {issue}" for i, issue in enumerate(issues, start=1))
-    return f"\n\n---\n\n> ⚠️ **校验提示**：以下论断可能与检索到的资料不一致，建议核对原文：\n{lines}"
+    return (
+        f"\n\n---\n\n> ⚠️ **校验提示**：以下论断可能与检索到的资料不一致，建议核对原文：\n{lines}\n>\n"
+        "> 💡 证据可能不足：可在输入框左下角切换「智能体」模式深挖——"
+        "智能体会自主多轮检索、精读文献后再回答。"
+    )
 
 
 def build_citations_list(

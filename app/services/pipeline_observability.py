@@ -102,8 +102,13 @@ class PipelineRecorder:
                     "status": STAGE_DEGRADED if issues else STAGE_OK,
                     "ms": int(validate_ms),
                     "error": None,
-                    # 校验不通过不算失败，但要在时间线上看得见并可展开看问题列表
-                    "meta": {"issue_count": len(issues), "issues": issues},
+                    # 校验不通过不算失败，但要在时间线上看得见并可展开看问题列表；
+                    # escalation_suggested 是升级评测第四桶（该升级未升级）的数据来源
+                    "meta": {
+                        "issue_count": len(issues),
+                        "issues": issues,
+                        "escalation_suggested": bool(info.get("escalation_suggested")),
+                    },
                 }
             )
 

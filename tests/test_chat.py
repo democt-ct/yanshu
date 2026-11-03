@@ -1416,3 +1416,159 @@ def test_agent_mode_routes_from_qa_stream(monkeypatch):
 
     asyncio.run(_run())
     assert routed["kwargs"]["effective_request_id"] == "req-r"
+
+
+# ---------------------------------------------------------------------------
+# 自动升级（PLAN 模块 D）：前置自动切换 + 自评不足提示
+# ---------------------------------------------------------------------------
+
+
+def _escalation_env(monkeypatch, *, enabled: bool):
+    """打桩快速问答链路到升级判定点之前的全部外呼。"""
+    from types import SimpleNamespace
+
+    from app.config import get_settings
+    from app.routers import chat as chat_router
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_auto_escalate_enabled", enabled)
+    monkeypatch.setattr(settings, "qa_cache_enabled", False)
+
+    calls: dict = {"agent_kwargs": None, "escalate_called": False, "qa_stream_called": False}
+
+    plan = SimpleNamespace(
+        analysis_route="rules",
+        dialogue_act="domain",
+        question_type="knowledge",
+        reason="test",
+        needs_clarification=False,
+        retrieval_query=None,
+        use_local_docs=False,
+        use_academic_search=False,
+        use_wiki=False,
+        use_full_document=False,
+        use_general_web=False,
+        show_citations=False,
+    )
+
+    class _FakeDB:
+        async def __aenter__(self):
+            return MagicMock()
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(chat_router, "AsyncSessionLocal", lambda: _FakeDB())
+    monkeypatch.setattr(chat_router, "get_conversation", AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[])))
+    monkeypatch.setattr(chat_router, "get_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr(chat_router, "embed_texts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        chat_router,
+        "analyze_query",
+        AsyncMock(return_value=(SimpleNamespace(clarification_question=None), plan)),
+    )
+    monkeypatch.setattr(
+        chat_router,
+        "retrieval_plan_to_intent_decision",
+        lambda p: SimpleNamespace(category="knowledge", answer_mode="concise"),
+    )
+
+    def fake_should_escalate(**kwargs):
+        calls["escalate_called"] = True
+        return (True, ["open_ended"]) if enabled else (False, [])
+
+    monkeypatch.setattr(chat_router, "should_escalate_to_agent", fake_should_escalate)
+
+    async def fake_agent_stream(**kwargs):
+        calls["agent_kwargs"] = kwargs
+        yield "data: [TRACE] {\"phase\":\"agent\"}\n\n"
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(chat_router, "_agent_event_stream", fake_agent_stream)
+
+    async def fake_qa_stream(*args, **kwargs):
+        calls["qa_stream_called"] = True
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(chat_router, "_stream_answer_for_conversation", fake_qa_stream)
+    monkeypatch.setattr(chat_router.stop_signal_service, "unregister", AsyncMock())
+    return calls
+
+
+def _run_qa_inner(monkeypatch, recorder):
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+
+    async def _collect() -> list[str]:
+        user = SimpleNamespace(id=uuid4(), research_direction="object_detection")
+        chunks = []
+        async for chunk in chat_router._qa_event_stream_inner(
+            request=MagicMock(),
+            conversation_id=uuid4(),
+            query="这个领域都用了哪些数据集？",
+            current_user=user,
+            document_ids=None,
+            include_web=True,
+            rewrite_query=False,
+            effective_request_id="req-esc",
+            skip_user_message=True,
+            stop_signal=SimpleNamespace(is_set=lambda: False),
+            mode="chat",
+            trace_enabled=True,
+            recorder=recorder,
+        ):
+            chunks.append(chunk)
+        return chunks
+
+    return asyncio.run(_collect())
+
+
+def test_auto_escalate_switches_to_agent_on_open_ended(monkeypatch):
+    calls = _escalation_env(monkeypatch, enabled=True)
+    recorder = MagicMock()
+    chunks = _run_qa_inner(monkeypatch, recorder)
+
+    # 命中信号 → 直接改走智能体：首行明示原因、用户消息不重复保存
+    assert calls["agent_kwargs"]["skip_user_message"] is True
+    assert "开放式问题" in calls["agent_kwargs"]["intro_detail"]
+    # 观测时间线记入 escalation 行（带命中信号）
+    appended = [
+        c.args[0] for c in recorder.steps.append.call_args_list
+    ]
+    escalation = next(s for s in appended if s.get("stage") == "escalation")
+    assert escalation["meta"]["signals"] == "open_ended"
+    assert chunks[-1] == "data: [DONE]\n\n"
+
+
+def test_auto_escalate_disabled_keeps_qa_flow(monkeypatch):
+    calls = _escalation_env(monkeypatch, enabled=False)
+    recorder = MagicMock()
+    _run_qa_inner(monkeypatch, recorder)
+
+    # 开关关闭：不判定、不切换，问答链路照常走
+    assert calls["escalate_called"] is False
+    assert calls["agent_kwargs"] is None
+    assert calls["qa_stream_called"] is True
+
+
+def test_validation_notice_suggests_agent():
+    from app.services.rag_service import _format_validation_notice
+
+    notice = _format_validation_notice(["论断A缺乏检索资料支持"])
+    assert "智能体" in notice
+    assert "校验提示" in notice
+
+
+def test_llm_validate_step_records_escalation_suggested():
+    from app.services.pipeline_observability import PipelineRecorder
+
+    rec = PipelineRecorder(user_id=uuid4(), kind="qa", input_summary="测试")
+    rec.run_info = {"validate_ms": 12, "issues": ["x"], "escalation_suggested": True}
+    step = next(s for s in rec.collect() if s["stage"] == "llm_validate")
+    assert step["meta"]["escalation_suggested"] is True
+
+    rec2 = PipelineRecorder(user_id=uuid4(), kind="qa", input_summary="测试")
+    rec2.run_info = {"validate_ms": 12, "issues": []}
+    step2 = next(s for s in rec2.collect() if s["stage"] == "llm_validate")
+    assert step2["meta"]["escalation_suggested"] is False

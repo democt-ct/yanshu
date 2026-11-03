@@ -269,6 +269,8 @@ async def test_loop_tool_timeout_caps_at_one_third_budget():
     with (
         patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
         patch("app.services.agent_loop.execute_tool", new=fake_execute),
+        # 阈值打桩到 0.5s：否则 3s 预算在 75s 阈值下第一轮就被收走工具
+        patch("app.services.agent_loop.BUDGET_FORCED_REMAINING_S", new=0.5),
     ):
         result = await run_agent_loop(
             ctx,
@@ -364,6 +366,7 @@ async def test_loop_hard_budget_stops_before_next_round():
             "app.services.agent_tools.retrieve_context",
             new=AsyncMock(return_value=([], [])),
         ),
+        patch("app.services.agent_loop.BUDGET_FORCED_REMAINING_S", new=0.5),
     ):
         result = await run_agent_loop(
             ctx, system_prompt="s", user_message="q",
@@ -482,10 +485,55 @@ async def test_loop_budget_forces_answer_mode():
             new=AsyncMock(return_value=([], [])),
         ),
     ):
-        # 预算 61s：第一轮耗时 1.05s 后剩余 59.95s ≤ 60s → 第二轮收走工具
+        # 预算 61s：第一轮耗时 1.05s 后剩余 59.95s ≤ 75s 阈值 → 第二轮收走工具
         result = await run_agent_loop(
             ctx, system_prompt="s", user_message="q",
             tool_names=["search_knowledge"], max_rounds=5, total_budget_s=61.0,
         )
     assert result.stopped_reason == "budget_forced"
     assert seen_tools[-1] is None
+
+
+@pytest.mark.asyncio
+async def test_loop_rejects_tool_calls_in_budget_forced_round():
+    """预算见底轮模型仍幻觉 tool_calls → 拒绝执行，剩余时间留给作答/总结。
+
+    自动升级实测根因：budget_forced 轮推理模型偶发幻觉 tool_calls，旧逻辑
+    照单执行烧光剩余预算，总结轮 ~20s 必 ReadTimeout（问答页 3/3 复现）。
+    """
+    ctx = _ctx()
+    state = {"round": 0}
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        state["round"] += 1
+        if state["round"] == 1:
+            import asyncio
+
+            await asyncio.sleep(1.05)  # 烧时间使下一轮进入 budget_forced
+            return _llm_message(
+                calls=[_tool_call("c1", "search_knowledge", {"query": "real"})]
+            )
+        if state["round"] == 2 and tools is None:
+            # budget_forced 轮：无视"没有工具"仍幻觉 tool_calls
+            return _llm_message(
+                calls=[_tool_call("c2", "search_knowledge", {"query": "hallucinated"})]
+            )
+        return _llm_message("最终结论")
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+        patch("app.services.agent_loop.BUDGET_FORCED_REMAINING_S", new=0.5),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=4, total_budget_s=61.0,
+        )
+
+    assert result.final_text == "最终结论"
+    # 只有第一轮的真实调用进了轨迹，幻觉调用未被执行
+    assert len(result.steps) == 1
+    assert result.steps[0]["tool"] == "search_knowledge"

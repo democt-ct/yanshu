@@ -35,6 +35,10 @@ LLM_TIMEOUT_S = 180.0
 # 总结轮只给一次机会且受总预算约束：超时即降级出结果，绝不无限重试。
 # （用户体验硬规则：总等待时间必须有明确上界，超过 5 分钟的结果没有价值。）
 SUMMARY_TIMEOUT_S = 60.0
+# 预算见底阈值：剩余时间 ≤ 此值即收走工具只许作答。75s（PLAN 模块 C 实测
+# 校准）：推理型模型无工具作答一轮需要 30-60s+，60s 阈值下作答/总结轮屡次
+# ReadTimeout（自动升级路径 3/3 复现）。
+BUDGET_FORCED_REMAINING_S = 75.0
 LLM_RETRY_BACKOFF_S = 1.5
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 # 回喂模型的单条工具结果上限：超限降级为预览并显式告知，绝不无提示腰斩
@@ -200,7 +204,7 @@ async def run_agent_loop(
                 elapsed_s(),
             )
             break
-        if not budget_forced and total_budget_s - elapsed_s() <= 60:
+        if not budget_forced and total_budget_s - elapsed_s() <= BUDGET_FORCED_REMAINING_S:
             # 时间预算见底：收走工具，只允许作答
             budget_forced = True
             messages.append(
@@ -227,6 +231,25 @@ async def run_agent_loop(
             return result
         messages.append(message)
         calls = message.get("tool_calls") or []
+
+        # 预算见底轮模型仍幻觉 tool_calls（实测 MiniMax 推理模型偶发）：
+        # 拒绝执行——否则这批调用会烧光剩余时间，强制总结轮只剩十几秒必然
+        # ReadTimeout（自动升级路径两次实测）。跳过执行直接进下一轮/强制总结，
+        # 把剩余预算留给作答。
+        if calls and budget_forced:
+            logger.info(
+                "agent_loop user=%s budget_forced_tool_calls_ignored rounds=%d tools=%d",
+                ctx.user_id,
+                result.rounds_used,
+                len(calls),
+            )
+            messages.append(
+                {
+                    "role": "system",
+                    "content": "时间预算已耗尽，本次工具调用被拒绝。请立即基于已有信息输出最终结果。",
+                }
+            )
+            continue
 
         if not calls:
             result.final_text = str(message.get("content") or "")

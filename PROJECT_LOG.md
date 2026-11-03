@@ -1,5 +1,15 @@
 # 项目修改日志
 
+## 2026-11-04 模块 D：自动升级两级（前置自动切换 + 自评不足提示）
+
+来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 D + 决策 3；`agent_escalation.py` 判定器复用（不动）。
+
+- **前置自动切换（全自动）**：快速问答在澄清/推荐分流之后、检索之前调 `should_escalate_to_agent`；命中（开放式/多步串行）→ 直接改走 `_agent_event_stream`（用户消息不重复保存），执行过程首行明示"已自动切换为智能体模式（开放式问题）"，观测时间线记入 escalation 行（signals 落 meta）。精读模式（用户点名文献）不劫持；`AGENT_AUTO_ESCALATE_ENABLED=false` 一键关回纯手动（不判定不切换）。
+- **自评不足提示（半自动）**：生成后校验发现 issues → 回答末尾的校验提示追加"证据可能不足：可切换「智能体」模式深挖"，**不自动二次跑**（重跑耗时翻倍）；`validation_out.escalation_suggested=True` → pipeline_steps 的 llm_validate.meta.escalation_suggested 落库——即升级评测第四桶「该升级未升级」的数据来源。
+- **agent_loop 两处实测校准（预算 180s/6轮 不动）**：① "收走工具只许作答"的阈值从剩余 60s 提到 75s（提为常量 BUDGET_FORCED_REMAINING_S）——推理型模型无工具作答一轮要 30-60s+；② budget_forced 轮模型幻觉 tool_calls 时拒绝执行（此前照单执行烧光剩余时间，总结轮只剩 ~20s 必 ReadTimeout）。
+- **验证**：ruff 全过；全量 pytest **809 passed**（+5 例：升级命中切换+原因+escalation 行、开关关闭走原路、校验提示文案、llm_validate meta 埋点、幻觉调用拒绝回归）；真实 LLM GUI 实测：快速问答问"这个领域都用了哪些数据集？"→ 意图行后紧跟"已自动切换为智能体模式（开放式问题）"→ 智能体 6 轮工具执行 → 180s 预算硬顶收尾（截图 gui-test/shots-d/）。
+- **已知问题（待用户拍板，见遗留）**：该问句 3/3 次在强制总结轮 ReadTimeout——6 轮工具 × MiniMax-M3.1-Flash 思考速度 ≈ 耗尽 180s，总结轮拿不到 60s。降级诚实（轨迹完整、明确说"未能生成结论"），但要稳定出结论需调预算（240s 或 4 轮），等用户选。
+
 ## 2026-11-04 模块 C：Agent 第三模式上线（聊天接 agent_loop + SSE 工具步骤流）
 
 来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 C + 决策 1/2（自研接线、run_code 默认开）。

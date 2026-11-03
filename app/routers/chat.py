@@ -38,6 +38,7 @@ from app.models.message import Message
 from app.models.recommendation import RecommendedPaper
 from app.models.user import User
 from app.schemas.chat import ConversationCreate
+from app.services.agent_escalation import should_escalate_to_agent
 from app.services.agent_loop import AgentLoopResult, run_agent_loop
 from app.services.agent_tools import (
     CHAT_AGENT_SYSTEM_PROMPT,
@@ -1117,6 +1118,14 @@ def _sse_research_event(payload: dict[str, Any]) -> str:
     return f"data: [RESEARCH] {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+# 自动升级信号的用户可读文案（PLAN 模块 D：执行过程首行明示原因）
+_ESCALATION_SIGNAL_LABELS = {
+    "open_ended": "开放式问题",
+    "cross_doc": "多文献串行任务",
+    "self_eval_failed": "证据不足",
+}
+
+
 def _trace_event(
     trace: list[dict[str, Any]], payload: dict[str, Any], enabled: bool
 ) -> str | None:
@@ -1548,6 +1557,7 @@ async def _agent_event_stream(
     stop_signal: StopSignal,
     recorder: PipelineRecorder | None = None,
     trace_enabled: bool = False,
+    intro_detail: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """智能体 SSE 编排：agent_loop 自主调工具，工具步骤实时下发，最终答案
     以普通 token 流输出；落库与观测骨架与 deep 分支同构。
@@ -1568,14 +1578,14 @@ async def _agent_event_stream(
     settings = get_settings()
 
     yield "data: [START]\n\n"
-    # 模式行：执行过程首行明示当前是智能体（不混入回答正文）
+    # 模式行：执行过程首行（自动升级时展示切换原因，不混入回答正文）
     mode_frame = _trace_event(
         trace,
         {
             "phase": "agent",
             "step": "mode",
             "status": "ok",
-            "detail": "智能体模式：自主调用工具（检索/精读/计算），逐步可见",
+            "detail": intro_detail or "智能体模式：自主调用工具（检索/精读/计算），逐步可见",
         },
         trace_enabled,
     )
@@ -1654,10 +1664,10 @@ async def _agent_event_stream(
                     logger.exception("agent loop failed in chat stream")
                     llm_error = str(exc)
 
-        # 工具轨迹 → 观测时间线（stage=工具名，meta 带参数摘要/结果数）
+        # 工具轨迹 → 观测时间线（stage=工具名，meta 带参数摘要/结果数）。
+        # 不清空既有步骤：自动升级路径在切换前已记入 escalation 行
         agent_steps = result.steps if result else []
         if recorder is not None and agent_steps:
-            recorder.steps.clear()
             for step in agent_steps:
                 record(
                     recorder.steps,
@@ -2127,6 +2137,45 @@ async def _qa_event_stream_inner(
         doc_title: str | None = None
 
         effective_document_ids = document_ids or conversation.document_ids or None
+
+        # 自动升级·前置级（PLAN 模块 D）：快速问答命中升级信号（开放式/多步串行）
+        # → 直接改走智能体，执行过程首行明示原因。已过澄清/推荐分流，问题语义
+        # 明确；精读模式是用户点名的确定性任务，不劫持。总开关 .env 可关。
+        if settings.agent_auto_escalate_enabled and not plan.use_full_document:
+            should_escalate, escalate_signals = should_escalate_to_agent(
+                query=query, plan=plan, document_ids=effective_document_ids
+            )
+            if should_escalate:
+                embed_task.cancel()
+                signal_labels = "、".join(
+                    _ESCALATION_SIGNAL_LABELS.get(s, s) for s in escalate_signals
+                )
+                record(
+                    recorder.steps,
+                    "escalation",
+                    0,
+                    signals=",".join(escalate_signals),
+                    auto_switch=True,
+                )
+                logger.info(
+                    "auto escalate to agent user=%s signals=%s query=%s",
+                    current_user.id,
+                    escalate_signals,
+                    query[:60],
+                )
+                async for chunk in _agent_event_stream(
+                    conversation_id=conversation_id,
+                    query=query,
+                    current_user=current_user,
+                    effective_request_id=effective_request_id,
+                    skip_user_message=True,  # 用户消息已在问答分支保存
+                    stop_signal=stop_signal,
+                    recorder=recorder,
+                    trace_enabled=trace_enabled,
+                    intro_detail=f"已自动切换为智能体模式（{signal_labels}）",
+                ):
+                    yield chunk
+                return
 
         if plan.use_full_document:
             # 精读：绕过向量检索，直接重解析原文件取完整全文
