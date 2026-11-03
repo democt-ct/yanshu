@@ -40,7 +40,7 @@
             <span class="badge rounded-pill bg-light text-muted border me-1">缓存命中 {{ source.result_count }}</span>
         {% else %}
             {% set is_ok = source.status == 'searched' %}
-            {% set status_label = {'searched': '已获取', 'cooldown': '冷却中', 'failed': '暂不可用'}.get(source.status, source.status) %}
+            {% set status_label = {'searched': '已获取', 'cooldown': '冷却中', 'failed': '暂不可用', 'login_required': '需要验证', 'timeout': '超时', 'not_configured': '未配置镜像', 'not_needed': '本模式跳过', 'browser_unavailable': '无浏览器环境', 'blocked': '被反爬拦截'}.get(source.status, source.status) %}
             <span class="badge rounded-pill {% if is_ok %}bg-success-subtle text-success-emphasis border border-success-subtle{% else %}bg-warning-subtle text-warning-emphasis border border-warning-subtle{% endif %} me-1">
                 {{ source.label }}{% if source.result_count %} {{ source.result_count }}{% endif %}<span class="opacity-75"> · {{ status_label }}</span>
             </span>
@@ -60,8 +60,23 @@
     <i class="bi bi-info-circle me-2 text-primary"></i>未找到<strong>顶刊顶会</strong>结果，已为你展示其余相关论文。取消勾选「仅顶刊顶会」可查看全部。
 </div>
 {% endif %}
-<div class="d-flex justify-content-end align-items-center mb-2">
-    <span class="small text-muted me-2">结果不满意？</span>
+<div class="d-flex justify-content-end align-items-center flex-wrap gap-1 mb-2">
+    <span class="small text-muted me-1">结果不满意？换来源重搜：</span>
+    {% for opt in browser_sources %}
+        {% if opt.enabled == '1' %}
+            {% if opt.id == browser_source %}
+                <span class="badge rounded-pill bg-primary text-white">{{ opt.label }} · 当前</span>
+            {% else %}
+                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill py-0"
+                        hx-get="/search/htmx"
+                        hx-target="#search-results"
+                        hx-include="#search-form"
+                        hx-vals='{"browser_source": "{{ opt.id }}", "fresh": "true"}'
+                        hx-swap="outerHTML"
+                        hx-indicator="#search-indicator">{{ opt.label }}</button>
+            {% endif %}
+        {% endif %}
+    {% endfor %}
     <button class="btn btn-sm btn-outline-primary rounded-pill"
             hx-get="/search/htmx"
             hx-target="#search-results"
@@ -72,6 +87,9 @@
         <i class="bi bi-arrow-clockwise me-1"></i>重新检索
     </button>
 </div>
+{% if browser_sources %}
+<div class="small text-muted text-end mb-2">知网 / 万方 / IEEE 等需账号登录的来源暂未接入浏览器补搜。</div>
+{% endif %}
 <div class="mb-3 d-flex align-items-center">
     <span class="text-muted">找到 <strong class="text-dark">{{ total }}</strong> 篇相关论文</span>
     <span class="badge bg-primary-subtle text-primary-emphasis ms-2">
@@ -193,7 +211,7 @@
             <span class="badge rounded-pill bg-light text-muted border me-1">缓存命中 {{ source.result_count }}</span>
         {% else %}
             {% set is_ok = source.status == 'searched' %}
-            {% set status_label = {'searched': '已获取', 'cooldown': '冷却中', 'failed': '暂不可用'}.get(source.status, source.status) %}
+            {% set status_label = {'searched': '已获取', 'cooldown': '冷却中', 'failed': '暂不可用', 'login_required': '需要验证', 'timeout': '超时', 'not_configured': '未配置镜像', 'not_needed': '本模式跳过', 'browser_unavailable': '无浏览器环境', 'blocked': '被反爬拦截'}.get(source.status, source.status) %}
             <span class="badge rounded-pill {% if is_ok %}bg-success-subtle text-success-emphasis border border-success-subtle{% else %}bg-warning-subtle text-warning-emphasis border border-warning-subtle{% endif %} me-1">
                 {{ source.label }}{% if source.result_count %} {{ source.result_count }}{% endif %}<span class="opacity-75"> · {{ status_label }}</span>
             </span>
@@ -219,8 +237,23 @@
     {% endfor %}
 </div>
 {% endif %}
-<div class="d-flex justify-content-end align-items-center mb-2">
-    <span class="small text-muted me-2">可能是来源暂时不可用：</span>
+<div class="d-flex justify-content-end align-items-center flex-wrap gap-1 mb-2">
+    <span class="small text-muted me-1">换个来源再试：</span>
+    {% for opt in browser_sources %}
+        {% if opt.enabled == '1' %}
+            {% if opt.id == browser_source %}
+                <span class="badge rounded-pill bg-primary text-white">{{ opt.label }} · 当前</span>
+            {% else %}
+                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill py-0"
+                        hx-get="/search/htmx"
+                        hx-target="#search-results"
+                        hx-include="#search-form"
+                        hx-vals='{"browser_source": "{{ opt.id }}", "fresh": "true"}'
+                        hx-swap="outerHTML"
+                        hx-indicator="#search-indicator">{{ opt.label }}</button>
+            {% endif %}
+        {% endif %}
+    {% endfor %}
     <button class="btn btn-sm btn-outline-primary rounded-pill"
             hx-get="/search/htmx"
             hx-target="#search-results"

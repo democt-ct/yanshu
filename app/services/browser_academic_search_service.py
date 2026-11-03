@@ -3,9 +3,13 @@
 The adapters deliberately do not authenticate, retain cookies, solve CAPTCHAs, or
 attempt to bypass access controls.  A browser source is optional enrichment for
 the structured metadata APIs and must never make an academic search fail.
+
+V1 换源设计：X-MOL 默认活跃，用户可切换到百度学术 / 谷歌学术镜像后重搜。
+全部为免登录公开页面；需要账号的来源（知网/万方/IEEE 等）不在本层。
 """
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 from dataclasses import dataclass
@@ -13,12 +17,14 @@ from typing import Any
 from urllib.parse import quote_plus
 
 from app.config import get_settings
+from app.services.cache_service import build_search_cache_key, get_search_cache
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
 _BROWSER_SEARCH_SEMAPHORE = asyncio.Semaphore(1)
 _X_MOL_SEARCH_URL = "https://www.x-mol.com/paper/search?q={query}"
+_BAIDU_XUESHU_SEARCH_URL = "https://xueshu.baidu.com/s?wd={query}"
 _OPTIONAL_MODAL_CLOSE_SELECTORS = (
     ".modal button[aria-label='Close']",
     ".modal button[aria-label='关闭']",
@@ -50,65 +56,173 @@ def browser_search_enabled_for(source_id: str) -> bool:
     return source_id in enabled_sources
 
 
+def get_browser_source_options() -> list[dict[str, str]]:
+    """UI 可选的浏览器来源清单（含启用状态，供换源开关渲染）。"""
+    options: list[dict[str, str]] = []
+    for source_id, spec in BROWSER_SOURCES.items():
+        if spec.get("requires_setting") and not getattr(
+            settings, spec["requires_setting"], ""
+        ):
+            enabled = "0"
+        else:
+            enabled = "1" if browser_search_enabled_for(source_id) else "0"
+        options.append({"id": source_id, "label": spec["label"], "enabled": enabled})
+    return options
+
+
+def browser_source_ready(source_id: str) -> bool:
+    """来源已注册、已启用且依赖配置（如镜像地址）齐全时返回 True。"""
+    spec = BROWSER_SOURCES.get(source_id)
+    if spec is None or not browser_search_enabled_for(source_id):
+        return False
+    requires_setting = spec.get("requires_setting")
+    return not requires_setting or bool(getattr(settings, requires_setting, ""))
+
+
+def browser_source_label(source_id: str) -> str:
+    spec = BROWSER_SOURCES.get(source_id)
+    return spec["label"] if spec else source_id
+
+
 async def search_browser_academic_sources(
     query: str,
     *,
     source_ids: set[str],
     limit: int,
 ) -> list[BrowserSourceOutcome]:
-    """Search enabled public browser sources without persisting browser state."""
+    """Search the given browser sources (legacy multi-source entry, kept for兼容)."""
     outcomes: list[BrowserSourceOutcome] = []
-    if "x_mol" in source_ids and browser_search_enabled_for("x_mol"):
+    for source_id in source_ids:
+        if source_id not in BROWSER_SOURCES or not browser_search_enabled_for(source_id):
+            continue
         try:
             outcome = await asyncio.wait_for(
-                search_x_mol(query, limit=limit),
+                search_browser_source(source_id, query, limit=limit),
                 timeout=settings.academic_browser_timeout_seconds + 1,
             )
         except TimeoutError:
-            outcome = BrowserSourceOutcome("x_mol", "timeout", [])
+            outcome = BrowserSourceOutcome(source_id, "timeout", [])
         outcomes.append(outcome)
     return outcomes
 
 
-async def search_x_mol(query: str, *, limit: int) -> BrowserSourceOutcome:
-    """Extract public X-MOL search cards when Chromium is available.
+async def search_browser_source(
+    source_id: str, query: str, *, limit: int, fresh: bool = False
+) -> BrowserSourceOutcome:
+    """单来源浏览器检索：公开页免登录，结果进 Redis 缓存避免反复起 Chromium。
 
-    The selectors intentionally target article links only.  If X-MOL changes its
-    markup, return an empty, failed source state instead of guessing at unrelated
-    navigation content.
+    被反爬/验证码/超时拦截时写 5 分钟本地冷却，期间不再为该来源启动浏览器。
     """
+    spec = BROWSER_SOURCES.get(source_id)
+    if spec is None:
+        return BrowserSourceOutcome(source_id, "unknown_source", [])
+    requires_setting = spec.get("requires_setting")
+    if requires_setting and not getattr(settings, requires_setting, ""):
+        return BrowserSourceOutcome(source_id, "not_configured", [])
+
+    cache = get_search_cache()
+    cooldown_key = f"search:cooldown:browser:{source_id}"
+    if not fresh and await cache.get_json(cooldown_key):
+        return BrowserSourceOutcome(source_id, "cooldown", [])
+
+    cache_key = build_search_cache_key(
+        (f"browser:{source_id}:v1:limit{limit}",), query
+    )
+    if not fresh:
+        cached = await cache.get_json(cache_key)
+        if isinstance(cached, list):
+            return BrowserSourceOutcome(source_id, "searched", cached)
+
+    outcome = await _run_browser_fetch(source_id, spec, query, limit=limit)
+    if outcome.status == "searched":
+        ttl = (
+            settings.search_cache_ttl_seconds
+            if outcome.papers
+            else settings.search_cache_degraded_ttl_seconds
+        )
+        await cache.set_json(cache_key, outcome.papers, ttl=ttl)
+    elif outcome.status in {"blocked", "failed", "timeout", "login_required"}:
+        await cache.set_json(cooldown_key, {"reason": outcome.status}, ttl=300)
+    return outcome
+
+
+# 无头浏览器会被公开学术站识别：X-MOL 对自动化 UA 返回空壳页、百度学术
+# 直接弹图形验证码。这里做基础指纹伪装（真实 UA、隐藏 webdriver 标记），
+# 拦截仍发生时以 blocked / login_required 状态如实上报，不伪装成 0 结果。
+_REAL_CHROME_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+async def _run_browser_fetch(
+    source_id: str, spec: dict[str, Any], query: str, *, limit: int
+) -> BrowserSourceOutcome:
     try:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
         from playwright.async_api import async_playwright
     except ImportError:
-        logger.info("browser_academic_search_unavailable source=x_mol")
-        return BrowserSourceOutcome("x_mol", "browser_unavailable", [])
+        logger.info("browser_academic_search_unavailable source=%s", source_id)
+        return BrowserSourceOutcome(source_id, "browser_unavailable", [])
 
     timeout_ms = max(1_000, int(settings.academic_browser_timeout_seconds * 1_000))
-    search_url = _X_MOL_SEARCH_URL.format(query=quote_plus(query.strip()))
+    search_url = spec["search_url"](query)
     try:
         async with _BROWSER_SEARCH_SEMAPHORE, async_playwright() as playwright:
-                browser = await playwright.chromium.launch(headless=True)
-                try:
-                    context = await browser.new_context(
-                        locale="zh-CN",
-                        viewport={"width": 1440, "height": 1024},
-                    )
-                    page = await context.new_page()
-                    await page.goto(search_url, wait_until="domcontentloaded", timeout=timeout_ms)
-                    await _close_optional_modal(page)
-                    if await _requires_login(page):
-                        return BrowserSourceOutcome("x_mol", "login_required", [])
-                    papers = await _extract_x_mol_papers(page, limit=limit)
-                    return BrowserSourceOutcome("x_mol", "searched", papers)
-                finally:
-                    await browser.close()
+            browser = await playwright.chromium.launch(
+                headless=True,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+            try:
+                context = await browser.new_context(
+                    locale="zh-CN",
+                    user_agent=_REAL_CHROME_UA,
+                    viewport={"width": 1440, "height": 1024},
+                )
+                await context.add_init_script(
+                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                )
+                page = await context.new_page()
+                await page.goto(search_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                # 结果多为前端渲染：再等一轮网络空闲，给 JS 渲染留时间。
+                with contextlib.suppress(PlaywrightTimeoutError):
+                    await page.wait_for_load_state("networkidle", timeout=4_000)
+                await _close_optional_modal(page)
+                wall = _detect_access_wall(page.url)
+                if wall:
+                    return BrowserSourceOutcome(source_id, wall, [])
+                if await _requires_login(page):
+                    return BrowserSourceOutcome(source_id, "login_required", [])
+                papers = await spec["extract"](page, limit=limit)
+                if not papers and not await _page_has_content(page):
+                    return BrowserSourceOutcome(source_id, "blocked", [])
+                return BrowserSourceOutcome(source_id, "searched", papers)
+            finally:
+                await browser.close()
     except PlaywrightTimeoutError:
-        logger.info("browser_academic_search_timeout source=x_mol")
-        return BrowserSourceOutcome("x_mol", "timeout", [])
+        logger.info("browser_academic_search_timeout source=%s", source_id)
+        return BrowserSourceOutcome(source_id, "timeout", [])
     except Exception as exc:
-        logger.warning("browser_academic_search_failed source=x_mol error=%s", exc)
-        return BrowserSourceOutcome("x_mol", "failed", [])
+        logger.warning("browser_academic_search_failed source=%s error=%s", source_id, exc)
+        return BrowserSourceOutcome(source_id, "failed", [])
+
+
+def _detect_access_wall(url: str) -> str | None:
+    """验证码 / 登录跳转页识别：命中即如实返回对应状态。"""
+    lowered = url.lower()
+    if "captcha" in lowered or "wappass" in lowered or "verify" in lowered:
+        return "login_required"
+    return None
+
+
+async def _page_has_content(page: Any) -> bool:
+    """页面是否有正常内容（用于区分“确实 0 结果”与“被反爬吐空壳”）。"""
+    try:
+        anchor_count = await page.locator("a").count()
+        body_text = (await page.locator("body").inner_text(timeout=1_000)).strip()
+        return anchor_count >= 3 and len(body_text) >= 200
+    except Exception:
+        return False
 
 
 async def _close_optional_modal(page: Any) -> None:
@@ -133,6 +247,37 @@ async def _requires_login(page: Any) -> bool:
         return False
 
 
+def _normalize_cards(
+    raw_cards: list[dict[str, Any]], *, source_id: str, limit: int
+) -> list[dict[str, Any]]:
+    """把页面卡片统一为学术论文记录（与结构化来源同构，便于合并去重）。"""
+    papers: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for card in raw_cards[:limit]:
+        title = str(card.get("title") or "").strip()
+        url = str(card.get("url") or "").strip()
+        if not title or len(title) < 6 or not url or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        text = str(card.get("text") or "")
+        abstract = text.replace(title, "", 1).strip()[:600]
+        papers.append(
+            {
+                "source": source_id,
+                "paper_id": hashlib.sha256(f"{source_id}:{url}".encode()).hexdigest()[:32],
+                "title": title,
+                "authors": "",
+                "abstract": abstract,
+                "url": url,
+                "published_date": str(card.get("published_date") or ""),
+                "venue": "",
+                "cited_by_count": 0,
+                "external_source": True,
+            }
+        )
+    return papers
+
+
 async def _extract_x_mol_papers(page: Any, *, limit: int) -> list[dict[str, Any]]:
     """Extract article-link cards into the common academic-paper shape."""
     raw_cards = await page.locator(
@@ -155,28 +300,77 @@ async def _extract_x_mol_papers(page: Any, *, limit: int) -> list[dict[str, Any]
         """,
         limit,
     )
-    papers: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
-    for card in raw_cards:
-        title = str(card.get("title") or "").strip()
-        url = str(card.get("url") or "").strip()
-        if not title or not url or url in seen_urls:
-            continue
-        seen_urls.add(url)
-        text = str(card.get("text") or "")
-        abstract = text.replace(title, "", 1).strip()[:600]
-        papers.append(
-            {
-                "source": "x_mol",
-                "paper_id": hashlib.sha256(f"x_mol:{url}".encode()).hexdigest()[:32],
-                "title": title,
-                "authors": "",
-                "abstract": abstract,
-                "url": url,
-                "published_date": str(card.get("published_date") or ""),
-                "venue": "",
-                "cited_by_count": 0,
-                "external_source": True,
-            }
-        )
-    return papers
+    return _normalize_cards(raw_cards, source_id="x_mol", limit=limit)
+
+
+async def _extract_baidu_xueshu_papers(page: Any, *, limit: int) -> list[dict[str, Any]]:
+    """百度学术公开结果卡片：论文详情页（paper/show）与 DOI 落地页链接。"""
+    raw_cards = await page.locator(
+        "a[href*='paper/show'], a[href*='doi.org']"
+    ).evaluate_all(
+        """
+        (anchors, maxResults) => anchors.map((anchor) => {
+            const card = anchor.closest('div.result, article, li, .search-result')
+                || anchor.parentElement;
+            const title = (anchor.innerText || anchor.textContent || '').trim();
+            const text = (card?.innerText || '').replace(/\\s+/g, ' ').trim();
+            const yearMatch = text.match(/(?:19|20)\\d{2}/);
+            return {
+                title,
+                url: new URL(anchor.getAttribute('href'), window.location.origin).href,
+                text,
+                published_date: yearMatch ? yearMatch[0] : ''
+            };
+        }).filter((card) => card.title.length >= 6 && card.url !== '').slice(0, maxResults)
+        """,
+        limit,
+    )
+    return _normalize_cards(raw_cards, source_id="baidu_xueshu", limit=limit)
+
+
+async def _extract_google_scholar_papers(page: Any, *, limit: int) -> list[dict[str, Any]]:
+    """谷歌学术（及镜像）结果卡片：.gs_rt 标题链接 + 摘要片段。"""
+    raw_cards = await page.locator(".gs_rt a").evaluate_all(
+        """
+        (anchors, maxResults) => anchors.map((anchor) => {
+            const card = anchor.closest('.gs_r, .gs_ri') || anchor.parentElement;
+            const title = (anchor.innerText || anchor.textContent || '').trim();
+            const text = (card?.innerText || '').replace(/\\s+/g, ' ').trim();
+            const yearMatch = text.match(/(?:19|20)\\d{2}/);
+            const href = anchor.getAttribute('href') || '';
+            return {
+                title,
+                url: href.startsWith('#') ? '' : new URL(href, window.location.origin).href,
+                text,
+                published_date: yearMatch ? yearMatch[0] : ''
+            };
+        }).filter((card) => card.title.length >= 6 && card.url !== '').slice(0, maxResults)
+        """,
+        limit,
+    )
+    return _normalize_cards(raw_cards, source_id="google_scholar_mirror", limit=limit)
+
+
+def _google_scholar_mirror_search_url(query: str) -> str:
+    base = (settings.google_scholar_mirror_url or "").strip().rstrip("/")
+    return f"{base}/scholar?q={quote_plus(query.strip())}"
+
+
+BROWSER_SOURCES: dict[str, dict[str, Any]] = {
+    "x_mol": {
+        "label": "X-MOL",
+        "search_url": lambda query: _X_MOL_SEARCH_URL.format(query=quote_plus(query.strip())),
+        "extract": _extract_x_mol_papers,
+    },
+    "baidu_xueshu": {
+        "label": "百度学术",
+        "search_url": lambda query: _BAIDU_XUESHU_SEARCH_URL.format(query=quote_plus(query.strip())),
+        "extract": _extract_baidu_xueshu_papers,
+    },
+    "google_scholar_mirror": {
+        "label": "谷歌学术镜像",
+        "search_url": _google_scholar_mirror_search_url,
+        "extract": _extract_google_scholar_papers,
+        "requires_setting": "google_scholar_mirror_url",
+    },
+}

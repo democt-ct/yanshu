@@ -14,6 +14,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.routers import (
+    agent,
     auth,
     bookmarks,
     chat,
@@ -23,7 +24,6 @@ from app.routers import (
     library,
     notes,
     qa_runs,
-    research_agent,
     resources,
     search,
     teacher,
@@ -227,13 +227,13 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 
 # 注册路由
 app.include_router(auth.router)
+app.include_router(agent.router)
 app.include_router(dashboard.router)
 app.include_router(documents.router)
 app.include_router(eval.router)
 app.include_router(library.router)
 app.include_router(chat.router)
 app.include_router(qa_runs.router)
-app.include_router(research_agent.router)
 app.include_router(wiki.router)
 app.include_router(search.router)
 app.include_router(bookmarks.router)

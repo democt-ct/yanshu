@@ -1,12 +1,16 @@
 """搜索服务单元测试。"""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.services.search_service import (
     _merge_academic_papers,
+    _normalize_cache_query,
     _parse_arxiv_xml,
+    _source_state,
+    _timed,
     search_crossref,
     search_dblp,
     search_papers,
@@ -89,6 +93,97 @@ async def test_search_papers_mock():
     assert results["papers"][0]["cited_by_count"] == 12
     cache_key = cache.set_json.await_args.args[0]
     assert "academic:v4:limit2" in cache_key
+
+
+@pytest.mark.asyncio
+async def test_search_papers_semantic_key_hit_and_dual_write():
+    """语义缓存（PLAN 2.2）：换措辞的提问命中语义 key；抓取后两级 key 双写。"""
+    cache = MagicMock()
+    cache.get_json = AsyncMock(return_value=None)
+    cache.set_json = AsyncMock()
+    paper = {
+        "source": "openalex",
+        "paper_id": "10.1000/yolo",
+        "title": "YOLOv8 vs YOLOv5",
+        "authors": "A",
+        "abstract": "Improvements.",
+        "published_date": "2025",
+        "url": "https://doi.org/10.1000/yolo",
+    }
+
+    # 第一次：词形 + 语义都未命中 → 抓取 → 两级 key 各写一次
+    with patch("app.services.search_service.get_search_cache", return_value=cache), patch(
+        "app.services.search_service.search_openalex_multi_strategy",
+        new=AsyncMock(return_value=[paper]),
+    ), patch(
+        "app.services.search_service.search_semantic_scholar", new=AsyncMock(return_value=[])
+    ), patch(
+        "app.services.search_service.search_crossref", new=AsyncMock(return_value=[])
+    ), patch(
+        "app.services.search_service.search_dblp", new=AsyncMock(return_value=[])
+    ):
+        await search_papers("yolov8 improvements", limit=2, cache_terms=["yolov8", "yolov5"])
+
+    assert cache.set_json.await_count == 2
+    written_keys = {call.args[0] for call in cache.set_json.await_args_list}
+    assert len(written_keys) == 2
+
+    # 第二次：语义 key 返回缓存 → 不触发任何来源请求
+    first_write = cache.set_json.await_args_list[0]
+    cache.get_json = AsyncMock(
+        side_effect=lambda key: first_write.args[1] if key in written_keys else None
+    )
+    with patch("app.services.search_service.get_search_cache", return_value=cache), patch(
+        "app.services.search_service.search_openalex_multi_strategy",
+        new=AsyncMock(side_effect=AssertionError("cache miss should not fetch")),
+    ):
+        result = await search_papers(
+            "tell me the difference between yolov8 and yolov5",
+            limit=2,
+            cache_terms=["yolov5", "yolov8"],  # 顺序不同，集合相同
+        )
+
+    assert result["source_statuses"][0]["id"] == "cache"
+
+
+@pytest.mark.asyncio
+async def test_extract_search_keywords_parses_and_caches():
+    """LLM 抽词：解析行、去编号、限 3 个、进程内缓存。"""
+    from app.services.search_service import _KEYWORD_EXTRACT_CACHE, extract_search_keywords
+
+    _KEYWORD_EXTRACT_CACHE.clear()
+    response = MagicMock()
+    response.json.return_value = {
+        "choices": [{"message": {"content": "1. YOLOv8\n2. YOLOv5\n3. object detection\n4. extra"}}]
+    }
+    client = MagicMock()
+    client.post = AsyncMock(return_value=response)
+
+    with patch("app.services.search_service.get_async_client", return_value=client), patch(
+        "app.services.search_service.settings.llm_api_key", "test-key"
+    ):
+        terms = await extract_search_keywords("YOLOv8 相比 YOLOv5 有哪些改进？")
+
+    assert terms == ["yolov8", "yolov5", "object detection"]
+    assert client.post.await_count == 1
+    # 第二次走进程缓存，不再调 LLM
+    with patch("app.services.search_service.get_async_client", return_value=client), patch(
+        "app.services.search_service.settings.llm_api_key", "test-key"
+    ):
+        again = await extract_search_keywords("YOLOv8 相比 YOLOv5 有哪些改进？")
+    assert again == terms
+    assert client.post.await_count == 1
+    _KEYWORD_EXTRACT_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_extract_search_keywords_no_key_returns_none():
+    from app.services.search_service import _KEYWORD_EXTRACT_CACHE, extract_search_keywords
+
+    _KEYWORD_EXTRACT_CACHE.clear()
+    with patch("app.services.search_service.settings.llm_api_key", ""):
+        assert await extract_search_keywords("随便什么问题") is None
+    _KEYWORD_EXTRACT_CACHE.clear()
 
 
 @pytest.mark.asyncio
@@ -234,3 +329,69 @@ def test_merge_academic_papers_prefers_doi_over_aggregator_url():
 
     assert len(merged) == 1
     assert merged[0]["url"] == "https://doi.org/10.1000/example"
+
+
+class TestNormalizeCacheQuery:
+    """缓存 key 归一化：只做词形层收敛，语义归一交给 build_academic_queries。"""
+
+    def test_same_topic_shares_model_tokens_but_keeps_chinese_blocks(self):
+        """英文型号词碰撞；中文块整块保留，两种措辞仍不碰撞。"""
+        a = _normalize_cache_query("YOLOv8 相比 YOLOv5 有哪些改进？")
+        b = _normalize_cache_query("讲讲 YOLOv8 和 YOLOv5 的区别")
+        # 词形层该做的：型号词小写保留、提问套话（相比/讲讲/和）丢弃
+        for key in (a, b):
+            assert "yolov8" in key
+            assert "yolov5" in key
+        assert "相比" not in a
+        assert "讲讲" not in b
+        # 语义层不该做的：宁可漏命中，也不能把"改进"和"区别"错配成同一份缓存
+        assert a != b
+
+    def test_chinese_block_kept_whole(self):
+        """中文块不做内部切分，避免碎片 key。"""
+        assert _normalize_cache_query("小目标检测有哪些方法") == "小目标检测有哪些方法"
+
+    def test_different_topics_differ(self):
+        a = _normalize_cache_query("YOLOv8 相比 YOLOv5 有哪些改进？")
+        b = _normalize_cache_query("metal surface defect detection")
+        assert a != b
+
+    def test_chinese_query_is_not_empty(self):
+        out = _normalize_cache_query("小目标检测有哪些方法")
+        assert out
+        assert "小目标" in out
+
+    def test_empty_query_returns_empty(self):
+        assert _normalize_cache_query("") == ""
+
+    def test_all_stopwords_falls_back_to_normalized_text(self):
+        """全是停用词时回退原文（宁可缓存不命中也不能错配结果）。"""
+        out = _normalize_cache_query("the and of")
+        assert out == "the and of"
+
+
+class TestSourceTiming:
+    """源级耗时：时间线上要能看出慢的是哪个源（PLAN 阶段 1.3）。"""
+
+    def test_source_state_carries_elapsed_ms(self):
+        assert _source_state("openalex", status="failed", elapsed_ms=4321)["elapsed_ms"] == 4321
+        # 未参与本次检索的来源用 None，前端显示"—"而不是 0ms
+        assert _source_state("cnki", status="continue_in_source")["elapsed_ms"] is None
+
+    async def test_timed_records_elapsed_and_returns_result(self):
+        sink: dict[str, int] = {}
+        value = await _timed(asyncio.sleep(0.01, result=7), sink, "dblp")
+
+        assert value == 7
+        assert sink["dblp"] >= 9
+
+    async def test_timed_records_elapsed_even_on_error(self):
+        sink: dict[str, int] = {}
+        with pytest.raises(RuntimeError):
+            await _timed(_boom(), sink, "semantic_scholar")
+
+        assert sink["semantic_scholar"] >= 0
+
+
+async def _boom():
+    raise RuntimeError("429")

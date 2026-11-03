@@ -5,6 +5,7 @@ import hashlib
 import logging
 import math
 import re
+import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote_plus
@@ -32,6 +33,7 @@ _normalize_doi,
 _parse_arxiv_xml,
 _parse_pubmed_xml,
 _preferred_semantic_scholar_url,
+effective_semantic_scholar_key,
 search_arxiv,
 search_crossref,
 search_dblp,
@@ -39,11 +41,13 @@ search_pubmed,
 search_semantic_scholar,
 )
 from app.services.browser_academic_search_service import (
-    browser_search_enabled_for,
-    search_browser_academic_sources,
+    browser_source_label,
+    browser_source_ready,
+    search_browser_source,
 )
 from app.services.cache_service import build_search_cache_key, get_search_cache
 from app.services.http_client import get_async_client
+from app.services.source_throttle import get_source_throttle
 from app.services.stop_words import get_common_stop_words
 
 logger = logging.getLogger(__name__)
@@ -51,6 +55,17 @@ settings = get_settings()
 
 # 通用停用词
 _STOP_WORDS = get_common_stop_words()
+
+# 中文提问套话片段：只由这些字构成的窗口不进缓存 key
+# （"哪些/相比/讲讲/区别"等表述差异会让同一主题的缓存无法命中）。
+_CHINESE_FUNCTION_WORDS = frozenset(
+    {
+        "哪些", "哪几", "哪篇", "哪点", "如何", "怎么", "怎样", "为什", "什么",
+        "相比", "比较", "区别", "差异", "不同", "讲讲", "说说", "介绍",
+        "一下", "可以", "能否", "是否", "请问", "帮我", "我想", "需要", "进行",
+        "有哪", "有些", "多少", "几个", "这个", "那个", "这些", "那些",
+    }
+)
 
 # 不调用 LLM 的常见中英文学术检索词。这里的词组既用于 API 查询，也用于
 # 后续严格相关性判断；没有命中时会保留用户原始查询，而不会用宽泛方向词凑结果。
@@ -181,6 +196,7 @@ async def _run_source(
     fresh: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run one source within the shared search budget and return safe status."""
+    started = time.perf_counter()
     cache = get_search_cache()
     cooldown_key = f"search:cooldown:{source}"
     def status(value: str, count: int = 0) -> dict[str, Any]:
@@ -190,6 +206,8 @@ async def _run_source(
             "label": meta.get("label", source.replace("_", " ").title()),
             "status": value,
             "result_count": count,
+            # 源级耗时：没有它就无法区分"某个源退避白等"与"整体就是慢"。
+            "elapsed_ms": max(0, int((time.perf_counter() - started) * 1000)),
         }
 
     # fresh=True（用户主动“重新检索”）时跳过冷却读，强制全部来源重来。
@@ -206,7 +224,7 @@ async def _run_source(
         # 为重试和响应组装预留少量时间，避免一个慢来源拖住所有已完成来源。
         default_timeout = max(
             1.0,
-            min(settings.search_timeout_seconds, settings.search_result_budget_seconds) - 2,
+            min(settings.search_timeout_seconds, settings.search_academic_budget_seconds) - 2,
         )
         result = await asyncio.wait_for(operation, timeout=timeout or default_timeout)
         return result, status("searched", len(result))
@@ -285,7 +303,7 @@ async def _search_openalex_multi_strategy_raw(
     # 的 wait_for 整体掐死 → openalex 返回 0”的级联。正常策略多在 1-3s 内完成。
     # 取 per-source 预算的一半，保证 semaphore=2 下最坏两批策略总时长 ≤ 外层 wrapper，
     # 正常策略（多 1-3s）不受影响。
-    per_source_budget = max(1.0, min(settings.search_timeout_seconds, settings.search_result_budget_seconds) - 2)
+    per_source_budget = max(1.0, min(settings.search_timeout_seconds, settings.search_academic_budget_seconds) - 2)
     strategy_timeout = max(3.0, per_source_budget / 2)
 
     async def _search_with_strategy(sort: str) -> list[dict[str, Any]]:
@@ -418,6 +436,62 @@ def rank_papers_diverse(
 
 
 
+# 缓存 key 专用的英文功能词（闭合词表：冠词/介词/连词/助动词/疑问词/vs）。
+# 不用 _STOP_WORDS：那张通用表混了 boy/oil/sit 这类实词，且缺 of/on/in。
+_CACHE_EN_FUNCTION_WORDS = frozenset(
+    {
+        "a", "an", "the", "of", "on", "in", "to", "is", "are", "was", "were",
+        "be", "been", "being", "and", "or", "with", "for", "about", "between",
+        "vs", "versus", "what", "which", "how", "why", "when", "where", "who",
+    }
+)
+
+# 中文单字虚词：整块只有一个字且属虚词时丢弃（"和"/"的"不该单独进 key）。
+_CHINESE_SINGLE_FUNCTION_CHARS = frozenset(
+    {
+        "的", "和", "与", "及", "或", "在", "是", "有", "对", "把", "被",
+        "了", "吗", "呢", "就", "都", "也", "还",
+    }
+)
+
+
+def _normalize_cache_query(query: str) -> str:
+    """把自然语言提问归一化成稳定的检索词元串，用作缓存 key。
+
+    聊天里同一主题的提问措辞各异（"YOLOv8 相比 YOLOv5 有哪些改进" /
+    "讲讲 YOLOv8 和 YOLOv5 的区别"），原始字符串做 key 会导致缓存永不命中
+    （实测未命中 12s vs 命中 15ms）。
+
+    英文/型号块（yolov8、sa-fpn）整块保留并小写，只丢闭合词表里的功能词；
+    中文块**整块保留，不做内部切分**——切出来的 2-4 字碎片既不成词，又会让
+    "小目标检测"和"小目标"生成两份互不相干的 key；整块本身就是虚词时才丢弃。
+
+    因此本函数**不做语义归一**："有哪些改进"与"的区别"仍会被当成不同主题，
+    宁可缓存漏命中，也绝不错配结果。语义级归一由 build_academic_queries
+    负责（当前为 LLM 翻译，阶段 2.2 起改为 LLM 抽取检索关键词），本函数只做
+    词形层收敛。结果为空时回退原始查询。
+    """
+    text = query.strip().lower()
+    if not text:
+        return text
+    tokens: list[str] = []
+    for block in re.split(r"[\s,，、。？?！!：:；;（）()\[\]【】\"']+", text):
+        if not block:
+            continue
+        if re.search(r"[a-z0-9]", block):
+            # 英文/数字/型号混排块整体保留（除非整块是功能词）
+            if block not in _STOP_WORDS and block not in _CACHE_EN_FUNCTION_WORDS:
+                tokens.append(block)
+            continue
+        # 纯中文块：整块保留，不做内部切分
+        if block in _CHINESE_FUNCTION_WORDS or block in _CHINESE_SINGLE_FUNCTION_CHARS:
+            continue
+        tokens.append(block)
+    if not tokens:
+        return " ".join(text.split())
+    return " ".join(sorted(set(tokens)))
+
+
 async def search_papers(
     keyword: str,
     limit: int = 10,
@@ -425,6 +499,7 @@ async def search_papers(
     prefer_recent: bool = False,
     from_publication_year: int | None = None,
     fresh: bool = False,
+    cache_terms: list[str] | None = None,
 ) -> dict[str, Any]:
     """统一联网学术搜索入口。
 
@@ -438,31 +513,69 @@ async def search_papers(
         prefer_recent: 是否优先获取最新的发表的论文
         from_publication_year: 年份下限（仅返回该年份及之后的论文）
         fresh: 为 True 时跳过缓存读、强制重新抓取（供“重新检索”入口）
+        cache_terms: 语义缓存词（LLM 从用户原始问句抽取的实体词）。
+            提供时启用二级缓存 key：词形 key 立即查（零 LLM 成本），
+            未命中再查语义 key——同一主题的不同措辞（"改进" vs "区别"）
+            借此命中同一份缓存。抓取成功后同时写入两级 key。
 
     Returns:
         包含 papers、total、arxiv_count、semantic_count、openalex_count 的搜索结果
     """
     # 候选池大小会影响后续顶刊过滤，不能让小请求的缓存截断大请求。
+    # 一级（词形）key：归一化词元，同措辞重复提问零成本命中。
     cache_key = build_search_cache_key(
         (
             f"academic:{ACADEMIC_SEARCH_CACHE_VERSION}:limit{limit}:"
             f"recent{int(prefer_recent)}:{from_publication_year or 'all'}"
         ),
-        keyword,
+        _normalize_cache_query(keyword),
     )
+    # 二级（语义）key：抽取词集合排序拼接，顺序无关。key 不同才能多一级查找。
+    semantic_key: str | None = None
+    if cache_terms:
+        terms = sorted({t.strip().lower() for t in cache_terms if t.strip()})
+        if terms:
+            candidate = build_search_cache_key(
+                (
+                    f"academic:{ACADEMIC_SEARCH_CACHE_VERSION}:limit{limit}:"
+                    f"recent{int(prefer_recent)}:{from_publication_year or 'all'}"
+                ),
+                " ".join(terms),
+            )
+            if candidate != cache_key:
+                semantic_key = candidate
+
+    lookup_keys = [cache_key, *(k for k in (semantic_key,) if k)]
     # fresh=True 时跳过缓存读，强制重新抓取最新结果；抓取后仍会写入缓存，
     # 让后续普通检索受益。空结果不写缓存，避免一次失败污染缓存。
     if not fresh:
-        cached = await get_search_cache().get_json(cache_key)
-        if cached and isinstance(cached.get("papers"), list):
-            cached["source_statuses"] = [
-                {"id": "cache", "label": "cache", "status": "cached", "result_count": len(cached["papers"])}
-            ]
-            return cached
+        for key in lookup_keys:
+            cached = await get_search_cache().get_json(key)
+            if cached and isinstance(cached.get("papers"), list):
+                logger.info(
+                    "search_cache hit key=%s level=%s",
+                    key[-40:],
+                    "semantic" if key != cache_key else "lexical",
+                )
+                cached["source_statuses"] = [
+                    {
+                        "id": "cache",
+                        "label": "cache",
+                        "status": "cached",
+                        "result_count": len(cached["papers"]),
+                        "elapsed_ms": 0,
+                    }
+                ]
+                return cached
+        logger.info(
+            "search_cache miss keys=%d terms=%s",
+            len(lookup_keys),
+            sorted({t.strip().lower() for t in (cache_terms or [])})[:3],
+        )
 
     # Concurrent, budgeted official metadata sources. A slow source must not
     # cancel results already obtained from the others.
-    per_source_budget = max(1.0, min(settings.search_timeout_seconds, settings.search_result_budget_seconds) - 2)
+    per_source_budget = max(1.0, min(settings.search_timeout_seconds, settings.search_academic_budget_seconds) - 2)
     openalex_task = asyncio.ensure_future(_run_source("openalex", search_openalex_multi_strategy(
         keyword,
         limit=max(limit * 2, 20),          # 从 limit*3 降到 limit*2，由 SS 补充剩余
@@ -475,7 +588,7 @@ async def search_papers(
             search_semantic_scholar(keyword, limit=min(limit + 5, 15)),
             fresh=fresh,
             # S2 为补充来源，且无 API Key 时恒被 429；给它比主力来源更短的超时，
-            # 让它快速失败，避免其重试睡眠（2s+4s+8s）占满预算拖慢整页。
+            # 让它快速失败，避免其重试睡眠占满预算拖慢整页。
             timeout=max(3.0, per_source_budget * 0.6),
         )
     )
@@ -484,7 +597,7 @@ async def search_papers(
 
     # 页面级硬截止：即使某来源的 wait_for 因故未及时返回，整页也不会超过预算。
     # 超时后取消未完成任务，取已完成来源的结果——慢源不再拖垮整页响应。
-    page_budget = max(1.0, settings.search_result_budget_seconds)
+    page_budget = max(1.0, settings.search_academic_budget_seconds)
     done, pending = await asyncio.wait(
         [openalex_task, ss_task, crossref_task, dblp_task],
         timeout=page_budget,
@@ -559,7 +672,11 @@ async def search_papers(
             if degraded
             else settings.search_cache_ttl_seconds
         )
-        await get_search_cache().set_json(cache_key, result, ttl=ttl)
+        cache = get_search_cache()
+        await cache.set_json(cache_key, result, ttl=ttl)
+        # 语义 key 同步写入：下一次换措辞的提问才能命中
+        if semantic_key:
+            await cache.set_json(semantic_key, result, ttl=ttl)
     return result
 
 
@@ -746,9 +863,12 @@ async def _backfill_abstracts_with_semantic_scholar(
 ) -> list[dict[str, Any]]:
     """对 OpenAlex 结果中缺失摘要的论文，使用 Semantic Scholar 按标题回填。
 
-    仅回填前 limit 篇缺失摘要的论文，避免大量额外 API 调用。
+    仅回填前 limit 篇缺失摘要的论文；每次查询都过 Semantic Scholar 的
+    来源级节流（串行 + 启动间隔），避免一次回填并发打出请求风暴。
+    注意：当前没有线上调用方，保留给后续摘要补全链路复用。
     """
-    if not settings.semantic_scholar_api_key:
+    api_key = effective_semantic_scholar_key()
+    if not api_key:
         return papers
 
     to_backfill: list[tuple[int, dict[str, Any]]] = []
@@ -762,7 +882,7 @@ async def _backfill_abstracts_with_semantic_scholar(
     if not to_backfill:
         return papers
 
-    headers: dict[str, str] = {"x-api-key": settings.semantic_scholar_api_key}
+    headers: dict[str, str] = {"x-api-key": api_key}
     client = get_async_client()
 
     async def _fetch_one(idx: int, paper: dict[str, Any]) -> None:
@@ -770,15 +890,16 @@ async def _backfill_abstracts_with_semantic_scholar(
         if not title:
             return
         try:
-            response = await client.get(
-                SEMANTIC_SCHOLAR_API_URL,
-                params={
-                    "query": title,
-                    "limit": 3,
-                    "fields": "title,abstract",
-                },
-                headers=headers,
-            )
+            async with get_source_throttle("Semantic Scholar"):
+                response = await client.get(
+                    SEMANTIC_SCHOLAR_API_URL,
+                    params={
+                        "query": title,
+                        "limit": 3,
+                        "fields": "title,abstract",
+                    },
+                    headers=headers,
+                )
             response.raise_for_status()
             data = response.json()
             for item in data.get("data", []):
@@ -900,6 +1021,72 @@ async def translate_query_to_english(keyword: str) -> list[str] | None:
         return None
 
 
+# 检索词抽取结果缓存（进程内，同 translate_query_to_english 的口径）
+_KEYWORD_EXTRACT_CACHE: dict[str, list[str]] = {}
+
+
+async def extract_search_keywords(query: str) -> list[str] | None:
+    """LLM 抽取 2~3 个学术实体词，用作语义缓存 key（任何语言；失败返回 None）。
+
+    与 translate_query_to_english 分工：翻译服务于"检索短语质量"（查得准），
+    抽取服务于"缓存 key 稳定"（同主题不同措辞 → 同一份缓存，PLAN 阶段 2.2）。
+    "YOLOv8 相比 YOLOv5 有哪些改进？" 与 "讲讲 YOLOv8 和 YOLOv5 的区别"
+    翻译结果不同，但抽取词都是 {yolov8, yolov5} → 排序拼接后 key 一致。
+
+    失败/未配置 LLM 返回 None，调用方回退到词形 key（宁可漏命中，不错配）。
+    """
+    import re as _re
+
+    key = query.strip().lower()
+    if not key:
+        return None
+    if key in _KEYWORD_EXTRACT_CACHE:
+        return _KEYWORD_EXTRACT_CACHE[key]
+    if not settings.llm_api_key:
+        return None
+
+    prompt = (
+        "从下面的研究问题中抽取 2~3 个学术检索核心词（模型名/方法名/数据集名/任务名等实体），"
+        "每行一个，全小写，英文优先（中文专有名词可保留中文），不要整句、不要解释：\n\n"
+        f"{query.strip()}"
+    )
+    try:
+        from app.services.rag_service import strip_think_tags
+
+        client = get_async_client()
+        resp = await client.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+            json={
+                "model": settings.llm_model,
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+                "temperature": 0.0,
+                "max_tokens": 120,
+            },
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        content = strip_think_tags(resp.json()["choices"][0]["message"]["content"])
+        terms: list[str] = []
+        for line in content.splitlines():
+            term = _re.sub(r"^[\d\s.、)·\-*]+", "", line.strip()).strip().strip(".").lower()
+            # 只留"看起来像实体词"的短语：拒绝长句（>4 词）与超长行，
+            # 防止模型把整句塞回来；"object detection" 这类正常术语保留
+            if 2 <= len(term) <= 60 and len(term.split()) <= 4 and term not in terms:
+                terms.append(term)
+            if len(terms) >= 3:
+                break
+        if len(terms) < 1:
+            return None
+        _KEYWORD_EXTRACT_CACHE[key] = terms
+        logger.info("检索词抽取 %r -> %s", query.strip()[:30], terms)
+        return terms
+    except Exception as exc:
+        logger.warning("检索词抽取失败 %r: %s", query.strip()[:30], exc)
+        return None
+
+
 async def build_academic_queries(keyword: str) -> list[str]:
     """将中文研究主题扩展为适合学术 API 的英文短语。
 
@@ -932,6 +1119,26 @@ def _query_terms(queries: list[str]) -> list[tuple[str, ...]]:
         if tokens:
             groups.append(tokens)
     return groups
+
+
+def top_text_relevance(texts: list[str], query: str) -> int:
+    """一组文本（本地分块/摘要）对查询的 top1 相关性分（PLAN 阶段 3.2）。
+
+    复用 score_paper_relevance 的严格打分口径：把文本当"标题+摘要"的
+    伪论文打分。供"本地证据是否不足"判据使用——看 top1 分数而非命中条数
+    （6 块全相关与 6 块全不相关是两种情况）。
+    """
+    groups = _query_terms([query])
+    if not groups:
+        return 0
+    best = 0
+    for text in texts or []:
+        if not text:
+            continue
+        score = score_paper_relevance({"title": "", "abstract": str(text)}, groups)
+        if score > best:
+            best = score
+    return best
 
 
 def score_paper_relevance(
@@ -1217,10 +1424,15 @@ def _top_search_cache_key(
 BING_API_URL = "https://api.bing.microsoft.com/v7.0/search"
 
 
-async def search_searxng(query: str, limit: int = 5) -> list[dict[str, Any]]:
+async def search_searxng(
+    query: str, limit: int = 5, time_range: str | None = None
+) -> list[dict[str, Any]]:
     # 普通网页检索只使用 general。science 会触发 PubMed 等学术引擎，
     # 既与本函数的用途不符，也会让普通问答受这些引擎的限流影响。
     params = {"q": query, "format": "json", "categories": "general"}
+    if time_range:
+        # SearXNG 时间过滤：day / month / year
+        params["time_range"] = time_range
     try:
         client = get_async_client()
         resp = await client.get(
@@ -1271,15 +1483,20 @@ async def search_duckduckgo(query: str, limit: int = 5) -> list[dict[str, Any]]:
     return results
 
 
-async def search_web_general(query: str, limit: int = 5) -> list[dict[str, Any]]:
-    cache_key = build_search_cache_key("web", query)
+async def search_web_general(
+    query: str, limit: int = 5, time_range: str | None = None
+) -> list[dict[str, Any]]:
+    # 时间过滤会影响结果集，缓存 key 必须区分
+    cache_key = build_search_cache_key("web", f"{time_range or 'all'}:{query}")
     cache = get_search_cache()
     cached = await cache.get_json(cache_key)
     if cached and isinstance(cached.get("results"), list):
         logger.info("web_search_cache_hit query=%r", query[:80])
         return cached["results"][:limit]
 
-    searx_task = _run_source("searxng", search_searxng(query, limit=limit), timeout=8.0)
+    searx_task = _run_source(
+        "searxng", search_searxng(query, limit=limit, time_range=time_range), timeout=8.0
+    )
     ddg_task = _run_source("duckduckgo", search_duckduckgo(query, limit=limit), timeout=8.0)
     (searx_results, searx_status), (ddg_results, ddg_status) = await asyncio.gather(
         searx_task, ddg_task
@@ -1339,16 +1556,35 @@ def get_navigation_source_registry() -> list[dict[str, str]]:
     ]
 
 
-def _source_state(source_id: str, *, status: str, count: int = 0) -> dict[str, Any]:
-    source = NAVIGATION_ACADEMIC_SOURCES[source_id]
+def _source_state(
+    source_id: str,
+    *,
+    status: str,
+    count: int = 0,
+    label: str | None = None,
+    elapsed_ms: int | None = None,
+) -> dict[str, Any]:
+    # 浏览器补充来源（baidu_xueshu 等）不在导航注册表里，用显式 label 兜底。
+    source = NAVIGATION_ACADEMIC_SOURCES.get(source_id, {})
     return {
         "id": source_id,
-        "label": source["label"],
-        "mode": source["mode"],
-        "supports_abstract": source["abstract"] == "yes",
+        "label": label or source.get("label", source_id),
+        "mode": source.get("mode", "browser"),
+        "supports_abstract": source.get("abstract") == "yes",
         "status": status,
         "result_count": count,
+        # None = 未参与本次检索（如 continue_in_source），前端显示"—"而不是 0ms。
+        "elapsed_ms": elapsed_ms,
     }
+
+
+async def _timed(operation: Any, sink: dict[str, int], key: str) -> Any:
+    """给一个并行子任务计时，结果写进 sink[key]；异常照常上抛。"""
+    started = time.perf_counter()
+    try:
+        return await operation
+    finally:
+        sink[key] = max(0, int((time.perf_counter() - started) * 1000))
 
 
 def _match_reasons(paper: dict[str, Any], query_groups: list[list[str]]) -> list[str]:
@@ -1485,9 +1721,14 @@ async def search_academic(
     sources: list[str] | None = None,
     search_mode: str = "structured",
     time_range: str = "2y",
+    browser_source: str | None = "x_mol",
     fresh: bool = False,
 ) -> dict[str, Any]:
-    """统一学术搜索：返回结构化结果，或仅生成外部检索跳转入口。"""
+    """统一学术搜索：返回结构化结果，或仅生成外部检索跳转入口。
+
+    browser_source：免登录浏览器补充来源（默认 X-MOL），与结构化来源并行检索；
+    结果不好时可切换（baidu_xueshu / google_scholar_mirror）后重搜。
+    """
     academic_query = (await build_academic_queries(query))[0]
     if search_mode not in SEARCH_MODES:
         search_mode = "structured"
@@ -1506,6 +1747,15 @@ async def search_academic(
             "time_range": time_range,
         }
 
+    # 检索短语与缓存抽取词并行取（都是 LLM 调用）：未命中缓存的请求
+    # 不为此多付串行等待（PLAN 阶段 2.2）。放在 redirect 分支之后，
+    # 纯跳转模式不做任何 LLM 调用。
+    queries, cache_terms = await asyncio.gather(
+        build_academic_queries(query),
+        extract_search_keywords(query),
+    )
+    academic_query = queries[0]
+
     selected_sources = set(NAVIGATION_ACADEMIC_SOURCES if sources is None else sources)
     selected_sources.intersection_update(NAVIGATION_ACADEMIC_SOURCES)
     selected_sources.discard("arxiv")
@@ -1516,31 +1766,29 @@ async def search_academic(
     # 顶刊筛选需要比普通列表更大的候选池。否则顶刊记录即使已被来源返回，
     # 也可能在通用排序截断前被丢弃，最终表现为“顶刊搜索无结果”。
     candidate_limit = max(limit * 5, 50) if only_top_venues else max(limit * 2, 20)
-    api_task = search_papers(
-        academic_query,
-        limit=candidate_limit,
-        prefer_recent=from_year is not None,
-        from_publication_year=from_year,
-        fresh=fresh,
+    # 每个并行子任务单独计时：source_statuses 带上 elapsed_ms，才能分清
+    # "某个源退避白等 6 秒"与"整体就是慢"（见 PLAN 阶段 1.3）。
+    search_timings: dict[str, int] = {}
+    api_task = _timed(
+        search_papers(
+            academic_query,
+            limit=candidate_limit,
+            prefer_recent=from_year is not None,
+            from_publication_year=from_year,
+            fresh=fresh,
+            cache_terms=cache_terms,
+        ),
+        search_timings,
+        "openalex",
     )
-    # 浏览器检索是高成本、易受页面变动影响的补充能力。先使用稳定的结构化
-    # 元数据来源；只有普通检索的有效候选不足时才启动 Chromium。
-    use_x_mol_browser = "x_mol" in selected_sources and browser_search_enabled_for("x_mol")
-    web_tasks = [
-        _search_public_academic_source(source_id, academic_query, limit=2)
-        for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items()
-        if source["mode"] in {"public_index", "verification"}
-        if source_id in selected_sources
-        if not (source_id == "x_mol" and use_x_mol_browser)
-    ]
-    web_source_ids = [
-        source_id
-        for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items()
-        if source["mode"] in {"public_index", "verification"}
-        and source_id in selected_sources
-        and not (source_id == "x_mol" and use_x_mol_browser)
-    ]
-    # PubMed 走官方 E-utilities 结构化 API（不参与网页快照检索），仅医学方向启用。
+    # 浏览器检索是高成本、易受页面变动影响的补充能力。X-MOL 默认活跃并与其他
+    # 来源并行；换源重搜由 browser_source 参数显式控制。顶刊模式下浏览器记录
+    # 缺 venue、不增加可信候选，跳过（状态标 not_needed）。
+    browser_active = bool(browser_source) and not only_top_venues and browser_source_ready(browser_source)
+    # 网页快照旁路已按 PLAN 阶段 2.3 移除：自动抓 title+snippet 快照贡献极小、
+    # 字段还弱（标 weak_source），却占用页预算；结构化来源 + 浏览器适配器已覆盖。
+    # _search_public_academic_source 保留（有独立单测），供后续手动入口复用。
+    # PubMed 走官方 E-utilities 结构化 API，仅医学方向启用。
     structured_source_tasks: list[tuple[str, Any]] = []
     if "pubmed" in selected_sources:
         structured_source_tasks.append(
@@ -1553,19 +1801,40 @@ async def search_academic(
                 ),
             )
         )
-    outcomes = await asyncio.gather(
-        api_task,
-        *web_tasks,
-        *(task for _, task in structured_source_tasks),
-        return_exceptions=True,
+    browser_task = (
+        asyncio.ensure_future(
+            _timed(
+                asyncio.wait_for(
+                    search_browser_source(
+                        browser_source or "", academic_query, limit=min(limit, 8), fresh=fresh
+                    ),
+                    timeout=settings.academic_browser_timeout_seconds + 2,
+                ),
+                search_timings,
+                browser_source or "",
+            )
+        )
+        if browser_active
+        else None
     )
+    gather_args: list[Any] = [
+        api_task,
+        *(task for _, task in structured_source_tasks),
+    ]
+    if browser_task is not None:
+        gather_args.append(browser_task)
+    outcomes = await asyncio.gather(*gather_args, return_exceptions=True)
 
     api_result = outcomes[0]
     all_papers: list[dict[str, Any]] = []
     source_statuses: list[dict[str, Any]] = []
     if isinstance(api_result, Exception):
         logger.exception("统一学术搜索的结构化来源失败", exc_info=api_result)
-        source_statuses.append(_source_state("openalex", status="failed"))
+        source_statuses.append(
+            _source_state(
+                "openalex", status="failed", elapsed_ms=search_timings.get("openalex")
+            )
+        )
     else:
         all_papers.extend(api_result.get("papers", []))
         api_statuses = api_result.get("source_statuses", [])
@@ -1575,15 +1844,7 @@ async def search_academic(
             source_statuses.append(
                 _source_state("openalex", status="searched", count=len(api_result.get("papers", [])))
             )
-    web_outcomes = outcomes[1 : 1 + len(web_source_ids)]
-    for source_id, outcome in zip(web_source_ids, web_outcomes, strict=True):
-        if isinstance(outcome, Exception):
-            logger.exception("统一学术搜索来源 %s 失败", source_id, exc_info=outcome)
-            source_statuses.append(_source_state(source_id, status="failed"))
-        else:
-            all_papers.extend(outcome)
-            source_statuses.append(_source_state(source_id, status="searched", count=len(outcome)))
-    structured_outcomes = outcomes[1 + len(web_source_ids) :]
+    structured_outcomes = outcomes[1 : 1 + len(structured_source_tasks)]
     for (source_id, _), outcome in zip(structured_source_tasks, structured_outcomes, strict=True):
         if isinstance(outcome, Exception):
             logger.exception("结构化来源 %s 检索失败", source_id, exc_info=outcome)
@@ -1592,37 +1853,47 @@ async def search_academic(
             papers, source_status = outcome
             all_papers.extend(papers)
             source_statuses.append(
-                _source_state(source_id, status=source_status["status"], count=source_status["result_count"])
+                _source_state(
+                    source_id,
+                    status=source_status["status"],
+                    count=source_status["result_count"],
+                    elapsed_ms=source_status.get("elapsed_ms"),
+                )
             )
+
+    # 浏览器补充来源与结构化来源同池参与合并、打分与去重。
+    if browser_task is not None:
+        browser_outcome = outcomes[-1]
+        if isinstance(browser_outcome, Exception):
+            logger.warning(
+                "浏览器来源 %s 失败: %s", browser_source, browser_outcome, exc_info=browser_outcome
+            )
+            source_statuses.append(
+                _source_state(
+                    browser_source or "",
+                    status="failed",
+                    label=browser_source_label(browser_source or ""),
+                    elapsed_ms=search_timings.get(browser_source or ""),
+                )
+            )
+        else:
+            all_papers.extend(browser_outcome.papers)
+            source_statuses.append(
+                _source_state(
+                    browser_source or "",
+                    status=browser_outcome.status,
+                    count=len(browser_outcome.papers),
+                    label=browser_source_label(browser_source or ""),
+                    elapsed_ms=search_timings.get(browser_source or ""),
+                )
+            )
+    elif browser_source and only_top_venues:
+        source_statuses.append(
+            _source_state(browser_source, status="not_needed", label=browser_source_label(browser_source))
+        )
 
     query_groups = _query_terms(await build_academic_queries(query))
     relevant = _filter_and_score_academic_papers(all_papers, query_groups, from_year)
-
-    # X-MOL 记录通常没有可用于顶刊判定的 venue，因此顶刊模式下不会增加
-    # 可信候选；普通模式只有在结构化结果不足时才触发浏览器补位。
-    if use_x_mol_browser and not only_top_venues and len(relevant) < limit:
-        try:
-            browser_outcomes = await search_browser_academic_sources(
-                academic_query,
-                source_ids=selected_sources,
-                limit=min(limit - len(relevant), 8),
-            )
-        except Exception as exc:
-            logger.warning("浏览器学术来源检索失败: %s", exc)
-            source_statuses.append(_source_state("x_mol", status="failed"))
-        else:
-            browser_papers: list[dict[str, Any]] = []
-            for outcome in browser_outcomes:
-                browser_papers.extend(outcome.papers)
-                source_statuses.append(
-                    _source_state(outcome.source_id, status=outcome.status, count=len(outcome.papers))
-                )
-            if browser_papers:
-                relevant = _filter_and_score_academic_papers(
-                    [*all_papers, *browser_papers], query_groups, from_year
-                )
-    elif use_x_mol_browser:
-        source_statuses.append(_source_state("x_mol", status="not_needed"))
 
     for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items():
         if source_id not in selected_sources or any(item["id"] == source_id for item in source_statuses):
@@ -1648,8 +1919,21 @@ async def search_academic(
             relevant = filtered
 
     relevant.sort(key=_recommendation_sort_key, reverse=True)
+    final_papers = relevant[:limit]
+    # 来源贡献率：每个来源各有几篇进入最终结果。跨来源合并的论文按其 sources
+    # 计入各来源，回答"多源融合里谁在真正干活"的观测问题。
+    source_contribution: dict[str, int] = {}
+    for paper in final_papers:
+        for src in paper.get("sources") or [paper.get("source", "unknown")]:
+            source_contribution[src] = source_contribution.get(src, 0) + 1
+    logger.info(
+        "search_academic_contribution query=%r total=%d contribution=%s",
+        query[:40],
+        len(final_papers),
+        source_contribution,
+    )
     return {
-        "papers": relevant[:limit],
+        "papers": final_papers,
         "total": min(len(relevant), limit),
         "query_used": academic_query,
         "external_links": external_links,
@@ -1658,6 +1942,8 @@ async def search_academic(
         "top_venue_fallback": top_venue_fallback,
         "search_mode": search_mode,
         "time_range": time_range,
+        "browser_source": browser_source if browser_active else None,
+        "source_contribution": source_contribution,
     }
 
 

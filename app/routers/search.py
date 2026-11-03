@@ -15,6 +15,7 @@ from app.models.bookmark import PaperBookmark
 from app.models.user import User
 from app.schemas.search import BookmarkCreate
 from app.services import search_service
+from app.services.browser_academic_search_service import get_browser_source_options
 from app.templating import templates
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ async def _academic_results(
     sources: list[str] | None,
     search_mode: str = "structured",
     time_range: str = "2y",
+    browser_source: str | None = "x_mol",
     fresh: bool = False,
 ) -> dict:
     return await search_service.search_academic(
@@ -74,6 +76,7 @@ async def _academic_results(
         sources=sources,
         search_mode=search_mode,
         time_range=time_range,
+        browser_source=browser_source,
         fresh=fresh,
     )
 
@@ -87,12 +90,16 @@ async def search_api(
     sources: list[str] | None = Query(default=None),
     search_mode: str = Query(default="structured", pattern="^(structured|redirect)$"),
     time_range: str = Query(default="2y", pattern="^(2y|5y|all)$"),
+    browser_source: str | None = Query(
+        default="x_mol", pattern="^(x_mol|baidu_xueshu|google_scholar_mirror|none)$"
+    ),
     fresh: bool = Query(default=False),
     current_user: User = Depends(get_current_user),
 ) -> dict:
     """统一学术搜索 JSON 接口。"""
     return await _academic_results(
-        q, limit, direction, only_top_venues, sources, search_mode, time_range, fresh
+        q, limit, direction, only_top_venues, sources, search_mode, time_range,
+        None if browser_source == "none" else browser_source, fresh,
     )
 
 
@@ -106,13 +113,18 @@ async def search_htmx(
     sources: list[str] | None = Query(default=None),
     search_mode: str = Query(default="structured", pattern="^(structured|redirect)$"),
     time_range: str = Query(default="2y", pattern="^(2y|5y|all)$"),
+    browser_source: str | None = Query(
+        default="x_mol", pattern="^(x_mol|baidu_xueshu|google_scholar_mirror|none)$"
+    ),
     fresh: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
     """统一学术搜索 HTMX 片段。"""
+    effective_browser_source = None if browser_source == "none" else browser_source
     results = await _academic_results(
-        q, limit, direction, only_top_venues, sources, search_mode, time_range, fresh
+        q, limit, direction, only_top_venues, sources, search_mode, time_range,
+        effective_browser_source, fresh,
     )
     return templates.TemplateResponse(
         request,
@@ -128,6 +140,8 @@ async def search_htmx(
             "top_venue_fallback": results.get("top_venue_fallback", False),
             "search_mode": results.get("search_mode", search_mode),
             "time_range": results.get("time_range", time_range),
+            "browser_source": effective_browser_source or "",
+            "browser_sources": get_browser_source_options(),
             "fresh": fresh,
             "error": results.get("error"),
             "bookmarked_ids": await _bookmarked_ids(db, current_user.id),

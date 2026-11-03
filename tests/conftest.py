@@ -1,5 +1,13 @@
 """pytest 全局夹具。"""
 
+import os
+
+# 学术来源节流的启动间隔在测试里缩到毫秒级，避免外部调用全 mock 的
+# 用例被真实 pacing 拖慢。必须在任何 app 模块导入前生效（conftest 先于
+# 测试模块导入）。节流器自身行为由 tests/test_source_throttle.py 单独验证。
+os.environ.setdefault("SEARCH_THROTTLE_MIN_INTERVAL_MS", "10")
+os.environ.setdefault("SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS", "10")
+
 from unittest.mock import patch
 
 import pytest

@@ -85,7 +85,7 @@ async def test_single_public_source_failure_does_not_block_api_results():
         "app.services.search_service.search_papers",
         new=AsyncMock(return_value={"papers": [api_paper]}),
     ), patch(
-        "app.services.search_service.browser_search_enabled_for",
+        "app.services.search_service.browser_source_ready",
         return_value=False,
     ), patch(
         "app.services.search_service._search_public_academic_source",
@@ -193,6 +193,7 @@ async def test_search_academic_sorts_papers_with_missing_publication_date():
             sources=[],
             time_range="all",
             only_top_venues=False,
+            browser_source=None,
         )
 
     assert result["total"] == 1
@@ -244,40 +245,8 @@ async def test_default_time_range_excludes_old_and_undated_results():
 
 
 @pytest.mark.asyncio
-async def test_x_mol_browser_candidates_are_merged_into_recent_recommendations():
-    current_year = datetime.now(UTC).year
-    x_mol_paper = {
-        "source": "x_mol",
-        "paper_id": "x-mol-1",
-        "title": "Metal Surface Defect Detection with Transformers",
-        "abstract": "Metal surface defect detection is studied.",
-        "published_date": str(current_year),
-        "venue": "",
-        "url": "https://www.x-mol.com/paper/detail/1",
-    }
-    with patch(
-        "app.services.search_service.search_papers",
-        new=AsyncMock(return_value={"papers": []}),
-    ), patch(
-        "app.services.search_service.browser_search_enabled_for",
-        return_value=True,
-    ), patch(
-        "app.services.search_service.search_browser_academic_sources",
-        new=AsyncMock(
-            return_value=[BrowserSourceOutcome("x_mol", "searched", [x_mol_paper])]
-        ),
-    ):
-        result = await search_academic(
-            "metal surface defect detection",
-            sources=["x_mol"],
-            only_top_venues=False,
-        )
-
-    assert [paper["paper_id"] for paper in result["papers"]] == ["x-mol-1"]
-
-
-@pytest.mark.asyncio
-async def test_x_mol_browser_is_skipped_when_structured_results_are_sufficient():
+async def test_default_browser_source_merges_even_when_structured_results_sufficient():
+    """新语义：X-MOL 默认活跃，与结构化来源并行，不再等结果不足才补位。"""
     api_paper = {
         "source": "openalex",
         "paper_id": "W1",
@@ -286,28 +255,82 @@ async def test_x_mol_browser_is_skipped_when_structured_results_are_sufficient()
         "published_date": "2025",
         "venue": "CVPR",
     }
-    browser_search = AsyncMock()
+    x_mol_paper = {
+        "source": "x_mol",
+        "paper_id": "x-mol-1",
+        "title": "Metal Surface Defect Detection with Transformers",
+        "abstract": "Metal surface defect detection is studied.",
+        "published_date": "2025",
+        "venue": "",
+        "url": "https://www.x-mol.com/paper/detail/1",
+    }
+    browser_search = AsyncMock(
+        return_value=BrowserSourceOutcome("x_mol", "searched", [x_mol_paper])
+    )
     with patch(
         "app.services.search_service.search_papers",
         new=AsyncMock(return_value={"papers": [api_paper]}),
     ), patch(
-        "app.services.search_service.browser_search_enabled_for",
+        "app.services.search_service.browser_source_ready",
         return_value=True,
     ), patch(
-        "app.services.search_service.search_browser_academic_sources",
+        "app.services.search_service.search_browser_source",
         new=browser_search,
     ):
         result = await search_academic(
             "metal surface defect detection",
             sources=["x_mol"],
             only_top_venues=False,
-            limit=1,
+            limit=5,
             time_range="all",
         )
 
-    browser_search.assert_not_awaited()
+    browser_search.assert_awaited_once()
+    assert result["browser_source"] == "x_mol"
+    # 同题论文按合并去重语义并成一条：X-MOL 记录挂在 sources 列表里
+    assert [paper["paper_id"] for paper in result["papers"]] == ["W1"]
+    assert "x_mol" in (result["papers"][0].get("sources") or [])
     statuses = {item["id"]: item["status"] for item in result["source_statuses"]}
-    assert statuses["x_mol"] == "not_needed"
+    assert statuses["x_mol"] == "searched"
+
+
+@pytest.mark.asyncio
+async def test_browser_source_switch_passes_selected_source():
+    """换源重搜：browser_source=baidu_xueshu 时调用对应的浏览器适配器。"""
+    baidu_paper = {
+        "source": "baidu_xueshu",
+        "paper_id": "baidu-1",
+        "title": "Small Object Detection Survey",
+        "abstract": "Small object detection survey content.",
+        "published_date": "2025",
+        "url": "https://xueshu.baidu.com/user_center/paper/show?paperid=1",
+    }
+    browser_search = AsyncMock(
+        return_value=BrowserSourceOutcome("baidu_xueshu", "searched", [baidu_paper])
+    )
+    with patch(
+        "app.services.search_service.search_papers",
+        new=AsyncMock(return_value={"papers": []}),
+    ), patch(
+        "app.services.search_service.browser_source_ready",
+        return_value=True,
+    ), patch(
+        "app.services.search_service.search_browser_source",
+        new=browser_search,
+    ):
+        result = await search_academic(
+            "small object detection",
+            sources=[],
+            only_top_venues=False,
+            browser_source="baidu_xueshu",
+            time_range="all",
+        )
+
+    browser_search.assert_awaited_once()
+    called_source = browser_search.await_args.args[0]
+    assert called_source == "baidu_xueshu"
+    assert result["browser_source"] == "baidu_xueshu"
+    assert [paper["paper_id"] for paper in result["papers"]] == ["baidu-1"]
 
 
 @pytest.mark.asyncio

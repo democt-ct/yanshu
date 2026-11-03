@@ -14,6 +14,7 @@ import httpx
 
 from app.config import get_settings
 from app.services.http_client import get_async_client
+from app.services.source_throttle import get_source_throttle
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -55,6 +56,17 @@ def _extract_retry_after(response: httpx.Response, default: float) -> float:
             return max(float(value), 1.0)
     return max(default, 1.0)
 
+def effective_semantic_scholar_key() -> str | None:
+    """返回可用的 Semantic Scholar API Key；占位符/过短值视为未配置。
+
+    官方 key 为 32 位随机串。把明显是占位符的短值带出去请求，会被服务端
+    拒绝，反而把整路来源打进冷却——不如按匿名请求处理。
+    """
+    key = (settings.semantic_scholar_api_key or "").strip()
+    if key and key.isascii() and len(key) >= 16:
+        return key
+    return None
+
 async def _fetch_with_retry(
     client: httpx.AsyncClient,
     url: str,
@@ -63,7 +75,25 @@ async def _fetch_with_retry(
     headers: dict[str, str] | None = None,
     source: str,
 ) -> httpx.Response:
-    """带 429/网络错误重试的通用请求封装。"""
+    """来源级节流 + 429/网络错误重试的通用请求封装。
+
+    节流作用于整个重试周期（含退避等待）：上游正在限流时，后续请求在
+    信号量上排队，而不是继续叠加上游压力。
+    """
+    async with get_source_throttle(source):
+        return await _fetch_with_retries(
+            client, url, params=params, headers=headers, source=source
+        )
+
+async def _fetch_with_retries(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    source: str,
+) -> httpx.Response:
+    """带 429/网络错误重试的请求执行（节流由 _fetch_with_retry 负责）。"""
     last_exc: Exception | None = None
     # 仅当真正命中过 429 时才视为限流；纯网络/超时错误不应被当成限流而长冷却。
     last_retry_after: float | None = None
@@ -71,10 +101,9 @@ async def _fetch_with_retry(
         try:
             response = await client.get(url, params=params, headers=headers)
             if response.status_code == 429:
-                default_wait = min(
-                    settings.search_retry_base_wait * (2**attempt),
-                    settings.search_retry_max_wait,
-                )
+                # 固定短退避（PLAN 阶段 2.1）：服务端给了 Retry-After 就尊重它，
+                # 否则固定 base_wait，不再指数翻倍——一次 429 白等 6 秒不可接受。
+                default_wait = settings.search_retry_base_wait
                 wait = _extract_retry_after(response, default_wait)
                 last_retry_after = wait
                 logger.warning(
@@ -92,10 +121,7 @@ async def _fetch_with_retry(
             response.raise_for_status()
             return response
         except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
-            wait = min(
-                settings.search_retry_base_wait * (2**attempt),
-                settings.search_retry_max_wait,
-            )
+            wait = settings.search_retry_base_wait
             logger.warning("%s 网络错误，等待 %.1fs 后重试: %s", source, wait, exc)
             await asyncio.sleep(wait)
             last_exc = exc
@@ -144,7 +170,8 @@ async def search_arxiv(keyword: str, max_results: int = 10) -> list[dict[str, An
 
     try:
         client = get_async_client()
-        response = await client.get(ARXIV_API_URL, params=params)
+        async with get_source_throttle("arxiv"):
+            response = await client.get(ARXIV_API_URL, params=params)
         response.raise_for_status()
         xml_text = response.text
     except Exception as exc:
@@ -154,14 +181,24 @@ async def search_arxiv(keyword: str, max_results: int = 10) -> list[dict[str, An
     return _parse_arxiv_xml(xml_text)
 
 def _parse_arxiv_xml(xml_text: str) -> list[dict[str, Any]]:
-    """解析 arXiv ATOM XML 响应。"""
+    """解析 arXiv ATOM XML 响应。
+
+    defusedxml 默认拒绝 DTD 与实体定义（arXiv 正常响应不含它们），
+    防止实体扩展攻击；叠加输入大小上限作为纵深防御。
+    """
     from xml.etree import ElementTree
 
+    from defusedxml.ElementTree import fromstring as safe_fromstring
+
     papers: list[dict[str, Any]] = []
+    if len(xml_text) > 10 * 1024 * 1024:  # arXiv 单次响应远小于 10MB
+        logger.warning("arXiv XML 超过大小上限，已拒绝解析（长度 %d）", len(xml_text))
+        return papers
     try:
-        root = ElementTree.fromstring(xml_text)
-    except ElementTree.ParseError as exc:
-        logger.warning("arXiv XML 解析失败: %s", exc)
+        root = safe_fromstring(xml_text)
+    except (ElementTree.ParseError, ValueError) as exc:
+        # defusedxml 的 DTD/实体拒绝（DTDForbidden 等）派生自 ValueError
+        logger.warning("arXiv XML 解析失败或被安全策略拒绝: %s", exc)
         return papers
 
     # arXiv ATOM namespace
@@ -228,13 +265,11 @@ async def search_semantic_scholar(keyword: str, limit: int = 10) -> list[dict[st
         "fields": "title,authors,abstract,year,venue,citationCount,externalIds,url",
     }
     headers: dict[str, str] = {}
-    if settings.semantic_scholar_api_key:
-        # HTTP headers are ASCII-only. A placeholder or accidentally pasted
-        # non-ASCII value must not disable anonymous Semantic Scholar search.
-        if settings.semantic_scholar_api_key.isascii():
-            headers["x-api-key"] = settings.semantic_scholar_api_key
-        else:
-            logger.warning("Semantic Scholar API Key 格式无效，改用匿名请求")
+    api_key = effective_semantic_scholar_key()
+    if api_key:
+        headers["x-api-key"] = api_key
+    elif settings.semantic_scholar_api_key:
+        logger.warning("Semantic Scholar API Key 疑似占位符，按匿名限流池处理")
 
     try:
         client = get_async_client()
