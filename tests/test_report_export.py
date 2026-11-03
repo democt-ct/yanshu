@@ -1,11 +1,9 @@
 """报告导出测试：Markdown → docx 转换器与导出路由的鉴权/格式校验。"""
 
 import io
+from uuid import uuid4
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import UUID, uuid4
-
 from docx import Document
 from fastapi.testclient import TestClient
 

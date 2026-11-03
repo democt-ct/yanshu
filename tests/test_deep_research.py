@@ -1,7 +1,6 @@
 """深度研究模式服务测试：规划、并行检索、证据压缩、流式撰写、文献精选。"""
 
 import json
-
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
