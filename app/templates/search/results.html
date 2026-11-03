@@ -159,6 +159,25 @@
                     <i class="bi bi-box-arrow-up-right me-1"></i>期刊/原文
                 </a>
                 {% endif %}
+                {% if paper.citation_bibtex %}
+                <div class="dropdown">
+                    <button type="button" class="btn btn-outline-secondary btn-sm dropdown-toggle"
+                            data-bs-toggle="dropdown" aria-expanded="false">
+                        <i class="bi bi-quote me-1"></i>引用
+                    </button>
+                    <div class="dropdown-menu dropdown-menu-end p-3" style="max-width: 30rem; min-width: 22rem;">
+                        <div class="small fw-bold mb-1">BibTeX</div>
+                        <pre class="small bg-light rounded p-2 mb-2" style="white-space: pre-wrap; word-break: break-all;">{{ paper.citation_bibtex }}</pre>
+                        <div class="small fw-bold mb-1">GB/T 7714</div>
+                        <pre class="small bg-light rounded p-2 mb-2" style="white-space: pre-wrap; word-break: break-all;">{{ paper.citation_gbt7714 }}</pre>
+                        <button type="button" class="btn btn-primary btn-sm w-100"
+                                data-cite-bibtex="{{ paper.citation_bibtex }}"
+                                data-cite-gbt="{{ paper.citation_gbt7714 }}">
+                            <i class="bi bi-clipboard me-1"></i>复制 BibTeX / GB/T 7714
+                        </button>
+                    </div>
+                </div>
+                {% endif %}
                 <form action="/library/quality" method="post" class="d-inline">
                     <input type="hidden" name="source" value="{{ paper.source }}">
                     <input type="hidden" name="paper_id" value="{{ paper.paper_id }}">
@@ -270,3 +289,24 @@
     <div class="empty-desc">请尝试其他关键词或检查拼写</div>
 </div>
 {% endif %}
+
+<script>
+(function () {
+    if (window.__citeCopyBound) return;
+    window.__citeCopyBound = true;
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-cite-bibtex]');
+        if (!btn) return;
+        var text = 'BibTeX\n' + (btn.getAttribute('data-cite-bibtex') || '')
+            + '\n\nGB/T 7714\n' + (btn.getAttribute('data-cite-gbt') || '');
+        if (typeof window.copyToClipboard === 'function') {
+            window.copyToClipboard(text);
+        } else if (navigator.clipboard) {
+            navigator.clipboard.writeText(text);
+        }
+        if (typeof window.showToast === 'function') {
+            window.showToast('引用已复制到剪贴板', 'success');
+        }
+    });
+})();
+</script>

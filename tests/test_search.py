@@ -395,3 +395,65 @@ class TestSourceTiming:
 
 async def _boom():
     raise RuntimeError("429")
+
+
+# ---------------------------------------------------------------------------
+# 引用格式导出（F1）：搜索结果卡片带 BibTeX / GB/T 7714 下拉
+# ---------------------------------------------------------------------------
+
+
+class TestSearchCitationButtons:
+    def test_htmx_results_have_citation_dropdown(self):
+        """结果卡片渲染"引用"下拉，内含两种格式的预览与复制数据。"""
+        from uuid import UUID
+
+        from fastapi.testclient import TestClient
+
+        from app.dependencies import get_current_user
+        from app.main import app
+        from app.models.user import User
+        from app.services.citation_export_service import annotate_citations
+
+        user = MagicMock(spec=User)
+        user.id = UUID("550e8400-e29b-41d4-a716-446655440010")
+        user.email = "cite@example.com"
+        user.role = "student"
+        user.research_direction = "object_detection"
+
+        paper = {
+            "paper_id": "p1",
+            "title": "LGP-DETR: An end-to-end object detection model",
+            "authors": "Zhang San, Li Si",
+            "year": 2025,
+            "venue": "Measurement",
+            "doi": "10.1/x",
+            "url": "https://example.com/p",
+            "abstract": "摘要",
+            "source": "openalex",
+            "published_date": "2025-01-01",
+            "cited_by_count": 3,
+        }
+        annotate_citations([paper])  # 与真实路由行为一致：卡片数据带引用字段
+        result = {"papers": [paper], "total": 1, "time_range": "all"}
+
+        async def _mock_user():
+            return user
+
+        app.dependency_overrides[get_current_user] = _mock_user
+        try:
+            with patch(
+                "app.routers.search._academic_results", new=AsyncMock(return_value=result)
+            ), patch(
+                "app.routers.search._bookmarked_ids", new=AsyncMock(return_value=set())
+            ), TestClient(app) as client:
+                resp = client.get("/search/htmx?q=test&limit=5")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert resp.status_code == 200
+        assert "引用" in resp.text
+        assert "@article" in resp.text and "Measurement" in resp.text
+        assert "[J]." in resp.text
+        assert "data-cite-bibtex=" in resp.text
+        # 复制脚本只绑一次（htmx 多次换入不叠加监听器）
+        assert resp.text.count("window.__citeCopyBound = true") == 1

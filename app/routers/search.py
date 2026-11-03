@@ -16,6 +16,7 @@ from app.models.user import User
 from app.schemas.search import BookmarkCreate
 from app.services import search_service
 from app.services.browser_academic_search_service import get_browser_source_options
+from app.services.citation_export_service import annotate_citations
 from app.templating import templates
 
 logger = logging.getLogger(__name__)
@@ -68,7 +69,7 @@ async def _academic_results(
     browser_source: str | None = "x_mol",
     fresh: bool = False,
 ) -> dict:
-    return await search_service.search_academic(
+    result = await search_service.search_academic(
         q,
         limit,
         direction=direction if direction in VALID_DIRECTIONS else None,
@@ -79,6 +80,9 @@ async def _academic_results(
         browser_source=browser_source,
         fresh=fresh,
     )
+    # 引用格式导出（F1）：给每篇论文补 BibTeX / GB/T 7714 字段（卡片"引用"下拉用）
+    annotate_citations(result.get("papers") or [])
+    return result
 
 
 @router.get("/api")

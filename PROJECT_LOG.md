@@ -1,5 +1,15 @@
 # 项目修改日志
 
+## 2026-11-04 夜班自动优化 5：引用格式导出（F1 第一梯队）——搜索卡片一键复制 BibTeX / GB/T 7714
+
+来源：docs/PLAN-功能演进.md 第一梯队 F1（毕设论文刚需；字段全有，纯格式化+按钮）。
+
+- **新增 `citation_export_service.py`**：`paper_to_bibtex`（venue 有值 @article 否则 @misc；cite key=第一作者姓+年+标题首词，无作者退化标题+年）、`paper_to_gbt7714`（>3 作者取前 3 加"等"；[J]/[EB/OL] 分类；年份不重复出现）、`annotate_citations`（给论文 dict 就地补两字段）。缺字段永远有兜底输出不抛异常。
+- **接线**：`/search` 的 `_academic_results` 出口统一注记（API 与页面同步生效）；结果卡片右侧新增"引用"下拉——BibTeX 与 GB/T 7714 预览 + 一键复制按钮；复制脚本带 `__citeCopyBound` 守卫，htmx 反复换入不叠加监听器（页面级测试锁定）。
+- **验证**：ruff 全过；全量 pytest **823 passed**（+7：BibTeX 全字段/极简/日期取年、GB/T 期刊与电子资源/多作者"等"、annotate、搜索页下拉渲染与守卫）。
+- **未完全验证（如实记录）**：真实浏览器点击复制链路未走通——凌晨自动化测试把学术匿名池打到冷却（S2 429 老问题，OpenAlex 直连正常），搜索 0 结果导致真实卡片出不来；模板与数据通路已由页面级测试确定性覆盖，待白天来源恢复后人工点一次即可。GUI 脚本沉淀在 gui-test/gui_test_night5_cite.py（顺带修了直接开 htmx 片段 URL 导致 bootstrap 不存在的测试姿势问题——必须走 /search 完整页）。
+- **下轮建议**：等冷却过期重跑 gui_test_night5_cite.py 补真实点击验证；或进 F2（检索结果一键入库）。
+
 ## 2026-11-04 夜班自动优化 4：运行详情页接通执行时间线（request_id 关联 + 加列迁移）
 
 来源：夜班候选 c 的下半部分（上轮遗留：详情页 /qa-runs/{id} 此前看不到步骤明细）。
