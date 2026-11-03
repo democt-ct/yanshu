@@ -1,5 +1,14 @@
 # 项目修改日志
 
+## 2026-11-04 夜班自动优化 2：CDN 资产全部本地化（断网可用，12 处外链清零）
+
+来源：《docs/PLAN-架构与稳健性.md》模块 A 的止血部分（用户实测：容器 DNS 不通 CDN 曾致 marked 未定义→收尾中断→SSE 重连重跑）。
+
+- **落地**：base.html / chat.html 的全部 12 处 CDN 引用改为 `/static/vendor/` 本地路径——bootstrap css+bundle、bootstrap-icons（css+woff2/woff）、htmx、Alpine.js、marked、DOMPurify、highlight.js（css+js）、KaTeX（css+js+auto-render+**60 个字体文件**）。共 74 个文件 2.5MB，版本与原引用一致。模板外链数 grep 计数归零。
+- **下载过程实录**：宿主机 curl 可直连 jsdelivr（python urllib 的 TLS 会被重置，不可用）；KaTeX 字体列表里 `\r` 行尾导致首批全 0B，`tr -d '\r'` 后 60/60 成功——下载脚本类工作在 Git Bash 里要警惕 CRLF。
+- **验证**：ruff 全过；全量 pytest **810 passed**；Playwright **不打桩**真加载测试（新增 gui-test/gui_test_night2_vendor.py，与既有打桩测试的关键区别）：零控制台错误、marked/DOMPurify/hljs/katex/renderMathInElement/htmx/Alpine/bootstrap 全部就位、真实 marked+DOMPurify 渲染通过。DOMPurify 3.x 导出为函数而非对象，断言已按此修正。
+- **下轮建议**：候选 c——观测页展示 escalation_suggested 与 agent 工具步骤参数/结果数详情。
+
 ## 2026-11-04 夜班自动优化 1：智能体回答带引用卡（右栏来源卡接通）
 
 来源：输入区重构计划模块 C 的遗留项（工具结果→citations 映射）。
