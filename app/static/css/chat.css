@@ -284,6 +284,13 @@
     color: var(--chat-text);
 }
 
+/* 关闭符用纯字符：不依赖 bootstrap-icons CDN，图标字体加载失败时也点得到 */
+.chat-theme .rightbar-close-glyph {
+    font-size: 1.05rem;
+    line-height: 1;
+    font-weight: 600;
+}
+
 .chat-theme .rightbar-content {
     flex: 1;
     min-height: 0;
@@ -1103,16 +1110,50 @@
     margin-bottom: 0.4rem;
 }
 .chat-theme .chat-mode-hint.show { display: block; }
-/* 深度研究进行中的阶段行 */
+/* 深度研究进行中的阶段清单（逐条累积，不覆盖） */
 .chat-theme .chat-research-status {
-    font-size: 0.78rem;
-    color: var(--chat-text-secondary);
-    background: rgba(13, 110, 253, 0.05);
+    background: rgba(13, 110, 253, 0.04);
     border: 1px dashed var(--chat-border);
     border-radius: 8px;
-    padding: 0.35rem 0.55rem;
+    padding: 0.4rem 0.6rem;
     margin-bottom: 0.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
 }
+.chat-theme .chat-research-step {
+    font-size: 0.78rem;
+    line-height: 1.5;
+}
+.chat-theme .chat-research-step summary {
+    cursor: pointer;
+    color: var(--chat-text-secondary);
+    list-style: none;
+}
+.chat-theme .chat-research-step summary::-webkit-details-marker { display: none; }
+.chat-theme .chat-research-step summary::before {
+    content: '▸ ';
+    font-size: 0.7rem;
+    opacity: 0.6;
+}
+.chat-theme .chat-research-step[open] summary::before { content: '▾ '; }
+.chat-theme .chat-research-step-body {
+    margin: 0.15rem 0 0.2rem 1rem;
+    font-size: 0.72rem;
+    color: var(--chat-text-secondary);
+    opacity: 0.9;
+}
+.chat-theme .chat-research-step.active summary {
+    color: var(--chat-primary, #0d6efd);
+    font-weight: 500;
+}
+.chat-theme .chat-research-step.done summary {
+    color: #198754;
+    opacity: 0.85;
+}
+/* 失败/降级行：醒目但不刺眼（实时行与最终时间线共用配色语义） */
+.chat-theme .chat-research-step.failed summary { color: #ff8a80; }
+.chat-theme .chat-research-step.degraded summary { color: #ffd479; }
 /* 历史消息里的研究过程折叠面板 */
 .chat-theme .chat-research-details {
     margin-top: 0.45rem;
@@ -1121,3 +1162,62 @@
 }
 .chat-theme .chat-research-details summary { cursor: pointer; }
 .chat-theme .chat-research-details .research-meta-row { margin-top: 0.25rem; }
+
+/* 深度研究参数（篇数/时间范围/类型/仅顶刊）——仅深度模式显示 */
+.chat-theme .deep-params {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.9rem;
+    font-size: 0.75rem;
+    color: var(--chat-text-secondary);
+    margin-bottom: 0.4rem;
+}
+.chat-theme .deep-params[hidden] { display: none; }
+.chat-theme .deep-params select {
+    font-size: 0.75rem;
+    border: 1px solid var(--chat-border);
+    border-radius: 0.35rem;
+    padding: 0.1rem 0.3rem;
+    background: #fff;
+}
+.chat-theme .deep-params-check { display: inline-flex; align-items: center; gap: 0.25rem; }
+
+/* 深度研究报告导出入口 */
+.chat-theme .report-export-btn { font-size: 0.72rem; }
+
+/* 执行时间线：每步一行，左侧阶段名、右侧耗时；异常状态用颜色点出。
+   （行本身保持原始数据，逐步详情在观测页查看，不在聊天气泡里二次加工） */
+.chat-theme .pipeline-step {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+}
+.chat-theme .pipeline-step .step-name { flex: 1 1 auto; }
+.chat-theme .pipeline-step .step-ms {
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+}
+.chat-theme .pipeline-step .step-error {
+    color: #ff8a80;
+    word-break: break-all;
+}
+.chat-theme .pipeline-step.failed .step-name,
+.chat-theme .pipeline-step.timeout .step-name { color: #ff8a80; }
+.chat-theme .pipeline-step.degraded .step-name { color: #ffd479; }
+/* 结束后的「执行过程」折叠面板：默认收起，展开看原始步骤行 */
+.chat-theme details.pipeline-steps-panel > summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--chat-text-secondary);
+    list-style: none;
+}
+.chat-theme details.pipeline-steps-panel > summary::-webkit-details-marker { display: none; }
+.chat-theme details.pipeline-steps-panel > summary::before {
+    content: '▸ ';
+    font-size: 0.7rem;
+    opacity: 0.6;
+}
+.chat-theme details.pipeline-steps-panel[open] > summary::before { content: '▾ '; }
+.chat-theme details.pipeline-steps-panel .chat-research-step { margin-top: 0.15rem; }

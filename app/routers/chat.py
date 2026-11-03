@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, Coroutine
 from datetime import datetime
 from pathlib import Path as _Path
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from fastapi import (
@@ -25,12 +26,14 @@ from fastapi import (
     status,
 )
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.constants_questions import get_random_quick_questions
 from app.database import AsyncSessionLocal, get_db
 from app.dependencies import get_current_user
+from app.models.message import Message
 from app.models.recommendation import RecommendedPaper
 from app.models.user import User
 from app.schemas.chat import ConversationCreate
@@ -49,7 +52,9 @@ from app.services.deep_research_service import (
     compress_evidence,
     plan_research,
     retrieve_evidence,
+    screen_papers,
     stream_report,
+    time_range_to_year_from,
 )
 from app.services.embedding_service import embed_texts
 from app.services.intent_service import (
@@ -59,6 +64,7 @@ from app.services.intent_service import (
     is_recommendation_request,
     retrieval_plan_to_intent_decision,
 )
+from app.services.pipeline_observability import PipelineRecorder
 from app.services.qa_run_service import (
     STATUS_CACHED,
     STATUS_COMPLETED,
@@ -71,6 +77,7 @@ from app.services.qa_run_service import (
 )
 from app.services.rag_service import (
     LLMStreamError,
+    _retrieve_academic,
     build_citations_list,
     retrieve_context,
     retrieve_full_document,
@@ -82,6 +89,9 @@ from app.services.rate_limit_service import (
     check_stream_rate_limit,
 )
 from app.services.recommendation_service import _parse_year, get_recommended_papers
+from app.services.report_export_service import markdown_to_docx
+from app.services.search_service import top_text_relevance
+from app.services.stage_timer import record
 from app.services.stop_signal_service import StopSignal, get_stop_signal_service
 from app.templating import templates
 
@@ -588,6 +598,8 @@ async def _stream_answer_for_conversation(
     intent_category: str | None = None,
     question_type: str | None = None,
     retrieval_notice: str | None = None,
+    trace: list[dict[str, Any]] | None = None,
+    pipeline_recorder: PipelineRecorder | None = None,
 ) -> AsyncGenerator[str, None]:
     """为指定会话流式生成回答并持久化助手消息。
 
@@ -623,6 +635,7 @@ async def _stream_answer_for_conversation(
             _mark_first_token()
             yield f"data: {json.dumps(retrieval_notice, ensure_ascii=False)}\n\n"
 
+        generate_started = time.perf_counter()
         async for token in stream_answer(
             query,
             local_items,
@@ -644,6 +657,15 @@ async def _stream_answer_for_conversation(
             _mark_first_token()
             full_answer += token
             yield f"data: {json.dumps(token, ensure_ascii=False)}\n\n"
+
+        # 观测：生成段耗时。stream_answer 内部含生成后校验，校验耗时已单独记在
+        # run_info["validate_ms"]，这里扣掉，避免时间线上同一段时间被算两次。
+        if run_info is not None:
+            loop_ms = int((time.perf_counter() - generate_started) * 1000)
+            run_info["generate_ms"] = max(0, loop_ms - int(run_info.get("validate_ms") or 0))
+            # 供时间线展开详情使用
+            run_info["model"] = settings.llm_model
+            run_info["answer_chars"] = len(full_answer)
 
         # stream_answer 也会自行检测停止信号；生成器正常结束后再次检查，
         # 以便正确标记用户主动停止的部分回答。
@@ -688,12 +710,26 @@ async def _stream_answer_for_conversation(
                         answer_to_save,
                         citations=citations,
                         request_id=run_info.get("request_id") if run_info else None,
+                        meta={
+                            "mode": "chat",
+                            "trace": trace or [],
+                            # 刷新后还能回看每步耗时。此处 persist_ms 尚未产生
+                            # （落库本身就是这一步），历史视图会少一条 persist。
+                            "pipeline_steps": (
+                                pipeline_recorder.collect() if pipeline_recorder else []
+                            ),
+                        },
                     )
 
             try:
                 # 客户端断连/用户停止会取消当前生成器；屏蔽取消，保证带
                 # "（生成已停止）"标记的部分回答一定落库，落库完成后取消语义继续向上传递
+                persist_started = time.perf_counter()
                 saved_msg = await _complete_despite_cancellation(_persist_answer())
+                if run_info is not None:
+                    run_info["persist_ms"] = int(
+                        (time.perf_counter() - persist_started) * 1000
+                    )
                 # 下发消息 ID：前端为回答挂"存入知识库"按钮（问答沉淀入口）
                 if saved_msg is not None and not generation_failed and not stopped_by_user:
                     yield (
@@ -745,6 +781,19 @@ async def _stream_answer_for_conversation(
             yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
         if citations:
             yield f"data: [CITATIONS] {json.dumps(citations, ensure_ascii=False)}\n\n"
+        # 执行时间线：落库之后才发，这样 persist 这一步的耗时也在里面
+        if pipeline_recorder is not None:
+            pipeline_steps = pipeline_recorder.collect()
+            if pipeline_steps:
+                yield "data: [STEPS] " + json.dumps(
+                    {
+                        "total_ms": int(
+                            (time.perf_counter() - pipeline_recorder.started) * 1000
+                        ),
+                        "steps": pipeline_steps,
+                    },
+                    ensure_ascii=False,
+                ) + "\n\n"
         yield "data: [DONE]\n\n"
 
 
@@ -1003,6 +1052,11 @@ async def chat_stream_with_history(
     request_id: str | None = Query(None, description="前端生成的唯一请求 ID，用于停止生成"),
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
     mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究"),
+    trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
+    paper_limit: int = Query(5, ge=3, le=20, description="深度研究：精选篇数"),
+    deep_range: str = Query("2y", description="深度研究：时间范围 2y/5y/all"),
+    deep_top_venues: bool = Query(True, description="深度研究：仅顶刊顶会"),
+    deep_screen_mode: str = Query("survey", description="深度研究：survey 主题综述 / dataset 数据集调研"),
     current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """SSE 流式问答接口（保存用户消息与助手回答）。
@@ -1033,6 +1087,10 @@ async def chat_stream_with_history(
             request=request,
             conversation_id=conversation_id,
             query=query,
+            paper_limit=paper_limit,
+            deep_range=deep_range,
+            deep_top_venues=deep_top_venues,
+            deep_screen_mode=deep_screen_mode,
             current_user=current_user,
             document_ids=document_ids,
             include_web=include_web,
@@ -1041,6 +1099,7 @@ async def chat_stream_with_history(
             skip_user_message=skip_user_message,
             stop_signal=stop_signal,
             mode=mode,
+            trace_enabled=trace,
         ),
         effective_request_id,
     )
@@ -1048,6 +1107,16 @@ async def chat_stream_with_history(
 
 def _sse_research_event(payload: dict[str, Any]) -> str:
     return f"data: [RESEARCH] {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _trace_event(
+    trace: list[dict[str, Any]], payload: dict[str, Any], enabled: bool
+) -> str | None:
+    """统一链路事件：记录并返回 SSE 帧；未启用 trace 时不发（兼容旧前端）。"""
+    if not enabled:
+        return None
+    trace.append(payload)
+    return f"data: [TRACE] {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 def _deep_research_meta(
@@ -1087,6 +1156,32 @@ async def _persist_deep_research_message(
         )
 
 
+_DEEP_PHASE_STAGES = {"planning": "plan", "retrieving": "retrieve", "writing": "write"}
+
+
+def _sync_deep_phases_to_recorder(
+    recorder: PipelineRecorder | None, phases: list[dict[str, Any]]
+) -> None:
+    """把深度研究已测得的 phases 转成时间线步骤（只转真实测量值，不造假）。"""
+    if recorder is None:
+        return
+    recorder.steps.clear()
+    for phase in phases:
+        name = _DEEP_PHASE_STAGES.get(str(phase.get("phase")), str(phase.get("phase") or "unknown"))
+        meta: dict[str, Any] = {}
+        if phase.get("fallback") is not None:
+            meta["fallback"] = bool(phase.get("fallback"))
+        if phase.get("sources"):
+            meta["sources"] = len(phase["sources"])
+        record(
+            recorder.steps,
+            name,
+            float(phase.get("elapsed_ms") or 0),
+            status=str(phase.get("status") or "ok"),
+            **meta,
+        )
+
+
 async def _deep_research_event_stream(
     *,
     conversation_id: UUID,
@@ -1095,6 +1190,11 @@ async def _deep_research_event_stream(
     effective_request_id: str,
     skip_user_message: bool,
     stop_signal: StopSignal,
+    recorder: PipelineRecorder | None = None,
+    paper_limit: int = 5,
+    deep_range: str = "2y",
+    deep_top_venues: bool = True,
+    deep_screen_mode: str = "survey",
 ) -> AsyncGenerator[str, None]:
     """深度研究 SSE 编排：规划 → 并行检索 → 压缩 → 流式撰写 → 落库。"""
     run_info = await _new_qa_run_info(
@@ -1102,6 +1202,9 @@ async def _deep_research_event_stream(
     )
     run_info["intent_category"] = "literature"
     run_info["answer_mode"] = "deep_research"
+    # 观测：phases 里的规划/检索/撰写耗时是真实测量值，结束时转成步骤
+    if recorder is not None:
+        recorder.attach_run_info(run_info)
 
     started = time.perf_counter()
     phases: list[dict[str, Any]] = []
@@ -1118,6 +1221,7 @@ async def _deep_research_event_stream(
         async with AsyncSessionLocal() as db:
             conversation = await get_conversation(db, conversation_id, current_user.id)
             if conversation is None:
+                run_info["error_stage"] = "conversation"
                 yield "data: [ERROR] 会话不存在\n\n"
                 yield "data: [DONE]\n\n"
                 return
@@ -1150,6 +1254,7 @@ async def _deep_research_event_stream(
                 user_id=current_user.id,
                 queries=plan["queries"],
                 research_direction=current_user.research_direction,
+                time_range=deep_range,
             )
             source_stats = evidence["source_stats"]
             phases.append(
@@ -1160,8 +1265,53 @@ async def _deep_research_event_stream(
                 }
             )
 
-            # 3) 证据压缩（去重、限量、编号与引用对齐）
-            compressed = compress_evidence(evidence["local_items"], evidence["web_papers"])
+            # 2.5) 文献精选（PLAN 阶段 5.2）：硬过滤 + 批量判摘要，一次调用判全部候选。
+            # 筛选是增强而非硬门槛：未选出任何一篇时回退用未筛选候选，避免空报告。
+            yield _sse_research_event(
+                {"phase": "screening", "detail": "正在精选文献（年份/期刊硬过滤 + 批量语义匹配）…"}
+            )
+            screening = await screen_papers(
+                query,
+                evidence.get("web_papers") or [],
+                limit=paper_limit,
+                year_from=time_range_to_year_from(deep_range),
+                top_venues_only=deep_top_venues,
+                mode=deep_screen_mode,
+                research_direction=current_user.research_direction,
+            )
+            screened_papers = [item["paper"] for item in screening["selected"]]
+            for item in screening["selected"]:
+                item["paper"]["match_reason"] = item["reason"]
+                if item.get("datasets"):
+                    item["paper"]["datasets"] = item["datasets"]
+            phases.append(
+                {
+                    "phase": "screening",
+                    "elapsed_ms": screening["elapsed_ms"],
+                    "stats": screening["stats"],
+                    "fallback": screening["fallback"],
+                }
+            )
+            yield _sse_research_event(
+                {
+                    "phase": "screened",
+                    "detail": (
+                        f"文献精选完成：候选 {screening['stats'].get('input', 0)} → "
+                        f"硬过滤后 {screening['stats'].get('candidates', 0)} → "
+                        f"精选 {screening['stats'].get('matched', 0)} 篇"
+                        + ("（LLM 暂不可用，按年份回退）" if screening["fallback"] else "")
+                    ),
+                    "stats": screening["stats"],
+                    "fallback": screening["fallback"],
+                }
+            )
+
+            # 3) 证据压缩（去重、限量、编号与引用对齐）：优先使用精选文献
+            compressed = compress_evidence(
+                evidence["local_items"],
+                screened_papers or evidence.get("web_papers") or [],
+                evidence.get("general_results") or [],
+            )
             citations = compressed["citations"]
             stats = compressed["stats"]
             run_info.update(
@@ -1176,9 +1326,13 @@ async def _deep_research_event_stream(
                     "detail": (
                         f"已获得证据：本地 {stats['local_documents']} 篇 · "
                         f"Wiki {stats['wiki_pages']} 页 · "
-                        f"公开摘要 {stats['public_abstracts']} 篇"
+                        f"公开论文 {stats['public_abstracts']} 篇"
+                        f"（题录 {stats['public_metadata_only']} 篇、"
+                        f"网页 {stats['web_pages']} 条）"
                     ),
                     "stats": stats,
+                    # 源级状态：每个检索通道成功/失败/结果数（展开可见）
+                    "sources": source_stats,
                 }
             )
             # 会话标记为研究型（历史列表图标区分）
@@ -1188,14 +1342,18 @@ async def _deep_research_event_stream(
             report = "未检索到与当前主题匹配的本地或公开资料，请调整主题后重试。"
             status = STATUS_FAILED
             error = report
+            run_info["error_stage"] = "retrieval"
             yield f"data: [ERROR] {report}\n\n"
         else:
-            # 4) 流式撰写（DB 会话已关闭，不占用连接）
+            # 4) 流式撰写（DB 会话已关闭，不占用连接）；数据集模式要求附数据集清单
             yield _sse_research_event({"phase": "writing", "detail": "正在撰写综述…"})
             writing_started = time.perf_counter()
             try:
                 async for token in stream_report(
-                    query, compressed["context_text"], stop_signal=stop_signal
+                    query,
+                    compressed["context_text"],
+                    mode=deep_screen_mode,
+                    stop_signal=stop_signal,
                 ):
                     report += token
                     yield f"data: {json.dumps(token, ensure_ascii=False)}\n\n"
@@ -1239,6 +1397,7 @@ async def _deep_research_event_stream(
                     }
                 )
 
+        _sync_deep_phases_to_recorder(recorder, phases)
         meta = _deep_research_meta(plan, phases, stats, source_stats, started)
         message = await _persist_deep_research_message(
             conversation_id=conversation_id,
@@ -1256,14 +1415,35 @@ async def _deep_research_event_stream(
         yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
     except asyncio.CancelledError:
+        # 断连/停止：把已测得的阶段同步进时间线再传播取消
+        _sync_deep_phases_to_recorder(recorder, phases)
         raise
     except Exception:
         logger.exception("deep research stream failed")
         error_text = "研究任务执行失败，请稍后重试。"
+        run_info["error_stage"] = "pipeline"
+        _sync_deep_phases_to_recorder(recorder, phases)
         yield f"data: [ERROR] {error_text}\n\n"
         run_payload = await _finalize_qa_run(run_info, STATUS_FAILED, error_text)
         yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
+
+
+def _evidence_all_metadata_only(
+    local_items: list[Any],
+    web_papers: list[dict[str, Any]],
+    general_web_results: list[dict[str, Any]],
+) -> bool:
+    """证据准入闸门（PLAN 阶段 3.1）：是否"只找到候选文献、没有任何可引用内容"。
+
+    metadata 级证据 = 只有标题/作者/DOI 的论文条目（无摘要、无正文、无 Wiki）。
+    这种证据只够"发现论文"，不够支撑结论——照常生成就是在编造。
+    """
+    if local_items or general_web_results:
+        return False
+    if not web_papers:
+        return False
+    return not any(str(p.get("abstract") or "").strip() for p in web_papers)
 
 
 async def _qa_event_stream(
@@ -1279,6 +1459,72 @@ async def _qa_event_stream(
     skip_user_message: bool,
     stop_signal: StopSignal,
     mode: str = "chat",
+    trace_enabled: bool = False,
+    paper_limit: int = 5,
+    deep_range: str = "2y",
+    deep_top_venues: bool = True,
+    deep_screen_mode: str = "survey",
+) -> AsyncGenerator[str, None]:
+    """问答 SSE 入口：本层只负责可观测（阶段耗时落库），编排在 inner。
+
+    包一层而不是把 recorder 塞进原函数，是为了让早退分支（澄清、推荐、
+    检索失败）和断连取消都走同一个 finally——漏掉任何一条路，
+    观测数据就会有缺口，而这正是本轮要修的问题。
+    """
+    recorder = PipelineRecorder(
+        user_id=current_user.id,
+        # 深度研究是独立任务形态，不能记成"问答"——否则观测页会出现
+        # 「问答 · 完成 · 0 步」的幽灵记录（耗时却是整段研究的）。
+        kind="deep_search" if mode == "deep" else "qa",
+        input_summary=query,
+    )
+    try:
+        async for chunk in _qa_event_stream_inner(
+            request=request,
+            conversation_id=conversation_id,
+            query=query,
+            current_user=current_user,
+            document_ids=document_ids,
+            include_web=include_web,
+            rewrite_query=rewrite_query,
+            effective_request_id=effective_request_id,
+            skip_user_message=skip_user_message,
+            stop_signal=stop_signal,
+            mode=mode,
+            trace_enabled=trace_enabled,
+            recorder=recorder,
+            paper_limit=paper_limit,
+            deep_range=deep_range,
+            deep_top_venues=deep_top_venues,
+            deep_screen_mode=deep_screen_mode,
+        ):
+            yield chunk
+    finally:
+        if stop_signal is not None and stop_signal.is_set():
+            recorder.mark_stopped()
+        # 客户端断连会取消本生成器，落库要屏蔽取消，否则观测数据随连接一起丢
+        await _complete_despite_cancellation(recorder.finish())
+
+
+async def _qa_event_stream_inner(
+    *,
+    request: Request,
+    conversation_id: UUID,
+    query: str,
+    current_user: User,
+    document_ids: list[UUID] | None,
+    include_web: bool,
+    rewrite_query: bool,
+    effective_request_id: str,
+    skip_user_message: bool,
+    stop_signal: StopSignal,
+    mode: str = "chat",
+    trace_enabled: bool = False,
+    recorder: PipelineRecorder,
+    paper_limit: int = 5,
+    deep_range: str = "2y",
+    deep_top_venues: bool = True,
+    deep_screen_mode: str = "survey",
 ) -> AsyncGenerator[str, None]:
     """问答统一 SSE 编排：分析 → 检索 → 生成 → 落库（全系统唯一流水线）。
 
@@ -1295,17 +1541,28 @@ async def _qa_event_stream(
             effective_request_id=effective_request_id,
             skip_user_message=skip_user_message,
             stop_signal=stop_signal,
+            recorder=recorder,
+            paper_limit=paper_limit,
+            deep_range=deep_range,
+            deep_top_venues=deep_top_venues,
+            deep_screen_mode=deep_screen_mode,
         ):
             yield chunk
         return
 
+    # 统一链路事件：快速问答模式的执行轨迹（意图 → 检索 → 生成），
+    # 启用 trace 时实时下发，并随助手消息持久化供历史回看。
+    trace: list[dict[str, Any]] = []
     # 问答观测：贯穿检索→生成→落库的运行记录字段
     run_info = await _new_qa_run_info(
         effective_request_id, conversation_id, query, include_web, current_user
     )
+    # 观测：生成/校验/落库三段的时间在下层写进 run_info，结束时统一转成步骤
+    recorder.attach_run_info(run_info)
     async with AsyncSessionLocal() as db:
         conversation = await get_conversation(db, conversation_id, current_user.id)
         if conversation is None:
+            run_info["error_stage"] = "conversation"
             yield "data: [ERROR] 会话不存在\n\n"
             yield "data: [DONE]\n\n"
             return
@@ -1323,6 +1580,7 @@ async def _qa_event_stream(
 
         # 投机 embedding：与意图分析（灰色地带最长 5s）并行。先对原始问题起任务，
         # 分析后的检索 query 与其不一致时（LLM 解析了指代）取消重嵌。
+        embed_started = time.perf_counter()
         embed_task = asyncio.ensure_future(embed_texts([query]))
 
         def _consume_embed_failure(task: asyncio.Future) -> None:
@@ -1332,6 +1590,21 @@ async def _qa_event_stream(
 
         embed_task.add_done_callback(_consume_embed_failure)
 
+        # 实时进度：灰区问题要付 10 秒 LLM 分析（实测），开始前必须先给反馈，
+        # 否则用户在整段分析期间看不到任何动静（PLAN §10-7 的体感修复）。
+        intent_running_trace = _trace_event(
+            trace,
+            {
+                "phase": "intent",
+                "step": "intent",
+                "status": "running",
+                "detail": "正在理解问题…",
+            },
+            trace_enabled,
+        )
+        if intent_running_trace:
+            yield intent_running_trace
+        intent_started = time.perf_counter()
         query_analysis, plan = await analyze_query(
             query,
             include_web=include_web,
@@ -1340,9 +1613,54 @@ async def _qa_event_stream(
             previous_messages=previous_messages,
         )
         intent = retrieval_plan_to_intent_decision(plan)
+        # 观测：意图段耗时 + 走规则还是 LLM（阶段 2 的缓存 key 改造要看这个比例）
+        intent_meta = {
+            "route": getattr(plan, "analysis_route", "unknown"),
+            "category": intent.category,
+            "answer_mode": intent.answer_mode,
+            "question_type": plan.question_type,
+        }
+        if plan.retrieval_query and plan.retrieval_query != query:
+            intent_meta["retrieval_query"] = plan.retrieval_query[:80]
+        record(recorder.steps, "intent", (time.perf_counter() - intent_started) * 1000, **intent_meta)
 
+        # 路由审计：记录对话行为、任务类型和策略判定，便于持续收集
+        # "other/澄清" 样本，而不是靠事后猜为什么走错。
+        logger.info(
+            "问答路由 act=%s type=%s category=%s reason=%s query=%s",
+            plan.dialogue_act,
+            plan.question_type,
+            intent.category,
+            plan.reason,
+            query[:60],
+        )
         run_info["intent_category"] = intent.category
         run_info["answer_mode"] = intent.answer_mode
+        # 链路事件：意图识别结果（问题类型 / 回答模式 / 检索策略）
+        intent_trace = _trace_event(
+            trace,
+            {
+                "phase": "intent",
+                "step": "intent",
+                "status": "ok",
+                "detail": (
+                    f"意图：{intent.category} · 回答模式：{intent.answer_mode}"
+                ),
+                "meta": {
+                    "category": intent.category,
+                    "answer_mode": intent.answer_mode,
+                    "question_type": plan.question_type,
+                    "use_local_docs": plan.use_local_docs,
+                    "use_academic_search": plan.use_academic_search,
+                    "use_wiki": plan.use_wiki,
+                    "use_full_document": plan.use_full_document,
+                    "use_general_web": plan.use_general_web,
+                },
+            },
+            trace_enabled,
+        )
+        if intent_trace:
+            yield intent_trace
 
         needs_query_vectors = not plan.use_full_document and (
             plan.use_local_docs or plan.use_academic_search
@@ -1366,6 +1684,7 @@ async def _qa_event_stream(
                         "assistant",
                         f"> 🤔 **需要澄清**：{clarification_text}",
                         request_id=effective_request_id,
+                        meta={"mode": "chat", "trace": trace or []},
                     )
             except Exception:
                 logger.exception("保存澄清消息失败")
@@ -1446,7 +1765,7 @@ async def _qa_event_stream(
                 limit=5,
                 strict=True,
                 prefer_recent=prefer_recent,
-                refresh=bool(explicit_topic),
+                refresh=bool(explicit_topic or has_context),
                 stats=recommendation_stats,
             )
             run_payload = await _complete_despite_cancellation(
@@ -1479,9 +1798,50 @@ async def _qa_event_stream(
             deep_reading_context, doc_title = await retrieve_full_document(
                 db, effective_document_ids or [], current_user.id
             )
+            full_doc_trace = _trace_event(
+                trace,
+                {
+                    "phase": "retrieval",
+                    "step": "full_document",
+                    "status": "ok" if deep_reading_context else "failed",
+                    "detail": (
+                        f"精读：已读取《{doc_title}》全文"
+                        if deep_reading_context
+                        else "精读：未能读取全文，将按常规方式回答"
+                    ),
+                    "meta": {
+                        "document_ids": [
+                            str(doc_id) for doc_id in (effective_document_ids or [])
+                        ],
+                        "chars": len(deep_reading_context or ""),
+                    },
+                },
+                trace_enabled,
+            )
+            if full_doc_trace:
+                yield full_doc_trace
             yield "data: [STATUS] 正在生成精读分析...\n\n"
         elif plan.use_local_docs or plan.use_academic_search:
             try:
+                # 实时进度：检索段实测 11.5s（含未命中缓存的学术抓取），
+                # 先发 running 让上方进度框马上出现"正在检索"这一行，
+                # 随后的 [STATUS] 才会更新到这一行而不是上一步
+                retrieval_running_trace = _trace_event(
+                    trace,
+                    {
+                        "phase": "retrieval",
+                        "step": "retrieval",
+                        "status": "running",
+                        "detail": (
+                            "正在检索本地文献与联网论文…"
+                            if plan.use_academic_search
+                            else "正在检索本地文献…"
+                        ),
+                    },
+                    trace_enabled,
+                )
+                if retrieval_running_trace:
+                    yield retrieval_running_trace
                 if plan.use_academic_search:
                     yield "data: [STATUS] 正在检索本地文档与相关论文...\n\n"
                 else:
@@ -1495,6 +1855,7 @@ async def _qa_event_stream(
                 # 检索 query 与投机 embedding 文本不一致（LLM 解析了指代）时重嵌
                 if effective_retrieval_query != query:
                     embed_task.cancel()
+                    embed_started = time.perf_counter()
                     embed_task = asyncio.ensure_future(
                         embed_texts([effective_retrieval_query])
                     )
@@ -1509,6 +1870,14 @@ async def _qa_event_stream(
                         effective_retrieval_query[:60],
                     )
                     query_vectors = None
+                # 观测：embedding 与意图分析并行，耗时从任务创建算起才对得上墙钟
+                record(
+                    recorder.steps,
+                    "embed",
+                    (time.perf_counter() - embed_started) * 1000,
+                    degraded=query_vectors is None,
+                    parallel_with_intent=True,
+                )
                 retrieval_status: dict[str, Any] = {}
                 local_items, web_papers = await retrieve_context(
                     db,
@@ -1525,6 +1894,21 @@ async def _qa_event_stream(
                     retrieval_status=retrieval_status,
                 )
                 run_info["retrieve_ms"] = int((time.perf_counter() - retrieve_start) * 1000)
+                # 观测：检索段（含本地向量 + 学术源并行抓取），源级耗时在
+                # source_statuses[].elapsed_ms 里，这里只记整段
+                # 观测：检索段（本地向量 + 学术源并行抓取）。chunks/wiki 分开记，
+                # 附命中标题供前端展开查看（count_local_items 返回 (chunks, wiki) 元组）
+                ret_chunks, ret_wiki = count_local_items(local_items)
+                record(
+                    recorder.steps,
+                    "retrieve",
+                    run_info["retrieve_ms"],
+                    chunks=ret_chunks,
+                    wiki=ret_wiki,
+                    web_papers=len(web_papers),
+                    academic=bool(plan.use_academic_search),
+                    titles=build_context_titles(local_items, web_papers, [])[:5],
+                )
                 if retrieval_status.get("embedding_degraded"):
                     # 降级对用户可见（回答前附说明）并写入观测记录
                     run_info["retrieval_degraded"] = True
@@ -1540,12 +1924,70 @@ async def _qa_event_stream(
                 yield "data: [DONE]\n\n"
                 await stop_signal_service.unregister(effective_request_id)
                 return
+            # 联网触发阈值（PLAN 3.2）：策略层只开了本地检索、但本地证据
+            # top1 相关性低于阈值时，自动补一轮学术联网检索。默认关闭
+            # （RAG_WEB_TRIGGER_SCORE=0），阈值待实测分数分布后由用户定。
+            if (
+                settings.rag_web_trigger_score > 0
+                and include_web
+                and plan.use_local_docs
+                and not plan.use_academic_search
+                and not plan.use_full_document
+            ):
+                trigger_started = time.perf_counter()
+                top1 = top_text_relevance(
+                    [getattr(c, "content", "") for c in local_items], effective_retrieval_query
+                )
+                if top1 < settings.rag_web_trigger_score:
+                    yield "data: [STATUS] 本地证据不足，正在联网补充检索...\n\n"
+                    web_papers = web_papers + await _retrieve_academic(
+                        effective_retrieval_query,
+                        limit=3,
+                        research_direction=current_user.research_direction,
+                    )
+                    record(
+                        recorder.steps,
+                        "web_trigger",
+                        (time.perf_counter() - trigger_started) * 1000,
+                        status="degraded",
+                        top1_score=top1,
+                        threshold=settings.rag_web_trigger_score,
+                        added_papers=len(web_papers),
+                    )
+                    trigger_trace = _trace_event(
+                        trace,
+                        {
+                            "phase": "retrieval",
+                            "step": "web_trigger",
+                            "status": "ok",
+                            "detail": f"本地证据不足（top1={top1} < {settings.rag_web_trigger_score}），已自动联网补充",
+                            "meta": {"top1": top1, "threshold": settings.rag_web_trigger_score},
+                        },
+                        trace_enabled,
+                    )
+                    if trigger_trace:
+                        yield trigger_trace
+                    _fill_retrieval_stats(
+                        run_info,
+                        local_items,
+                        web_papers,
+                        general_web_results,
+                        use_knowledge_base=use_knowledge_base,
+                        deep_reading_context=deep_reading_context,
+                    )
         else:
             embed_task.cancel()
         if plan.use_general_web:
             yield "data: [STATUS] 正在联网检索资料...\n\n"
+            general_web_started = time.perf_counter()
             general_web_results = await retrieve_general_web_results(
                 effective_retrieval_query, limit=3
+            )
+            record(
+                recorder.steps,
+                "general_web",
+                (time.perf_counter() - general_web_started) * 1000,
+                results=len(general_web_results),
             )
         if use_knowledge_base and not plan.use_full_document:
             yield "data: [STATUS] 正在生成回答...\n\n"
@@ -1559,6 +2001,104 @@ async def _qa_event_stream(
             use_knowledge_base=use_knowledge_base,
             deep_reading_context=deep_reading_context,
         )
+        # 统一链路事件：检索结果概览（含各通道命中数与降级状态）
+        retrieval_trace = _trace_event(
+            trace,
+            {
+                "phase": "retrieval",
+                "step": "retrieval",
+                "status": "degraded" if run_info.get("retrieval_degraded") else "ok",
+                "detail": (
+                    f"检索完成：本地 {run_info.get('chunks_count', 0)} 块 · "
+                    f"Wiki {run_info.get('wiki_count', 0)} 页 · "
+                    f"联网论文 {run_info.get('web_papers_count', 0)} 篇 · "
+                    f"网页 {run_info.get('general_web_count', 0)} 条"
+                ),
+                "meta": {
+                    "chunks_count": run_info.get("chunks_count", 0),
+                    "wiki_count": run_info.get("wiki_count", 0),
+                    "web_papers_count": run_info.get("web_papers_count", 0),
+                    "general_web_count": run_info.get("general_web_count", 0),
+                    "retrieve_ms": run_info.get("retrieve_ms"),
+                    "embedding_degraded": bool(run_info.get("retrieval_degraded")),
+                },
+            },
+            trace_enabled,
+        )
+        if retrieval_trace:
+            yield retrieval_trace
+        # 证据准入闸门（PLAN 3.1）：证据全为 metadata 级（只有题录、无摘要正文）时
+        # 不硬答，明说只找到候选文献。宁可不回答，也不在没有依据的情况下编造。
+        if (
+            use_knowledge_base
+            and not plan.use_full_document
+            and not deep_reading_context
+            and _evidence_all_metadata_only(local_items, web_papers, general_web_results)
+        ):
+            gate_text = (
+                "只找到了候选文献（仅有标题等基本信息，未能获取摘要或正文），"
+                "暂时无法给出有依据的回答。建议：\n"
+                "- 换一个更具体的问法再试；\n"
+                "- 或在文献库上传相关文献后针对它们提问。\n\n"
+                "找到的候选文献：\n"
+                + "\n".join(
+                    f"- {p.get('title', '')}" for p in web_papers[:5] if p.get("title")
+                )
+            )
+            record(
+                recorder.steps,
+                "evidence_gate",
+                0,
+                status="degraded",
+                metadata_only_papers=len(web_papers),
+            )
+            gate_trace = _trace_event(
+                trace,
+                {
+                    "phase": "retrieval",
+                    "step": "evidence_gate",
+                    "status": "degraded",
+                    "detail": "证据全为题录级（无摘要/正文），跳过生成，明示不足",
+                    "meta": {"candidates": len(web_papers)},
+                },
+                trace_enabled,
+            )
+            if gate_trace:
+                yield gate_trace
+            try:
+                async with AsyncSessionLocal() as _gate_db:
+                    await add_message(
+                        _gate_db,
+                        conversation_id,
+                        "assistant",
+                        gate_text,
+                        request_id=effective_request_id,
+                        meta={"mode": "chat", "trace": trace or [], "evidence_gate": "metadata_only"},
+                    )
+            except Exception:
+                logger.exception("保存证据不足说明失败")
+            run_info["no_context"] = True
+            run_payload = await _complete_despite_cancellation(
+                _finalize_qa_run(run_info, STATUS_COMPLETED)
+            )
+            yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+            await stop_signal_service.unregister(effective_request_id)
+            return
+        # 统一链路事件：生成开始（模式与模型对用户可见）
+        generation_trace = _trace_event(
+            trace,
+            {
+                "phase": "generation",
+                "step": "generation",
+                "status": "running",
+                "detail": f"生成回答（{intent.answer_mode} · {settings.llm_model}）",
+                "meta": {"answer_mode": intent.answer_mode, "model": settings.llm_model},
+            },
+            trace_enabled,
+        )
+        if generation_trace:
+            yield generation_trace
         # 仅对 knowledge 类且无历史对话的独立问答做缓存；上下文相关问题不缓存
         cache_key: str | None = None
         if (
@@ -1588,6 +2128,7 @@ async def _qa_event_stream(
                             "assistant",
                             cached_answer_text,
                             request_id=effective_request_id,
+                            meta={"mode": "chat", "trace": trace or [], "cache_hit": True},
                         )
                 except Exception:
                     logger.exception("保存缓存回答失败")
@@ -1620,6 +2161,8 @@ async def _qa_event_stream(
             retrieval_notice=(
                 DEGRADED_RETRIEVAL_NOTICE if run_info.get("retrieval_degraded") else None
             ),
+            trace=trace,
+            pipeline_recorder=recorder,
         ):
             yield chunk
     finally:
@@ -1639,6 +2182,11 @@ async def chat_stream(
     request_id: str | None = Query(None, description="前端生成的唯一请求 ID，用于停止生成"),
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
     mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究"),
+    trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
+    paper_limit: int = Query(5, ge=3, le=20, description="深度研究：精选篇数"),
+    deep_range: str = Query("2y", description="深度研究：时间范围 2y/5y/all"),
+    deep_top_venues: bool = Query(True, description="深度研究：仅顶刊顶会"),
+    deep_screen_mode: str = Query("survey", description="深度研究：survey 主题综述 / dataset 数据集调研"),
     current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """向后兼容的 SSE 流式接口：自动创建新会话并保存问答记录。
@@ -1674,6 +2222,11 @@ async def chat_stream(
             skip_user_message=skip_user_message,
             stop_signal=stop_signal,
             mode=mode,
+            trace_enabled=trace,
+            paper_limit=paper_limit,
+            deep_range=deep_range,
+            deep_top_venues=deep_top_venues,
+            deep_screen_mode=deep_screen_mode,
         ),
         effective_request_id,
     )
@@ -1701,6 +2254,71 @@ async def stop_chat_generation(
         return Response(status_code=204)
     # request_id 不存在或不属于当前用户/会话
     raise HTTPException(status_code=404, detail="未找到对应的生成任务或无权停止")
+
+
+@router.get("/conversations/{conversation_id}/messages/{message_id}/export")
+async def export_report_message(
+    conversation_id: UUID,
+    message_id: UUID,
+    format: str = Query("md", description="导出格式：md / docx"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """深度研究报告导出（PLAN 阶段 5.3）：产物不入库，仅提供可下载文件。"""
+    # 廉价校验前置：非法格式不必查库
+    if format not in {"md", "docx"}:
+        raise HTTPException(status_code=400, detail="不支持的导出格式，仅支持 md / docx")
+
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    result = await db.execute(
+        select(Message).where(
+            Message.id == message_id,
+            Message.conversation_id == conversation_id,
+        )
+    )
+    message = result.scalar_one_or_none()
+    if message is None or message.role != "assistant":
+        raise HTTPException(status_code=404, detail="消息不存在")
+
+    content = str(message.content or "")
+    if not content.strip():
+        raise HTTPException(status_code=404, detail="消息内容为空")
+
+    # 文件名：取消息首行标题，剥离 Markdown 标记与路径字符
+    first_line = next((ln for ln in content.splitlines() if ln.strip()), "深度研究报告")
+    stem = _re.sub(r"[#*`\[\]()\s]+", "", first_line)[:40] or "深度研究报告"
+    suffix = ".md" if format == "md" else ".docx"
+    filename = stem + suffix
+    quoted = _re.sub(r'"', "", filename)
+
+    if format == "md":
+        return Response(
+            content=content.encode("utf-8"),
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": (
+                    f"attachment; filename=\"report{suffix}\"; "
+                    f"filename*=UTF-8''{quote(quoted)}"
+                )
+            },
+        )
+
+    docx_bytes = markdown_to_docx(content, title=None)
+    return Response(
+        content=docx_bytes,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ),
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"report{suffix}\"; "
+                f"filename*=UTF-8''{quote(quoted)}"
+            )
+        },
+    )
 
 
 @router.delete("/conversations/{conversation_id}")

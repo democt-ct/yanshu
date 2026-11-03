@@ -36,14 +36,51 @@
                     <strong>证据：</strong>
                     本地 {{ message.meta.get('stats', {}).get('local_documents', 0) }} 篇
                     · Wiki {{ message.meta.get('stats', {}).get('wiki_pages', 0) }} 页
-                    · 公开摘要 {{ message.meta.get('stats', {}).get('public_abstracts', 0) }} 篇
+                    · 公开论文 {{ message.meta.get('stats', {}).get('public_abstracts', 0) }} 篇
+                    · 网页 {{ message.meta.get('stats', {}).get('web_pages', 0) }} 条
                 </div>
                 <div class="research-meta-row">
                     <strong>阶段耗时：</strong>
+                    {% set deep_phase_labels = {'planning': '规划', 'retrieving': '检索', 'screening': '文献筛选', 'writing': '撰写'} %}
                     {% for phase in message.meta.get('phases', []) %}
-                    {{ phase.phase }} {{ phase.elapsed_ms }}ms{% if not loop.last %} · {% endif %}
+                    {{ deep_phase_labels.get(phase.phase, phase.phase) }} {{ phase.elapsed_ms }}ms{% if not loop.last %} · {% endif %}
                     {% endfor %}
                 </div>
+                {% if message.meta.get('sources') %}
+                <div class="research-meta-row">
+                    <strong>检索来源：</strong>
+                    {% for s in message.meta.get('sources', []) %}
+                    {{ s.get('source') }}{% if s.get('query') %}「{{ s.get('query')[:24] }}」{% endif %}
+                    :{{ s.get('status') }}{% if s.get('result_count') is not none %}({{ s.get('result_count') }}){% endif %}{% if not loop.last %} · {% endif %}
+                    {% endfor %}
+                </div>
+                {% endif %}
+            </details>
+            {% endif %}
+            {% if message.role == 'assistant' and message.meta and message.meta.get('mode') == 'chat' and (message.meta.get('pipeline_steps') or message.meta.get('trace')) %}
+            {% set steps = message.meta.get('pipeline_steps') or [] %}
+            <details class="chat-research-details">
+                {% if steps %}
+                {% set stage_labels = {'intent': '意图判断', 'embed': '向量化', 'retrieve': '检索', 'general_web': '联网检索', 'llm_generate': '生成回答', 'llm_validate': '答案校验', 'persist': '保存消息', 'plan': '规划', 'write': '撰写', 'web_trigger': '联网补充', 'evidence_gate': '证据闸门'} %}
+                <summary>执行过程 · 共 {{ ((steps | map(attribute='ms') | sum) / 1000) | round(1) }} 秒</summary>
+                {% for item in steps %}
+                <div class="research-meta-row pipeline-step {{ item.get('status') or 'ok' }}">
+                    <span class="step-name">{{ stage_labels.get(item.get('stage'), item.get('stage')) }}</span>
+                    <span class="step-ms">{{ item.get('ms') or 0 }} ms</span>
+                    {% if item.get('error') %}<span class="step-error">{{ item.get('error') }}</span>{% endif %}
+                </div>
+                {% endfor %}
+                {% else %}
+                <summary>执行过程 · {{ message.meta.get('trace') | length }} 步</summary>
+                {% for item in message.meta.get('trace', []) %}
+                <div class="research-meta-row">
+                    <strong>{{ item.get('phase') }}</strong>：{{ item.get('detail') }}
+                </div>
+                {% endfor %}
+                {% endif %}
+                {% if message.meta.get('cache_hit') %}
+                <div class="research-meta-row">本次回答命中缓存，未调用模型。</div>
+                {% endif %}
             </details>
             {% endif %}
             {% if message.role == 'assistant' and message.citations %}
@@ -60,6 +97,13 @@
                             {% else %}
                             <span>[{{ citation.number }}] {{ citation.title }}</span>
                             {% endif %}
+                            {% if citation.memory_kind == 'personal' %}
+                            <span class="citation-memory-tag text-muted">个人文献</span>
+                            {% elif citation.memory_kind == 'shared_reviewed' %}
+                            <span class="citation-memory-tag text-muted">已审知识库</span>
+                            {% elif citation.memory_kind == 'retrieved_public' %}
+                            <span class="citation-memory-tag text-muted">公开抓取</span>
+                            {% endif %}
                         {% else %}
                             {# 兼容旧版字符串引用 #}
                             {{ citation }}
@@ -74,6 +118,14 @@
                 {% if message.role == 'assistant' %}
                 <button type="button" class="qa-wiki-save-btn btn btn-link btn-sm p-0 text-muted ms-2"
                         data-message-id="{{ message.id }}">存知识库</button>
+                {% endif %}
+                {% if message.role == 'assistant' and message.meta and message.meta.get('mode') == 'deep_research' and current_conversation %}
+                <a class="report-export-btn btn btn-link btn-sm p-0 text-muted ms-2"
+                   href="/chat/conversations/{{ current_conversation.id }}/messages/{{ message.id }}/export?format=md"
+                   download>导出 Markdown</a>
+                <a class="report-export-btn btn btn-link btn-sm p-0 text-muted ms-2"
+                   href="/chat/conversations/{{ current_conversation.id }}/messages/{{ message.id }}/export?format=docx"
+                   download>导出 Word</a>
                 {% endif %}
                 {% if message.role == 'assistant' and message.request_id %}
                 <button type="button" class="qa-run-open-btn btn btn-link btn-sm p-0 text-muted ms-2"

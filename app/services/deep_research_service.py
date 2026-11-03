@@ -23,11 +23,12 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.constants import STRICT_TOP_VENUES
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
 from app.services.agent_loop import AgentLLMError, chat_complete
 from app.services.rag_service import _stream_llm_with_retry, retrieve_context
-from app.services.search_service import search_academic
+from app.services.search_service import search_academic, search_web_general
 from app.services.stop_signal_service import StopSignal
 
 logger = logging.getLogger(__name__)
@@ -36,16 +37,24 @@ MAX_PLANNED_QUERIES = 3
 MAX_LOCAL_DOCS = 8
 MAX_LOCAL_CHUNKS_PER_DOC = 2
 MAX_WIKI_PAGES = 3
-MAX_PAPERS = 16
+MAX_PAPERS_WITH_ABSTRACT = 16
+MAX_PAPERS_METADATA_ONLY = 6
+MAX_WEB_PAGES = 8
 MAX_EVIDENCE_CHARS = 24000
-RETRIEVAL_TIMEOUT_S = 30.0
+RETRIEVAL_TIMEOUT_S = 40.0
 PLAN_TIMEOUT_S = 20.0
 PLAN_MAX_TOKENS = 600
 REPORT_MAX_TOKENS = 8192
+SCREEN_TIMEOUT_S = 30.0
+SCREEN_MAX_TOKENS = 1600
+SCREEN_MAX_CANDIDATES = 30
+DEEP_TIME_RANGES = {"2y": 2, "5y": 5, "all": None}
 
 PLAN_SYSTEM_PROMPT = (
     "你是学术研究检索规划助手。针对用户给出的研究主题，生成 3 个互补的学术检索查询，"
     "覆盖不同侧面（方法、应用、对比）。查询使用英文关键词，适合学术搜索引擎。"
+    "查询应偏向最近 2-3 年的最新进展，可包含 2025、2026、recent、latest 等限定词，"
+    "避免只召回老旧文献。"
     '只输出 JSON，格式：{"queries": ["query 1", "query 2", "query 3"]}'
 )
 
@@ -122,14 +131,32 @@ async def retrieve_evidence(
     user_id: UUID,
     queries: list[str],
     research_direction: str | None,
+    time_range: str = "3y",
 ) -> dict[str, Any]:
-    """本地检索与多路联网检索并行执行；单路失败隔离。"""
+    """本地检索、多路学术检索、通用网页检索并行执行；单路失败隔离。"""
     started = time.perf_counter()
-    semaphore = asyncio.Semaphore(2)  # 联网并发限 2，避免学术源限流
+    semaphore = asyncio.Semaphore(2)  # 联网学术并发限 2，避免学术源限流
 
     async def web_task(query: str) -> dict[str, Any]:
         async with semaphore:
-            return await search_academic(query, limit=8, direction=research_direction)
+            # 深度研究需要尽可能多的相关文献：不限顶刊顶会；时间范围由参数
+            # 控制（默认 3 年；学术 API 不稳定时，由通用网页检索兜底）
+            return await search_academic(
+                query, limit=10, direction=research_direction,
+                only_top_venues=False, time_range=time_range,
+            )
+
+    async def general_task() -> list[dict[str, Any]]:
+        """通用网页检索（SearXNG 主通道）：并发压力下上游偶发空结果，重试一次。"""
+        results = await asyncio.wait_for(
+            search_web_general(topic, limit=8, time_range="year"), timeout=15.0
+        )
+        if results:
+            return results
+        await asyncio.sleep(0.8)
+        return await asyncio.wait_for(
+            search_web_general(topic, limit=8, time_range="year"), timeout=15.0
+        )
 
     tasks: list[asyncio.Task] = [
         asyncio.ensure_future(
@@ -142,7 +169,8 @@ async def retrieve_evidence(
                 include_wiki=True,
                 top_k=10,
             )
-        )
+        ),
+        asyncio.ensure_future(general_task()),
     ]
     tasks.extend(asyncio.ensure_future(web_task(query)) for query in queries)
 
@@ -159,6 +187,7 @@ async def retrieve_evidence(
 
     local_items: list[Any] = []
     web_papers: list[dict[str, Any]] = []
+    general_results: list[dict[str, Any]] = []
     source_stats: list[dict[str, Any]] = []
 
     local_result = results[0] if results else None
@@ -170,7 +199,20 @@ async def retrieve_evidence(
             {"source": "local", "status": "ok", "result_count": len(local_items)}
         )
 
-    for query, result in zip(queries, results[1:], strict=False):
+    general_result = results[1] if len(results) > 1 else None
+    if isinstance(general_result, Exception) or general_result is None:
+        source_stats.append({"source": "web_general", "status": "failed"})
+    else:
+        general_results = list(general_result or [])
+        source_stats.append(
+            {
+                "source": "web_general",
+                "status": "ok",
+                "result_count": len(general_results),
+            }
+        )
+
+    for query, result in zip(queries, results[2:], strict=False):
         if isinstance(result, Exception):
             source_stats.append({"source": "academic", "query": query, "status": "failed"})
             continue
@@ -188,7 +230,195 @@ async def retrieve_evidence(
     return {
         "local_items": local_items,
         "web_papers": web_papers,
+        "general_results": general_results,
         "source_stats": source_stats,
+        "elapsed_ms": int((time.perf_counter() - started) * 1000),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 文献精选（PLAN 阶段 5.2）：硬过滤 + 批量 LLM 判摘要
+# ---------------------------------------------------------------------------
+
+
+def time_range_to_year_from(time_range: str | None) -> int | None:
+    """'2y'/'5y' → 当前年份减 N；'all'/未知 → 不限。"""
+    years = DEEP_TIME_RANGES.get(time_range or "")
+    if not years:
+        return None
+    from datetime import datetime
+
+    return datetime.now().year - years
+
+
+def _venue_in_top_list(paper: dict[str, Any], top_venues: set[str]) -> bool:
+    venue = str(paper.get("venue") or "").strip().lower()
+    if not venue:
+        return False
+    return any(v.lower() in venue or venue in v.lower() for v in top_venues)
+
+
+def _parse_screen_result(content: str, candidate_count: int) -> list[dict[str, Any]]:
+    """解析批量判摘要的 JSON 输出；容错码块围栏与尾部逗号。"""
+    text = str(content or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|```\s*$", "", text, flags=re.MULTILINE).strip()
+    try:
+        data = json.loads(text)
+        items = data if isinstance(data, list) else data.get("papers") or []
+    except json.JSONDecodeError:
+        match = re.search(r"\[.*\]", text, flags=re.DOTALL)
+        if not match:
+            return []
+        try:
+            items = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return []
+    parsed: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            n = int(item.get("n"))
+        except (TypeError, ValueError):
+            continue
+        if not 1 <= n <= candidate_count:
+            continue
+        parsed.append(
+            {
+                "n": n,
+                "match": bool(item.get("match")),
+                "reason": str(item.get("reason") or "").strip()[:200],
+                "datasets": [str(d)[:60] for d in (item.get("datasets") or [])][:8],
+            }
+        )
+    return parsed
+
+
+async def screen_papers(
+    topic: str,
+    papers: list[dict[str, Any]],
+    *,
+    limit: int = 5,
+    year_from: int | None = None,
+    top_venues_only: bool = True,
+    mode: str = "survey",
+    research_direction: str | None = None,
+) -> dict[str, Any]:
+    """文献精选：硬过滤（年份/期刊级别/有无摘要）→ 批量 LLM 判摘要 → 前 N 篇。
+
+    判摘要求一次 LLM 调用处理全部候选（PLAN 阶段 5.2）；LLM 失败时
+    回退为按年份取前 N 篇（fallback=True，无匹配理由）。
+    """
+    started = time.perf_counter()
+    stats: dict[str, Any] = {"input": len(papers)}
+
+    top_venues: set[str] = set()
+    for venues in (STRICT_TOP_VENUES.get(research_direction or "", [])
+                   or STRICT_TOP_VENUES.values()):
+        top_venues.update(venues)
+
+    candidates: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    no_abstract = 0
+    for paper in papers:
+        title = str(paper.get("title") or "").strip()
+        key = str(paper.get("url") or title).strip().lower()
+        if not title or not key or key in seen:
+            continue
+        seen.add(key)
+        year = _year_key(paper)
+        if year_from and year and year < year_from:
+            continue
+        if top_venues_only and not _venue_in_top_list(paper, top_venues):
+            continue
+        if not str(paper.get("abstract") or "").strip():
+            no_abstract += 1  # 判摘要需要摘要；无摘要的进不了精选
+            continue
+        candidates.append(paper)
+        if len(candidates) >= SCREEN_MAX_CANDIDATES:
+            break
+    stats["no_abstract_dropped"] = no_abstract
+    stats["candidates"] = len(candidates)
+
+    if not candidates:
+        stats.update({"judged": 0, "matched": 0})
+        return {
+            "selected": [],
+            "stats": stats,
+            "fallback": True,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    listing_lines = []
+    for idx, paper in enumerate(candidates, start=1):
+        venue = paper.get("venue") or "—"
+        year = _year_key(paper) or "—"
+        abstract = str(paper.get("abstract") or "").strip()[:600]
+        listing_lines.append(
+            f"[{idx}] 《{paper.get('title')}》（{year}，{venue}）：{abstract}"
+        )
+    criterion = (
+        "判断每篇是否使用了公开数据集或基准，并从摘要中提取数据集名称"
+        if mode == "dataset"
+        else "判断每篇是否与主题高度相关"
+    )
+    screen_prompt = (
+        f"研究主题：{topic}\n\n候选论文：\n" + "\n".join(listing_lines)
+        + f"\n\n任务：{criterion}。只输出 JSON 数组，"
+        '格式：[{"n": 编号, "match": true/false, '
+        '"reason": "一句话依据（引自摘要）"'
+        + (', "datasets": ["数据集名"]' if mode == "dataset" else "")
+        + "]\n每篇都必须输出一条。"
+    )
+    fallback = False
+    judgments: list[dict[str, Any]] = []
+    try:
+        message = await chat_complete(
+            [
+                {"role": "system", "content": "你是学术文献筛选助手，只输出 JSON，不输出解释。"},
+                {"role": "user", "content": screen_prompt},
+            ],
+            max_tokens=SCREEN_MAX_TOKENS,
+            temperature=0.0,
+            timeout_s=SCREEN_TIMEOUT_S,
+        )
+        judgments = _parse_screen_result(
+            str(message.get("content") or ""), len(candidates)
+        )
+        if not judgments:
+            fallback = True
+    except (AgentLLMError, Exception) as exc:  # noqa: BLE001 —— 筛选失败必须可回退
+        logger.warning("deep research screening failed, fallback to year order: %s", exc)
+        fallback = True
+    stats["judged"] = len(judgments)
+
+    by_n = {j["n"]: j for j in judgments if j.get("match")}
+    if fallback or not by_n:
+        # 回退：按年份取前 N（LLM 不可用时的保底，无匹配理由）
+        ranked = sorted(
+            candidates, key=_year_key, reverse=True
+        )[:limit]
+        selected = [
+            {"paper": paper, "reason": "", "datasets": []} for paper in ranked
+        ]
+        stats["matched"] = len(selected)
+    else:
+        matched = []
+        for paper, idx in zip(candidates, range(1, len(candidates) + 1), strict=True):
+            judgment = by_n.get(idx)
+            if judgment:
+                matched.append(
+                    {"paper": paper, "reason": judgment["reason"], "datasets": judgment["datasets"]}
+                )
+        # 命中的排前（年内新者优先），截取 limit
+        matched.sort(key=lambda item: _year_key(item["paper"]), reverse=True)
+        selected = matched[:limit]
+        stats["matched"] = len(selected)
+
+    return {
+        "selected": selected,
+        "stats": stats,
+        "fallback": fallback,
         "elapsed_ms": int((time.perf_counter() - started) * 1000),
     }
 
@@ -198,9 +428,17 @@ async def retrieve_evidence(
 # ---------------------------------------------------------------------------
 
 
+def _year_key(paper: dict[str, Any]) -> int:
+    try:
+        return int(paper.get("year") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def compress_evidence(
     local_items: list[Any],
     web_papers: list[dict[str, Any]],
+    general_results: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """去重、限量、构造与引用编号严格对齐的上下文文本。"""
     blocks: list[str] = []
@@ -258,25 +496,41 @@ def compress_evidence(
             )
             total_chars += len(blocks[-1])
 
-    # 公开论文：按 url/标题去重，只保留有摘要的，最多 16 篇
+    # 公开论文：按 url/标题去重；有摘要的优先进证据，无摘要的保留少量题录信息
     seen_papers: set[str] = set()
+    candidates: list[dict[str, Any]] = []
     for paper in web_papers:
-        if len([c for c in citations if c["type"] == "web"]) >= MAX_PAPERS:
-            break
-        if total_chars >= MAX_EVIDENCE_CHARS:
-            break
-        abstract = str(paper.get("abstract") or "").strip()
-        if not abstract:
-            continue
-        key = str(paper.get("url") or paper.get("title") or "")
-        if not key or key in seen_papers:
+        title = str(paper.get("title") or "").strip()
+        key = str(paper.get("url") or paper.get("title") or "").strip().lower()
+        if not title or not key or key in seen_papers:
             continue
         seen_papers.add(key)
+        candidates.append(paper)
+    abstract_papers = sorted(
+        [p for p in candidates if str(p.get("abstract") or "").strip()],
+        key=_year_key,
+        reverse=True,  # 新论文优先占证据名额
+    )[:MAX_PAPERS_WITH_ABSTRACT]
+    metadata_papers = sorted(
+        [p for p in candidates if not str(p.get("abstract") or "").strip()],
+        key=_year_key,
+        reverse=True,
+    )[:MAX_PAPERS_METADATA_ONLY]
+
+    papers_added = 0
+    for paper in abstract_papers:
+        if total_chars >= MAX_EVIDENCE_CHARS:
+            break
         number = len(citations) + 1
         title = str(paper.get("title") or "未命名论文")
         year = paper.get("year") or "—"
         venue = paper.get("venue") or ""
-        blocks.append(f"[{number}] 公开论文《{title}》（{year} {venue}）：{abstract[:1200]}")
+        abstract = str(paper.get("abstract") or "").strip()
+        reason = str(paper.get("match_reason") or "").strip()
+        header = f"[{number}] 公开论文《{title}》（{year} {venue}）"
+        if reason:
+            header += f"【筛选依据：{reason}】"
+        blocks.append(f"{header}：{abstract[:1200]}")
         citations.append(
             {
                 "number": number,
@@ -284,9 +538,62 @@ def compress_evidence(
                 "evidence_level": "abstract",
                 "title": title,
                 "url": paper.get("url"),
+                "match_reason": reason or None,
+                "datasets": paper.get("datasets") or [],
             }
         )
         total_chars += len(blocks[-1])
+        papers_added += 1
+
+    metadata_added = 0
+    for paper in metadata_papers:
+        if total_chars >= MAX_EVIDENCE_CHARS:
+            break
+        number = len(citations) + 1
+        title = str(paper.get("title") or "未命名论文")
+        year = paper.get("year") or "—"
+        venue = paper.get("venue") or ""
+        blocks.append(f"[{number}] 公开论文《{title}》（{year} {venue}）：仅题录信息，无摘要。")
+        citations.append(
+            {
+                "number": number,
+                "type": "web",
+                "evidence_level": "metadata",
+                "title": title,
+                "url": paper.get("url"),
+            }
+        )
+        total_chars += len(blocks[-1])
+        metadata_added += 1
+
+    # 通用网页资料（SearXNG 等）：学术源不可用时的主要联网兜底
+    seen_pages: set[str] = set()
+    pages_added = 0
+    for item in general_results or []:
+        if pages_added >= MAX_WEB_PAGES or total_chars >= MAX_EVIDENCE_CHARS:
+            break
+        title = str(item.get("title") or "").strip()
+        snippet = str(item.get("snippet") or item.get("content") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if not title or not (snippet or url):
+            continue
+        key = (url or title).lower()
+        if key in seen_pages:
+            continue
+        seen_pages.add(key)
+        number = len(citations) + 1
+        blocks.append(f"[{number}] 网络资料《{title}》：{snippet[:800]}")
+        citations.append(
+            {
+                "number": number,
+                "type": "web_page",
+                "evidence_level": "webpage",
+                "title": title,
+                "url": url,
+            }
+        )
+        total_chars += len(blocks[-1])
+        pages_added += 1
 
     return {
         "context_text": "\n\n".join(blocks),
@@ -294,7 +601,9 @@ def compress_evidence(
         "stats": {
             "local_documents": len(seen_docs),
             "wiki_pages": len(seen_wiki),
-            "public_abstracts": len([c for c in citations if c["type"] == "web"]),
+            "public_abstracts": papers_added,
+            "public_metadata_only": metadata_added,
+            "web_pages": pages_added,
             "chars": total_chars,
         },
     }
@@ -309,17 +618,27 @@ async def stream_report(
     topic: str,
     context_text: str,
     *,
+    mode: str = "survey",
     stop_signal: StopSignal | None = None,
 ) -> AsyncGenerator[str, None]:
     """流式撰写综述；token 由调用方直接下发 SSE。"""
     settings = get_settings()
+    mode_instruction = (
+        "\n\n输出补充要求：除综述正文外，请额外输出「数据集与基准清单」章节，"
+        "用 Markdown 表格列出：数据集名称、出处论文编号、任务类型与规模（如证据未提及则写—）。"
+        if mode == "dataset"
+        else ""
+    )
     payload = {
         "model": settings.llm_model,
         "messages": [
             {"role": "system", "content": REPORT_SYSTEM_PROMPT},
             {
                 "role": "user",
-                "content": f"研究主题：{topic}\n\n证据资料：\n{context_text}",
+                "content": (
+                    f"研究主题：{topic}\n\n证据资料：\n{context_text}"
+                    + mode_instruction
+                ),
             },
         ],
         "max_tokens": REPORT_MAX_TOKENS,

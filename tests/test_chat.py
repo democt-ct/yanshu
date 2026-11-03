@@ -373,6 +373,182 @@ class TestStreamChat:
         assert mock_stream.call_args.kwargs["use_knowledge_base"] is False
         assert mock_stream.call_args.kwargs["intent_category"] == "knowledge"
 
+    @pytest.mark.asyncio
+    async def test_capability_question_skips_recommendation_branch(
+        self,
+        authenticated_client,
+        mock_user,
+    ):
+        """模型误判 recommendation 但问题没有推荐语义时，不得进入推荐分支。
+
+        回归：问"你可以帮我干什么呢"曾被当成推荐论文请求，外部学术源超时后
+        回复"暂时没有为你挑出合适的推荐论文"。
+        """
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.add_message", new_callable=AsyncMock), \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.get_recommended_papers", new_callable=AsyncMock) as mock_recommend, \
+             patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
+             patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
+             patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+            mock_create.return_value = mock_conv
+            mock_route.return_value = (
+                QueryAnalysis(
+                    "你可以帮我干什么呢", "recommendation",
+                    False, False, False, False, False, False, False,
+                    "normal", 0.95, None, ("误判为推荐",),
+                ),
+                RetrievalPlan(
+                    "你可以帮我干什么呢", False, False, False, False, False, False, False,
+                    "recommendation", "normal", 0.95, "误判为推荐",
+                ),
+            )
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            async def _fake_stream():
+                yield "data: \"我可以帮你管理文献、检索论文、回答问题。\"\n\n"
+                yield "data: [DONE]\n\n"
+
+            mock_stream.return_value = _fake_stream()
+
+            response = authenticated_client.get(
+                "/chat/stream?query=你可以帮我干什么呢&include_web=true",
+                headers={"Accept": "text/event-stream"},
+            )
+
+        assert response.status_code == 200
+        mock_recommend.assert_not_awaited()
+        mock_context.assert_not_awaited()
+        assert "暂时没有为你挑出合适的推荐论文" not in response.text
+        assert mock_stream.call_args.kwargs["use_knowledge_base"] is False
+
+    @pytest.mark.asyncio
+    async def test_capability_question_reaches_normal_answer_path(
+        self,
+        authenticated_client,
+        mock_user,
+    ):
+        """规则层识别出的能力询问：不检索，直接进入正常生成，question_type 透传。"""
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
+
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.add_message", new_callable=AsyncMock), \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.get_recommended_papers", new_callable=AsyncMock) as mock_recommend, \
+             patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
+             patch("app.routers.chat._stream_answer_for_conversation") as mock_stream, \
+             patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+            mock_create.return_value = mock_conv
+            mock_route.return_value = (
+                QueryAnalysis(
+                    "你可以帮我干什么呢", "capability",
+                    False, False, False, False, False, False, False,
+                    "normal", 1.0, None, ("系统能力询问",),
+                ),
+                RetrievalPlan(
+                    "你可以帮我干什么呢", False, False, False, False, False, False, False,
+                    "capability", "normal", 1.0, "系统能力询问不检索",
+                ),
+            )
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            async def _fake_stream():
+                yield "data: \"我可以帮你管理文献、检索论文、回答问题。\"\n\n"
+                yield "data: [DONE]\n\n"
+
+            mock_stream.return_value = _fake_stream()
+
+            response = authenticated_client.get(
+                "/chat/stream?query=你可以帮我干什么呢&include_web=true",
+                headers={"Accept": "text/event-stream"},
+            )
+
+        assert response.status_code == 200
+        mock_recommend.assert_not_awaited()
+        mock_context.assert_not_awaited()
+        assert mock_stream.call_args.kwargs["use_knowledge_base"] is False
+        assert mock_stream.call_args.kwargs["question_type"] == "capability"
+
+    @pytest.mark.asyncio
+    async def test_recommendation_without_topic_or_direction_asks_first(
+        self,
+        authenticated_client,
+        mock_user,
+    ):
+        """推荐请求没有主题、没有上文、也没有研究方向时，先澄清，不调用外部搜索。"""
+        from app.services.intent_service import QueryAnalysis, RetrievalPlan
+
+        mock_user.research_direction = None
+        conv_id = uuid4()
+        mock_conv = MagicMock()
+        mock_conv.id = conv_id
+        mock_conv.document_ids = []
+
+        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=mock_conv), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.record_qa_run", new_callable=AsyncMock), \
+             patch("app.routers.chat.create_conversation", new_callable=AsyncMock) as mock_create, \
+             patch("app.routers.chat.add_message", new_callable=AsyncMock), \
+             patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
+             patch("app.routers.chat.get_recommended_papers", new_callable=AsyncMock) as mock_recommend, \
+             patch("app.services.recommendation_service._extract_user_topic", return_value=""), \
+             patch("app.routers.chat._has_recommendation_context", return_value=False), \
+             patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
+            mock_create.return_value = mock_conv
+            mock_route.return_value = (
+                QueryAnalysis(
+                    "推荐几篇论文", "recommendation",
+                    False, False, True, False, False, True, False,
+                    "normal", 0.9, None, ("推荐意图",),
+                ),
+                RetrievalPlan(
+                    "推荐几篇论文", False, False, True, False, False, True, False,
+                    "recommendation", "normal", 0.9, "推荐意图", "domain",
+                ),
+            )
+            mock_session = AsyncMock()
+            mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+            mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            response = authenticated_client.get(
+                "/chat/stream?query=推荐几篇论文&include_web=true",
+                headers={"Accept": "text/event-stream"},
+            )
+
+        assert response.status_code == 200
+        assert "[CLARIFY]" in response.text
+        mock_recommend.assert_not_awaited()
+
+    def test_recommendation_empty_message_names_the_failed_stage(self):
+        from app.routers.chat import _recommendation_empty_message
+
+        assert "不代表没有相关论文" in _recommendation_empty_message("sources_unavailable")
+        assert "顶刊顶会" in _recommendation_empty_message("venue_filter")
+        assert "主题不够相关" in _recommendation_empty_message("relevance_filter")
+        assert "时间范围" in _recommendation_empty_message("time_filter")
+        assert "收藏" in _recommendation_empty_message("all_bookmarked")
+        assert "告诉我主题" in _recommendation_empty_message(None)
+
 
 class TestConversationStreamPersistence:
     """自动重试与用户主动停止的会话持久化边界。"""
@@ -871,7 +1047,7 @@ class TestCancellationSafety:
         saved: dict[str, str] = {}
         persist_started = asyncio.Event()
 
-        async def fake_add_message(session, conv_id, role, content, citations=None, request_id=None):
+        async def fake_add_message(session, conv_id, role, content, citations=None, request_id=None, meta=None):
             persist_started.set()
             await asyncio.sleep(0.05)  # 模拟数据库写入耗时；取消后仍应完成
             saved["content"] = content

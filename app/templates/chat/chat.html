@@ -7,7 +7,10 @@
 <script src="https://cdn.jsdelivr.net/npm/marked@11.2.0/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.5/dist/purify.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=3">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+    <link rel="stylesheet" href="/static/css/chat.css?v=11">
 
 {% endblock %}
 
@@ -121,6 +124,32 @@
                         <i class="bi bi-stars"></i> 深度研究
                     </button>
                 </div>
+                <!-- 深度研究参数（PLAN 阶段 5.2）：仅深度模式可见 -->
+                <div class="deep-params" id="deep-params" hidden>
+                    <label>篇数
+                        <select id="deep-limit">
+                            <option value="5" selected>5</option>
+                            <option value="10">10</option>
+                            <option value="20">20</option>
+                        </select>
+                    </label>
+                    <label>时间
+                        <select id="deep-range">
+                            <option value="2y" selected>近 2 年</option>
+                            <option value="5y">近 5 年</option>
+                            <option value="all">全部</option>
+                        </select>
+                    </label>
+                    <label>类型
+                        <select id="deep-screen-mode">
+                            <option value="survey" selected>主题综述</option>
+                            <option value="dataset">数据集调研</option>
+                        </select>
+                    </label>
+                    <label class="deep-params-check">
+                        <input type="checkbox" id="deep-top-venues" checked> 仅顶刊顶会
+                    </label>
+                </div>
                 <div class="chat-mode-hint" id="chat-mode-hint">
                     深度研究：一次规划多路检索，约 1–2 分钟，检索与撰写过程实时可见
                 </div>
@@ -171,7 +200,7 @@
                 <span class="rightbar-title">参考资料</span>
                 <button type="button" class="rightbar-toggle-btn" id="chat-rightbar-toggle"
                         title="收起资料栏" aria-label="收起资料栏">
-                    <i class="bi bi-chevron-right"></i>
+                    <span class="rightbar-close-glyph" aria-hidden="true">×</span>
                 </button>
             </div>
             <div class="rightbar-content" id="rightbar-content">
@@ -203,5 +232,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/chat.js?v=46"></script>
+<script src="/static/js/chat.js?v=62"></script>
 {% endblock %}
