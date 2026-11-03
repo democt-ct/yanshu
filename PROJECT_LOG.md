@@ -1,5 +1,14 @@
 # 项目修改日志
 
+## 2026-11-04 夜班自动优化 1：智能体回答带引用卡（右栏来源卡接通）
+
+来源：输入区重构计划模块 C 的遗留项（工具结果→citations 映射）。
+
+- `_agent_citations_from_tool_results`：把 agent_loop 的工具结果映射为引用卡——search_web_papers 的 papers → web、search_knowledge 的 chunk/wiki → local/wiki、read_document → local（带 document_id）；按首次出现编号，url/document_id/标题去重；list_documents（目录）/save_note/run_code 不算证据不进引用。
+- 接线：`_agent_event_stream` 结尾新增 [CITATIONS] 事件（仅非空时下发，排在 [MSG_ID] 前）；`_persist_agent_message` 增加 citations 落库——历史消息的引用区自动展示（messages.html 既有通路，前端零改动）。
+- **验证**：ruff 全过；全量 pytest **810 passed**（+1 映射单测，+流测试断言 [CITATIONS] 顺序/去重/落库）；真实 LLM GUI 实测：智能体查库问题 22.1s 收敛，回答下方引用列表 3 条、右栏来源卡 3 张（截图 gui-test/shots-n1/）。
+- **下轮建议**：候选 b（CDN 资产本地化）——先试 WebFetch 能否取到 jsdelivr 资产，取不到记"待人工处理"。
+
 ## 2026-11-04 模块 D：自动升级两级（前置自动切换 + 自评不足提示）
 
 来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 D + 决策 3；`agent_escalation.py` 判定器复用（不动）。

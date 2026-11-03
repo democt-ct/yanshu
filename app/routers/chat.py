@@ -1503,6 +1503,7 @@ async def _persist_agent_message(
     text: str,
     request_id: str,
     meta: dict[str, Any],
+    citations: list[dict[str, Any]] | None = None,
 ) -> Any:
     """智能体最终答案落库（独立会话，与流式生成解耦）。"""
     async with AsyncSessionLocal() as db:
@@ -1511,9 +1512,81 @@ async def _persist_agent_message(
             conversation_id,
             "assistant",
             text,
+            citations=citations,
             request_id=request_id,
             meta=meta,
         )
+
+
+def _agent_citations_from_tool_results(
+    tool_results: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """把智能体工具结果映射为引用卡（回答下方引用区 + 右侧资料栏）。
+
+    来源：search_web_papers 的 papers（联网论文）、search_knowledge 的 matches
+    （本地 chunk / Wiki）、read_document（精读文献）。按首次出现编号并按
+    url/document_id/标题去重；list_documents 是目录不是证据，save_note 与
+    run_code 与引用无关，均不进引用。
+    """
+    citations: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _push(cite: dict[str, Any]) -> None:
+        key = str(
+            cite.get("url") or cite.get("document_id") or cite.get("title") or ""
+        ).strip().lower()
+        if not key or key in seen:
+            return
+        seen.add(key)
+        cite["number"] = len(citations) + 1
+        citations.append(cite)
+
+    for item in tool_results:
+        tool = str(item.get("tool") or "")
+        payload = item.get("result")
+        if not isinstance(payload, dict):
+            continue
+        if tool == "search_web_papers":
+            for paper in payload.get("papers") or []:
+                if not isinstance(paper, dict):
+                    continue
+                title = str(paper.get("title") or "").strip()
+                if not title:
+                    continue
+                _push({"type": "web", "title": title, "url": paper.get("url")})
+        elif tool == "search_knowledge":
+            for match in payload.get("matches") or []:
+                if not isinstance(match, dict):
+                    continue
+                if match.get("type") == "chunk":
+                    title = str(match.get("doc_title") or "").strip()
+                    if not title:
+                        continue
+                    _push(
+                        {
+                            "type": "local",
+                            "title": title,
+                            "document_id": match.get("document_id") or None,
+                        }
+                    )
+                elif match.get("type") == "wiki":
+                    title = str(match.get("title") or match.get("slug") or "").strip()
+                    if not title:
+                        continue
+                    _push({"type": "wiki", "title": title})
+        elif tool == "read_document":
+            if not payload.get("found"):
+                continue
+            title = str(payload.get("title") or "").strip()
+            if title:
+                _push(
+                    {
+                        "type": "local",
+                        "title": title,
+                        "document_id": payload.get("document_id") or None,
+                    }
+                )
+    return citations
 
 
 def _agent_tool_trace_payload(step: dict[str, Any]) -> dict[str, Any]:
@@ -1702,6 +1775,10 @@ async def _agent_event_stream(
         status = STATUS_STOPPED if stopped else (
             STATUS_FAILED if run_info.get("error_stage") else STATUS_COMPLETED
         )
+        # 引用卡：智能体工具结果 → 引用区 + 右侧资料栏（与深度研究同一通路）
+        citations = _agent_citations_from_tool_results(
+            result.tool_results if result else []
+        )
         meta = {
             "mode": "agent",
             "trace": trace or [],
@@ -1728,7 +1805,10 @@ async def _agent_event_stream(
             text=final_text,
             request_id=effective_request_id,
             meta=meta,
+            citations=citations,
         )
+        if citations:
+            yield f"data: [CITATIONS] {json.dumps(citations, ensure_ascii=False)}\n\n"
         yield (
             "data: [MSG_ID] "
             f"{json.dumps({'message_id': str(message.id)}, ensure_ascii=False)}\n\n"

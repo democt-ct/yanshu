@@ -1234,6 +1234,41 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
                 steps=steps,
                 rounds_used=1,
                 stopped_reason="final_answer",
+                tool_results=[
+                    {
+                        "tool": "search_web_papers",
+                        "result": {
+                            "query": "small object detection",
+                            "papers": [
+                                {"title": "COCO 综述", "url": "https://a.example/1"},
+                                {"title": "VisDrone 论文", "url": "https://a.example/2"},
+                            ],
+                        },
+                    },
+                    {
+                        "tool": "search_knowledge",
+                        "result": {
+                            "query": "小目标检测",
+                            "matches": [
+                                {
+                                    "type": "chunk",
+                                    "document_id": "11111111-1111-1111-1111-111111111111",
+                                    "doc_title": "LGP-DETR 论文",
+                                    "content": "……",
+                                },
+                                {"type": "wiki", "title": "小目标检测 Wiki", "slug": "small-object"},
+                            ],
+                        },
+                    },
+                    # 与第一次联网搜索重复的论文：应被去重
+                    {
+                        "tool": "search_web_papers",
+                        "result": {
+                            "query": "tiny object",
+                            "papers": [{"title": "VisDrone 论文", "url": "https://a.example/2"}],
+                        },
+                    },
+                ],
             )
 
         return _run()
@@ -1330,11 +1365,32 @@ def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
     assert "run_code" in calls["run_kwargs"]["tool_names"]
     assert calls["run_kwargs"]["system_prompt"] == CHAT_AGENT_SYSTEM_PROMPT
 
-    # 落库：meta 带工具轨迹与会话标记为智能体
+    # 引用卡：论文→web、chunk→local、wiki→wiki，跨调用去重（VisDrone 只一条）
+    cit_lines = [
+        line for chunk in chunks for line in chunk.splitlines()
+        if line.startswith("data: [CITATIONS] ")
+    ]
+    assert cit_lines, "缺少 [CITATIONS] 事件"
+    citations = json.loads(cit_lines[0][len("data: [CITATIONS] "):])
+    assert [c["type"] for c in citations] == ["web", "web", "local", "wiki"]
+    assert [c["number"] for c in citations] == [1, 2, 3, 4]
+    assert citations[2]["document_id"] == "11111111-1111-1111-1111-111111111111"
+    assert citations[3]["title"] == "小目标检测 Wiki"
+    order = []
+    for chunk in chunks:
+        for line in chunk.splitlines():
+            if line.startswith("data: [CITATIONS]"):
+                order.append("CIT")
+            elif line.startswith("data: [MSG_ID]"):
+                order.append("MSG")
+    assert order == ["CIT", "MSG"]
+
+    # 落库：meta 带工具轨迹、citations 落库、会话标记为智能体
     meta = calls["persist_kwargs"]["meta"]
     assert meta["mode"] == "agent"
     assert meta["stopped_reason"] == "final_answer"
     assert meta["pipeline_steps"][0]["stage"] == "search_web_papers"
+    assert calls["persist_kwargs"]["citations"] == citations
     assert calls["mode"] == "agent"
 
 
@@ -1572,3 +1628,28 @@ def test_llm_validate_step_records_escalation_suggested():
     rec2.run_info = {"validate_ms": 12, "issues": []}
     step2 = next(s for s in rec2.collect() if s["stage"] == "llm_validate")
     assert step2["meta"]["escalation_suggested"] is False
+
+
+def test_agent_citations_from_tool_results_mapping_and_dedup():
+    """工具结果 → 引用卡：类型映射、按 url/document_id 去重、编号连续。"""
+    from app.routers.chat import _agent_citations_from_tool_results
+
+    citations = _agent_citations_from_tool_results(
+        [
+            {"tool": "list_documents", "result": {"documents": [{"title": "目录不算证据"}]}},
+            {"tool": "search_web_papers", "result": {"papers": [
+                {"title": "论文A", "url": "https://e.example/a"},
+            ]}},
+            {"tool": "read_document", "result": {
+                "found": True, "title": "论文A全文", "document_id": "22222222-2222-2222-2222-222222222222",
+            }},
+            {"tool": "search_web_papers", "result": {"papers": [
+                {"title": "论文A", "url": "https://e.example/a"},  # 重复 → 去重
+                {"title": "", "url": "https://e.example/b"},        # 无标题 → 跳过
+            ]}},
+            {"tool": "save_note", "result": {"note_id": "n1"}},
+        ]
+    )
+    assert [c["type"] for c in citations] == ["web", "local"]
+    assert [c["number"] for c in citations] == [1, 2]
+    assert citations[1]["title"] == "论文A全文"
