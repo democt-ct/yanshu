@@ -629,6 +629,27 @@ def _score_impact(cited_by_count: int | None) -> float:
     return 0.3
 
 
+def _build_scoring_keywords(
+    queries: list[str],
+    keywords: list[str],
+    research_direction: str | None,
+) -> list[str]:
+    """合并中文主题词、生成查询里的英文词和方向核心词。
+
+    学术搜索会把中文主题翻译成英文，候选论文标题/摘要通常是英文；
+    只用中文关键词打分会让所有候选都被判为 0 相关。
+    """
+    scoring_keywords = list(keywords)
+    for query in queries:
+        for token in re.findall(r"[a-zA-Z][a-zA-Z0-9\-]{2,}", query.lower()):
+            if token not in _STOP_WORDS and token not in scoring_keywords:
+                scoring_keywords.append(token)
+    for term in _DIRECTION_CORE_TERMS.get(research_direction or "", [])[:6]:
+        if term not in scoring_keywords:
+            scoring_keywords.append(term)
+    return scoring_keywords[:16]
+
+
 def _score_relevance(
     paper: dict[str, Any],
     keywords: list[str],
@@ -864,6 +885,7 @@ async def get_recommended_papers(
     refresh: bool = False,
     strict: bool = True,
     prefer_recent: bool = False,
+    stats: dict[str, Any] | None = None,
 ) -> list[RecommendedPaper]:
     """获取用户的论文推荐。
 
@@ -876,10 +898,13 @@ async def get_recommended_papers(
         refresh: 是否强制刷新缓存
         strict: 是否严格只返回顶刊顶会论文
         prefer_recent: 是否优先返回最新论文（提升新颖度权重并严格过滤近 N 年）
+        stats: 可选的漏斗统计输出，记录每个阶段的数量与空结果原因，
+            供上层生成"是来源不可用还是筛选过严"的提示。
 
     Returns:
         推荐论文列表
     """
+    funnel = {} if stats is None else stats
     # prefer_recent 模式需要独立缓存语义；若缓存以旧论文为主则强制刷新
     # 当次对话主题不同于默认推荐时，通用缓存不能作为候选来源或写入目标。
     # 否则下一次不同主题的提问会复用这批候选，或覆盖默认推荐页的缓存。
@@ -888,6 +913,7 @@ async def get_recommended_papers(
         cached = await _load_cached_recommendations(db, user_id, limit=limit)
         if cached:
             if not prefer_recent:
+                funnel.update(cache_hit=True, final=len(cached), empty_reason=None)
                 return cached
             recent_count = sum(
                 1
@@ -898,9 +924,11 @@ async def get_recommended_papers(
                 >= datetime.utcnow().year - settings.recommendation_recent_years_strict
             )
             if recent_count >= max(1, int(len(cached) * settings.recommendation_recent_min_ratio)):
+                funnel.update(cache_hit=True, final=len(cached), empty_reason=None)
                 return cached
             logger.info("用户 %s 缓存以旧论文为主，强制刷新以获取最新推荐", user_id)
             refresh = True
+    funnel.setdefault("cache_hit", False)
 
     # 获取用户已上传文献标题
     result = await db.execute(
@@ -926,8 +954,17 @@ async def get_recommended_papers(
     topic_keywords = _extract_topic_keywords(user_hint or "")
     keywords = list(dict.fromkeys([*topic_keywords, *keywords]))[:10]
 
+    # 相关性打分不能只看中文主题词：学术搜索会把中文主题翻译成英文，
+    # 返回的论文标题/摘要是英文。把生成查询里的英文词与方向核心词并入
+    # 打分词表，避免"小目标检测"命中不了 "small object detection" 论文，
+    # 导致候选池在最后一步被相关性阈值清零。
+    scoring_keywords = _build_scoring_keywords(
+        queries, keywords, research_direction
+    )
+
     # 并发搜索，控制并发量避免触发外部 API 限流
     search_results: list[dict[str, Any]] = []
+    source_statuses: list[dict[str, Any]] = []
     semaphore = asyncio.Semaphore(2)
     async def _search_one(query: str) -> list[dict[str, Any]]:
         async with semaphore:
@@ -940,14 +977,22 @@ async def get_recommended_papers(
                     direction=research_direction,
                     only_top_venues=True,
                 )
+                for status in result.get("source_statuses") or []:
+                    source_statuses.append({"query": query, **status})
                 return result.get("papers", [])
             except Exception as exc:
                 logger.warning("推荐搜索失败 query=%s: %s", query, exc)
+                source_statuses.append(
+                    {"query": query, "id": "search", "status": "failed", "error": str(exc)[:120]}
+                )
                 return []
 
+    funnel["queries"] = list(queries)
     results = await asyncio.gather(*(_search_one(q) for q in queries))
     for papers in results:
         search_results.extend(papers)
+    funnel["search_results"] = len(search_results)
+    funnel["source_statuses"] = source_statuses
 
     # 核心期刊 Feed（beat 每日预取）置顶合并：推荐获得最新一期顶刊论文，
     # 即使通用检索返回陈旧/不足结果。去重交给下方 paper_id 逻辑。
@@ -956,6 +1001,7 @@ async def get_recommended_papers(
             from app.services.journal_feed_service import get_direction_feed
 
             feed_papers = await get_direction_feed(research_direction, limit=limit)
+            funnel["feed_papers"] = len(feed_papers or [])
             if feed_papers:
                 search_results = feed_papers + search_results
                 logger.info(
@@ -964,7 +1010,10 @@ async def get_recommended_papers(
                     len(feed_papers),
                 )
         except Exception as exc:
+            funnel["feed_papers"] = 0
             logger.warning("期刊 Feed 读取失败，跳过合并: %s", exc)
+    else:
+        funnel["feed_papers"] = 0
 
     # 严格模式：过滤掉非顶刊顶会论文
     if strict and research_direction and research_direction in STRICT_TOP_VENUES:
@@ -972,6 +1021,7 @@ async def get_recommended_papers(
         search_results = [
             p for p in search_results if search_service._match_venue(p.get("venue", ""), top_venues)
         ]
+    funnel["after_venue_filter"] = len(search_results)
 
     # 去重
     seen_ids: set[str] = set()
@@ -982,6 +1032,7 @@ async def get_recommended_papers(
             continue
         seen_ids.add(pid)
         unique_papers.append(paper)
+    funnel["after_dedup"] = len(unique_papers)
 
     # 查询已收藏 ID，过滤掉已收藏
     bookmark_result = await db.execute(
@@ -989,12 +1040,14 @@ async def get_recommended_papers(
     )
     bookmarked_ids = {row[0] for row in bookmark_result.all()}
     unique_papers = [p for p in unique_papers if p.get("paper_id") not in bookmarked_ids]
+    funnel["after_bookmark"] = len(unique_papers)
 
     # 过滤掉 arXiv 预印本（推荐场景下无 venue 无引用，质量太低）
     unique_papers = [
         p for p in unique_papers
         if p.get("source") != "arxiv" and "arxiv.org" not in (p.get("url") or "")
     ]
+    funnel["after_arxiv"] = len(unique_papers)
 
     # 方向/主题相关性二次过滤，避免外部 API 返回跑偏结果
     pre_filter_count = len(unique_papers)
@@ -1043,6 +1096,7 @@ async def get_recommended_papers(
                 "无研究方向，相关性过滤后无结果，回退到至少命中 1 个关键词的 %d 篇论文",
                 len(fallback_papers),
             )
+    funnel["after_relevance"] = len(unique_papers)
 
     # 时间过滤：
     #   prefer_recent=True（默认）→ strict 模式，严格锁近 2 年，不自动放宽
@@ -1063,17 +1117,20 @@ async def get_recommended_papers(
             limit=limit,
             strict=False,
         )
+    funnel["after_time"] = len(unique_papers)
 
     # 计算分数并保存到缓存
     recommended_records: list[RecommendedPaper] = []
     for paper in unique_papers:
         scores = await score_paper_quality(
-            db, paper, keywords=keywords, prefer_recent=prefer_recent
+            db, paper, keywords=scoring_keywords, prefer_recent=prefer_recent
         )
         # 剔除相关性明显不足的论文，避免低相关结果进入候选池；
-        # 若用户未提供任何关键词，则跳过相关性阈值过滤，避免把方向基础查询的所有结果都剔除
+        # 若用户未提供任何关键词，则跳过相关性阈值过滤，避免把方向基础查询的所有结果都剔除。
+        # 英文检索词已并入 scoring_keywords，正常相关的英文论文能达到阈值；
+        # 只有扩展召回时才放宽到 0.45。
         min_relevance = 0.45 if expanded_match else _MIN_RELEVANCE_SCORE
-        if keywords and scores["relevance_score"] < min_relevance:
+        if scoring_keywords and scores["relevance_score"] < min_relevance:
             logger.debug(
                 "论文 '%s' 相关性分数 %.2f 低于阈值 %.2f，跳过",
                 paper.get("title", "")[:50],
@@ -1112,13 +1169,59 @@ async def get_recommended_papers(
     else:
         recommended_records.sort(key=lambda r: r.overall_score, reverse=True)
 
+    funnel["after_scoring"] = len(recommended_records)
+
     # 缓存池：多保存 pool_multiplier 倍的论文，供随机抽取使用
     pool_size = limit * settings.recommendation_pool_multiplier
     pool_records = recommended_records[:pool_size]
 
     # 空结果不写入缓存，避免 24 小时内反复返回空
     if not pool_records:
-        logger.info("用户 %s 推荐结果为空，不写入缓存", user_id)
+        funnel["final"] = 0
+        real_statuses = [
+            status.get("status")
+            for status in source_statuses
+            if status.get("status") in {"searched", "failed"}
+        ]
+        if not funnel.get("search_results") and not funnel.get("feed_papers"):
+            funnel["empty_reason"] = (
+                "sources_unavailable"
+                if real_statuses and all(status == "failed" for status in real_statuses)
+                else "no_candidates"
+            )
+        elif funnel.get("after_dedup") == 0:
+            funnel["empty_reason"] = "no_candidates"
+        elif funnel.get("after_bookmark") == 0:
+            funnel["empty_reason"] = "all_bookmarked"
+        elif funnel.get("after_arxiv") == 0:
+            funnel["empty_reason"] = "no_candidates"
+        elif funnel.get("after_venue_filter") == 0:
+            funnel["empty_reason"] = "venue_filter"
+        elif funnel.get("after_relevance") == 0:
+            funnel["empty_reason"] = "relevance_filter"
+        elif funnel.get("after_time") == 0:
+            funnel["empty_reason"] = "time_filter"
+        else:
+            funnel["empty_reason"] = "relevance_threshold"
+        logger.info(
+            "用户 %s 推荐结果为空，不写入缓存（reason=%s, funnel=%s）",
+            user_id,
+            funnel.get("empty_reason"),
+            {
+                k: funnel.get(k)
+                for k in (
+                    "search_results",
+                    "feed_papers",
+                    "after_venue_filter",
+                    "after_dedup",
+                    "after_bookmark",
+                    "after_arxiv",
+                    "after_relevance",
+                    "after_time",
+                    "after_scoring",
+                )
+            },
+        )
         return []
 
     if use_default_cache:
@@ -1128,6 +1231,8 @@ async def get_recommended_papers(
             db.add(record)
         await db.commit()
 
+    funnel["final"] = len(pool_records)
+    funnel["empty_reason"] = None
     logger.info(
         "为用户 %s 生成 %d 条推荐 pool，本次返回 %d 条 (direction=%s, prefer_recent=%s)",
         user_id,

@@ -6,6 +6,7 @@ import pytest
 
 from app.services.intent_service import (
     classify_intent,
+    is_capability_request,
     is_recent_request,
     is_recommendation_request,
 )
@@ -40,6 +41,41 @@ class TestIsRecommendationRequest:
     def test_non_recommendation(self):
         assert is_recommendation_request("什么是 YOLO") is False
         assert is_recommendation_request("") is False
+
+
+class TestIsCapabilityRequest:
+    def test_capability_phrases(self):
+        for q in (
+            "你可以帮我干什么呢",
+            "你能帮我做什么",
+            "你可以做什么",
+            "你会干嘛",
+            "这个系统有什么功能",
+            "平台能干什么",
+            "怎么使用这个系统",
+        ):
+            assert is_capability_request(q) is True, q
+
+    def test_paper_requests_are_not_capability(self):
+        for q in (
+            "帮我找几篇论文",
+            "推荐几篇论文",
+            "你能帮我找论文吗",
+        ):
+            assert is_capability_request(q) is False, q
+
+    def test_help_word_does_not_swallow_paper_requests(self):
+        """旧规则里裸的"帮助/怎么用"会把正经论文检索误判为寒暄。"""
+        from app.services.intent_service import _fast_classify
+
+        d = _fast_classify("帮我找几篇关于帮助盲人的论文", True)
+        assert d is not None and d.category == "literature"
+
+        d = _fast_classify("推荐几篇帮助理解 Transformer 的论文", True)
+        assert d is not None and d.category == "literature"
+
+        d = _fast_classify("怎么用 YOLO 训练自己的数据集", True)
+        assert d is None or d.category != "casual"
 
 
 class TestIsRecentRequest:
@@ -83,6 +119,18 @@ class TestClassifyIntent:
     async def test_thanks_is_casual(self):
         d = await classify_intent("谢谢", include_web=True)
         assert d.category == "casual"
+
+    @pytest.mark.asyncio
+    async def test_capability_question_is_casual_without_retrieval(self):
+        """问助手能做什么 → 不检索，也不能被当成论文推荐。"""
+        d = await classify_intent("你可以帮我干什么呢", include_web=True)
+
+        assert d.category == "casual"
+        # answer_mode 沿用兼容约定：非文献类统一 default，能力类型由 plan.question_type 承载
+        assert d.answer_mode == "default"
+        assert d.use_local_docs is False
+        assert d.use_academic_search is False
+        assert d.use_general_web is False
 
     # ── knowledge ─────────────────────────────────────────────────────────────
 
@@ -452,6 +500,147 @@ async def test_atomic_llm_response_parses_independent_capabilities():
     assert analysis.needs_local_docs is True
     assert analysis.needs_academic_search is False
     assert plan.show_citations is True
+
+
+@pytest.mark.asyncio
+async def test_atomic_llm_capability_question_skips_all_retrieval():
+    """LLM 判为能力询问时：不检索、不引用，归类为 casual。"""
+    from unittest.mock import patch
+
+    from app.services.intent_service import (
+        _build_retrieval_plan,
+        _parse_query_analysis,
+        retrieval_plan_to_intent_decision,
+    )
+
+    content = '{"resolved_query":"这个平台适合做哪些事情","question_type":"capability","needs_local_docs":false,"needs_wiki":false,"needs_academic_search":false,"needs_general_web":false,"needs_full_document":false,"needs_citations":false,"needs_clarification":false,"answer_depth":"normal","confidence":0.95,"reasons":["询问系统能力"]}'
+    key_patch, client_patch = _fake_llm_class(content)
+    with key_patch, client_patch, patch(
+        "app.services.cache_service.get_search_cache",
+        return_value=type("Cache", (), {"get_json": AsyncMock(return_value=None), "set_json": AsyncMock()})(),
+    ):
+        from app.services.intent_service import analyze_query
+
+        analysis, plan = await analyze_query(
+            "给我介绍一下这个平台适合做哪些事情", include_web=True
+        )
+
+    assert analysis.question_type == "capability"
+    assert plan.question_type == "capability"
+    assert plan.use_local_docs is False
+    assert plan.use_academic_search is False
+    assert plan.use_general_web is False
+    assert plan.show_citations is False
+    assert retrieval_plan_to_intent_decision(plan).category == "casual"
+
+    # 直接构造能力分析时，策略层同样不打开任何检索开关
+    fallback_plan = _build_retrieval_plan(
+        _parse_query_analysis(
+            {"question_type": "capability", "needs_local_docs": True}, "你能做什么"
+        ),
+        include_web=True,
+    )
+    assert fallback_plan.question_type == "capability"
+    assert fallback_plan.use_local_docs is False
+
+
+def test_other_dialogue_act_never_calls_external_retrieval():
+    """other 必须是"有出口"的：外部检索关闭，本地资料可保留。"""
+    from app.services.intent_service import QueryAnalysis, _build_retrieval_plan
+
+    analysis = QueryAnalysis(
+        resolved_query="帮我处理一下",
+        question_type="unclear",
+        needs_local_docs=True,
+        needs_wiki=True,
+        needs_academic_search=True,
+        needs_general_web=True,
+        needs_full_document=False,
+        needs_citations=False,
+        needs_clarification=False,
+        answer_depth="normal",
+        confidence=0.6,
+        clarification_question=None,
+        reasons=("无法归类",),
+        dialogue_act="other",
+    )
+    plan = _build_retrieval_plan(analysis, include_web=True)
+
+    assert plan.dialogue_act == "other"
+    assert plan.use_local_docs is True
+    assert plan.use_wiki is True
+    assert plan.use_academic_search is False
+    assert plan.use_general_web is False
+    assert plan.needs_clarification is False
+    assert "其他类型仅使用本地资料" in plan.reason
+
+
+def test_other_without_local_goes_direct_answer():
+    """没有本地资料时 other 走直接回答，而不是静默丢弃或强行澄清。"""
+    from app.services.intent_service import QueryAnalysis, _build_retrieval_plan
+
+    analysis = QueryAnalysis(
+        resolved_query="随便聊聊",
+        question_type="unclear",
+        needs_local_docs=False,
+        needs_wiki=False,
+        needs_academic_search=True,
+        needs_general_web=False,
+        needs_full_document=False,
+        needs_citations=False,
+        needs_clarification=False,
+        answer_depth="brief",
+        confidence=0.6,
+        clarification_question=None,
+        reasons=("无法归类",),
+        dialogue_act="other",
+    )
+    plan = _build_retrieval_plan(analysis, include_web=True)
+
+    assert plan.use_local_docs is False
+    assert plan.use_academic_search is False
+    assert plan.needs_clarification is False
+    assert "其他类型走直接回答" in plan.reason
+
+
+def test_clarify_dialogue_act_turns_off_retrieval():
+    from app.services.intent_service import QueryAnalysis, _build_retrieval_plan
+
+    analysis = QueryAnalysis(
+        resolved_query="帮我处理一下",
+        question_type="unclear",
+        needs_local_docs=True,
+        needs_wiki=True,
+        needs_academic_search=True,
+        needs_general_web=False,
+        needs_full_document=False,
+        needs_citations=False,
+        needs_clarification=False,
+        answer_depth="brief",
+        confidence=0.8,
+        clarification_question="你想处理什么？",
+        reasons=("缺少对象",),
+        dialogue_act="clarify",
+    )
+    plan = _build_retrieval_plan(analysis, include_web=True)
+
+    assert plan.needs_clarification is True
+    assert plan.use_local_docs is False
+    assert plan.use_academic_search is False
+
+
+def test_parse_dialogue_act_from_llm_json():
+    from app.services.intent_service import _parse_query_analysis
+
+    analysis = _parse_query_analysis(
+        {"dialogue_act": "system_meta", "question_type": "capability"}, "你能做什么"
+    )
+    assert analysis.dialogue_act == "system_meta"
+
+    analysis = _parse_query_analysis(
+        {"dialogue_act": "not-a-real-act", "question_type": "concept"}, "什么是YOLO"
+    )
+    assert analysis.dialogue_act == "domain"
 
 
 @pytest.mark.asyncio

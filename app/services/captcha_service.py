@@ -12,6 +12,10 @@ import time
 import uuid
 from typing import Any
 
+import redis as redis_sync
+
+from app.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 CAPTCHA_TTL_SECONDS = 300
@@ -26,19 +30,42 @@ _MEMORY_MAX = 1000
 _SVG_WIDTH = 120
 _SVG_HEIGHT = 40
 
+# 验证码专用**同步** Redis 客户端（None=未初始化，False=确认不可用）。
+# 历史教训：此前复用 cache_service 的异步客户端并以同步方式调用 setex/get，
+# 返回的协程从未被 await——写入静默丢失、校验永远失败；只要缓存客户端
+# 连接过（跑过一次搜索），全站验证码即 100% 失效。同步调用点必须配同步客户端。
+_sync_redis: redis_sync.Redis | None | bool = None
 
-def _get_redis():
-    """获取 Redis 连接；不可用返回 None（与 cache_service 行为一致）。"""
-    try:
-        from app.services.cache_service import get_search_cache
 
-        cache = get_search_cache()
-        client = getattr(cache, "_client", None)
-        if client in (None, False):
-            return None
-        return client
-    except Exception:
+def _get_sync_client() -> redis_sync.Redis | None:
+    """惰性创建并连通验证码专用同步客户端；失败记 False 不再重试。"""
+    global _sync_redis
+    if _sync_redis is False:
         return None
+    if _sync_redis is None:
+        try:
+            client = redis_sync.Redis.from_url(
+                get_settings().redis_url,
+                decode_responses=True,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+            )
+            client.ping()
+            _sync_redis = client
+        except Exception as exc:
+            logger.warning("验证码 Redis 连接失败，降级进程内存储: %s", exc)
+            _sync_redis = False
+            return None
+    return _sync_redis
+
+
+def _get_redis() -> redis_sync.Redis | None:
+    """验证码存储用的 Redis 客户端；不可用时返回 None（调用方走进程内存兜底）。
+
+    保留历史函数名：tests/test_auth.py 通过 monkeypatch 本函数注入 None。
+    """
+    return _get_sync_client()
+
 
 
 def _memory_get(key: str) -> str | None:
@@ -138,6 +165,9 @@ def generate_captcha() -> tuple[str, str]:
 
 def verify_captcha(captcha_id: str | None, answer: str | None) -> bool:
     """校验验证码：忽略大小写，无论对错一律作废（防重放）。"""
+    # 评测/自动化豁免开关：显式配置后跳过校验（仅限本地与评测环境开启）。
+    if get_settings().login_captcha_disabled:
+        return True
     if not captcha_id or not answer:
         return False
     key = f"captcha:{captcha_id}"

@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import re
+import time
 from collections.abc import AsyncGenerator
 from typing import Any
 from uuid import UUID
@@ -15,12 +16,14 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.models.document import derive_memory_kind
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
 from app.services import document_service, search_service
 from app.services.embedding_service import embed_text, embed_texts
 from app.services.http_client import get_async_client
 from app.services.rag_prompts import (  # noqa: F401 — 历史导入路径兼容
+    CAPABILITY_PROMPT,
     DEEP_READING_PROMPT,
     GENERAL_PROMPT,
     NO_CONTEXT_PROMPT,
@@ -42,6 +45,20 @@ def _positive_int_setting(name: str, default: int) -> int:
     """读取正整数配置；测试替换 settings 时安全回退。"""
     value = getattr(settings, name, default)
     return value if isinstance(value, int) and value > 0 else default
+
+
+def _memory_rank_boost(chunk: Any) -> float:
+    """记忆分层排序加成（PLAN 阶段 3.3）：个人文献加权、公开抓取降权。
+
+    数值刻意小（±0.03，相似度 0-1 尺度）：只影响边缘排序，不颠覆
+    语义相关性；rerank 开启时精排仍以其自身分数为准。
+    """
+    kind = getattr(chunk, "memory_kind", None)
+    if kind == "personal":
+        return 0.03
+    if kind == "retrieved_public":
+        return -0.03
+    return 0.0
 
 
 def _similarity_setting(name: str, default: float) -> float:
@@ -694,6 +711,8 @@ async def retrieve_chunks(
         select(
             DocumentChunk,
             (1 - DocumentChunk.embedding.cosine_distance(query_vector)).label("similarity"),
+            Document.visibility,
+            Document.review_status,
         )
         .join(Document)
         .where(DocumentChunk.embedding.cosine_distance(query_vector) <= distance_threshold)
@@ -722,8 +741,9 @@ async def retrieve_chunks(
     result = await db.execute(stmt)
     rows = result.all()
 
-    # 去重：每篇文档最多保留 max_chunks_per_doc 个最相关的分块，
-    # 再按全局相似度取前 top_k 个，兼顾召回率与上下文长度
+    # 去重：每篇文档最多保留 max_chunks_per_doc 个最相关的分块；
+    # 记忆分层加权（PLAN 阶段 3.3）：个人文献小幅加分后重排再截断 top_k。
+    # 附着在 chunk 对象上的 similarity / memory_kind 供引用标注复用。
     doc_chunk_counts: dict[UUID, int] = {}
     deduped_chunks: list[DocumentChunk] = []
     for row in rows:
@@ -732,11 +752,22 @@ async def retrieve_chunks(
         if count >= max_chunks_per_doc:
             continue
         doc_chunk_counts[chunk.document_id] = count + 1
+        try:
+            chunk.similarity = float(row[1])
+        except (TypeError, ValueError, IndexError):
+            chunk.similarity = 0.0
+        try:
+            chunk.memory_kind = derive_memory_kind(row[2], row[3])
+        except IndexError:
+            # 旧调用方/测试构造的行只有 (chunk, similarity) 两列
+            chunk.memory_kind = "shared_reviewed"
         deduped_chunks.append(chunk)
-        if len(deduped_chunks) >= top_k:
-            break
 
-    return deduped_chunks
+    deduped_chunks.sort(
+        key=lambda c: getattr(c, "similarity", 0.0) + _memory_rank_boost(c),
+        reverse=True,
+    )
+    return deduped_chunks[:top_k]
 
 
 async def retrieve_chunks_keyword(
@@ -1452,6 +1483,9 @@ async def stream_answer(
             else "（未检索到相关文献，请基于专业知识协助写作）",
             query=query,
         )
+    elif question_type == "capability":
+        # 系统能力询问：直接介绍真实功能，不检索、不出现"未检索到资料"
+        prompt = CAPABILITY_PROMPT.format(query=query)
     elif context_section:
         prompt = SYSTEM_PROMPT.format(
             domain_line=domain_line,
@@ -1526,10 +1560,16 @@ async def stream_answer(
         # 校验提示作为普通 token 追加，随回答一并落库与写入缓存；
         # 校验自身失败一律静默通过，不影响正常回答
         if has_context_sources and not (stop_signal and stop_signal.is_set()):
+            # 观测：这是回答流完之后才开始的一次独立 LLM 调用，实测占总时长的
+            # 大头（见 PLAN 阶段 1「时长账没算平」），必须单独计时才能定位。
+            validate_started = time.perf_counter()
             issues = await validate_answer_with_context(
                 query, "".join(answer_parts), local_items, web_papers, general_web_results
             )
             if validation_out is not None:
+                validation_out["validate_ms"] = int(
+                    (time.perf_counter() - validate_started) * 1000
+                )
                 validation_out["validated"] = bool(settings.qa_validation_enabled)
                 validation_out["issues"] = issues
             if issues:
@@ -1803,6 +1843,8 @@ def build_citations_list(
                     "number": i,
                     "type": "local",
                     "evidence_level": "full_text",
+                    # 记忆分层标注（PLAN 3.3）：用户可见"这条证据来自哪类记忆"
+                    "memory_kind": getattr(item, "memory_kind", None),
                     "title": doc_title,
                     "url": f"/documents/{item.document_id}",
                     "page": page,

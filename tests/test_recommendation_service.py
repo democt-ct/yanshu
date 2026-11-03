@@ -8,6 +8,7 @@ import pytest
 
 from app.config import get_settings
 from app.services.recommendation_service import (
+    _build_scoring_keywords,
     _build_search_queries,
     _calculate_overall_score,
     _calculate_overall_score_prefer_recent,
@@ -158,6 +159,19 @@ class TestScoreRelevance:
     def test_without_keywords(self):
         paper = {"title": "Some Paper", "abstract": "Abstract"}
         assert _score_relevance(paper, []) == 0.5
+
+    def test_chinese_topic_matches_english_paper_via_query_terms(self):
+        """中文主题词 + 英文检索词都要参与打分，避免英文论文被误杀。"""
+        scoring_keywords = _build_scoring_keywords(
+            ["小目标检测", "object detection 小目标检测", "object detection"],
+            ["目标检测", "小目标检测"],
+            "object_detection",
+        )
+        paper = {
+            "title": "Small Object Detection via Feature Pyramid Networks",
+            "abstract": "We study small object detection in aerial images.",
+        }
+        assert _score_relevance(paper, scoring_keywords) >= 0.45
 
 
 class TestCalculateOverallScore:
@@ -511,6 +525,86 @@ class TestGetRecommendedPapers:
             )
 
         assert result == []
+
+    @pytest.mark.asyncio
+    async def test_empty_sources_records_sources_unavailable(self, mock_db):
+        """所有外部来源失败时，统计要能说明"是来源不可用"，而不是"没有论文"。"""
+        user_id = uuid4()
+        stats: dict = {}
+
+        with patch(
+            "app.services.recommendation_service._load_cached_recommendations",
+            new_callable=AsyncMock,
+            return_value=[],
+        ), patch(
+            "app.services.recommendation_service.search_service.search_academic",
+            new_callable=AsyncMock,
+            return_value={
+                "papers": [],
+                "source_statuses": [
+                    {"id": "openalex", "status": "failed"},
+                    {"id": "crossref", "status": "failed"},
+                ],
+            },
+        ), patch(
+            "app.services.journal_feed_service.get_direction_feed",
+            new_callable=AsyncMock,
+            return_value=[],
+        ):
+            result = await get_recommended_papers(
+                mock_db,
+                user_id,
+                research_direction="object_detection",
+                limit=10,
+                stats=stats,
+            )
+
+        assert result == []
+        assert stats["search_results"] == 0
+        assert stats["empty_reason"] == "sources_unavailable"
+
+    @pytest.mark.asyncio
+    async def test_relevance_empty_records_relevance_filter(self, mock_db):
+        """有候选但全被相关性过滤时，统计要指向 relevance_filter。"""
+        user_id = uuid4()
+        stats: dict = {}
+
+        with patch(
+            "app.services.recommendation_service._load_cached_recommendations",
+            new_callable=AsyncMock,
+            return_value=[],
+        ), patch(
+            "app.services.recommendation_service.search_service.search_academic",
+            new_callable=AsyncMock,
+            return_value={
+                "papers": [
+                    self._paper("p1", "Climate Change Impact", venue="Nature"),
+                    self._paper("p2", "NLP Survey", venue="ACL"),
+                ],
+                "source_statuses": [{"id": "openalex", "status": "searched"}],
+            },
+        ), patch(
+            "app.services.journal_feed_service.get_direction_feed",
+            new_callable=AsyncMock,
+            return_value=[],
+        ), patch(
+            "app.services.recommendation_service._filter_recent_papers",
+            side_effect=lambda papers, **kwargs: papers,
+        ):
+            result = await get_recommended_papers(
+                mock_db,
+                user_id,
+                research_direction="object_detection",
+                limit=10,
+                stats=stats,
+            )
+
+        assert result == []
+        assert stats["search_results"] == 2
+        # Nature 保留、ACL 不在 object_detection 的顶刊顶会名单中
+        assert stats["after_venue_filter"] == 1
+        assert stats["after_relevance"] == 0
+        assert stats["empty_reason"] == "relevance_filter"
 
     @pytest.mark.asyncio
     async def test_direction_filter_keeps_only_relevant(self, mock_db):

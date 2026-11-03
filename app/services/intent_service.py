@@ -45,13 +45,49 @@ _NON_KNOWLEDGE_PATTERNS = [
     r"^(不好意思|抱歉|对不起|打扰了|sorry|不打扰了)\W*$",
     r"^(好的|好|ok|okay|嗯|哦|行|可以|明白|明白了|知道了|是的|没错|对对)\W*$",
     r"^(不是|不对|不行|不用了|没有|没)\W*$",
-    r"(你是谁|你能做什么|你是什么|介绍一下你自己|介绍一下自己|有什么功能|怎么用|帮助)",
+    r"(你是谁|你是什么|介绍一下你自己|介绍一下自己)",
     r"^(在吗|在不在|忙吗|吃了吗|最近怎么样|你好厉害|哈哈|哈哈哈|haha|lol|好棒|真棒|厉害了)\W*$",
     r"^(没事|没关系|随便|都行|无所谓|算了|好吧)\W*$",
     r"^[！!。？?~～…\s]*$",
     r"^(继续|好的继续|知道了谢谢|收到|明白了谢谢)\W*$",
 ]
 _NON_KNOWLEDGE_REGEX = re.compile("|".join(_NON_KNOWLEDGE_PATTERNS), re.IGNORECASE)
+
+# 系统能力/用法询问：问助手能做什么、平台有哪些功能。
+# 这类问题不需要检索，尤其不能被判成"推荐论文"去调用外部学术源。
+_CAPABILITY_PATTERNS = [
+    re.compile(
+        r"(你|您)(究竟|到底|都)?(能|可以|会)"
+        r"(帮我|帮我们|为我们|给我)?"
+        r"(做|干|提供)?(什么|哪些|啥|嘛)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(你|您|这个?系统|该?平台|本系统|本平台).{0,12}"
+        r"(有什么|有哪些|具备哪些)(功能|能力|用途|帮助)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(系统|平台|网站).{0,12}(能|可以)(做|干)(什么|哪些|啥|嘛)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(这个|本)?(系统|平台|网站).{0,10}(怎么|如何)(使用|用|操作)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(怎么|如何)(使用|操作)(这个|本)?(系统|平台|网站)",
+        re.IGNORECASE,
+    ),
+]
+
+
+def is_capability_request(query: str) -> bool:
+    """判断用户是否在询问助手/系统的能力与用法。"""
+    stripped = query.strip()
+    if not stripped:
+        return False
+    return any(p.search(stripped) for p in _CAPABILITY_PATTERNS)
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +321,9 @@ class QueryAnalysis:
     confidence: float
     clarification_question: str | None
     reasons: tuple[str, ...]
+    # 对话行为：domain=正常领域问题；system_meta=问系统能力/身份；
+    # greeting=寒暄；clarify=信息不足需澄清；other=无法归类的其他请求。
+    dialogue_act: str = "domain"
 
 
 @dataclass(frozen=True)
@@ -303,6 +342,9 @@ class RetrievalPlan:
     answer_depth: str
     confidence: float
     reason: str
+    dialogue_act: str = "domain"
+    # 本次判定走的是规则层还是 LLM：可观测层据此统计"意图分类到底花了多少时间"
+    analysis_route: str = "llm"
 
 
 @dataclass(frozen=True)
@@ -340,6 +382,10 @@ def _fast_classify(query: str, include_web: bool) -> "IntentDecision | None":
 
     if not lower:
         return IntentDecision("casual", "default", False, False, False, "空查询")
+
+    # 系统能力/用法询问：不检索，直接介绍功能（必须在推荐/检索判断之前）
+    if is_capability_request(stripped):
+        return IntentDecision("casual", "capability", False, False, False, "系统能力询问")
 
     # 寒暄/闲聊
     if _NON_KNOWLEDGE_REGEX.search(lower):
@@ -391,14 +437,22 @@ def _analysis_from_rule_decision(
         "recommendation": "recommendation",
     }
     if decision.category == "casual":
-        question_type = "unclear"
-        depth = "brief"
+        question_type = "capability" if decision.answer_mode == "capability" else "unclear"
+        depth = "normal" if question_type == "capability" else "brief"
+        if decision.answer_mode == "capability":
+            dialogue_act = "system_meta"
+        elif decision.reason in {"寒暄/闲聊", "空查询"}:
+            dialogue_act = "greeting"
+        else:
+            dialogue_act = "other"
     elif decision.category == "knowledge":
         question_type = "real_time" if decision.use_general_web else "concept"
         depth = "normal"
+        dialogue_act = "domain"
     else:
         question_type = mode_to_type.get(decision.answer_mode, "document_qa")
         depth = "detailed" if decision.answer_mode in {"deep_reading", "survey"} else "normal"
+        dialogue_act = "domain"
     return QueryAnalysis(
         resolved_query=query.strip(),
         question_type=question_type,
@@ -413,6 +467,7 @@ def _analysis_from_rule_decision(
         confidence=1.0,
         clarification_question=None,
         reasons=(decision.reason,),
+        dialogue_act=dialogue_act,
     )
 
 
@@ -424,9 +479,10 @@ def retrieval_plan_to_intent_decision(plan: RetrievalPlan) -> IntentDecision:
         "recommendation": "recommendation",
         "writing": "writing",
     }.get(plan.question_type, "default")
-    if plan.question_type == "unclear" and not any(
-        (plan.use_local_docs, plan.use_academic_search, plan.use_general_web)
-    ):
+    if (
+        plan.dialogue_act in {"system_meta", "greeting", "other"}
+        or plan.question_type in {"unclear", "capability"}
+    ) and not any((plan.use_local_docs, plan.use_academic_search, plan.use_general_web)):
         category = "casual"
     elif any((plan.use_local_docs, plan.use_academic_search, plan.use_full_document)):
         category = "literature"
@@ -447,6 +503,7 @@ def _build_retrieval_plan(
     *,
     include_web: bool,
     document_ids: list[Any] | None = None,
+    route: str = "llm",
 ) -> RetrievalPlan:
     """策略层校验原子分析，生成最终执行计划。"""
     local = analysis.needs_local_docs
@@ -463,7 +520,34 @@ def _build_retrieval_plan(
         full_document = False
         clarification = True
         reasons.append("需要全文但未绑定文献")
-    if analysis.question_type == "unclear" and any((local, wiki, academic, general)):
+    dialogue_act = analysis.dialogue_act
+    if dialogue_act not in {"domain", "system_meta", "greeting", "clarify", "other"}:
+        dialogue_act = "domain"
+
+    if dialogue_act == "system_meta" or analysis.question_type == "capability":
+        # 能力询问只介绍系统功能：任何检索建议都不执行（防止误走推荐/学术检索）
+        local = wiki = academic = general = full_document = False
+        clarification = False
+        reasons.append("系统能力询问不检索")
+    elif dialogue_act == "greeting":
+        # 寒暄只做直接回应，不检索、不澄清
+        local = wiki = academic = general = full_document = False
+        clarification = False
+        reasons.append("寒暄不检索")
+    elif dialogue_act == "clarify":
+        local = wiki = academic = general = full_document = False
+        clarification = True
+        reasons.append("信息不足，先澄清")
+    elif dialogue_act == "other":
+        # 无法归类的其他请求：不调用外部检索，但保留本地资料能力；
+        # 没有本地资料时走直接回答，确保"其他"一定有出口。
+        academic = general = full_document = False
+        reasons.append(
+            "其他类型仅使用本地资料" if (local or wiki) else "其他类型走直接回答"
+        )
+    elif analysis.question_type == "unclear" and any(
+        (local, wiki, academic, general)
+    ):
         local = wiki = academic = general = full_document = False
         clarification = True
         reasons.append("闲聊/不明确问题不应触发检索")
@@ -472,9 +556,12 @@ def _build_retrieval_plan(
     if not include_web:
         academic = general = False
         reasons.append("用户关闭联网")
-    if analysis.confidence < settings.intent_confidence_threshold and not any(
-        (local, wiki, academic, general, full_document)
-    ) and analysis.question_type not in {"unclear", "real_time"}:
+    if (
+        dialogue_act == "domain"
+        and analysis.confidence < settings.intent_confidence_threshold
+        and not any((local, wiki, academic, general, full_document))
+        and analysis.question_type not in {"unclear", "real_time", "capability"}
+    ):
         local = wiki = True
         reasons.append("低置信度技术问题启用本地知识兜底")
 
@@ -491,6 +578,8 @@ def _build_retrieval_plan(
         answer_depth=analysis.answer_depth,
         confidence=analysis.confidence,
         reason="；".join(reasons),
+        analysis_route=route,
+        dialogue_act=dialogue_act,
     )
 
 
@@ -498,7 +587,8 @@ _ATOMIC_QUERY_PROMPT = """你是科研问答路由分析器。不要做三分类
 只输出 JSON，不要解释：
 {{
   "resolved_query": "结合历史后的完整问题，必须是可直接用于检索的问句（含具体主题词，如方法名/数据集名），不要描述用户心理或对话过程；无法解析时保留原问题",
-  "question_type": "concept|document_qa|experiment_detail|comparison|survey|recommendation|writing|real_time|unclear",
+  "dialogue_act": "domain|system_meta|greeting|clarify|other",
+  "question_type": "concept|document_qa|experiment_detail|comparison|survey|recommendation|writing|real_time|capability|unclear",
   "needs_local_docs": true,
   "needs_wiki": true,
   "needs_academic_search": false,
@@ -513,7 +603,10 @@ _ATOMIC_QUERY_PROMPT = """你是科研问答路由分析器。不要做三分类
 }}
 
 规则：每个 needs 字段独立判断；最新版本/价格/官网用 general_web，找论文/综述/推荐用 academic_search；
-挂载文献时由后端强制全文；问题含“它/这篇/上面”等但历史无法确定对象时 needs_clarification=true。
+先判断 dialogue_act：正常领域问题=domain；问助手/系统能做什么/身份/功能=system_meta；寒暄=greeting；
+缺少对象、范围或指代不明=clarify；确实无法归类但仍需回应用户=other（不要硬套 recommendation）。
+system_meta/greeting/other 的所有 needs 必须为 false；capability 的 needs 也全部为 false。
+挂载文献时由后端强制全文；问题含“它/这篇/上面”等但历史无法确定对象时 dialogue_act=clarify。
 用户研究方向：{direction_label}
 用户联网开关：{include_web}
 最近用户消息：{history}
@@ -522,10 +615,13 @@ _ATOMIC_QUERY_PROMPT = """你是科研问答路由分析器。不要做三分类
 
 def _parse_query_analysis(data: dict[str, Any], query: str) -> QueryAnalysis:
     """解析并约束 LLM 原子分析，非法值回到安全默认值。"""
-    allowed_types = {"concept", "document_qa", "experiment_detail", "comparison", "survey", "recommendation", "writing", "real_time", "unclear"}
+    allowed_types = {"concept", "document_qa", "experiment_detail", "comparison", "survey", "recommendation", "writing", "real_time", "capability", "unclear"}
     question_type = data.get("question_type", "unclear")
     if question_type not in allowed_types:
         question_type = "unclear"
+    dialogue_act = str(data.get("dialogue_act") or "domain").strip()
+    if dialogue_act not in {"domain", "system_meta", "greeting", "clarify", "other"}:
+        dialogue_act = "domain"
     depth = data.get("answer_depth", "normal")
     if depth not in {"brief", "normal", "detailed"}:
         depth = "normal"
@@ -551,6 +647,7 @@ def _parse_query_analysis(data: dict[str, Any], query: str) -> QueryAnalysis:
         confidence=confidence,
         clarification_question=str(data.get("clarification_question") or "").strip() or None,
         reasons=normalized_reasons or ("LLM 原子化分析",),
+        dialogue_act=dialogue_act,
     )
 
 
@@ -571,7 +668,7 @@ async def _llm_analyze_query(
         for msg in (previous_messages or [])[-4:]
         if msg.get("content")
     ) or "（无历史）"
-    cache_key = "query-analysis:v1:" + (research_direction or "default") + ":" + hashlib.md5(
+    cache_key = "query-analysis:v2:" + (research_direction or "default") + ":" + hashlib.sha256(
         f"{query.strip().lower()}|{history}".encode()
     ).hexdigest()[:16]
     cache = get_search_cache()
@@ -680,7 +777,8 @@ async def analyze_query(
                 else 0.8,
                 reasons=(legacy.reason,),
             )
-    if document_ids:
+    # 挂载文献只对领域问题强制全文分析；问系统能力/寒暄/待澄清时不应被改写成精读
+    if document_ids and analysis.dialogue_act == "domain":
         analysis = dataclass_replace(
             analysis,
             question_type="document_qa",
@@ -693,7 +791,10 @@ async def analyze_query(
             reasons=analysis.reasons + ("用户挂载文献，强制全文分析",),
         )
     return analysis, _build_retrieval_plan(
-        analysis, include_web=include_web, document_ids=document_ids
+        analysis,
+        include_web=include_web,
+        document_ids=document_ids,
+        route="rule" if rule_decision is not None else "llm",
     )
 
 
@@ -743,10 +844,10 @@ async def _llm_classify(
 
     direction_label = DIRECTION_LABELS.get(research_direction or "", "通用")
     cache_key = (
-        "intent:v3:"
+        "intent:v4:"
         + (research_direction or "default")
         + ":"
-        + hashlib.md5(query.strip().lower().encode()).hexdigest()[:16]
+        + hashlib.sha256(query.strip().lower().encode()).hexdigest()[:16]
     )
 
     from app.services.cache_service import get_search_cache

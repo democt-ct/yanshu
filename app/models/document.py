@@ -77,3 +77,28 @@ class Document(BaseModel):
     doi = Column(String(255), nullable=True)
 
     user = relationship("User", backref="documents")
+
+    @property
+    def memory_kind(self) -> str:
+        """记忆分层（PLAN 阶段 3.3）：由 visibility + review_status 派生。
+
+        - personal：本人私有文献（检索加权）
+        - shared_reviewed：已过方向审核的共享知识
+        - shared_pending：已提交共享池、待审/被拒（中性）
+        - retrieved_public：系统从公开渠道抓取入库的文献（检索降权，当前暂无写入方）
+
+        不另设数据库列：visibility 与 review_status 已编码同样的事实，
+        派生可避免两处状态漂移。
+        """
+        return derive_memory_kind(self.visibility, self.review_status)
+
+
+def derive_memory_kind(visibility: str | None, review_status: str | None) -> str:
+    """从可见性与审核状态推导记忆类型（含 Document.memory_kind 属性与检索端复用）。"""
+    if visibility == "personal":
+        return "personal"
+    if review_status in {"auto_approved", "confirmed"}:
+        return "shared_reviewed"
+    if visibility == "shared":
+        return "shared_pending"
+    return "retrieved_public"

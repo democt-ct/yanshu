@@ -71,3 +71,50 @@ class TestCaptchaService:
 
         assert verify_captcha(None, None) is False
         assert verify_captcha("", "") is False
+
+    def test_verify_roundtrip_redis_sync_client(self, monkeypatch):
+        """回归：验证码必须用同步 Redis 客户端真实写入/读取。
+
+        历史 bug：复用异步客户端并以同步方式调用，setex/get 返回的协程
+        从未被 await——写入静默丢失、校验永远失败（跑过一次搜索后全站
+        无法登录）。stub 只提供同步语义：若实现再次返回协程会直接失败。
+        """
+        from app.services import captcha_service
+
+        class _StubSyncRedis:
+            def __init__(self):
+                self.store = {}
+                self.coroutines_leaked = 0
+
+            def setex(self, key, ttl, value):
+                self.store[key] = value
+
+            def get(self, key):
+                value = self.store.get(key)
+                if value is None:
+                    return None
+                return value
+
+            def delete(self, key):
+                self.store.pop(key, None)
+
+        stub = _StubSyncRedis()
+        monkeypatch.setattr(captcha_service, "_get_redis", lambda: stub)
+        monkeypatch.setattr(captcha_service, "_memory_store", {})
+
+        captcha_id, _ = captcha_service.generate_captcha()
+        # 关键断言：答案必须真实落到 Redis stub（而不是只进进程内存）
+        assert f"captcha:{captcha_id}" in stub.store
+        answer = stub.store[f"captcha:{captcha_id}"]
+        assert captcha_service.verify_captcha(captcha_id, answer.upper()) is True
+        assert f"captcha:{captcha_id}" not in stub.store  # 一次性消费
+
+    def test_bypass_flag_skips_verification(self, monkeypatch):
+        """LOGIN_CAPTCHA_DISABLED=true 时任意输入直接通过（评测专用）。"""
+        from app.config import get_settings
+        from app.services.captcha_service import verify_captcha
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "login_captcha_disabled", True)
+        assert verify_captcha("any-id", "any-answer") is True
+        assert verify_captcha(None, None) is True
