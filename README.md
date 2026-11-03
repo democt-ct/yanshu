@@ -15,6 +15,12 @@
 - **AI 问答**：原子化意图分析（规则 + LLM + 策略校验，指代追问自动解析、
   不明确时先澄清），检索按问题类型分化（实验数字类放宽片段上限），流式回答
   + 引用 + 生成后事实校验 + 错误环节（error_stage）可追溯。
+- **深度研究 + Agent 执行层**：深度研究四阶段流水线（规划 → 并行检索 →
+  证据压缩 → 流式撰写）；通用 Agent 循环 `POST /agent/run`（6 个白名单工具、
+  双预算刹车、完整执行轨迹审计，供评测与界面共用）。
+- **多源学术搜索**：OpenAlex/Semantic Scholar/Crossref/DBLP/PubMed 并发 +
+  来源级跨请求节流（主动防 429）+ 免登录浏览器换源重搜（X-MOL/百度学术/
+  谷歌学术镜像，被反爬如实上报）；来源状态与贡献率全程可观测。
 - **质量闭环**：回答 👍/👎 反馈 → qa_runs 落库 → 指标页好评率与出错环节分布；
   意图分流黄金集（28 例）与检索黄金集（真实语料）可重复评测。
 
@@ -54,9 +60,10 @@
 # 复制环境变量模板
 cp .env.example .env
 
-# 编辑 .env 填写必填项（DB_PASSWORD、LLM_API_KEY、JWT_SECRET、SECRET_KEY）
+# 编辑 .env 填写必填项（DB_PASSWORD、LLM_API_KEY、JWT_SECRET、SECRET_KEY、
+# SANDBOX_TOKEN：Agent 代码沙箱鉴权令牌，随机长字符串）
 
-# 启动所有服务
+# 启动所有服务（含沙箱执行容器）
 docker compose up -d
 
 # 首次执行数据库迁移
@@ -64,6 +71,10 @@ docker compose exec app alembic upgrade head
 
 # 访问 http://localhost
 ```
+
+Agent 代码沙箱（`sandbox` 服务）只连接内部网络 `sandbox-net`，无外网访问；
+app 通过 `http://sandbox:8001` 调用。`SANDBOX_TOKEN` 为空时 `run_code` 工具
+自动降级为“未配置”错误，不影响其他功能。
 
 ### 3. 停止服务
 

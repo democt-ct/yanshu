@@ -58,7 +58,11 @@ class Settings(BaseSettings):
 
     # 搜索请求/重试参数
     search_timeout_seconds: float = Field(default=30.0, alias="SEARCH_TIMEOUT_SECONDS")
-    search_result_budget_seconds: float = Field(default=10.0, alias="SEARCH_RESULT_BUDGET_SECONDS")
+    # 学术结构化检索的整页预算：4 个结构化来源并行的硬截止（PLAN 阶段 2.1，
+    # 原 10s 与聊天共用，现独立为 6s——慢源最坏吃满 6s，不再拖垮整页）。
+    search_academic_budget_seconds: float = Field(
+        default=6.0, alias="SEARCH_ACADEMIC_BUDGET_SECONDS"
+    )
     search_source_cooldown_seconds: int = Field(default=300, alias="SEARCH_SOURCE_COOLDOWN_SECONDS")
     # 非限流失败（超时 / 网络错误 / HTTP 5xx）的软冷却：一次瞬态失败不该把
     # 该来源全局封禁 5 分钟；但也不能太短，否则对持续挂起的慢源（如本机到
@@ -75,18 +79,36 @@ class Settings(BaseSettings):
     search_cache_degraded_ttl_seconds: int = Field(
         default=60, alias="SEARCH_CACHE_DEGRADED_TTL_SECONDS"
     )
-    search_max_retries: int = Field(default=2, alias="SEARCH_MAX_RETRIES")
-    search_retry_base_wait: float = Field(default=2.0, alias="SEARCH_RETRY_BASE_WAIT")
-    search_retry_max_wait: float = Field(default=15.0, alias="SEARCH_RETRY_MAX_WAIT")
+    # 退避策略（PLAN 阶段 2.1）：固定 1.5s、最多 2 次尝试（1 次重试），
+    # 单源最坏白等 1.5s（原指数 2s+4s=6s）。服务端 Retry-After 仍优先尊重。
+    search_max_retries: int = Field(default=1, alias="SEARCH_MAX_RETRIES")
+    search_retry_base_wait: float = Field(default=1.5, alias="SEARCH_RETRY_BASE_WAIT")
+    # 来源级跨请求节流：同一外部来源在全局（跨用户、跨请求）层面的并发上限
+    # 与两次请求启动的最小间隔。单次搜索内部的信号量只约束本次请求，叠加
+    # 多用户/多轮 Agent 循环的请求风暴由这里兜住。
+    search_throttle_concurrency: int = Field(default=2, alias="SEARCH_THROTTLE_CONCURRENCY")
+    search_throttle_min_interval_ms: int = Field(
+        default=300, alias="SEARCH_THROTTLE_MIN_INTERVAL_MS"
+    )
+    # Semantic Scholar 无有效 API Key 时走匿名共享池，限流最凶：并发固定为 1，
+    # 启动间隔单独放宽（毫秒）。
+    semantic_scholar_throttle_interval_ms: int = Field(
+        default=3000, alias="SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS"
+    )
 
     # 浏览器学术检索：只用于公开页面的候选补充，不保存登录态或 Cookie。
     academic_browser_search_enabled: bool = Field(
         default=True, alias="ACADEMIC_BROWSER_SEARCH_ENABLED"
     )
-    academic_browser_sources: str = Field(default="x_mol", alias="ACADEMIC_BROWSER_SOURCES")
+    academic_browser_sources: str = Field(
+        default="x_mol,baidu_xueshu,google_scholar_mirror",
+        alias="ACADEMIC_BROWSER_SOURCES",
+    )
     academic_browser_timeout_seconds: float = Field(
         default=8.0, alias="ACADEMIC_BROWSER_TIMEOUT_SECONDS"
     )
+    # 谷歌学术镜像站基址（如 https://scholar.example.com）；留空表示未启用镜像源。
+    google_scholar_mirror_url: str = Field(default="", alias="GOOGLE_SCHOLAR_MIRROR_URL")
 
     # HTTP 客户端连接池
     http_http2_enabled: bool = Field(default=False, alias="HTTP_HTTP2_ENABLED")
@@ -141,6 +163,11 @@ class Settings(BaseSettings):
     llm_semaphore_wait_timeout: float = Field(default=60.0, alias="LLM_SEMAPHORE_WAIT_TIMEOUT")
     # 普通知识问答结果缓存：同方向高重复率问题直接命中缓存，省一次 LLM 调用
     qa_cache_enabled: bool = Field(default=True, alias="QA_CACHE_ENABLED")
+    # 联网触发阈值（PLAN 阶段 3.2）：本地证据的 top1 相关性分低于该值时自动联网补充。
+    # 0 = 关闭（默认）。阈值不预设——先在真实问答上看分数分布，再由用户定。
+    rag_web_trigger_score: float = Field(default=0.0, alias="RAG_WEB_TRIGGER_SCORE")
+    # 流水线观测数据保留天数（超过即由 Celery 周期任务清理，PLAN §10-2）
+    pipeline_retention_days: int = Field(default=30, alias="PIPELINE_RETENTION_DAYS")
     qa_cache_ttl_seconds: int = Field(default=7200, alias="QA_CACHE_TTL_SECONDS")
     # 意图 LLM 分类置信度低于该值时，knowledge 降级为附带本地文献检索的
     # literature/default，避免灰色问题静默变成无检索的自由回答。
@@ -249,10 +276,17 @@ class Settings(BaseSettings):
     jwt_secret: str = Field(default="change-me", alias="JWT_SECRET")
     jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
     jwt_expire_minutes: int = Field(default=1440, alias="JWT_EXPIRE_MINUTES")
+    # 登录/注册验证码豁免开关：仅供本地开发与自动化评测开启，生产必须为 false。
+    login_captcha_disabled: bool = Field(default=False, alias="LOGIN_CAPTCHA_DISABLED")
 
     # 上传
     upload_dir: str = Field(default="./uploads", alias="UPLOAD_DIR")
     max_upload_size_mb: int = Field(default=50, alias="MAX_UPLOAD_SIZE_MB")
+
+    # Agent 代码沙箱（compose 内 sandbox 服务，internal 网络隔离）
+    sandbox_url: str = Field(default="http://sandbox:8001", alias="SANDBOX_URL")
+    # 为空时 run_code 工具返回未配置错误（安全降级），不中断 agent 循环
+    sandbox_token: str = Field(default="", alias="SANDBOX_TOKEN")
 
     @property
     def max_upload_size_bytes(self) -> int:

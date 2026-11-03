@@ -247,6 +247,10 @@ docker compose logs -f app
 docker compose logs -f celery-worker
 
 # 重启服务
+# ⚠️ 改了 app/ 下的 Python 代码后必须执行这一步：容器用 uvicorn --reload 启动，
+#    但在 Windows 挂载（Docker Desktop）上 inotify 事件不可靠，热重载经常不触发
+#    —— 表现为"改了代码但线上行为没变"（2026-11-03 实际踩过：7 小时的改动全没生效）。
+#    模板/静态资源是每次请求读盘，不需要重启。
 docker compose restart app
 
 # 停止并删除容器

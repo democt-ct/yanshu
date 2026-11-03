@@ -22,32 +22,15 @@
 
 ## 1. 项目概述
 
-### 1.3 文献综述 Agent（第一期）
+### 1.3 研究型问答与 Agent（管线收敛后）
 
-`POST /research-agent/run` 提供受控、只读的研究工作流。后端固定白名单工具和 2--4 步预算，模型只在最后依据检索证据撰写综述，不具备任意工具、URL、SQL 或命令执行权限。
+> 原"文献研究 Agent"独立管线（`/research-agent` 页面 + `research_agent_service` + `research_runs` 表）已于 2026-10-24 退役删除：页面此前已 302 到 `/chat`，后端服务与 API 同步移除，`research_runs` 表保留历史数据不再写入。检索证据分层（全文/Wiki/摘要/元数据）与证据充足度评估的设计由现存管线继承。
 
-```text
-topic → local_retrieve + academic_search → write_report → research_runs
-```
+"研究"能力现在由两条管线承担，不再有第三套并行实现：
 
-- `local_retrieve` 复用 `retrieve_context`，始终传入当前用户 ID，确保私有文献隔离。
-- `academic_search` 复用统一学术搜索服务，只返回公开元数据。
-- 公开论文链接由统一规范化策略生成：优先 DOI 对应的出版商/期刊落地页，其次使用出版商、开放获取或预印本页面，最后才回退到学术聚合记录页；学术搜索、RAG 和 Research Agent 共用该策略。
-- `write_report` 复用 `stream_answer(mode="survey")`，不能调用额外工具。
-- `research_runs` 记录计划、步骤、来源、耗时和结果；取消、重试和评测可在此基础上继续扩展。
-
-#### 分层证据与充足度
-
-研究 Agent 不把所有搜索结果视为同等证据：
-
-| evidence_level | 来源 | 是否进入结论生成 |
-| --- | --- | --- |
-| `full_text` | 用户可访问文献的正文分块 | 是 |
-| `curated_summary` | 实验室 Wiki | 是 |
-| `abstract` | 公开论文摘要 | 是 |
-| `metadata` | 只有标题、作者、DOI 等元数据 | 否，仅用于论文发现 |
-
-每次运行根据独立全文数、Wiki 数、公开摘要数、可用来源总量和来源多样性计算 `high / medium / low`，结果持久化在 `research_runs.evidence_assessment`。报告顶部固定展示证据等级和资料缺口；当检索结果全部为元数据时，不生成研究结论。
+- **深度研究（chat 内置剧本）**：`deep_research_service` 五阶段——规划（LLM 产 3 个互补查询）→ 并行检索（本地 + 学术源，时间范围由参数控制）→ **文献筛选（PLAN 阶段 5.2：年份/期刊级别硬过滤 + 批量 LLM 判摘要，一次调用判全部候选，返回前 N 篇与匹配理由；LLM 不可用时按年份回退）** → 证据压缩（筛选命中的论文带筛选依据进入上下文与引用）→ 流式撰写（数据集调研模式额外要求输出数据集清单表格）。深度参数（篇数 3–20/时间范围/仅顶刊/主题综述|数据集调研）由前端深度模式参数面板经 `paper_limit`/`deep_range`/`deep_top_venues`/`deep_screen_mode` 查询参数传入；失败各阶段均有回退。
+- **报告导出（PLAN 阶段 5.3）**：`GET /chat/conversations/{cid}/messages/{mid}/export?format=md|docx` 把深度研究回答导出为可下载文件（`report_export_service.markdown_to_docx`，python-docx 转换；**产物不入文献库**，仅本人可导出）。
+- **通用 Agent 循环**：`agent_loop` + `agent_tools`，白名单工具、步数预算、全轨迹审计（`result.steps`），供轨迹评测与后续扩展。
 
 ### 1.1 目标
 
@@ -449,7 +432,7 @@ users ──1:N── documents ──1:N── document_chunks
   （刷新后消息下方「研究过程」可展开）。
 - 失败处理：规划失败回退原句；单路检索失败标注来源继续；撰写失败/空响应
   降级为证据清单；无证据给明确失败文案；客户端断开时已生成内容尽力落库。
-- 独立 `/research-agent` 页面已下线（302 → `/chat`），其 API/服务保留。
+- 独立 `/research-agent` 管线已整体退役删除（详见 1.3），研究能力由深度研究剧本与 Agent 循环承担。
 
 问答观测：每次 RAG 问答写入 `qa_runs`，回答旁的观测弹窗通过 `GET /qa-runs/{run_id}/json` 或
 `GET /qa-runs/by-request/{request_id}/json` 拉取完整运行记录；两个 JSON 接口均校验 `user_id`，
@@ -518,6 +501,21 @@ users ──1:N── documents ──1:N── document_chunks
 | DELETE | `/teacher/resources/{id}`       | HTML (HTMX) | 删除资料       |
 | GET    | `/teacher/students`             | HTML        | 学生列表       |
 | POST   | `/teacher/resources/{id}/share` | HTML (HTMX) | 分享资料给学生 |
+
+### 5.11 Agent 执行层 `/agent`
+
+| 方法 | 路径 | 响应 | 说明 |
+| ---- | ---- | ---- | ---- |
+| POST | `/agent/run` | JSON | 执行一次 agent 循环（鉴权；轮数/时间预算可调） |
+| GET  | `/agent/artifacts/{user_id}/{run_id}/{filename}` | File | 沙箱产物下载（仅本人） |
+
+`/agent/run` 是评测 Runner 与后续聊天入口共用的执行层：登录用户的身份构造
+`ToolContext`（工具只能以本人身份访问数据，模型参数无法注入身份），独立
+数据库会话执行；工具白名单 6 个（search_knowledge / search_web_papers /
+list_documents / read_document / run_code / save_note）；失败矩阵与预算见
+`agent_loop.py` 模块注释（双预算刹车、连续失败熔断、强制总结轮、工具错误
+回喂改道）。响应含 `answer / stopped_reason / rounds_used / steps`（完整
+执行轨迹，轨迹评测的判分输入）。
 
 ---
 
@@ -622,32 +620,54 @@ cached，检索与首 token 耗时，上下文标题，校验结论，错误信�
 降级标记），断连/中止场景取消安全落库；用户停止时部分回答落库并带「（生成已停止）」
 标记。详见 5.4 的观测接口与 `app/services/qa_run_service.serialize_qa_run`。
 
+流水线时间线（PLAN 阶段 1）：每次问答/深度研究另写 `pipeline_runs`（1 条）+
+`pipeline_steps`（每节点 1 条：intent/embed/retrieve/llm_generate/llm_validate/persist，
+深度研究为 plan/retrieve/write），由 `PipelineRecorder` 在 SSE 流的 finally 统一落库
+（写库失败不影响回答）。聊天页回答下方默认收起的「执行过程」面板与观测页
+`/qa-runs/pipeline`（**仅本人可见**，与 qa_runs 列表同一隐私口径）读取这些数据；
+`source_statuses[].elapsed_ms` 提供源级耗时。保留期 `PIPELINE_RETENTION_DAYS=30`，
+由 Celery 每日任务 `purge_pipeline_history` 清理。
+
 检索降级：embedding 故障时路由层传入 `query_vectors=None`，`retrieve_context`
 内部降级为关键词检索（关键词分块作为一等候选注入融合，可选 rerank 精排；
 Wiki 走内置关键词兜底），降级状态经 `retrieval_status` 出参带出——回答正文
 前置"检索降级说明"块（随消息持久化），并写入 qa_runs 的 `retrieval_degraded`。
 
-### 6.4 search_service — 学术搜索
+### 6.4 search_service — 学术搜索（多源 + 节流 + 换源）
 
 ```
-输入: keyword (str), page (int, default 1), source (str | None)
+输入: query, limit, only_top_venues, time_range(2y/5y/all), browser_source(x_mol/baidu_xueshu/google_scholar_mirror|none), fresh
 流程:
-  1. 并发请求:
-     - arXiv API:
-       GET http://export.arxiv.org/api/query?search_query=all:{keyword}&start={offset}&max_results=10
-       返回 ATOM/XML → 解析 title / authors / summary / id / published
-     - Semantic Scholar:
-       GET https://api.semanticscholar.org/graph/v1/paper/search?query={keyword}&limit=10&fields=title,authors,abstract,url,year,externalIds
-       返回 JSON → 解析为统一格式
-  2. 按 published_date 降序合并去重
-  3. 结果缓存至 Redis (TTL=24h)
-输出: {
-  papers: [
-    {source, paper_id, title, authors, abstract, url, published_date, ...}
-  ],
-  total: int
-}
+  1. 查询规划: 中文主题经 LLM 翻译为英文学术短语（失败回退词表），缓存复用
+  2. 结构化来源并发（统一页预算 10s，慢源隔离不互相拖垮）:
+     - OpenAlex 多排序策略（relevance/cited_by/recent，策略内 Semaphore=2）
+     - Semantic Scholar / Crossref / DBLP
+     - PubMed（仅医学方向，走官方 E-utilities）
+  3. 浏览器补充源（browser_source，与结构化来源并行）:
+     - 免登录公开页抓取（Playwright 无头 + 基础指纹伪装）
+     - 结果 Redis 缓存（成功 1h / 空结果 60s / 被拦冷却 5min）
+     - 被反爬/验证码拦截如实上报 blocked / login_required，不伪装 0 结果
+     - 网页快照旁路已移除（PLAN 阶段 2.3）：不再自动抓 title+snippet 快照，
+       `_search_public_academic_source` 保留供手动入口复用
+  4. 防限流三层: 来源级跨请求节流（source_throttle: 并发上限+启动间隔，
+     S2 无 key 时串行+3s）→ 429 尊重 Retry-After 冷却 → 失败软冷却。
+     重试为固定短退避（SEARCH_RETRY_BASE_WAIT=1.5s，最多 2 次尝试，
+     不再指数退避；PLAN 阶段 2.1）
+  5. 合并去重（DOI/标题归一）→ 年份过滤 → 严格相关性打分 → 顶刊偏好（可回退）
+  6. 观测: source_statuses（每源状态+elapsed_ms）+ source_contribution（每源进入最终结果篇数）
+输出: { papers, total, query_used, external_links, source_statuses,
+        source_contribution, degraded, browser_source, ... }
 ```
+
+缓存：两级 key（PLAN 阶段 2.2）。一级词形 key（归一化词元）零成本命中同措辞
+重复提问；二级语义 key（LLM 从原始问句抽取的实体词集合排序拼接，顺序无关）
+让"YOLOv8 有哪些改进"与"讲讲 YOLOv8 和 YOLOv5 的区别"命中同一份缓存；
+抓取成功后两级 key 同时写入，hit/miss 均有日志（`search_cache hit/miss`）。
+缓存 key 包含查询词、方向、过滤条件与用户边界；降级结果只写短 TTL 缓存，
+来源恢复后能尽快重取。相关配置见 `.env.example` 的 `SEARCH_THROTTLE_*`、
+`SEARCH_MAX_RETRIES`、`SEARCH_RETRY_BASE_WAIT`、`SEARCH_ACADEMIC_BUDGET_SECONDS`、
+`SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS`、`GOOGLE_SCHOLAR_MIRROR_URL`、
+`ACADEMIC_BROWSER_*`。
 
 ### 6.5 recommendation_service — 文献推荐
 

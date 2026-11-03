@@ -1,5 +1,76 @@
 # 项目修改日志
 
+## 2026-10-26 P0：验证码全站失效修复 + 聊天公式渲染（KaTeX）+ 评测验证码豁免
+
+来源：内置浏览器 GUI 黑盒测试（登录/搜索/换源/问答/错误路径，截图证据 `gui-test-screenshots/`）。
+
+- **P0 验证码 Redis 写入静默丢失**：`captcha_service` 复用 cache_service 的**异步** Redis 客户端却以同步方式调用 `setex/get/delete`——返回的协程从未被 await，写入静默丢失、校验读到协程对象永远失败。**只要缓存客户端连接过（跑过一次搜索），全站登录/注册验证码 100% 失效**。修复：验证码改用专用同步 Redis 客户端（`decode_responses=True`，惰性连接+失败降级进程内存），保留 `_get_redis` 函数名兼容既有测试。修复过程中两次踩"新函数被文件后部旧定义覆盖"的坑（与 ToolSpec 重复同型），已清理。HTTP 生成→Redis `captcha:*` 出 key→浏览器 DOM 读验证码真实登录，三层验证通过。
+- **GUI 测试结论修正**：此前"SVG DOM 文本与渲染字符不一致"的推测**不成立**（截图对照字符完全一致，如 eftk）；真实根因即上述 P0。验证码对真人与自动化读数都是一致的。
+- **错误路径补测通过**：错误密码 + 正确验证码 → 红色 alert"密码错误"正常展示（上一轮被验证码阻断的测试点）。
+- **聊天公式渲染（KaTeX）**：marked 会把 `\[` `\(` 当转义吃掉导致公式变纯文本。`chat.js` 渲染管线加数学段保护/还原（`$$..$$`、`\[..\]`、`\(..\)` 摘成占位符，parse+sanitize 后还原），最终渲染（流结束+历史加载）调 KaTeX auto-render（defer CDN，未就绪挂 load 重试；流式中间帧跳过避免每 token 全量渲染）；`chat.html` 引入 KaTeX 0.16.11，`chat.js ?v=49→50`。实测历史对话公式 `d=\sum_i p_{i,i}` 渲染为规范数学排版（截图 t9）。
+- **评测验证码豁免**：新增 `LOGIN_CAPTCHA_DISABLED`（默认 false，`.env.example` 已注明仅限本地/评测）；开启后 `verify_captcha` 直接通过——评测 Runner 不再被人机验证挡住。
+- **验证**：全量 `pytest -q` **699 passed, 1 skipped**（新增同步客户端回归/答案真实落 Redis/豁免开关 3 例），ruff 零告警；`app` 重启后健康；浏览器复测登录+公式均通过。
+
+## 2026-10-26 Agent 工具层审计修复（12 项）+ 执行层接线 `/agent/run`
+
+来源：工具层批判性审计发现的 1 个结构性 + 5 个 P1 + 6 个 P2 问题，本轮全部修复并完成线上接线。
+
+- **接线（结构性问题）**：`POST /agent/run` 正式落地（`routers/agent.py` + `schemas/agent.py`）——鉴权（`get_current_user`）、独立 DB 会话（工具读写不与请求级事务耦合）、统一系统提示词与 6 工具白名单、预算可调（轮数 1-10 / 时间 30-300s）。评测 Runner 与后续聊天入口共用此执行层。修复合并过程中发现 ToolSpec 重复定义导致启动失败，已清理。
+- **save_note 事务边界（P1）**：改用独立 `AsyncSessionLocal` 会话提交，不再触碰 `ToolContext.db`——外层（请求/Runner）未落库的改动不会被工具顺带提交；正文限长 2 万字符；回归测试锁定"工具不提交 ctx.db"。
+- **工具消息截断（P1）**：`_tool_message_content` 替代裸 `[:8000]`——超限降级为 `{"truncated": true, "notice": ..., "preview": ...}` 的合法 JSON，模型明确知道证据被截断；read_document 预算与截断告知对齐（默认 1 万、上限 1.2 万，`truncated` 字段显式标注）。
+- **工具层瞬时重试（P1）**：新增 `idempotent` 标记——只读工具（检索/列表/精读）遇超时/连接错误在工具层快速重试 1 次，不烧 agent 轮数；写库/跑代码绝不自动重试。
+- **检索质量透明（P1）**：search_web_papers 返回 `source_contribution` + `unavailable_sources` + `quality_note`（"来源不可用时结果偏少，不要当成文献稀少"）；改用全量口径（`only_top_venues=False`），`time_range` 枚举改为诚实的 `all/2y/5y`（旧的 "1y" 会被静默改写）。
+- **P2 批量**：工具错误改模型可读文案（超时/网络/参数分类，不再裸拼异常）；list_documents 触顶提示"仅前 200 条"；read_document 解析结果进程内缓存 10 分钟；run_code 沙箱连不上后 2 分钟本地冷却（冷却期内不再发起网络请求）。
+- **验证**：全量 `pytest -q` **697 passed, 1 skipped**（新增 10 个工具/循环用例，含独立事务、重试、冷却、质量透明、截断 JSON 合法性），ruff 零告警。真实冒烟：`run_agent_loop` 全链路（真 LLM + list_documents 13ms + 2 轮收尾 `final_answer`）。`app` 容器已重建启动，健康检查通过。
+- **多用户隔离盘点结论**：数据层（notes/bookmarks/conversations/qa_runs/documents 全部带归属过滤，共享文档走 visibility_gate：本人全部 + 已过审方向共享池）、路由层（qa_runs/artifacts 逐条校验本人）、工具层（身份只取 ToolContext，模型参数不可注入身份）、文件层（UUID 存储名 + owner/teacher 校验 + 产物下载鉴权）四层均有显式边界；agent 新工具继承同一体系。剩余低危：共享沙箱（已断网+即弃+按用户分目录）、账号生命周期管理（超出当前范围）。
+
+## 2026-10-24 架构收敛第一批：退役旧研究管线 + 来源贡献观测 + Agent 精读工具
+
+来源：全系统批判性评审（搜索/RAG/Wiki/Agent 四块）确定的五项优先级，本批落地三项（①⑤③）；评测补课（②）与巨石文件拆分（④）留待专门会话。
+
+- **① 真删 research_agent 旧管线**：`research_agent_service.py`（594 行）、`routers/research_agent.py`、`schemas/research_agent.py`、`models/research_run.py`、模板/JS、`tests/test_research_agent.py` 全部移除；`main.py` 摘除路由注册。**`research_runs` 表保留历史数据不再写入**（非破坏性退役；后续可用迁移清理）。研究能力收敛为两条管线：深度研究剧本（`deep_research_service`）+ 通用 Agent 循环（`agent_loop`）。架构文档 1.3 节同步改写。
+- **⑤ 来源贡献率观测**：`search_academic` 最终结果处统计每源进入列表的篇数（跨来源合并的论文按其 `sources` 计入各来源），返回值新增 `source_contribution` 字段并输出 `search_academic_contribution` 日志。实测一条查询即出读数：`{'openalex': 4, 'semantic_scholar': 4}`（DBLP 失败如实缺席）——"多源融合谁在干活"从此有仪表，不再靠叙事。
+- **③ Agent 新增 `read_document` 精读工具**：复用带权限校验的 `retrieve_full_document`（重解析原文件、含章节结构、字符预算 2k–30k 默认 15k），模型可执行"检索 → 精读全文 → 综合"完整链路——轨迹评测 B 桶（多步串行）的前置能力。工具层已有超时/异常折叠/审计，新增 3 个单测。
+- **验证**：全量 `pytest -q` **689 passed, 1 skipped**（删 13 个旧管线测试、增 3 个新工具测试；6 个 sandbox 用例仍为既有环境问题），ruff 零告警；`app` 容器重启后健康检查通过；真实查询验证贡献率字段与日志输出。
+
+## 2026-10-24 学术搜索"默认浏览器源 + 换源重搜"（免登录 V1）
+
+- **产品形态**：统一学术搜索新增浏览器补充来源，X-MOL 默认活跃（与其他结构化来源**并行**检索，不再等结果不足才补位）；结果区新增"换来源重搜"开关（X-MOL / 百度学术 / 谷歌学术镜像），点击即带当前查询词换源重搜（`fresh=true`）。知网/万方/IEEE 等需账号来源未接入，界面有文字说明。
+- **架构**：`browser_academic_search_service.py` 重写为注册表模式（新增 `search_browser_source` 单源入口）；新适配器：百度学术（`paper/show`/DOI 卡片）、谷歌学术镜像（`.gs_rt` 卡片，镜像地址由 `GOOGLE_SCHOLAR_MIRROR_URL` 配置，留空不启用）。结果按（来源, 查询词, limit）进 Redis 缓存（成功 1h、空结果 60s），`fresh` 跳过缓存读。
+- **反爬如实上报**：无头浏览器被识别是常态（实测 X-MOL 返回空壳页、百度学术弹图形验证码）。新增验证码/登录跳转识别（`login_required`）、空壳页识别（`blocked`）状态，不再伪装成"0 结果"；做了基础指纹伪装（真实 UA、隐藏 webdriver 标记、networkidle 等待）。被拦/失败/超时来源写 **5 分钟本地冷却**，期间不再为它启动 Chromium。
+- **接线**：`search_academic` 新增 `browser_source` 参数（默认 `x_mol`，顶刊模式跳过）；`/search/api`、`/search/htmx` 透传（`none` 可关闭）；来源状态徽章文案补充新状态。
+- **验证**：全量 `pytest -q` **701 passed, 1 skipped**（6 个 sandbox 用例仍为既有环境问题），ruff 零告警。容器内真实链路：默认搜索 8 篇结构化结果正常返回，x_mol 如实标 `blocked` 进冷却，S2 匿名池在节流生效下恢复 15 条。`app` 容器已重启，健康检查通过。
+- **已知限制（诚实口径）**：X-MOL/百度学术对服务器端无头浏览器有反爬，当前多数时候会显示"被反爬拦截/需要验证"——免登录抓取的天花板就在这里；真正稳定取数需要下一期"登录绑定"（storage_state 方案，此前已设计）。镜像源需自行在 `.env` 填镜像地址后启用。
+
+## 2026-10-24 学术来源跨请求节流：主动限速替代被动撞 429
+
+- **问题**：外部学术 API（尤其 Semantic Scholar 匿名池）频繁 429，来源反复进冷却，搜索结果降级。根因之一是各请求叠加没有全局节奏控制：单次搜索内部的信号量只管本次请求，多用户/多轮 Agent 循环叠加时同一来源会被并发冲击。另发现 `.env` 里 Semantic Scholar key 为 8 字符占位符（申请未通过），带出去请求会被服务端拒绝。
+- **新增 `app/services/source_throttle.py`**：来源级跨请求节流——每来源全局并发上限（默认 2）+ 两次请求启动最小间隔（默认 300ms）；Semantic Scholar 单独收紧为串行 + 3000ms（无 key 走匿名共享池，限流最凶）。节流作用于整个重试周期，上游限流时后续请求本地排队形成背压；排队中被取消（外层 wait_for 超时）会归还槽位，不泄漏。
+- **接入点**：`_fetch_with_retry`（覆盖 OpenAlex/S2/Crossref/DBLP/PubMed 全部请求）、`search_arxiv`（原先裸调无重试）、`_backfill_abstracts_with_semantic_scholar`（死代码，顺手加固）。
+- **无效 key 防护**：新增 `effective_semantic_scholar_key()`——占位符/短于 16 位的 key 视为未配置，按匿名请求处理，不再带着坏 key 触发拒绝。
+- **配置**：`SEARCH_THROTTLE_CONCURRENCY` / `SEARCH_THROTTLE_MIN_INTERVAL_MS` / `SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS`（已更新 `.env.example`）；测试环境在 conftest 里把间隔缩到 10ms。
+- **验证**：新增 `tests/test_source_throttle.py`（并发上限、启动间隔、取消不泄漏槽位、S2 更严、占位 key 识别，9 例）；Docker 内全量 `pytest -q` **693 passed, 1 skipped**（6 个 sandbox 用例仍为既有环境问题），ruff 零告警。容器内真实搜索 `small object detection`：4.8s 返回 5 篇（OpenAlex 60 条 + Crossref 5 条正常；S2 匿名池如实 429 → 快速失败，DBLP 本网络不可达，均为既有状况）。`app` 容器已重启加载新代码，健康检查通过。
+- **遗留**：S2 申请到正式 key 后填入 `.env` 即自动恢复高配额（无需改代码）；`celery-worker` 容器未重启，其代码不含学术检索调用，无影响。
+
+## 2026-10-22 P0：统一链路展示（快速问答 + 深度研究共用步骤协议）
+
+- **统一事件协议**：新增 `[TRACE]` 事件（`{phase, step, status, detail, meta}`），
+  快速问答与深度研究共用；由 `trace=1` Query 参数控制（旧前端不请求，
+  避免把事件当正文渲染）。
+- **快速问答补三段可见链路**：🎯 意图（问题类型/回答模式/启用的检索通道）→
+  📚 检索（本地块数、Wiki 页数、联网论文、网页、检索耗时、语义降级标记）→
+  ✍️ 生成（回答模式、模型名）。每段可点击展开详情。
+- **深度研究补源级状态**：`retrieved` 事件携带 `sources`（每个检索通道的
+  成功/失败、查询词、结果数），在证据行展开可见。
+- **前端统一渲染**：两种模式共用步骤清单组件（逐条累积、完成变绿、当前
+  高亮、可展开）；`[DONE]` 统一收尾为「✔ 完成」。
+- **历史回看**：快速问答的 trace 随助手消息落库（常规/缓存/澄清分支），
+  刷新后消息下方「执行过程」可展开；深度研究保持「研究过程」面板。
+- **验证**：全量 **690 passed**，ruff 零告警。真实链路（快速问答，trace=1）：
+  3 条 `[TRACE]` 事件依次到达（意图 literature/default/concept → 检索本地
+  6 块 + 联网 3 篇、22s → 生成 MiniMax-M3.1-Flash），消息 meta 落库 3 步、
+  刷新可回看。顺带修复测试桩不兼容新增 `meta` 参数导致的挂起。
+
 ## 2026-10-22 深度研究模式并入 AI 问答（一次规划 + 并行检索 + 流式撰写）
 
 - **产品形态**：AI 问答输入框上方新增「快速问答 / 深度研究」模式选择（界面中央）。
@@ -28,8 +99,19 @@
   **679 passed, 1 skipped**，ruff 零告警；真实链路已验（上述数字）。
   已知非本轮问题：`test_document_parser` 两个 chunker 测试在并发容器运行时
   偶发失败，单跑/复跑通过，本轮未改该模块。
-- **已知边界**：公开学术源偶发限流时摘要为 0（本次一次实测即如此），
-  此时综述仅基于本地文献 + Wiki；撰写仍受 4 分钟量级的硬预算约束。
+- **已知边界**：撰写仍受 4 分钟量级的硬预算约束；学术 API 长期不稳定，
+  联网质量依赖 SearXNG 通道（见下方补丁）。
+- **补丁（同日，用户反馈"结果像只来自本地文献库"）**：诊断发现外部学术源
+  （OpenAlex/CrossRef/Semantic Scholar/DBLP）在当前网络下频繁超时，
+  任一源失败即触发 120s 冷却，同一次研究内后续查询被短路 → 公开证据为 0。
+  修复：① 深度研究新增**通用网页检索通道**（SearXNG 主 + DDG 备），
+  单独 15s 超时、空结果重试一次（并发压力下 SearXNG 上游会瞬时返回空，
+  单次测试稳定 8/20 条）；② 学术检索放宽为 `only_top_venues=False`、
+  `time_range="5y"`、limit 10；③ 无摘要论文保留最多 6 篇题录证据；
+  ④ 整体检索超时 30s→40s。实测同一主题：证据从"本地 2 篇 + Wiki 2 页 +
+  公开 0"变为"本地 2 篇 + Wiki 2 页 + 论文 2 篇 + 网页 8 条"，4030 字综述
+  大量引用联网材料（OLED/密封圈/液晶屏等中文期刊来源）。
+  测试新增网页证据与检索通道用例，全量 **690 passed**。
 
 ## 2026-10-22 修复：研究页长任务体验（504 转 JSON 报错 + 全程无反馈 + 时长无上限）
 
@@ -2259,3 +2341,224 @@ pytest
   - `rag_prompts.py` 新增能力介绍 prompt，按系统真实功能回答，不再出现“未检索到资料”式文案。
 - 验证：`tests/test_intent_service.py tests/test_chat.py tests/test_eval_intent_runner.py` 82 passed；全量 `pytest` 663 passed、1 skipped。剩余 6 个 sandbox 用例因 app 容器内没有 `sandbox/server.py` 报错，属于既有环境问题。实际 SSE 请求“你可以帮我干什么呢”已返回功能列表，未触发推荐或学术检索。
 - 环境：运行中的 `420-app` 镜像构建于 2026-08-24，早于 `requirements.txt` 新增的 `defusedxml`；已在 `app` 与 `celery-worker` 容器内临时安装并通过 arXiv 解析用例。容器重建后需重建镜像（`docker compose build app celery-worker celery-beat`）以固化依赖。
+
+---
+
+## 2026-10-22 问答路由结构化兜底与推荐链路漏斗
+
+- 意图分析新增 `dialogue_act`：`domain`（正常领域问题）/`system_meta`（问系统能力或身份）/`greeting`（寒暄）/`clarify`（信息不足）/`other`（无法归类）。`other` 不再被静默丢弃：有本地资料时走本地检索，没有时走直接回答；需要澄清时由 `clarify` 明确承接。
+- 推荐分支增加前置条件：没有明确主题、没有上文推荐上下文、也没有研究方向时，先反问主题，不拿空主题调用外部学术源。
+- 推荐链路新增漏斗统计（来源结果 → 顶刊过滤 → 去重 → 收藏/arXiv 过滤 → 相关性 → 时间 → 评分 → 最终），并按空结果原因返回不同提示：来源不可用、顶刊过滤为空、主题不相关、时间范围不符、候选都已收藏等，不再统一说“没有推荐论文”。
+- 修正推荐相关性打分：原先只用中文主题词（如“小目标检测”）给英文论文打分，全部命中 0；现在把查询里的英文词和方向核心词并入打分词表。实测“推荐几篇小目标检测论文”从 0 条恢复为 5 条顶刊论文。
+- 收紧旧规则里裸的“帮助/怎么用”子串匹配：`帮我找几篇关于帮助盲人的论文`、`怎么用 YOLO 训练模型` 不再被误判为寒暄。
+- 验证：全量 `pytest` 683 passed、1 skipped；6 个 sandbox 用例仍因 app 容器内没有 `sandbox/server.py` 报错（既有环境问题）。实际 SSE 验证：能力询问返回功能列表、`帮我处理一下` 返回澄清、`推荐几篇小目标检测论文` 返回 5 篇带引用的推荐。
+
+---
+
+## 2026-10-30 Agent 轨迹评测脚手架：三桶种子集 + runner（夜间实施，待 11/1 过审）
+
+- 新增 `eval/datasets/agent_trajectory_seed.jsonl`：三桶种子集 70 条（A 正常完成 30 / B 需澄清 20 / C 应承认没有 20，其中能力缺失类 7 条按 6 工具白名单反向设计），schema 兼容现有 `eval/datasets.py` 加载器；全部「手写」来源（agent 轨迹不落库无真实记录可采，局限如实标注）。
+- 新增 `eval/trajectory_runner.py`：in-process 直调 `run_agent_loop` 的轨迹评测 runner，三种模式（`--mock` 完全离线仿真 / `--mock-llm` canned 循环 / 默认真实执行），四指标（工具选择、完成率、平均步数 `STEP_METRIC="tool_calls"`、幻觉引用率轨迹对照），侦察报告争议口径全部参数化（`--tool-match`/`--citation-tolerance`/`--c-confirm-lookups`/`--b-max-lookups`/`--full-tools`，默认值=侦察建议，待拍板）。
+- 默认评测白名单裁掉 `save_note`/`run_code`（有写副作用/外部依赖），期望含这两个工具的 4 条样本自动 skip 并在报告披露；`--full-tools` 恢复。
+- 验证：`--mock` 全量 70 条零报错出报告（判 66 / 跳过 4，exit 0）；判定函数 20 项失败路径断言全过（多调/漏调、C 桶确认检索边界、编造引用四种形态、±1 容忍边界、来源去重计数）；`py -3.12 -m ruff check eval/trajectory_runner.py` 通过；报告可 `--out` 落盘 JSON 回放。
+- 未验证项：`--mock-llm` 与 live 模式本机不可运行（Python 3.12 用户环境缺 `pydantic_settings` 且红线禁装、Docker 未启动），runner 已做导入前置体检（失败 exit 2 + 指引）；容器可用后先跑 `--mock-llm --limit 5` 冒烟。C 桶 13 条「库里没有」样本需在真实库预验证检索为空。
+- 详细验收与 11/1 拍板清单（10 项：步数口径/工具匹配/引用容忍/幻觉分母/归因规则/手写来源/C 桶容忍/白名单/B 桶判定/schema 确认）见 `eval/_夜间实施-20261030.md`。本轮未改 `app/`、未动 alembic、未新增依赖、未改 eval/README（留待过审后随正式版增补）。
+
+---
+
+## 2026-11-02 阶段 0：缓存 key 归一化回退到安全口径（解除 2 个红测试）
+
+- 用户可见变化：无界面变化。缓存 key 不再按 2–4 字切片，**不会再把不同主题错配成同一份缓存**；代价是中文长句仍基本不命中（真正的修复在计划的阶段 2.2：用 LLM 抽检索词做 key）。
+- `_normalize_cache_query`：英文/型号块整块保留并小写，只丢闭合词表里的功能词（新增 `_CACHE_EN_FUNCTION_WORDS`，补上通用停用词表缺的 of/on/in/vs）；中文块整块保留、不做内部切分，整块是虚词或单字虚词时才丢弃；结果为空回退原文。注释写明“语义级归一由 build_academic_queries 负责，本函数只做词形层”。
+- 测试：`test_same_topic_different_wording_collides` 改为 `test_same_topic_shares_model_tokens_but_keeps_chinese_blocks`（断言型号词碰撞、中文块保留不同）；`test_all_stopwords_falls_back_to_normalized_text` 沿用（整块全功能词才回退）；新增 `test_chinese_block_kept_whole` 锁住“不切碎片”。
+- 顺手修 `_CHINESE_FUNCTION_WORDS` 里重复的 `"相比"`（ruff B033）。
+- 验证：`docker compose exec app python -m ruff check app tests` → All checks passed；`pytest -q` → **705 passed, 1 skipped, 6 errors**，6 个 error 全部是 `tests/test_sandbox_server.py` 找不到 `/app/sandbox/server.py`（app 容器未挂载 sandbox 目录，属既有环境问题，非本次改动引入）；本次改动涉及的 `test_search.py` / `test_unified_academic_search.py` 29 passed。
+- 计划文档同步：`docs/PLAN-检索提速与Agent划线.md` 升为第二稿，修正 7 处——补“68 秒时长账没算平（约 32 秒去向不明，锁定 `validate_answer_with_context`）”、退避实测 6 秒（原稿 14 秒有误）、`search_academic_cache_hit` 日志不存在导致验收不可观测、证据分层已有代码基线、深度检索现为 SSE 流式（流式/Celery 待拍板）、工具清单漏 `list_documents`、LLM 成本方向（中文已在调 LLM，英文才是净增）；并新增“已落地但未提交的基线”表。
+
+---
+
+## 2026-11-02 阶段 1（后端）：可观测层落地——每个节点的耗时都能看了
+
+- 用户可见变化：暂无界面变化（时间线在前端接入后出现）。本轮把"12 秒里谁在拖"从猜变成可查：问答的每个节点现在都有独立的耗时、状态和错误。
+- 新增 `app/services/stage_timer.py`：`stage()` 异步上下文管理器（四态 `ok/failed/degraded/timeout`，异常只记录不上吞）、`record()` 给已在别处计时好的节点补记录、`total_ms()` / `failed_stage()` 对账辅助。
+- 新增 `app/services/pipeline_observability.py`：`PipelineRecorder` 收集一次任务的步骤，结束时一次性落库；**写库失败只记 warning、绝不影响回答**；问答链路用它包一层 `_qa_event_stream`（原编排改名 `_qa_event_stream_inner`），保证澄清/推荐/检索失败/断连取消等所有早退分支都走同一个 finally 落库。
+- 新增模型与迁移：`app/models/pipeline.py`（`pipeline_runs` / `pipeline_steps`）+ Alembic `e7a1c2b3d4f5`（接在 `c8e9f0a1b2c3` 后，已在开发库升级到 head）。
+- 埋点节点：`intent`（带 `route=rule|llm`）、`embed`（投机 embedding，标注与意图并行）、`retrieve`（本地+学术并行段的整体耗时）、`general_web`、`llm_generate`（首字单独记）、`llm_validate`（回答流完之后那次独立 LLM 校验，**这是 32 秒缺口的主要嫌疑**）、`persist`（消息落库）。
+- 源级耗时：`source_statuses` 每项新增 `elapsed_ms`（`_run_source` 与并行子任务统一用 `_timed` 计时，失败/冷却也带耗时；未参与本次检索的来源为 `None`，前端显示"—"而不是 0ms）。
+- 意图路由可观测：`RetrievalPlan` 新增 `analysis_route` 字段（`rule` / `llm`），供阶段 2 判断"缓存 key 改造值不值得"。
+- 生成与校验不重复计时：`stream_answer` 内部含校验，`run_info["generate_ms"]` 已扣掉 `validate_ms`，时间线不会把同一段时间算两次。
+- 验证：`ruff check app tests` 全过；全量 `pytest` **731 passed, 1 skipped, 6 errors**（6 个 error 仍是 `tests/test_sandbox_server.py` 找不到 `/app/sandbox/server.py` 的既有环境问题）；真实 Postgres 写入实测：一次记录产生 1 条 run + 6 条 step（intent/embed/retrieve/llm_generate/llm_validate/persist），顺序、`seq`、JSONB meta 均正确。
+- 未完成：阶段 1.5 前端（聊天页默认收起的时间线、观测页出错高亮）尚未做；因此真实浏览器里点一次问答回看耗时尚未验证。
+
+---
+
+## 2026-11-02 阶段 1.5：执行时间线上界面（聊天页折叠面板 + 观测页）
+
+- 用户可见变化：每次问答的回答下方多了一个默认收起的「执行过程 · 共 X 秒」，展开能看到六到七个环节各自耗时（意图判断 / 向量化 / 检索 / 生成回答 / 答案校验 / 保存消息），失败与降级用颜色区分；刷新页面历史记录里同样能展开回看。观测页右上角新增「执行时间线」入口。
+- 实时通道：新增 SSE 事件 `[STEPS]`（在 `[DONE]` 前发出），负载为 `{total_ms, steps:[{stage,status,ms,error,meta}]}`；`chat.js` 收到后在回答下方插入折叠面板（`appendPipelineSteps`），并加了重复渲染保护。
+- 历史回看：步骤随消息落进 `meta.pipeline_steps`；`messages.html` 优先渲染它（带耗时与状态配色），旧消息没有该字段时自动回退到原来的 `trace` 渲染，不影响历史数据。
+- 观测页：新增 `GET /qa-runs/pipeline`（模板 `qa_runs/pipeline.html`），列出最近任务、展开看步骤明细；失败/超时行整行标红，摘要行点出「卡在 X 阶段」，顶部给出近 7 天各阶段平均耗时。查询逻辑在 `app/services/pipeline_service.py`。
+- 已知差异：历史视图少 `persist` 一步（落库本身就是这一步，写 meta 时耗时还不存在），实时视图完整。
+- 顺带修好长期红着的沙箱测试：`docker-compose.yml` 的 app 服务补挂 `./sandbox:/app/sandbox:ro`，`tests/test_sandbox_server.py` 不再因找不到 `sandbox/server.py` 而报错。
+- 验证：`ruff check app tests` 全过；全量 `pytest` **746 passed, 1 skipped, 0 failed / 0 error**（沙箱 6 例首次全绿）；`messages.html` 用带 `pipeline_steps` 的样例离线渲染通过（面板标题、中文阶段名、毫秒数、超时配色都在）；`node --check chat.js` 通过。
+- 环境遗留：本次重建 app 容器后暴露出镜像早于 `requirements.txt`（缺 `defusedxml`），已在容器内临时安装恢复；**镜像仍需 `docker compose build app` 重建固化**（此前 PROJECT_LOG 2026-10-22 已记过同一件事，本次重建镜像命令因网络过慢被中止）。
+
+---
+
+## 2026-11-03 §11 执行单：P0 三修 + 阶段 2 检索提速（用户口令"开始！循环执行"）
+
+### P0 修复（PLAN §10 的 1/2/3）
+
+- **深度研究不再写假记录**：`_qa_event_stream` 外层 recorder 按 `mode` 选 kind（deep → `deep_search`）；`_deep_research_event_stream` 接收 recorder，结束时把真实测得的 `phases`（规划/检索/撰写）经 `_sync_deep_phases_to_recorder` 转成时间线步骤；取消/异常路径同样同步。"会话不存在"两种早退现在标 `error_stage=conversation`，不再显示为"完成"。观测页将看到 `deep_search` 类任务带三段真实耗时，而不是「问答 · 0 步」。
+- **观测表保留策略**：新增 `PIPELINE_RETENTION_DAYS=30` 配置 + `app/tasks/pipeline_tasks.py` 的 `purge_pipeline_history` Celery 任务（删除 30 天前的 `pipeline_runs`，steps 级联），注册进 beat_schedule（每天一次）；celery-worker / celery-beat 已重启，worker 日志确认任务已注册。
+- **观测页越权修复**：`/qa-runs/pipeline` 按当前用户过滤；主 `/qa-runs` 列表与 HTMX 片段同样补上 `user_id` 过滤（`list_qa_runs` 新增参数，聚合脚本仍可不传）。详情 JSON 原本就仅本人可见，现在列表口径一致。
+
+### 阶段 2 检索提速（PLAN 阶段 2 全部三项）
+
+- **2.1 退避与预算**：`_fetch_with_retries` 改固定 1.5s 退避（服务端 Retry-After 仍优先）、`SEARCH_MAX_RETRIES` 默认 2→1（总尝试 2 次），单源白等 6s→1.5s；删除不再使用的 `search_retry_max_wait`。学术检索独立页预算 `SEARCH_ACADEMIC_BUDGET_SECONDS=6`（原与聊天共用 10s），四个结构化源并行硬截止随之收紧。
+- **2.2 两级缓存 key**：新增 `extract_search_keywords`（LLM 从原始问句抽 2~3 个实体词，任何语言，进程内缓存，失败回退 None）；`search_papers` 新增 `cache_terms` 参数——一级词形 key 立即查（同措辞零成本），未命中再查二级语义 key（抽取词集合排序拼接，"YOLOv8 有哪些改进"与"讲讲 YOLOv8 和 YOLOv5 的区别"从此命中同一份缓存）；抓取成功双写两级 key；`search_cache hit/miss` 日志已补（验收判据从"无日志可看"变为可观测）。`search_academic` 中抽词与查询短语翻译**并行**发起，未命中缓存不额外串行等待。
+- **2.3 网页快照旁路移除**：`search_academic` 不再自动抓 title+snippet 快照（贡献小、字段弱、占页预算）；`_search_public_academic_source` 保留（独立单测继续覆盖），供后续手动入口复用；浏览器适配器与外部跳转链接不受影响。
+
+### 文档与配置同步
+
+- `.env.example`：新增 `SEARCH_MAX_RETRIES` / `SEARCH_RETRY_BASE_WAIT` / `SEARCH_ACADEMIC_BUDGET_SECONDS` / `PIPELINE_RETENTION_DAYS`。
+- `docs/ARCHITECTURE.md`：6.3 问答观测补流水线时间线与保留策略；6.4 学术搜索改预算/退避/两级缓存/旁路移除。
+- `docs/PLAN-检索提速与Agent划线.md`：阶段 2 标记完成；§10 标注处理状态。
+- `app/config.py`：`pipeline_retention_days`、`search_academic_budget_seconds` 新增，`search_result_budget_seconds` / `search_retry_max_wait` 删除（.env 未设置过这两个键，无迁移影响）。
+
+### 验证
+
+- `ruff check app tests` 全过；全量 `pytest` **757 passed, 1 skipped, 0 failed**（新增：P0 回归 8 例、语义缓存 3 例）。
+- 语义缓存行为单测：换措辞提问命中语义 key 且不触发来源请求；抓取后两级 key 双写；抽词解析/进程缓存/无 key 回退。
+- celery-worker 重启后日志确认 `app.tasks.pipeline_tasks.purge_pipeline_history` 已注册；beat 正常启动。
+- **未验证**：真实网络下"未命中 12s → 3-6s"的端到端读数（需真实问答）；语义抽取的线上命中率（观察 `search_cache hit level=semantic` 日志比例）。
+
+---
+
+## 2026-11-03 阶段 3+4：证据闸门、记忆分层、Agent 并行化（用户口令"继续直接做完"）
+
+### 阶段 3：证据与记忆（PLAN 三项全部落地）
+
+- **3.1 证据准入闸门**：`_evidence_all_metadata_only`（本地区块/网页结果/带摘要论文全空、仅有题录级论文 → true）；聊天链路在检索统计后、生成前拦截——不再调用模型，直接回复"只找到候选文献，无法给出有依据的回答"并列出候选标题；消息落库带 `evidence_gate=metadata_only` 标记，时间线记 `evidence_gate`（degraded）步骤，`qa_runs.no_context=true`。空结果（连候选都没有）不走此闸门，维持原有 no_context 提示。
+- **3.2 联网触发阈值**：新配置 `RAG_WEB_TRIGGER_SCORE`（默认 0=关闭，阈值按计划留给用户实测后定）；判据 `top_text_relevance`（search_service 新公开函数，复用 `score_paper_relevance` 严格口径取 top1，不做条数判断）；触发时自动补一轮学术检索，时间线记 `web_trigger` 步骤（top1、阈值、新增篇数）并即时 STATUS 提示"本地证据不足，正在联网补充检索"。**实测发现**：严格口径下部分词元命中=0，阈值需从宽设定，测试已锁定该行为。
+- **3.3 记忆分层**：`Document.memory_kind` 由 `visibility + review_status` **派生**（`derive_memory_kind`：personal / shared_reviewed / shared_pending / retrieved_public），**不加数据库列**——现有字段已编码同样事实，避免两处状态漂移；向量检索 `retrieve_chunks` 现在选出 `visibility/review_status` 并附着到 chunk（附带 `similarity`），按 `similarity + 加权` 重排后截断（personal +0.03、retrieved_public −0.03，刻意小于语义尺度以防颠覆相关性）；引用区新增记忆标注「个人文献 / 已审知识库 / 公开抓取」（实时 chat.js + 历史 messages.html 都已渲染，chat.js 升 v52）。mock 行少于 4 列时向后兼容。
+
+### 阶段 4：Workflow↔Agent 划线（4.2/4.3/4.4 + 判定器；接线待 §7-4）
+
+- **4.2 并行工具调用**：`agent_loop` 一轮内的多个 tool_calls 改为 `asyncio.gather` 并发；结果按原始 calls 顺序组装 tool 消息并逐一断言 `tool_call_id` 绑定（顺序错配直接抛 RuntimeError，绝不静默喂错）；新增乱序完成回归测试（慢调用先发出、快调用先完成，id 与内容仍一一对应）。单调用保持原有即时播报节奏，多调用整组播报一次。
+- **4.3 单工具预算**：每工具最多占 1/3 总时间（`asyncio.wait_for(timeout=total_budget_s/3)`），超时计为该步失败并回喂错误信息，不再允许慢工具吃光 240s 预算；测试锁定。
+- **4.4 白名单极简化**：`ALL_TOOLS` 移除 `run_code`（实现保留在 agent_tools，供临时启用）；`list_documents` 保留（read_document 的发现前置）；测试锁定。
+- **4.1 升级判定器**：新增 `app/services/agent_escalation.py::should_escalate_to_agent`（纯函数）：信号 1 开放式问法（数据集/综述/研究现状等）、信号 2 跨文献串行（≥2 篇挂载 + 对比/各自类问法）；信号 3 自评兜底已实现但默认关闭（`AGENT_ESCALATION_SELF_EVAL_ENABLED`，待 §7-4 拍板）。**聊天链路尚未接线**——何时把问题升级给 agent_loop 属 §7-4，未拍板不引入行为变化；判定器先行落地供评测第四桶与后续接线复用。
+
+### 32 秒缺口实测结案（探针用户，容器内真实 SSE 全程）
+
+- 探针用户注册→JWT→`GET /chat/stream`（query="YOLOv8 相比 YOLOv5 有哪些改进？"）→ 解析 [STEPS]/[RUN] → **用后即删**（级联清干净）。
+- 真实读数：**总 65.7s** = intent **10.4s（route=llm，"对比"类不走规则层）** + embed 3.9s（并行）+ retrieve **11.5s**（缓存未命中）+ general_web 1.6s + llm_generate **37.3s** + **llm_validate 仅 4.1s** + persist 9ms；分步和 64.9s ≈ 墙钟，对账成立。
+- **原稿"32 秒在校验"的推测被推翻**。真实结论：① 校验不是大头；② "对话 ≤30s"在当前推理型模型下不可达（仅生成 37s）；③ 下一个可优化点是**意图层**——灰区问题付 10s LLM 才开始检索，可做"分析期间投机启动本地检索"。
+- PLAN §0 时长账已改写为实测表；剩余工作一览同步更新。
+
+### 验证
+
+- `ruff check app tests` 全过；全量 `pytest` **778 passed, 1 skipped, 0 failed**（新增：阶段 3/4 特性 21 例，其中并行回喂/超时/白名单/判定器/闸门/记忆派生/打分口径各有着落）。
+- 真实 SSE 问答一次（65.7s）验证全链路：时间线步骤、[RUN] 指标、闸门与加权代码路径无异常。
+- **未验证/风险**：语义缓存命中率需日常使用积累（看 `search_cache hit level=semantic` 比例）；`RAG_WEB_TRIGGER_SCORE` 未设阈值（默认关）；Agent 升级未接线（§7-4）；镜像重建仍欠。
+
+---
+
+## 2026-11-03 用户实测三问题修复：观测 404、实时进度、陈旧进程
+
+用户在浏览器实测报出三个问题，逐一定位并修复：
+
+- **「查看观测」打不开（我的回归）**：日志实锤 `TypeError: 'generate_ms' is an invalid keyword argument for QaRun`——阶段 1 加的耗时埋点键（generate_ms / validate_ms / persist_ms）混进了 `QaRun(**fields)`，导致**每次问答记录写入全部失败**，前端再查自然 404。修复：`qa_run_service.record_qa_run` 入库前按 `QaRun.__table__.columns` 过滤，埋点新增键从此不可能再炸掉记录（键名只记 debug 日志，不记值）；新增回归测试锁定。
+- **执行过程不实时、不在上方**：后端只在每个环节**结束后**发进度事件（意图那 10 秒、检索那 9 秒全程无反馈），且最终时间线被渲染在答案下方、仅结束时出现。修复：① 后端在意图分析前、检索前各补一条 `running` 轨迹事件（`_trace_event`，协议不变）；② 前端 `renderTraceStep` 改为按阶段去重、按事件真实状态着色（running/ok/failed/degraded），同一行原地从"进行中"变"已完成"；③ `[STEPS]` 最终时间线改为渲染进**答案上方同一个进度框**（标题「执行过程 · 共 X 秒」+ 每步毫秒数），不再插到答案下面；历史消息的折叠面板保持不变；④ `[STATUS]` 事件不再丢弃，刷进当前进行中那一行的文字；⑤ `[DONE]` 收尾只把仍在 running 的行标完成，失败/降级行保持原样。chat.js v53 / chat.css v7。
+- **根因背后的根因：运行中的服务是 7 小时前的旧代码**。`uvicorn --reload` 在本机 Windows 挂载（Docker Desktop）上不触发 inotify——40 分钟内 0 次 reload 记录，阶段 2/3/4 与本次修复全部没进线上进程（所以用户测到的是旧行为）。`docker compose restart app` 后全部生效。已把"改 Python 代码必须重启 app 容器"写进 `docs/DEVELOPMENT.md`。
+- 验证（真实 SSE 探针问答，用完即删账号）：轨迹事件顺序 = intent running → intent ok → retrieval running → retrieval ok → generation running；`/qa-runs/{run_id}/json` 返回 **200**；时间线六步齐全（intent 9.9s / retrieve 8.3s / generate 33.8s / validate 4.7s / persist 7ms）；日志无「写入问答运行记录失败」。
+- `ruff check app tests` 全过；全量 `pytest` **782 passed, 1 skipped, 0 failed**（新增：写库过滤 3 例、实时事件顺序 1 例）。
+
+---
+
+## 2026-11-03 用户复测第二轮：实时进度不可见与右侧栏不能关
+
+用户在浏览器复测又报三处，逐一定位（这次用 Playwright 真实浏览器 + SSE 抓包复现，不再只看后端）：
+
+- **执行过程整块不显示（真因：实时行丢了 CSS 类名）**：`renderTraceStep` 重写时新建的行元素只加了状态类（active/done），**漏了 `chat-research-step` 类**——CSS 与"进行中→完成"的收尾选择器都依赖它，于是行虽创建但不可见，用户看到的是"什么都没有，只在结束时突然出时间线"。修复：补回 `chat-research-step` 类；并让实时行 `open` **默认展开**（用户明确要求"执行过程要一眼可见"）。
+- **实时进度仍不出现（真因：函数作用域断裂）**：`renderTraceStep` 定义在外层，但它读写的 `assistant` 变量声明在提交回调**内部**，JS 作用域不通——每次收到进度事件，函数第一步就抛 `ReferenceError: assistant is not defined`，整段实时渲染静默中断（页面无可见报错）。修复：把 `assistant` 提升到外层共享，提交回调改为复用；同时把整行渲染逻辑改为按步去重、按事件真实状态着色。
+- **右侧参考资料栏打开后关不掉**：① 关闭按钮的图标用 bootstrap-icons CDN 字体，`<i>` 元素本身可点是可点、但很容易被当成装饰；② 收起后边缘的展开按钮被一并隐藏，导致"关了就再也打不开"。修复：关闭符换成纯字符「×」（不依赖图标字体），收起后若仍有引用则恢复边缘展开按钮。
+- **顺带修流式渲染慢**：原来每来一个 token 就把整篇回答重新跑一次 Markdown 解析 + DOMPurify 净化 + 代码高亮，长回答越写越卡（用户体感"实时渲染非常慢"）。改为 **120ms 节流渲染**，代码高亮/公式只在 `[DONE]` 收尾做一次；收尾与断流时取消未执行的节流任务，避免旧内容覆盖最终渲染。
+
+验证（Playwright + 容器内真实问答，探针账号用完即删）：
+- 实时行时间线：t=2s 出现「🎯 正在理解问题…」→ t=10s 变「✔ 意图：literature」→ t=20s 三个步骤 → t=29s 收尾换成最终「执行过程」六步耗时（意图 7163ms / 向量化 117ms / 检索 11256ms / 生成 3807ms / 校验 6029ms / 保存 5ms）；
+- 右侧栏：关闭按钮可见（文本「×」）且点击可收起；
+- 页面 JS 错误：无。
+- `ruff check app tests` 全过；全量 `pytest` 782 passed（前端改动不影响用例）；静态资源版本号升到 `chat.js?v=54`、`chat.css?v=8`（浏览器需强刷一次）。
+
+---
+
+## 2026-11-03 执行时间线升级：每步可展开查看对应结果（ZCode 风格）
+
+用户复测反馈：时间线只有"阶段名 + 毫秒"太干，要求**每一步都能展开看到对应的结果**（"类似 ZCode"）。本轮把时间线从平铺列表升级为可展开结构，并补齐每步的详情数据：
+
+- **前端（chat.js）**：`renderFinalPipelineSteps` 每行改为 `<details class="pipeline-step">`——摘要行 = 阶段名 + 耗时（失败带 ✕ 标记），正文 = 该步的对应结果（中文，按阶段定制）。**成功步骤默认收起、失败/超时/降级步骤自动展开**。新增 `formatPipelineBody`：intent → 判定/回答模式/问题类型/判定来源（规则命中或 LLM）/检索词改写；retrieve → 本地块数·Wiki 页数·联网论文数 + 命中内容标题；llm_generate → 模型/首字延迟/回答字数；llm_validate → 通过或问题列表；embed/general_web/persist/web_trigger/evidence_gate 各有对应文案。
+- **后端 meta 补齐（chat.py + pipeline_observability.py）**：intent 步记录检索词改写（仅当与原问不同）；**修复 retrieve 步 meta 的 chunks 存成了 (chunks, wiki) 元组**（count_local_items 返回元组，此前直接塞进 meta 序列化成数组），现在拆开记 chunks/wiki 并附前 5 条命中标题；生成段记录模型名与回答字数；校验步 meta 改为 issue_count + 完整问题列表。
+- **历史消息（messages.html）**：刷新后的历史时间线同样每行可展开，meta 键翻译成中文标签（route=llm 显示"LLM 分析"、rule 显示"规则命中"等），并补齐 plan/write/web_trigger/evidence_gate 等深度研究与闸门阶段的中文标签。
+- **CSS（chat.css）**：`pipeline-step` 从 div 变为 details 后，flex 布局改挂到 `> summary`（隐藏默认三角、自定义 ▸/▾ 指示符），新增 `.pipeline-step-body` 正文样式；历史平铺行的 flex 单独保留。版本号 `chat.js?v=55`、`chat.css?v=9`。
+- 验证（Playwright 真实问答，探针账号用完即删）：流式期间实时行 t=3s 出现 2 行、t=25s 3 行（均展开）；结束后最终面板 6 行全部可展开且正文非空，展开"意图判断"显示「判定：literature · 回答模式：default · 问题类型：document_qa；判定来源：规则命中（未调用模型）」；页面 JS 错误无。`ruff` 全过；全量 `pytest` 782 passed（校验步 meta 断言同步更新）。
+- 说明：用户测试问句只出现 3 步（意图/生成/保存）属正常——该问题被判定为无需检索资料直接回答，故无检索/校验步骤；问需要查资料的问题即可看到完整链路。
+
+---
+
+## 2026-11-03 执行时间线设计定稿：流式展开、结束默认收起、原样保留（用户拍板）
+
+用户对"每步可展开详情"的设计提出修正，拍板三条原则，本轮按新设计重做：
+
+1. **流式期间 = 展开的那份**：等待/生成过程中实时行保持展开、逐条更新（保留）；
+2. **结束后默认收起 + 原样保留**：不再用前端加工的中文文案重建时间线（撤掉 `formatPipelineBody` 与历史模板的 meta 标签翻译层），收尾只做一件事——把流式期间的**原始行原样移入**「执行过程 · 共 X 秒 · N 步」的 `<details>` 面板，默认收起；
+3. **逐步详情归观测**：每步的对应结果（模型/命中标题/校验问题等）在观测侧查看，聊天气泡不做二次加工。为支撑这一点，后端 meta 本轮已补齐（intent 检索词改写、retrieve 拆分 chunks/wiki + 命中标题、生成段模型与字数、校验完整问题列表），观测页按原样展示。
+
+实现要点：
+- `renderFinalPipelineSteps` 改名为语义化收尾：不再重建行，`while (statusBox.firstChild)` 把原始行移入新面板；**兼容缓存命中路径**（该路径无 `[STEPS]` 事件，总耗时回退用 `[RUN]` 的 total_ms，此前缓存命中时行会一直保持展开不收起）；不足 1 秒显示毫秒（"· 850 ms"），避免"共 0 秒"；
+- 实时行去掉默认展开（`row.open` 移除）与快速问答的正文（`chat-research-step-body` 仅深度研究阶段保留，维持原有来源/证据构成展示）；
+- 历史（messages.html）回退为原始行（阶段名/耗时/错误），面板默认收起；[DONE] 里冗余的"✔ 完成"行移除（摘要行已含总耗时）；
+- 上一轮引入并保留的修正：实时行补回 `chat-research-step` 类名（漏掉会导致行不可见）、`assistant` 变量提升到外层作用域（作用域断裂曾让实时渲染整段静默中断）、流式渲染 120ms 节流。
+
+验证（Playwright，缓存命中路径 + CDN 桩，探针账号用完即删）：t=1s 面板即出现且 `open=false`，summary「执行过程 · 共 0 秒」（缓存秒回），面板内 3 条原始行全部带 ✔ 完成标记；手动展开可见原始行；页面 JS 错误无。`node --check` 通过；静态版本 `chat.js?v=58`、`chat.css?v=10`。
+- 另发现（容器测试环境）：前端依赖的 marked/DOMPurify/highlight.js/bootstrap-icons 全部走 jsdelivr CDN，容器内 DNS 不通时整页渲染瘫痪（`marked is not defined` → [DONE] 中断 → EventSource 自动重连 → 问答重跑）。用户机器当前可达；**建议后续把静态库本地化**（自托管到 /static），列入待办。
+
+---
+
+## 2026-11-03 阶段 5 开工（增量 1）：深度检索参数化 + 文献筛选 + 报告导出
+
+用户拍板三项决策（§7）：**深度检索保持流式、登录态暂缓（X-MOL 维持匿名抓取）、生成文档不入库**。据此实施阶段 5 增量 1：
+
+### 5.2 文献筛选管线（深度研究新增"筛选"阶段，五阶段化）
+
+- **参数贯通**：前端深度模式新增参数面板（篇数 5/10/20、时间范围 近2年/近5年/全部、类型 主题综述/数据集调研、仅顶刊顶会开关），经 `paper_limit` / `deep_range` / `deep_top_venues` / `deep_screen_mode` 查询参数传入两个 SSE 端点 → `_qa_event_stream` → `_deep_research_event_stream`；仅深度模式显示。
+- **硬过滤**（`screen_papers`）：年份下限（由时间范围推导）、期刊级别（仅顶刊时按 `STRICT_TOP_VENUES` 匹配，登录态暂缓期以顶刊名单替代精确 IF）、**无摘要候选剔除**（判摘要需要摘要）；候选上限 30。
+- **批量判摘要**：**一次 LLM 调用**判全部候选（编号+标题+年份+期刊+摘要截断 600 字），要求逐篇输出 JSON（match/reason，数据集模式额外提取 datasets）；解析容错码块围栏/越界编号/非 dict 项。**LLM 失败回退按年份取前 N（fallback=True），绝不抛错阻断报告**。
+- **证据与报告**：精选命中的论文带"筛选依据"进入证据块与引用（citations 新增 match_reason/datasets）；数据集调研模式撰写时额外要求「数据集与基准清单」Markdown 表格；筛选是增强不是硬门槛——未筛出任何一篇时回退未筛选候选，避免空报告。
+- **观测与展示**：深度研究流新增 `screening/screened` [RESEARCH] 事件（实时行显示"硬过滤+批量语义匹配"与"候选→可判→精选"漏斗）；`pipeline_runs` 步骤新增 `screening` 阶段（观测页标签"文献筛选"）；深度研究历史面板阶段耗时中文化（规划/检索/文献筛选/撰写）。
+
+### 5.3 报告导出（产物不入库）
+
+- 新增 `GET /chat/conversations/{cid}/messages/{mid}/export?format=md|docx`：仅本人会话可导出；非法格式 400（校验前置，不查库）；文件名取消息首行标题（剥 Markdown 标记）。
+- 新增 `report_export_service.markdown_to_docx`（python-docx，镜像已在 requirements）：覆盖报告实际用到的 Markdown 子集——标题/段落/无序有序列表/表格（表头加粗）/引用块/行内加粗与链接；产物为内存字节流直接下载。
+- 前端：深度研究回答的操作行新增「导出 Markdown」「导出 Word」链接（仅 `meta.mode == 'deep_research'` 的回答显示）。
+
+### 验证
+
+- `ruff check app` 全过；全量 `pytest` **793 passed**（新增：筛选管线 5 例——硬过滤/LLM 回退/数据集提取/解析容错/时间范围映射，导出 5 例——docx 可读性/表格转换/鉴权/非法格式/筛选理由入库透传）。
+- Playwright 真实深度研究（探针账号用完即删）：深度模式参数面板可见；**筛选实时行 t=30s 出现**（"正在精选文献…"）；结束后面板默认收起（含原始行）；历史页导出链接（md+docx）齐全，md 导出内容正确（"# 小目标检测研究综述…"）。
+- 文档：`docs/ARCHITECTURE.md` 研究管线两节更新（五阶段化/筛选/导出路由）。
+- 遗留与说明：X-MOL 登录态暂缓后，"IF>8 精确过滤"以顶刊名单匹配替代（登录态上线后可换精确 IF）；筛选质量依赖判摘要 LLM（temperature=0），后续可用评测集量化筛选准确率；`chat.js?v=62`、`chat.css?v=11`（需强刷）。
+
+---
+
+## 2026-11-03 流式渲染改增量：已完成段落只解析一次（主流方案）
+
+用户问"渲染慢的原因、一般 AI 工具怎么解决"。现状：120ms 节流后每个节拍仍对**整篇已生成内容**重跑 marked 解析 + DOMPurify 净化，单场回答总开销仍是 O(n²)。按主流做法（ChatGPT 类 UI）补上增量渲染：
+
+- **稳定前缀缓存**（chat.js 提交回调内 `streamStable`）：以最后一个空行为界（存在未闭合代码围栏时以围栏起点为界），界前内容只解析一次并缓存 HTML；每个渲染节拍只解析仍在变化的尾部块。逐 tick 开销从 O(全文) 降到 O(尾部段)。
+- 尾部渲染三分支：未闭合围栏尾部按纯代码预览；其余按内联预览（沿用原 `streaming-pending` 机制）。
+- **[DONE] 仍做一次全量 `renderMarkdown` + 高亮 + 公式**，修正增量解析与整篇解析的边缘差异（数学跨块、表格边角）。
+- 缓存重置点：提交开始与重试路径（`resetStreamRenderCache`）；`streamRenderTimer`/`streamStable` 提升到外层作用域与 `assistant` 同层（提交回调内声明会因 var 提升时序在首次重置时抛 TypeError——已实测踩坑）。
+- 验证（Playwright + CDN 桩 + 代码块类问题）：渲染长度单调增长（0→1846 字后稳定），无重复内容（增量缓存未损坏），无 JS 错误。版本 `chat.js?v=61`。
