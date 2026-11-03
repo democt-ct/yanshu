@@ -1,0 +1,63 @@
+{# 流水线时间线共享宏：pipeline.html（执行时间线页）与 detail.html（运行详情页）共用。
+   导入方式必须带 with context（stage_label 来自路由上下文）：
+   {% from "macros/pipeline.html" import steps_table with context %} #}
+{% set step_meta_labels = {
+    'route': '判定来源', 'category': '意图', 'answer_mode': '回答模式', 'question_type': '问题类型',
+    'retrieval_query': '检索词', 'degraded': '已降级', 'parallel_with_intent': '与意图并行',
+    'fallback': '回退', 'sources': '来源数', 'input': '候选', 'candidates': '硬过滤后',
+    'judged': '已判', 'matched': '精选', 'no_abstract_dropped': '无摘要剔除',
+    'signals': '命中信号', 'auto_switch': '自动切换', 'first_token_ms': '首字耗时',
+    'model': '模型', 'answer_chars': '字数', 'issue_count': '问题数', 'issues': '问题列表',
+    'escalation_suggested': '建议升级', 'round': '轮次', 'round_no': '轮次', 'args': '参数', 'result_count': '结果数',
+} %}
+
+{% macro fmt_meta_val(v) -%}
+    {%- if v is boolean -%}{{ '是' if v else '否' }}
+    {%- elif v is string -%}{{ v | replace('open_ended', '开放式') | replace('cross_doc', '多文献串行') | replace('self_eval_failed', '证据不足') }}
+    {%- elif v is iterable -%}{{ v | join('；') }}
+    {%- else -%}{{ v }}
+    {%- endif -%}
+{%- endmacro %}
+
+{% macro steps_table(steps) %}
+<table class="table table-sm align-middle mb-0">
+    <thead>
+        <tr class="small text-muted">
+            <th scope="col" style="width: 7rem;">阶段</th>
+            <th scope="col" style="width: 5rem;">状态</th>
+            <th scope="col" style="width: 6rem;">耗时</th>
+            <th scope="col">详情</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for step in steps %}
+        <tr class="{% if step.status in ['failed', 'timeout'] %}table-danger{% elif step.status == 'degraded' %}table-warning{% endif %}">
+            <td>{{ stage_label(step.stage) }}</td>
+            <td>
+                {% if step.status in ['failed', 'timeout'] %}
+                <span class="badge text-bg-danger">{{ step.status }}</span>
+                {% elif step.status == 'degraded' %}
+                <span class="badge text-bg-warning">降级</span>
+                {% else %}
+                <span class="badge text-bg-light text-muted">ok</span>
+                {% endif %}
+            </td>
+            <td class="text-nowrap">{{ step.ms }} ms</td>
+            <td class="small text-break">
+                {% if step.error %}<span class="text-danger">{{ step.error }}</span>{% endif %}
+                {% if step.meta %}
+                {% for k, v in step.meta.items() %}
+                <span class="text-muted d-inline-block me-2">{{ step_meta_labels.get(k, k) }}：{{ fmt_meta_val(v) }}</span>
+                {% endfor %}
+                {% endif %}
+                {% if step.meta and step.meta.get('escalation_suggested') %}
+                <span class="badge text-bg-info">已建议升级</span>
+                {% endif %}
+            </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4" class="text-muted small">这次任务没有步骤记录（可能在记录功能上线前完成）。</td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endmacro %}

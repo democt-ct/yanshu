@@ -154,6 +154,7 @@ class PipelineRecorder:
                 input_summary=self.input_summary,
                 error_stage=error_stage,
                 steps=steps,
+                request_id=(self.run_info or {}).get("request_id"),
             )
             logger.info(
                 "pipeline_run kind=%s status=%s total_ms=%d steps=%d sum_ms=%d",
@@ -183,6 +184,7 @@ async def _persist(
     input_summary: str,
     error_stage: str | None,
     steps: list[dict[str, Any]],
+    request_id: str | None = None,
 ) -> None:
     async with AsyncSessionLocal() as session:
         run = PipelineRun(
@@ -192,6 +194,7 @@ async def _persist(
             total_ms=total_ms,
             input_summary=input_summary or None,
             error_stage=error_stage,
+            request_id=request_id,
         )
         session.add(run)
         await session.flush()

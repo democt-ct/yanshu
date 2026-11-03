@@ -1,5 +1,15 @@
 # 项目修改日志
 
+## 2026-11-04 夜班自动优化 4：运行详情页接通执行时间线（request_id 关联 + 加列迁移）
+
+来源：夜班候选 c 的下半部分（上轮遗留：详情页 /qa-runs/{id} 此前看不到步骤明细）。
+
+- **迁移 f9b2c3d4e5a6**：pipeline_runs 加 `request_id`（String(64) 可空 + 索引）——SSE 请求 ID 把时间线挂到问答记录；可空设计保证历史记录兼容（详情页按"无时间线"兜底）。已对线上库 upgrade，单链 head 无分叉。
+- **接线**：PipelineRecorder.finish 从 attach 的 run_info 取 request_id 落库（qa/deep/agent 三种 kind 都覆盖）；pipeline_service 新增 `get_pipeline_timeline_by_request`（user_id 隔离与列表页同口径）；详情路由按 run.request_id 取时间线传模板。
+- **模板去重**：步骤表与 meta 中文格式化抽到 `macros/pipeline.html`（steps_table 宏，with context 导入），执行时间线页与详情页共用同一份渲染（上轮的升级徽标/信号翻译/参数结果数在详情页同步生效）。
+- **验证**：ruff 全过；全量 pytest **816 passed**（+4：request_id 透传×2、详情页时间线渲染、无关联时省略区段）；真实链路核验——新问一次问答后，qa_runs.request_id 与 pipeline_runs.request_id 库内对上，详情页顶部出现"执行时间线 [完成] 总耗时 10.9s"及意图步骤详情（截图 gui-test/shots-n4_detail.png）。
+- **下轮建议**：候选 d——从 PLAN-功能演进.md 第一梯队挑 F1（引用格式导出 BibTeX/国标）或 F2（检索结果一键入库）做小步实现。
+
 ## 2026-11-04 夜班自动优化 3：观测时间线详情可读化（升级标记 + 智能体步骤参数/结果数）
 
 来源：夜班候选 c（观测页完善）。

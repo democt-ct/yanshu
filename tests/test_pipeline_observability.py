@@ -1,5 +1,9 @@
-"""流水线记录器测试：步骤合并、状态判定、落库失败不影响回答。"""
+"""
 
+import asyncio
+from uuid import uuid4流水线记录器测试：步骤合并、状态判定、落库失败不影响回答。"""
+
+import asyncio
 import uuid
 from unittest.mock import AsyncMock, patch
 
@@ -133,3 +137,29 @@ class TestFinish:
 @pytest.mark.parametrize("kind", ["qa", "deep_search", "doc_gen"])
 def test_kind_passthrough(kind):
     assert PipelineRecorder(user_id=uuid.uuid4(), kind=kind, input_summary="x").kind == kind
+
+
+class TestRequestIdPlumbing:
+    def test_finish_persists_request_id_from_run_info(self):
+        """request_id 从 attach 的 run_info 取，落进 _persist 参数（详情页关联用）。"""
+        from app.services.pipeline_observability import PipelineRecorder
+
+        recorder = PipelineRecorder(user_id=uuid.uuid4(), kind="qa", input_summary="测试")
+        recorder.attach_run_info({"request_id": "req-xyz", "generate_ms": 10})
+        with patch(
+            "app.services.pipeline_observability._persist", new=AsyncMock()
+        ) as mock_persist:
+            asyncio.run(recorder.finish())
+
+        assert mock_persist.await_args.kwargs["request_id"] == "req-xyz"
+
+    def test_finish_without_run_info_sends_none_request_id(self):
+        from app.services.pipeline_observability import PipelineRecorder
+
+        recorder = PipelineRecorder(user_id=uuid.uuid4(), kind="agent", input_summary="测试")
+        with patch(
+            "app.services.pipeline_observability._persist", new=AsyncMock()
+        ) as mock_persist:
+            asyncio.run(recorder.finish())
+
+        assert mock_persist.await_args.kwargs["request_id"] is None

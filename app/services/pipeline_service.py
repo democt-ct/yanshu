@@ -102,6 +102,38 @@ async def list_pipeline_runs(
     ]
 
 
+async def get_pipeline_timeline_by_request(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    request_id: str,
+) -> dict[str, Any] | None:
+    """按 SSE 请求 ID 取一次任务的时间线（qa_runs 详情页用）。
+
+    用户隔离与列表页同一口径：user_id 必须匹配；同一 request_id 理论上只有
+    一条 run（重试会换新 request_id），取最新一条兜底。
+    """
+    stmt = (
+        select(PipelineRun)
+        .where(PipelineRun.request_id == request_id, PipelineRun.user_id == user_id)
+        .order_by(PipelineRun.created_at.desc())
+        .limit(1)
+    )
+    run = (await db.execute(stmt)).scalar_one_or_none()
+    if run is None:
+        return None
+    steps = list(
+        (
+            await db.execute(
+                select(PipelineStep)
+                .where(PipelineStep.run_id == run.id)
+                .order_by(PipelineStep.seq)
+            )
+        ).scalars()
+    )
+    return {"run": run, "steps": steps}
+
+
 async def pipeline_summary(db: AsyncSession, *, days: int = 7) -> dict[str, Any]:
     """粗粒度聚合：成功率、各阶段平均耗时、最常失败的环节。"""
     since = datetime.now(UTC) - timedelta(days=days)

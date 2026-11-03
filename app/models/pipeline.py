@@ -35,10 +35,13 @@ class PipelineRun(BaseModel):
     input_summary: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # 第一个失败/超时的阶段名，与步骤明细里的高亮口径一致
     error_stage: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # SSE 请求 ID：把时间线挂到 qa_runs 详情页（f9b2c3d4e5a6；历史记录为空）
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         Index("ix_pipeline_runs_user_created", "user_id", "created_at"),
         Index("ix_pipeline_runs_kind_created", "kind", "created_at"),
+        Index("ix_pipeline_runs_request_id", "request_id"),
     )
 
     def __repr__(self) -> str:

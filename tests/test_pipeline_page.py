@@ -114,10 +114,9 @@ class TestPipelineStepMetaRendering:
     def test_renders_agent_details_and_escalation_badge(self, client_with_auth, mock_user):
         """agent 工具步骤显示轮次/参数/结果数；escalation_suggested 出'已建议升级'徽标。"""
         from datetime import datetime
-        from uuid import UUID as UUID4
 
         run = MagicMock(
-            id=UUID4("550e8400-e29b-41d4-a716-446655440001"),
+            id=UUID("550e8400-e29b-41d4-a716-446655440001"),
             kind="agent",
             status="completed",
             total_ms=15000,
@@ -159,10 +158,9 @@ class TestPipelineStepMetaRendering:
     def test_escalation_signals_rendered_in_chinese(self, client_with_auth, mock_user):
         """escalation 步骤的命中信号翻译成人话（开放式/多文献串行）。"""
         from datetime import datetime
-        from uuid import UUID as UUID4
 
         run = MagicMock(
-            id=UUID4("550e8400-e29b-41d4-a716-446655440002"),
+            id=UUID("550e8400-e29b-41d4-a716-446655440002"),
             kind="qa",
             status="completed",
             total_ms=9000,
@@ -187,3 +185,55 @@ class TestPipelineStepMetaRendering:
         assert response.status_code == 200
         assert "命中信号：开放式,多文献串行" in response.text
         assert "自动切换：是" in response.text
+
+
+class TestRunDetailTimeline:
+    def test_detail_shows_pipeline_timeline(self, client_with_auth, mock_user):
+        """详情页按 request_id 关联时间线：步骤区渲染（含智能体参数/结果数）。"""
+        from datetime import datetime
+
+        run = MagicMock(request_id="req-detail-1")
+        timeline_run = MagicMock(
+            id=UUID("550e8400-e29b-41d4-a716-446655440003"),
+            kind="agent",
+            status="completed",
+            total_ms=22000,
+            created_at=datetime.now(),
+        )
+        steps = [
+            MagicMock(
+                seq=0, stage="search_knowledge", status="ok", ms=350, error=None,
+                meta={"round_no": 1, "args": "query=小目标检测", "result_count": 6},
+            ),
+            MagicMock(seq=1, stage="persist", status="ok", ms=5, error=None, meta={}),
+        ]
+        with patch(
+            "app.routers.qa_runs.get_qa_run", new=AsyncMock(return_value=run)
+        ), patch(
+            "app.routers.qa_runs.get_pipeline_timeline_by_request",
+            new=AsyncMock(return_value={"run": timeline_run, "steps": steps}),
+        ):
+            response = client_with_auth.get(
+                f"/qa-runs/{UUID('550e8400-e29b-41d4-a716-446655440009')}"
+            )
+
+        assert response.status_code == 200
+        assert "执行时间线" in response.text
+        assert "参数：query=小目标检测" in response.text
+        assert "结果数：6" in response.text
+
+    def test_detail_without_timeline_omits_section(self, client_with_auth, mock_user):
+        """无关联时间线（历史记录/迁移前）→ 不渲染该区，页面正常。"""
+        run = MagicMock(request_id=None)
+        with patch(
+            "app.routers.qa_runs.get_qa_run", new=AsyncMock(return_value=run)
+        ), patch(
+            "app.routers.qa_runs.get_pipeline_timeline_by_request", new=AsyncMock()
+        ) as mock_tl:
+            response = client_with_auth.get(
+                f"/qa-runs/{UUID('550e8400-e29b-41d4-a716-446655440009')}"
+            )
+
+        assert response.status_code == 200
+        assert "执行时间线" not in response.text
+        mock_tl.assert_not_called()

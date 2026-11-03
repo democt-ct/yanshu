@@ -14,6 +14,7 @@ from app.models.user import User
 from app.services.pipeline_service import (
     KIND_LABELS,
     RUN_STATUS_LABELS,
+    get_pipeline_timeline_by_request,
     list_pipeline_runs,
     pipeline_summary,
     stage_label,
@@ -242,6 +243,12 @@ async def qa_run_detail_page(
     run = await get_qa_run(db, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="运行记录不存在")
+    # 执行时间线（pipeline_runs.request_id 关联，f9b2c3d4e5a6 前的历史记录没有）
+    timeline = None
+    if run.request_id:
+        timeline = await get_pipeline_timeline_by_request(
+            db, user_id=current_user.id, request_id=run.request_id
+        )
     return templates.TemplateResponse(
         request,
         "qa_runs/detail.html",
@@ -250,5 +257,9 @@ async def qa_run_detail_page(
             "run": run,
             "status_labels": STATUS_LABELS,
             "direction_labels": DIRECTION_LABELS,
+            "timeline": timeline,
+            "kind_labels": KIND_LABELS,
+            "run_status_labels": RUN_STATUS_LABELS,
+            "stage_label": stage_label,
         },
     )

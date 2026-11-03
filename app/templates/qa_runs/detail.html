@@ -7,7 +7,21 @@
 {{ page_header('运行详情', [('问答观测', '/qa-runs'), ('运行详情', '')]) }}
 {% endblock %}
 
+{% from "macros/pipeline.html" import steps_table with context %}
 {% block content %}
+{% if timeline %}
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <div class="d-flex align-items-center mb-2">
+            <h5 class="fw-bold mb-0">执行时间线</h5>
+            <span class="badge ms-2 {% if timeline.run.status == 'failed' %}text-bg-danger{% elif timeline.run.status == 'stopped' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">{{ run_status_labels.get(timeline.run.status, timeline.run.status) }}</span>
+            <span class="text-muted small ms-2">总耗时 {{ ((timeline.run.total_ms or 0) / 1000) | round(1) }}s</span>
+            <a href="/qa-runs/pipeline?kind={{ timeline.run.kind }}" class="small ms-auto">在执行时间线页查看全部 →</a>
+        </div>
+        {{ steps_table(timeline.steps) }}
+    </div>
+</div>
+{% endif %}
 <div class="card border-0 shadow-sm mb-4">
     <div class="card-body">
         <h5 class="fw-bold mb-3">完整问题</h5>
