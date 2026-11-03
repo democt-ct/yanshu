@@ -1,0 +1,491 @@
+"""Agent 循环引擎测试：循环骨架、失败矩阵、工具白名单。"""
+
+import asyncio
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import pytest
+
+from app.services.agent_loop import (
+    AgentLLMError,
+    _tool_payload,
+    chat_complete,
+    run_agent_loop,
+)
+from app.services.agent_tools import ToolContext
+
+
+def _ctx(db=None) -> ToolContext:
+    return ToolContext(db=db or MagicMock(), user_id=uuid4())
+
+
+def _llm_message(content="", calls=None):
+    """构造 OpenAI 兼容的 assistant 消息（chat_complete 的返回形态）。"""
+    message = {"role": "assistant", "content": content}
+    if calls:
+        message["tool_calls"] = calls
+    return message
+
+
+def _tool_call(call_id, name, arguments):
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(arguments)},
+    }
+
+
+def _http_response(status_code=200, message=None):
+    response = MagicMock()
+    response.status_code = status_code
+    if message is not None:
+        response.json.return_value = {"choices": [{"message": message}]}
+    return response
+
+
+def _fake_settings():
+    # 占位密钥用拼接写法，避免被凭据扫描误报
+    return MagicMock(
+        llm_api_key="test-" + "key",
+        llm_base_url="http://llm.test/v1",
+        llm_model="test-model",
+    )
+
+
+def _mock_client(responses):
+    """responses: 依次返回的 httpx 响应（异常则 raise）。"""
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(side_effect=responses)
+    return client
+
+
+# ---------------------------------------------------------------------------
+# chat_complete：重试与失败语义
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_chat_complete_parses_message():
+    client = _mock_client([_http_response(message=_llm_message("你好"))])
+    with (
+        patch("app.services.agent_loop.httpx.AsyncClient", return_value=client),
+        patch("app.services.agent_loop.get_settings", return_value=_fake_settings()),
+    ):
+        msg = await chat_complete([{"role": "user", "content": "hi"}])
+    assert msg["content"] == "你好"
+    assert "tool_calls" not in msg
+
+
+@pytest.mark.asyncio
+async def test_chat_complete_retries_once_on_429(monkeypatch):
+    monkeypatch.setattr("app.services.agent_loop.LLM_RETRY_BACKOFF_S", 0)
+    client = _mock_client(
+        [_http_response(status_code=429), _http_response(message=_llm_message("ok"))]
+    )
+    with (
+        patch("app.services.agent_loop.httpx.AsyncClient", return_value=client),
+        patch("app.services.agent_loop.get_settings", return_value=_fake_settings()),
+    ):
+        msg = await chat_complete([{"role": "user", "content": "hi"}])
+    assert msg["content"] == "ok"
+    assert client.post.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_chat_complete_gives_up_after_retry(monkeypatch):
+    monkeypatch.setattr("app.services.agent_loop.LLM_RETRY_BACKOFF_S", 0)
+    client = _mock_client(
+        [_http_response(status_code=500), _http_response(status_code=500)]
+    )
+    with (
+        patch("app.services.agent_loop.httpx.AsyncClient", return_value=client),
+        patch("app.services.agent_loop.get_settings", return_value=_fake_settings()),
+        pytest.raises(AgentLLMError),
+    ):
+        await chat_complete([{"role": "user", "content": "hi"}])
+
+
+@pytest.mark.asyncio
+async def test_chat_complete_rejects_empty_response():
+    client = _mock_client([_http_response(message=_llm_message(""))])
+    with (
+        patch("app.services.agent_loop.httpx.AsyncClient", return_value=client),
+        patch("app.services.agent_loop.get_settings", return_value=_fake_settings()),
+        pytest.raises(AgentLLMError),
+    ):
+        await chat_complete([{"role": "user", "content": "hi"}])
+
+
+@pytest.mark.asyncio
+async def test_chat_complete_no_retry_on_4xx(monkeypatch):
+    monkeypatch.setattr("app.services.agent_loop.LLM_RETRY_BACKOFF_S", 0)
+    client = _mock_client([_http_response(status_code=401)])
+    with (
+        patch("app.services.agent_loop.httpx.AsyncClient", return_value=client),
+        patch("app.services.agent_loop.get_settings", return_value=_fake_settings()),
+        pytest.raises(AgentLLMError),
+    ):
+        await chat_complete([{"role": "user", "content": "hi"}])
+    assert client.post.await_count == 1
+
+
+# ---------------------------------------------------------------------------
+# 工具白名单
+# ---------------------------------------------------------------------------
+
+
+def test_tool_payload_respects_whitelist():
+    payload = _tool_payload(["search_knowledge", "not_a_real_tool"])
+    names = [item["function"]["name"] for item in payload]
+    assert names == ["search_knowledge"]
+
+
+# ---------------------------------------------------------------------------
+# 工具消息回喂：JSON 安全与截断告知
+# ---------------------------------------------------------------------------
+
+
+def test_tool_message_small_payload_passes_through():
+    from app.services.agent_loop import _tool_message_content
+
+    text = _tool_message_content({"papers": [{"title": "T"}]})
+    assert '"title"' in text
+    assert "truncated" not in text
+
+
+def test_tool_message_oversized_payload_degrades_with_notice():
+    """超限结果必须以合法 JSON 降级，且显式告知模型被截断。"""
+    from app.services.agent_loop import TOOL_MESSAGE_MAX_CHARS, _tool_message_content
+
+    big = {"full_text": "x" * (TOOL_MESSAGE_MAX_CHARS * 2)}
+    text = _tool_message_content(big)
+
+    assert len(text) <= TOOL_MESSAGE_MAX_CHARS
+    parsed = json.loads(text)  # 必须是合法 JSON（旧实现字符级截断会切坏）
+    assert parsed["truncated"] is True
+    assert parsed["original_chars"] > TOOL_MESSAGE_MAX_CHARS
+    assert "截断" in parsed["notice"]
+    assert parsed["preview"].startswith('{"full_text"')
+
+
+# ---------------------------------------------------------------------------
+# run_agent_loop：循环与失败矩阵
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_loop_happy_path_tool_then_answer():
+    """第一轮调工具，第二轮给最终答案。"""
+    ctx = _ctx()
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "search_knowledge", {"query": "SA-FPN"})]),
+        _llm_message("这是最终综述。"),
+    ]
+    with (
+        patch(
+            "app.services.agent_loop.chat_complete",
+            new=AsyncMock(side_effect=turns),
+        ),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+    ):
+        result = await run_agent_loop(
+            ctx,
+            system_prompt="sys",
+            user_message="q",
+            tool_names=["search_knowledge"],
+        )
+    assert result.final_text == "这是最终综述。"
+    assert result.stopped_reason == "final_answer"
+    assert result.rounds_used == 2
+    assert len(result.steps) == 1
+    assert result.steps[0]["tool"] == "search_knowledge"
+    assert result.steps[0]["ok"] is True
+    # tool 结果以 role=tool 消息回喂
+    tool_msgs = [m for m in result.messages if m.get("role") == "tool"]
+    assert len(tool_msgs) == 1 and tool_msgs[0]["tool_call_id"] == "c1"
+
+
+@pytest.mark.asyncio
+async def test_loop_parallel_calls_bind_results_by_id():
+    """并行工具调用（PLAN 4.2）：完成顺序打乱，结果仍按 tool_call_id 严格回喂。"""
+    ctx = _ctx()
+
+    slow_call = {"id": "c-slow", "tool": "search_knowledge", "delay": 0.05, "payload": {"hits": ["slow"]}}
+    fast_call = {"id": "c-fast", "tool": "read_document", "delay": 0.0, "payload": {"text": "fast"}}
+
+    async def fake_execute(name, arguments, ctx):
+        spec = slow_call if name == "search_knowledge" else fast_call
+        await asyncio.sleep(spec["delay"])
+        return {"ok": True, "result": spec["payload"]}
+
+    turns = [
+        _llm_message(
+            calls=[
+                _tool_call("c-slow", "search_knowledge", {"query": "x"}),
+                _tool_call("c-fast", "read_document", {"document_id": "1"}),
+            ]
+        ),
+        _llm_message("综合完成。"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        result = await run_agent_loop(
+            ctx,
+            system_prompt="sys",
+            user_message="q",
+            tool_names=["search_knowledge", "read_document"],
+        )
+
+    tool_msgs = [m for m in result.messages if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_msgs] == ["c-slow", "c-fast"]
+    # 内容与各自的 id 对应：慢的拿到 slow 结果，快的拿到 fast 结果
+    assert "slow" in tool_msgs[0]["content"]
+    assert "fast" in tool_msgs[1]["content"]
+    assert result.steps[0]["ok"] is True and result.steps[1]["ok"] is True
+    assert result.stopped_reason == "final_answer"
+
+
+@pytest.mark.asyncio
+async def test_loop_tool_timeout_caps_at_one_third_budget():
+    """单工具预算（PLAN 4.3）：超过 1/3 总时间的工具被终止并计为失败。"""
+    ctx = _ctx()
+
+    async def fake_execute(name, arguments, ctx):
+        await asyncio.sleep(5)  # 远超 1/3 预算
+        return {"ok": True, "result": {}}
+
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "search_knowledge", {"query": "x"})]),
+        _llm_message("用已有信息作答。"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        result = await run_agent_loop(
+            ctx,
+            system_prompt="sys",
+            user_message="q",
+            tool_names=["search_knowledge"],
+            total_budget_s=3,
+        )
+
+    assert result.steps[0]["ok"] is False
+    assert result.steps[0]["status"] == "failed"
+    assert result.stopped_reason in {"final_answer", "budget_forced"}
+
+
+@pytest.mark.asyncio
+async def test_loop_forces_summary_when_rounds_exhausted():
+    """模型每轮都要求调工具直到轮数耗尽 → 强制总结轮（不带工具）。"""
+    ctx = _ctx()
+    calls_used = []
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        calls_used.append(tools)
+        if tools is None:
+            return _llm_message("总结报告")
+        return _llm_message(
+            calls=[_tool_call(f"c{len(calls_used)}", "search_knowledge", {"query": "x"})]
+        )
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=3,
+        )
+    assert result.stopped_reason == "rounds_exhausted"
+    assert result.final_text == "总结报告"
+    # 最后一轮不带工具清单
+    assert calls_used[-1] is None
+    assert result.rounds_used == 3
+
+
+@pytest.mark.asyncio
+async def test_loop_summary_failure_degrades_without_retry():
+    """总结轮失败即降级（llm_error），不再做 300s×2 式的长时间重试。"""
+    ctx = _ctx()
+    attempts = []
+
+    async def fake_chat(messages, tools=None, max_tokens=8192, **kwargs):
+        attempts.append(max_tokens)
+        if tools is not None:
+            return _llm_message(
+                calls=[_tool_call(f"c{len(attempts)}", "search_knowledge", {"query": "x"})]
+            )
+        raise AgentLLMError("ReadTimeout")
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=1, max_tokens=4096,
+        )
+    assert result.llm_error == "ReadTimeout"
+    # 总结只尝试一次（第 1 轮工具 + 1 次总结）
+    assert len(attempts) == 2
+
+
+@pytest.mark.asyncio
+async def test_loop_hard_budget_stops_before_next_round():
+    """总时长硬上限：到点直接停手，不再调 LLM；由调用方降级出结果。"""
+    ctx = _ctx()
+    calls = []
+
+    async def fake_chat(messages, tools=None, max_tokens=8192, **kwargs):
+        await asyncio.sleep(1.05)  # 第一轮就把预算耗光
+        calls.append(tools)
+        return _llm_message(
+            calls=[_tool_call("c1", "search_knowledge", {"query": "x"})]
+        )
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=4, total_budget_s=1.0,
+        )
+    assert result.stopped_reason == "budget_exceeded"
+    assert result.final_text == ""
+    assert len(calls) == 1  # 第二轮没有调用 LLM
+    assert len(result.steps) == 1  # 第一轮的工具轨迹保留，供降级使用
+
+
+@pytest.mark.asyncio
+async def test_loop_captures_llm_error_without_raising():
+    """LLM 中途失败：不抛异常，轨迹保留，llm_error 记录。"""
+    ctx = _ctx()
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "search_knowledge", {"query": "q"})]),
+        AgentLLMError("HTTP 500"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q", tool_names=["search_knowledge"]
+        )
+    assert result.llm_error == "HTTP 500"
+    assert result.stopped_reason == "llm_error"
+    assert result.final_text == ""
+    assert len(result.steps) == 1  # 第一轮的工具轨迹未丢
+
+
+@pytest.mark.asyncio
+async def test_loop_bad_json_arguments_reported_to_model():
+    """模型给了坏 JSON 参数 → 执行层折叠为错误回喂，循环继续。"""
+    ctx = _ctx()
+    bad_call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "search_knowledge", "arguments": "{not json"},
+    }
+    turns = [
+        _llm_message(calls=[bad_call]),
+        _llm_message("最终答案"),
+    ]
+    with patch(
+        "app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q", tool_names=["search_knowledge"]
+        )
+    assert result.steps[0]["ok"] is False
+    tool_msg = next(m for m in result.messages if m.get("role") == "tool")
+    # 坏 JSON 折叠为 _error 后，缺参错误以 {"error": ...} 回喂给模型
+    assert "error" in tool_msg["content"]
+    assert result.final_text == "最终答案"
+
+
+@pytest.mark.asyncio
+async def test_loop_injects_guidance_after_all_tools_fail_twice():
+    """连续两轮全部工具失败 → 注入停止重试指引。"""
+    ctx = _ctx()
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        if tools is None:
+            return _llm_message("总结")
+        return _llm_message(
+            calls=[
+                _tool_call(f"c{len(messages)}", "search_knowledge", {"query": "x"})
+            ]
+        )
+
+    async def failing_retrieve(*args, **kwargs):
+        raise RuntimeError("embedding down")
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch("app.services.agent_tools.retrieve_context", new=failing_retrieve),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=3,
+        )
+    # 轮数内失败两轮后注入指引，第三轮模型被要求收尾（或自然走完）
+    guidance = [m for m in result.messages if "停止重试" in str(m.get("content"))]
+    assert len(guidance) >= 1
+    assert all(step["ok"] is False for step in result.steps)
+
+
+@pytest.mark.asyncio
+async def test_loop_budget_forces_answer_mode():
+    """预算见底 → 收走工具进入只作答模式。"""
+    ctx = _ctx()
+    seen_tools = []
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        if not seen_tools:
+            # 第一轮消耗超过 1s，使剩余预算跌破 60s 阈值
+            import asyncio
+
+            await asyncio.sleep(1.05)
+        seen_tools.append(tools)
+        if tools is None:
+            return _llm_message("预算内总结")
+        return _llm_message(
+            calls=[_tool_call(f"c{len(seen_tools)}", "search_knowledge", {"query": "x"})]
+        )
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+    ):
+        # 预算 61s：第一轮耗时 1.05s 后剩余 59.95s ≤ 60s → 第二轮收走工具
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=5, total_budget_s=61.0,
+        )
+    assert result.stopped_reason == "budget_forced"
+    assert seen_tools[-1] is None

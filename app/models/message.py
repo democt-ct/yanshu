@@ -27,6 +27,9 @@ class Message(BaseModel):
     attachments = Column(JSONB, nullable=False, default=list)
     # 生成本条助手回答的问答请求 ID，用于关联问答观测记录（QaRun）
     request_id = Column(String(64), nullable=True)
+    # 附加数据：深度研究的规划查询、阶段耗时、检索统计（列名用 meta，
+    # 避开 SQLAlchemy 声明基类保留属性 metadata）
+    meta = Column(JSONB, nullable=False, default=dict)
 
     __table_args__ = (
         CheckConstraint(

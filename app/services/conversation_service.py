@@ -82,8 +82,9 @@ async def add_message(
     citations: list[dict[str, Any]] | None = None,
     attachments: list[dict[str, Any]] | None = None,
     request_id: str | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> Message:
-    """向会话添加一条消息。request_id 用于助手消息关联问答观测记录。"""
+    """向会话添加一条消息。request_id 关联问答观测；meta 存研究过程等附加数据。"""
     message = Message(
         conversation_id=conversation_id,
         role=role,
@@ -91,11 +92,25 @@ async def add_message(
         citations=list(citations) if citations else [],
         attachments=list(attachments) if attachments else [],
         request_id=request_id,
+        meta=dict(meta) if meta else {},
     )
     db.add(message)
     await db.commit()
     await db.refresh(message)
     return message
+
+
+async def set_conversation_mode(
+    db: AsyncSession,
+    conversation_id: UUID,
+    mode: str,
+) -> None:
+    """标记会话类型（chat / deep_research），供历史列表区分展示。"""
+    conversation = await db.get(Conversation, conversation_id)
+    if conversation is None or conversation.mode == mode:
+        return
+    conversation.mode = mode
+    await db.commit()
 
 
 async def get_messages(

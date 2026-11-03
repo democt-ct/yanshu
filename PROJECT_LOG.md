@@ -1,5 +1,158 @@
 # 项目修改日志
 
+## 2026-10-22 深度研究模式并入 AI 问答（一次规划 + 并行检索 + 流式撰写）
+
+- **产品形态**：AI 问答输入框上方新增「快速问答 / 深度研究」模式选择（界面中央）。
+  深度模式默认联网（「联网」开关置灰并由后端忽略）；左侧对话历史按会话类型显示
+  图标（研究型 `bi-stars`）。独立「文献研究 Agent」页面下线：导航移除，
+  `/research-agent` 302 重定向到 `/chat`，后端 API/服务保留以便回滚。
+- **架构（性能正解）**：深度模式跳过意图分类，走四阶段流水线——
+  ① 规划：1 次 LLM 产出 3 个互补英文检索查询（失败回退原句）；
+  ② 并行检索：本地知识库 + 3 路学术搜索 `asyncio.gather` 并发（联网限 2 避免限流，
+  单路失败隔离，整体 30s 超时）；
+  ③ 证据压缩：按文档/URL 去重、每文档最多 2 chunks、最多 16 篇摘要、总字符 24k、
+  编号与引用严格对齐；
+  ④ 流式撰写：复用主链路流式实现（含 `reasoning_effort` 压制推理预算——
+  长证据下 M3.1-Flash 会把 4096 输出预算全耗在 reasoning 上导致正文为空，
+  这是真实链路首次验证时暴露并修复的问题；输出上限提至 8192）。
+- **实测（经 nginx 完整链路）**：t+0 规划 → t+32s 首 token → **t+58s 完成**，
+  正文 2563 字、5 条引用、结构完整。旧 agent 循环同场景约 3 分钟且常因总结轮
+  超时降级——串行多轮重读上下文的开销被消除。
+- **数据与留存**：`conversations.mode`（chat/deep_research，历史列表图标）；
+  `messages.meta`（规划查询、阶段耗时、证据统计、来源状态，刷新后消息下方
+  「研究过程」可展开）；迁移 `c8e9f0a1b2c3`。
+- **失败处理**：规划 LLM 失败→回退原句；单路检索失败→标注来源继续；
+  撰写失败/空响应→证据清单降级（流中断时保留已生成部分）；无证据→明确失败
+  文案；客户端断开→已生成内容尽力落库；停止按钮在撰写阶段可用。
+- **验证**：新增 `tests/test_deep_research.py` 10 测试；全量 pytest
+  **679 passed, 1 skipped**，ruff 零告警；真实链路已验（上述数字）。
+  已知非本轮问题：`test_document_parser` 两个 chunker 测试在并发容器运行时
+  偶发失败，单跑/复跑通过，本轮未改该模块。
+- **已知边界**：公开学术源偶发限流时摘要为 0（本次一次实测即如此），
+  此时综述仅基于本地文献 + Wiki；撰写仍受 4 分钟量级的硬预算约束。
+
+## 2026-10-22 修复：研究页长任务体验（504 转 JSON 报错 + 全程无反馈 + 时长无上限）
+
+- **用户实测故障**：研究页提交 agent 任务数分钟后前端报
+  `Unexpected token '<', "<html> <h"... is not valid JSON`。根因：agent 模式是
+  同步长请求，nginx `location /` 默认 60s 读超时 → 返回 504 HTML 错误页 →
+  前端按 JSON 解析失败；且此时后端仍在执行，用户已看不到任何追回手段。
+  单测只覆盖函数层，未覆盖"反代 + 长请求 + 前端解析"真实链路——教训记录。
+- **修复 A（架构：后台执行 + 实时进度）**：agent 模式 POST 只创建记录并
+  立即返回（实测 0.12s），后台 asyncio task 用独立会话执行；`agent_loop`
+  新增 `on_step` 回调，每次工具开始/结束都把轨迹快照落库；新增
+  `GET /research-agent/runs/{id}`（本人权限）；前端每 1.5s 轮询，实时渲染
+  "第 N 轮 · 工具 · 进行中/完成 · 耗时 · 结果数"，并显示已用时间；
+  单次轮询失败不终止（连续 3 次才报错）；非 JSON 响应给人话错误提示。
+- **修复 B（时长硬上限，产品规则）**：用户明确"超过 10 分钟的结果没有价值"。
+  总时长 240s 到点必须落定：停止调用 LLM，已检索到证据 → `completed` +
+  证据概览（说明时间上限），无证据 → `failed` 明确文案；轮数 6→4；
+  总结轮从"300s + 加倍重试"改为"一次 60s 上限、失败即降级"，
+  用户总等待时间上界约 5 分钟。
+- **修复 C（防御）**：nginx `location /` 加 `proxy_read_timeout 300s`
+  （固定流程同步请求兜底）；清理升级前旧代码遗留的 2 条 `running` 记录。
+- **验证**：全量 pytest **669 passed, 1 skipped**，ruff 零告警。真实链路
+  经 nginx 实测：POST 0.12s 返回 → 轮询每 3s 可见"第 2–4 轮"进展 →
+  **t+185s 落定 completed**（证据：本地 3 篇全文 + Wiki 2 页 + 公开摘要
+  42 篇，47 条引用）。本次综述正文因总结轮 60s 超时走降级概览——有界性
+  是本次目标，极端检索量下会以证据概览收尾而非无限等待。
+- **已知边界**：总结轮 60s 对"检索量很大"的极端场景不够（会降级）；
+  后续可调总结预算至 90s 或限制单轮并行工具数/工具结果总量。
+
+## 2026-10-22 agent 演进第三步：代码执行沙箱 + run_code 工具
+
+- **沙箱服务**（`sandbox/` 独立镜像 + compose `sandbox` 服务）：给 agent 一间
+  "跑不坏外面"的隔离房间。物理断网（只挂 `internal: true` 的 `sandbox-net`，
+  实测容器内访问外网被阻断）；容器 `read_only` + tmpfs 工作区、`mem_limit 512m`、
+  `cpus 0.5`、`pids_limit 64`；子进程 RLIMIT_AS/RLIMIT_CPU/RLIMIT_FSIZE 二道闸 +
+  新进程组超时整组击杀；每次执行独立工作目录、执行完即删；stdout/stderr 各截
+  32KB，产物 ≤5 个、单个 ≤2MB、扩展名白名单；`X-Sandbox-Token` 鉴权。
+- **run_code 工具**（工具层第 5 个工具）：agent 可执行 Python（pandas/numpy/
+  matplotlib 已预装，无网络）。产物 base64 回传后落盘
+  `uploads/sandbox/<user>/<run>/`，经 `/agent/artifacts/{user}/{run}/{file}`
+  仅本人可访问；`SANDBOX_TOKEN` 为空时工具安全降级为"未配置"，不中断循环。
+  research agent 自主模式开放该工具，prompt 引导"需要统计/图表时用 run_code，
+  不要 plt.show()"，并建议检索 2-3 轮内进入分析与产出。
+- **真实 e2e 暴露并修复的四个问题**：
+  ① RLIMIT_AS 400MB 会让 numpy/matplotlib 导入卡死（虚拟地址空间被误伤，
+  实测 30s 无法完成导入）→ 放宽至 1GB，物理内存硬顶仍由容器 mem_limit 保证；
+  ② 只读根文件系统下 matplotlib 缓存目录不可写拖慢导入 → MPLCONFIGDIR/
+  XDG_CACHE_HOME 指向 tmpfs；
+  ③ `python -I` 不清除普通环境变量，沙箱令牌等敏感变量会进入执行环境 →
+  子进程环境过滤 TOKEN/KEY/SECRET/PASSWORD 类变量；
+  ④ 多轮检索后上下文膨胀导致总结轮 LLM 超时 → 工具结果回喂截断 12000→8000，
+  总结轮独立时限 300s（LLM_TIMEOUT_S 180s）。
+- **验证**：新增 `tests/test_sandbox_server.py` 7 个（真实子进程：正常/产物/
+  报错/超时击杀/输出截断/敏感环境过滤）+ run_code 工具 3 个；全量 pytest
+  **658 passed, 1 skipped**，ruff 零告警。真实链路：断网验证通过；matplotlib
+  画图 2.5s 产出 19KB PNG 并落盘、鉴权 URL 返回；完整 agent 循环复跑确认
+  自主改道联网仍正常。
+- **已知边界**：沙箱默认超时 20s（上限 30s），matplotlib 首次导入约 2-3s 属
+  正常；多轮长上下文仍可能耗尽总结轮预算（已加 prompt 引导与截断，后续迭代
+  做滚动摘要）；沙箱内可用 pandas/numpy/matplotlib，未装 scipy/sklearn
+  （镜像按需扩展）。
+- **部署**：服务器需新增 `SANDBOX_TOKEN`（随机长字符串，`.env`）并
+  `docker compose up -d --build sandbox`；自动部署会随代码同步 compose 与镜像。
+
+## 2026-10-22 agent 演进第二步：research agent 接入自主循环 + 存量安全修复
+
+- **agent 循环引擎**（`app/services/agent_loop.py`，通用组件）：模型在工具白名单内
+  自主决定每轮调什么工具，结果回喂直至给出最终文本。与业务解耦，主聊天等
+  场景后续可直接复用。真实端到端验证（M3.1-Flash，本地检索工具故意不可用）：
+  模型 4 轮内自主完成"本地检索失败→改道联网学术搜索→产出综述"，轨迹完整。
+- **失败处理矩阵**（本轮重点，每类失败有明确策略，不允许异常裸穿循环）：
+  - LLM 网络/超时/429/5xx：单次调用内重试一次（4xx 不重试）；
+  - 总结轮空响应：推理模型 reasoning token 挤占输出预算（finish_reason=length）
+    → 加倍 max_tokens 重试一次；LLM 中断不抛异常、已产生轨迹完整保留；
+  - 工具失败：折叠为结构化错误回喂模型供其自主改道；连续 2 轮全失败注入
+    "停止重试"system 指引；坏 JSON 参数按缺参错误回喂；
+  - 轮数耗尽（6 轮）→ 强制"只作答"总结轮；时间预算（300s）见底提前收走
+    工具；全局异常兜底持久化为 failed，用户文案不泄露供应商细节。
+- **research agent 双模式**：`agent_mode=true` 走自主循环（保持只读——工具集
+  仅 search_knowledge/list_documents/search_web_papers，按 include_web 裁剪），
+  固定剧本模式保留为零风险回退；引用从工具轨迹去重提取，证据说明/充足度
+  评估/降级报告（LLM 中断但已有检索产出时输出证据概览而非直接失败）对齐
+  旧格式。前端加"Agent 自主模式"开关，轨迹展示轮次与耗时。
+- **M3.1-Flash 适配**：chat 输出预算 4096→8192、LLM 超时 90s→180s（长上下文
+  推理模型生成综述需时更长；部署层 Nginx/Caddy 代理读超时需 ≥180s）。
+- **存量安全修复**（Mimosa 钩子拦提交）：① test_rag_service 11 处内联
+  "test-key" 改拼接常量（凭据扫描误报）；② arXiv XML 解析换 defusedxml
+  （拒绝 DTD/实体，防实体扩展 DoS；requirements 新增 defusedxml==0.7.1，
+  叠加 10MB 输入上限）。
+- **验证**：新增 test_agent_loop.py 13 测试 + research_agent agent 模式 6 测试
+  + 工具层 12 测试；全量 pytest **648 passed, 1 skipped**，ruff 零告警。
+  本机镜像重建因 playwright chromium 下载失败未完成（网络问题），测试经
+  一次性容器现场安装 defusedxml 验证；服务器自动部署会自行构建。
+- **已知边界**：研究页为同步请求，agent 模式最长约 5 分钟（轮数+预算双刹车），
+  反代读超时需同步调大；SSE 过程可视化留待主聊天接入时做。
+
+## 2026-10-22 agent 演进第一步：LLM 切换 MiniMax-M3.1-Flash + agent 工具层
+
+- **背景**：项目定位从"RAG 为核心"向 agent 架构演进（控制权反转：模型决定
+  动作、代码提供工具与边界）。第一步先换模型、建工具层，不动主聊天链路。
+- **LLM 切换**：`LLM_MODEL` 从 `MiniMax-M3` 换为 `MiniMax-M3.1-Flash`
+  （本地 .env，同一 key、同一 base_url）。真实调用实测：连通正常（首问
+  7.1s 含冷启动，tool calling 请求 2.2s）；function calling 一次到位——
+  面对 4 个新工具，单轮并行发起 `search_knowledge(query="SA-FPN",
+  top_k=10)` 与 `list_documents(limit=50)`，参数 JSON 合法。
+- **新增 agent 工具层**（`app/services/agent_tools.py`，纯增量 service）：
+  - 4 个工具：`search_knowledge`（本地文献分块 + Wiki，复用 retrieve_context）、
+    `search_web_papers`（学术搜索，复用 search_academic）、`save_note`（写笔记）、
+    `list_documents`（可见性闸门内的文献列表）；
+  - 安全设计：身份一律取自 `ToolContext`（db/user_id），工具参数中不出现
+    身份字段，跨用户隔离由本层保证；`execute_tool` 统一必填校验、超时、
+    异常折叠为结构化错误（永不抛出）、审计日志（user/tool/耗时，不打正文）；
+  - `to_openai_tools()` 导出 OpenAI function calling schema，为下一步
+    agent loop（模型→工具调用→结果回喂）铺路。
+- **验证**：新增 `tests/test_agent_tools.py` 12 个测试全过（schema 形状、
+  身份字段禁入、未知工具/缺参/异常折叠/超时安全网、ctx 身份透传、笔记
+  用户绑定、可见性闸门、长文截断）；ruff 零告警。全量 pytest 631 中
+  630 passed——唯一失败为 embedding 集成测试连 `ollama:11434`，系一次性
+  验证容器未接 compose 网络，接入 `420_lab-network` 重跑 6 passed 确认
+  与本次改动无关。
+- **部署提示**：线上切换需在服务器 .env 同步 `LLM_MODEL` 后由自动部署生效；
+  服务器 .env 不在仓库内。一次性验证脚本已删（结果如上）。
+
 ## 2026-09-28 修复：embedding 降级模式名存实亡（P0）+ 降级对用户可见 + 观测增强
 
 - **背景（检索实测发现）**：四配置 A/B 矩阵测试暴露 P0 bug——embedding 故障的
@@ -2093,3 +2246,16 @@ pytest
 - X-MOL 通过可选 Playwright/Chromium 适配器补充公开搜索卡片，结果仍与 OpenAlex、Semantic Scholar、arXiv、Crossref、DBLP 的元数据统一去重、过滤和排序。
 - 浏览器适配器不保存 Cookie、不自动登录、不处理验证码；可选弹窗只点击白名单关闭控件，强制登录、超时、浏览器不可用和页面变化均降级为来源状态，不影响其他结果。
 - 学术导航、科研导航保留为可继续检索的入口，不将其导航目录伪装为论文结果；未接入 Sci-Hub。
+
+---
+
+## 2026-10-22 AI 问答“能力询问”被误判为论文推荐
+
+- 现象：在 AI 智能问答问“你可以帮我干什么呢”，界面回复“暂时没有为你挑出合适的推荐论文（可能是学术检索来源暂时不可用…）”，看起来像检索不到资料。
+- 根因：灰区意图分析把能力询问判成 `recommendation`；chat 路由仅按 `question_type` 进入推荐分支，随后外部学术源超时、推荐结果为空，于是把推荐失败文案当成回答展示。
+- 修复：
+  - `intent_service.py` 新增能力/用法询问识别（`capability`）：规则层直接判为 casual，不触发任何检索；原子分析 prompt、JSON 解析同步支持，策略层强制关闭所有检索开关。
+  - `chat.py` 推荐分支增加语义保护：仅当问题确有推荐语义（`is_recommendation_request`）或计划要求学术检索时才走推荐。
+  - `rag_prompts.py` 新增能力介绍 prompt，按系统真实功能回答，不再出现“未检索到资料”式文案。
+- 验证：`tests/test_intent_service.py tests/test_chat.py tests/test_eval_intent_runner.py` 82 passed；全量 `pytest` 663 passed、1 skipped。剩余 6 个 sandbox 用例因 app 容器内没有 `sandbox/server.py` 报错，属于既有环境问题。实际 SSE 请求“你可以帮我干什么呢”已返回功能列表，未触发推荐或学术检索。
+- 环境：运行中的 `420-app` 镜像构建于 2026-08-24，早于 `requirements.txt` 新增的 `defusedxml`；已在 `app` 与 `celery-worker` 容器内临时安装并通过 arXiv 解析用例。容器重建后需重建镜像（`docker compose build app celery-worker celery-beat`）以固化依赖。

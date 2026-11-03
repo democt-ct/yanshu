@@ -20,6 +20,32 @@
                     {{ message.content | e }}
                 </div>
             </div>
+            {% if message.role == 'assistant' and message.meta and message.meta.get('mode') == 'deep_research' %}
+            <details class="chat-research-details">
+                <summary>
+                    研究过程 · {{ message.meta.get('plan', {}).get('queries', []) | length }} 路检索
+                    · 约 {{ ((message.meta.get('total_ms') or 0) / 1000) | round(0) | int }} 秒
+                </summary>
+                <div class="research-meta-row">
+                    <strong>检索方向：</strong>
+                    {% for q in message.meta.get('plan', {}).get('queries', []) %}
+                    {{ q }}{% if not loop.last %} · {% endif %}
+                    {% endfor %}
+                </div>
+                <div class="research-meta-row">
+                    <strong>证据：</strong>
+                    本地 {{ message.meta.get('stats', {}).get('local_documents', 0) }} 篇
+                    · Wiki {{ message.meta.get('stats', {}).get('wiki_pages', 0) }} 页
+                    · 公开摘要 {{ message.meta.get('stats', {}).get('public_abstracts', 0) }} 篇
+                </div>
+                <div class="research-meta-row">
+                    <strong>阶段耗时：</strong>
+                    {% for phase in message.meta.get('phases', []) %}
+                    {{ phase.phase }} {{ phase.elapsed_ms }}ms{% if not loop.last %} · {% endif %}
+                    {% endfor %}
+                </div>
+            </details>
+            {% endif %}
             {% if message.role == 'assistant' and message.citations %}
             <div class="citation-block">
                 <strong>本次检索资料：</strong>

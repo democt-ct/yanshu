@@ -7,7 +7,7 @@
 <script src="https://cdn.jsdelivr.net/npm/marked@11.2.0/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.5/dist/purify.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=2">
+    <link rel="stylesheet" href="/static/css/chat.css?v=3">
 
 {% endblock %}
 
@@ -54,7 +54,7 @@
                                hx-get="/chat/conversations/{{ conv.id }}"
                                hx-target="#messages"
                                hx-push-url="/chat?conversation_id={{ conv.id }}">
-                                <i class="bi bi-chat-left-text"></i>
+                                <i class="bi {% if conv.mode == 'deep_research' %}bi-stars{% else %}bi-chat-left-text{% endif %}"{% if conv.mode == 'deep_research' %} title="深度研究"{% endif %}></i>
                                 <span class="conv-title-text">{{ conv.title or '新对话' }}</span>
                             </a>
                             <button type="button" class="conv-delete-btn"
@@ -113,6 +113,17 @@
 
             <!-- 输入区域（固定在底部） -->
             <div class="chat-input-area">
+                <div class="chat-mode-switch" id="chat-mode-switch" role="group" aria-label="问答模式">
+                    <button type="button" class="chat-mode-btn active" data-mode="chat">
+                        <i class="bi bi-lightning-charge"></i> 快速问答
+                    </button>
+                    <button type="button" class="chat-mode-btn" data-mode="deep">
+                        <i class="bi bi-stars"></i> 深度研究
+                    </button>
+                </div>
+                <div class="chat-mode-hint" id="chat-mode-hint">
+                    深度研究：一次规划多路检索，约 1–2 分钟，检索与撰写过程实时可见
+                </div>
                 <input type="file" id="file-input" accept=".pdf,.docx,.txt" style="display:none">
                 <!-- 绑定文档标记（上传后显示） -->
                 <div id="attached-doc-badge" style="display:none"
@@ -192,5 +203,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/chat.js?v=45"></script>
+<script src="/static/js/chat.js?v=46"></script>
 {% endblock %}

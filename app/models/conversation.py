@@ -18,6 +18,8 @@ class Conversation(BaseModel):
         index=True,
     )
     title = Column(String(500), nullable=False, default="新对话")
+    # chat（快速问答）/ deep_research（深度研究）；研究型会话在历史列表显示专属图标
+    mode = Column(String(20), nullable=False, default="chat", server_default="chat")
     document_ids = Column(
         ARRAY(UUID(as_uuid=True)),
         nullable=False,

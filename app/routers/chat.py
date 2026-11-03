@@ -42,12 +42,21 @@ from app.services.conversation_service import (
     get_conversation,
     get_messages,
     list_conversations,
+    set_conversation_mode,
+)
+from app.services.deep_research_service import (
+    build_fallback_report,
+    compress_evidence,
+    plan_research,
+    retrieve_evidence,
+    stream_report,
 )
 from app.services.embedding_service import embed_texts
 from app.services.intent_service import (
     analyze_query,
     classify_recommendation_intent,
     is_recent_request,
+    is_recommendation_request,
     retrieval_plan_to_intent_decision,
 )
 from app.services.qa_run_service import (
@@ -334,6 +343,20 @@ def _build_contextual_recommendation_hint(
     return f"{context} {query_clean}".strip()
 
 
+def _has_recommendation_context(
+    query: str,
+    previous_messages: list[dict[str, str]] | None,
+) -> bool:
+    """判断推荐请求是否依赖上文（"再来几篇""这个方向"等），而非全新主题。"""
+    query_lower = query.strip().lower()
+    if not any(cue in query_lower for cue in _CONTEXTUAL_RECOMMENDATION_CUES):
+        return False
+    return any(
+        msg.get("role") == "user" and (msg.get("content") or "").strip()
+        for msg in (previous_messages or [])
+    )
+
+
 # RAG 检索的上下文指代信号：比推荐 hint 更窄，只收录明显的省略/指代表达，
 # 避免"缺陷检测相关论文"这类自包含查询被历史词污染向量检索。
 @router.get("", response_class=HTMLResponse)
@@ -358,6 +381,8 @@ async def chat_page(
                     "content": m.content,
                     "citations": m.citations or [],
                     "attachments": m.attachments or [],
+                    "request_id": m.request_id,
+                    "meta": m.meta or {},
                     "created_at": m.created_at,
                 }
                 for m in raw_messages
@@ -794,6 +819,50 @@ async def _stream_recommendation_summary(
         logger.warning("推荐总结 LLM 调用失败: %s", exc)
 
 
+def _recommendation_empty_message(reason: str | None) -> str:
+    """按推荐链路失败的具体阶段给出可执行提示，避免一律说"没有论文"。"""
+    if reason == "sources_unavailable":
+        return (
+            "这次没能连上学术检索来源（OpenAlex、Crossref 等），"
+            "**不代表没有相关论文**。请稍后重试；本地文献问答不受影响。"
+        )
+    if reason == "no_candidates":
+        return (
+            "这次学术检索没有返回候选论文。可能是主题词太窄，或来源暂时不可用。"
+            "换个更具体的主题词，或稍后重试。"
+        )
+    if reason == "all_bookmarked":
+        return (
+            "这次检索到的论文你都已经收藏过了。"
+            "可以换个更具体的主题词，或去「收藏论文」页查看已有内容。"
+        )
+    if reason == "venue_filter":
+        return (
+            "检索到了论文，但按顶刊顶会筛选后没有符合的。"
+            "可以换成更具体的中英文关键词，或放宽到近 5 年/全部再试。"
+        )
+    if reason == "relevance_filter":
+        return (
+            "检索到了候选论文，但和你这次的主题不够相关。"
+            "请换一个更具体的主题词，例如具体方法、任务或数据集。"
+        )
+    if reason == "time_filter":
+        return (
+            "候选论文的年份不符合当前时间范围。"
+            "可以让我推荐“经典论文”，或放宽到近 5 年再试。"
+        )
+    if reason == "relevance_threshold":
+        return (
+            "候选论文的相关性分数不够，暂时没有值得推荐的。"
+            "换个更具体的主题词，或去「学术搜索」页直接检索。"
+        )
+    return (
+        "这次没有挑出合适的推荐论文。你可以直接告诉我主题，"
+        "例如：`推荐几篇小目标检测方向的论文`；"
+        "或在「学术搜索」页用具体关键词检索。"
+    )
+
+
 async def _stream_recommendations_for_conversation(
     conversation_id: UUID,
     query: str,
@@ -801,6 +870,7 @@ async def _stream_recommendations_for_conversation(
     recommendations: list[RecommendedPaper],
     *,
     prefer_recent: bool = False,
+    empty_reason: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """为推荐请求流式返回顶刊顶会论文列表。
 
@@ -808,14 +878,7 @@ async def _stream_recommendations_for_conversation(
     并在内部新建数据库会话来保存助手消息，避免依赖调用方已关闭的会话。
     """
     if not recommendations:
-        text = (
-            "暂时没有为你挑出合适的推荐论文（可能是学术检索来源暂时不可用，"
-            "或当前主题下严格匹配的顶刊顶会论文不足）。\n\n"
-            "你可以这样继续：\n"
-            "- 直接告诉我主题，例如：`推荐几篇小目标检测方向的论文`\n"
-            "- 或在「学术搜索」页用具体关键词检索并查看各来源直达入口\n"
-            "- 来源恢复后，再次发起推荐会自动重试"
-        )
+        text = _recommendation_empty_message(empty_reason)
         yield f"data: {json.dumps(text, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
         try:
@@ -939,6 +1002,7 @@ async def chat_stream_with_history(
     rewrite_query: bool = Query(False, description="是否启用 RAG 查询改写"),
     request_id: str | None = Query(None, description="前端生成的唯一请求 ID，用于停止生成"),
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
+    mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究"),
     current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """SSE 流式问答接口（保存用户消息与助手回答）。
@@ -976,9 +1040,230 @@ async def chat_stream_with_history(
             effective_request_id=effective_request_id,
             skip_user_message=skip_user_message,
             stop_signal=stop_signal,
+            mode=mode,
         ),
         effective_request_id,
     )
+
+
+def _sse_research_event(payload: dict[str, Any]) -> str:
+    return f"data: [RESEARCH] {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _deep_research_meta(
+    plan: dict[str, Any],
+    phases: list[dict[str, Any]],
+    stats: dict[str, Any],
+    source_stats: list[dict[str, Any]],
+    started: float,
+) -> dict[str, Any]:
+    return {
+        "mode": "deep_research",
+        "plan": plan,
+        "phases": phases,
+        "stats": stats,
+        "sources": source_stats,
+        "total_ms": int((time.perf_counter() - started) * 1000),
+    }
+
+
+async def _persist_deep_research_message(
+    *,
+    conversation_id: UUID,
+    report: str,
+    citations: list[dict[str, Any]],
+    request_id: str,
+    meta: dict[str, Any],
+) -> Any:
+    async with AsyncSessionLocal() as db:
+        return await add_message(
+            db,
+            conversation_id,
+            "assistant",
+            report,
+            citations=citations,
+            request_id=request_id,
+            meta=meta,
+        )
+
+
+async def _deep_research_event_stream(
+    *,
+    conversation_id: UUID,
+    query: str,
+    current_user: User,
+    effective_request_id: str,
+    skip_user_message: bool,
+    stop_signal: StopSignal,
+) -> AsyncGenerator[str, None]:
+    """深度研究 SSE 编排：规划 → 并行检索 → 压缩 → 流式撰写 → 落库。"""
+    run_info = await _new_qa_run_info(
+        effective_request_id, conversation_id, query, True, current_user
+    )
+    run_info["intent_category"] = "literature"
+    run_info["answer_mode"] = "deep_research"
+
+    started = time.perf_counter()
+    phases: list[dict[str, Any]] = []
+    citations: list[dict[str, Any]] = []
+    source_stats: list[dict[str, Any]] = []
+    plan: dict[str, Any] = {"queries": [query], "fallback": True, "elapsed_ms": 0}
+    stats: dict[str, Any] = {}
+    report = ""
+    status = STATUS_COMPLETED
+    error: str | None = None
+
+    yield "data: [START]\n\n"
+    try:
+        async with AsyncSessionLocal() as db:
+            conversation = await get_conversation(db, conversation_id, current_user.id)
+            if conversation is None:
+                yield "data: [ERROR] 会话不存在\n\n"
+                yield "data: [DONE]\n\n"
+                return
+            if not skip_user_message:
+                await add_message(db, conversation_id, "user", query)
+
+            # 1) 规划：一次 LLM 产出全部检索查询（失败回退原句）
+            yield _sse_research_event({"phase": "planning", "detail": "正在规划检索方向…"})
+            plan = await plan_research(query)
+            phases.append(
+                {
+                    "phase": "planning",
+                    "elapsed_ms": plan["elapsed_ms"],
+                    "queries": plan["queries"],
+                    "fallback": plan["fallback"],
+                }
+            )
+
+            # 2) 并行检索：本地知识库 + 多路学术搜索同时发起
+            yield _sse_research_event(
+                {
+                    "phase": "retrieving",
+                    "detail": f"正在并行检索：本地知识库 + {len(plan['queries'])} 路学术搜索…",
+                    "queries": plan["queries"],
+                }
+            )
+            evidence = await retrieve_evidence(
+                db,
+                topic=query,
+                user_id=current_user.id,
+                queries=plan["queries"],
+                research_direction=current_user.research_direction,
+            )
+            source_stats = evidence["source_stats"]
+            phases.append(
+                {
+                    "phase": "retrieving",
+                    "elapsed_ms": evidence["elapsed_ms"],
+                    "sources": source_stats,
+                }
+            )
+
+            # 3) 证据压缩（去重、限量、编号与引用对齐）
+            compressed = compress_evidence(evidence["local_items"], evidence["web_papers"])
+            citations = compressed["citations"]
+            stats = compressed["stats"]
+            run_info.update(
+                chunks_count=stats["local_documents"],
+                wiki_count=stats["wiki_pages"],
+                web_papers_count=stats["public_abstracts"],
+                no_context=not citations,
+            )
+            yield _sse_research_event(
+                {
+                    "phase": "retrieved",
+                    "detail": (
+                        f"已获得证据：本地 {stats['local_documents']} 篇 · "
+                        f"Wiki {stats['wiki_pages']} 页 · "
+                        f"公开摘要 {stats['public_abstracts']} 篇"
+                    ),
+                    "stats": stats,
+                }
+            )
+            # 会话标记为研究型（历史列表图标区分）
+            await set_conversation_mode(db, conversation_id, "deep_research")
+
+        if not citations:
+            report = "未检索到与当前主题匹配的本地或公开资料，请调整主题后重试。"
+            status = STATUS_FAILED
+            error = report
+            yield f"data: [ERROR] {report}\n\n"
+        else:
+            # 4) 流式撰写（DB 会话已关闭，不占用连接）
+            yield _sse_research_event({"phase": "writing", "detail": "正在撰写综述…"})
+            writing_started = time.perf_counter()
+            try:
+                async for token in stream_report(
+                    query, compressed["context_text"], stop_signal=stop_signal
+                ):
+                    report += token
+                    yield f"data: {json.dumps(token, ensure_ascii=False)}\n\n"
+                if not report.strip():
+                    raise ValueError("empty report")
+                phases.append(
+                    {
+                        "phase": "writing",
+                        "elapsed_ms": int((time.perf_counter() - writing_started) * 1000),
+                    }
+                )
+            except asyncio.CancelledError:
+                # 客户端断开/停止：已生成内容尽力落库后再传播取消
+                await _complete_despite_cancellation(
+                    _persist_deep_research_message(
+                        conversation_id=conversation_id,
+                        report=report or "（生成已中断）",
+                        citations=citations,
+                        request_id=effective_request_id,
+                        meta=_deep_research_meta(plan, phases, stats, source_stats, started),
+                    )
+                )
+                raise
+            except Exception:
+                logger.exception("deep research report generation failed")
+                if not report.strip():
+                    fallback = build_fallback_report(
+                        citations, reason="模型生成失败，未能完成综述。"
+                    )
+                    report = fallback
+                    yield f"data: {json.dumps(fallback, ensure_ascii=False)}\n\n"
+                else:
+                    tail = "\n\n（生成中断，以上内容不完整）"
+                    report += tail
+                    yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
+                phases.append(
+                    {
+                        "phase": "writing",
+                        "elapsed_ms": int((time.perf_counter() - writing_started) * 1000),
+                        "status": "degraded",
+                    }
+                )
+
+        meta = _deep_research_meta(plan, phases, stats, source_stats, started)
+        message = await _persist_deep_research_message(
+            conversation_id=conversation_id,
+            report=report,
+            citations=citations,
+            request_id=effective_request_id,
+            meta=meta,
+        )
+        yield f"data: [CITATIONS] {json.dumps(citations, ensure_ascii=False)}\n\n"
+        yield (
+            "data: [MSG_ID] "
+            f"{json.dumps({'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
+        )
+        run_payload = await _finalize_qa_run(run_info, status, error)
+        yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("deep research stream failed")
+        error_text = "研究任务执行失败，请稍后重试。"
+        yield f"data: [ERROR] {error_text}\n\n"
+        run_payload = await _finalize_qa_run(run_info, STATUS_FAILED, error_text)
+        yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
 
 
 async def _qa_event_stream(
@@ -993,12 +1278,27 @@ async def _qa_event_stream(
     effective_request_id: str,
     skip_user_message: bool,
     stop_signal: StopSignal,
+    mode: str = "chat",
 ) -> AsyncGenerator[str, None]:
     """问答统一 SSE 编排：分析 → 检索 → 生成 → 落库（全系统唯一流水线）。
 
     会话式问答与旧 /chat/stream 两端点的全部差异（会话是否新建、有无历史）
     都在参数里，执行逻辑只有这一份，避免双流水线分叉。
     """
+    # 深度研究模式：一次规划 + 并行检索 + 流式撰写（独立于快速问答流水线，
+    # 跳过意图分类；研究任务不做推荐/澄清分支）
+    if mode == "deep":
+        async for chunk in _deep_research_event_stream(
+            conversation_id=conversation_id,
+            query=query,
+            current_user=current_user,
+            effective_request_id=effective_request_id,
+            skip_user_message=skip_user_message,
+            stop_signal=stop_signal,
+        ):
+            yield chunk
+        return
+
     # 问答观测：贯穿检索→生成→落库的运行记录字段
     run_info = await _new_qa_run_info(
         effective_request_id, conversation_id, query, include_web, current_user
@@ -1085,9 +1385,44 @@ async def _qa_event_stream(
             or plan.use_general_web
         )
 
-        # 推荐请求统一走主链路推荐分支（含 qa_runs 记录）
-        if plan.question_type == "recommendation" and not document_ids:
+        # 推荐请求统一走主链路推荐分支（含 qa_runs 记录）。
+        # 必须同时具备推荐语义：模型偶尔会把"你能帮我做什么"这类能力询问
+        # 误判成 recommendation，若直接进推荐分支，外部学术源抖动时会向用户
+        # 展示"没有挑出合适的推荐论文"，与用户问题完全无关。
+        is_recommendation_turn = (
+            plan.dialogue_act == "domain"
+            and plan.question_type == "recommendation"
+            and (is_recommendation_request(query) or plan.use_academic_search)
+        )
+        if is_recommendation_turn and not document_ids:
             embed_task.cancel()
+            from app.services.recommendation_service import _extract_user_topic
+
+            # 推荐前置条件：必须有明确主题、上文推荐上下文，或用户已设置研究方向。
+            # 三者都没有时先澄清，不拿空主题去调用外部学术源。
+            explicit_topic = _extract_user_topic(query)
+            has_context = _has_recommendation_context(query, previous_messages)
+            if not (explicit_topic or has_context or current_user.research_direction):
+                clarify_text = (
+                    "你想让我推荐哪个方向的论文？可以直接说具体主题，"
+                    "例如“小目标检测”；也可以在个人资料里设置研究方向后说“按我的方向推荐”。"
+                )
+                await add_message(
+                    db,
+                    conversation_id,
+                    "assistant",
+                    f"> 🤔 **需要澄清**：{clarify_text}",
+                    request_id=effective_request_id,
+                )
+                run_payload = await _complete_despite_cancellation(
+                    _finalize_qa_run(run_info, STATUS_COMPLETED)
+                )
+                yield "data: [CLARIFY] " + json.dumps(clarify_text, ensure_ascii=False) + "\n\n"
+                yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+                await stop_signal_service.unregister(effective_request_id)
+                return
+
             prefer_recent = is_recent_request(query)
             if settings.recommendation_llm_intent_detection_enabled and settings.llm_api_key:
                 intent_result = await classify_recommendation_intent(query)
@@ -1100,10 +1435,9 @@ async def _qa_event_stream(
                 if plan.retrieval_query and plan.retrieval_query != query
                 else _build_contextual_recommendation_hint(query, previous_messages)
             )
-            # 泛化请求（"可以给我推荐文章吗"，无可提取主题）：不强制刷新外部
-            # 检索——外部源抖动时会把方向默认推荐也打空；优先服务方向缓存。
-            from app.services.recommendation_service import _extract_user_topic
-
+            # 显式主题才强制刷新外部检索；泛化请求优先服务方向缓存，
+            # 避免外部源抖动时把方向默认推荐也打空。
+            recommendation_stats: dict[str, Any] = {}
             recommendations = await get_recommended_papers(
                 db,
                 current_user.id,
@@ -1112,7 +1446,8 @@ async def _qa_event_stream(
                 limit=5,
                 strict=True,
                 prefer_recent=prefer_recent,
-                refresh=bool(_extract_user_topic(query)),
+                refresh=bool(explicit_topic),
+                stats=recommendation_stats,
             )
             run_payload = await _complete_despite_cancellation(
                 _finalize_qa_run(run_info, STATUS_COMPLETED)
@@ -1124,6 +1459,7 @@ async def _qa_event_stream(
                 current_user,
                 recommendations,
                 prefer_recent=prefer_recent,
+                empty_reason=recommendation_stats.get("empty_reason"),
             ):
                 yield chunk
             await stop_signal_service.unregister(effective_request_id)
@@ -1302,6 +1638,7 @@ async def chat_stream(
     rewrite_query: bool = Query(False, description="是否启用 RAG 查询改写"),
     request_id: str | None = Query(None, description="前端生成的唯一请求 ID，用于停止生成"),
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
+    mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究"),
     current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """向后兼容的 SSE 流式接口：自动创建新会话并保存问答记录。
@@ -1336,6 +1673,7 @@ async def chat_stream(
             effective_request_id=effective_request_id,
             skip_user_message=skip_user_message,
             stop_signal=stop_signal,
+            mode=mode,
         ),
         effective_request_id,
     )

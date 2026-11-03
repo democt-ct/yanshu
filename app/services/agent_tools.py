@@ -1,0 +1,565 @@
+"""Agent 工具层：把系统能力封装为模型可调用的工具。
+
+每个工具 = 名称 + 描述 + JSON Schema 参数 + 异步 handler。工具身份一律取自
+ToolContext（db 会话、user_id），参数中不出现也不接受任何身份字段，跨用户
+隔离由本层保证；将来的 agent loop 只需透传上下文，无需各自处理权限。
+
+工具执行统一走 execute_tool：必填参数校验、超时、异常捕获为结构化错误、
+审计日志（user_id + 工具名 + 耗时，不打印正文内容）。
+"""
+
+import asyncio
+import base64
+import logging
+import re
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.database import AsyncSessionLocal
+from app.models.note import Note
+from app.services.document_service import list_documents
+from app.services.rag_service import retrieve_context, retrieve_full_document
+from app.services.search_service import search_academic
+
+logger = logging.getLogger(__name__)
+
+# 单条文本字段的输出截断，避免把整段 chunk 塞进模型上下文。
+MAX_TEXT_CHARS = 800
+MAX_ABSTRACT_CHARS = 300
+DEFAULT_TOOL_TIMEOUT = 45.0
+
+# run_code：沙箱外层超时略高于沙箱内超时上限（30s），留传输余量
+RUN_CODE_TOOL_TIMEOUT = 45.0
+MAX_CODE_CHARS = 20000
+SAFE_ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+# save_note 正文的长度上限：模型可能把整篇文献全文塞进一条笔记。
+MAX_NOTE_CHARS = 20000
+# 瞬时失败重试前的短暂退避；只对幂等（只读）工具生效。
+TRANSIENT_RETRY_BACKOFF_S = 0.5
+# 沙箱不可用后的本地冷却，避免模型每轮重试、每次吃满连接超时。
+SANDBOX_COOLDOWN_S = 120.0
+# read_document 重解析结果的进程内缓存：同篇文献短时间重复精读不再重复解析。
+_DOC_CACHE_TTL_S = 600.0
+_DOC_CACHE_MAX = 32
+
+_sandbox_cooldown_until = 0.0
+_doc_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+
+
+@dataclass
+class ToolSpec:
+    """一个可被模型调用的工具。"""
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    handler: Callable[..., Awaitable[Any]]
+    timeout: float = DEFAULT_TOOL_TIMEOUT
+    required: list[str] = field(default_factory=list)
+    # 只读工具标记为幂等：瞬时失败（超时/网络抖动）可在工具层快速重试一次；
+    # 有副作用的工具（写库/跑代码）绝不自动重试，交给模型决定。
+    idempotent: bool = True
+
+
+@dataclass
+class ToolContext:
+    """工具执行的身份与资源上下文；user_id 是所有数据访问的权限边界。"""
+
+    db: AsyncSession
+    user_id: UUID
+    research_direction: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# 序列化：把检索结果压成模型友好的精简结构
+# ---------------------------------------------------------------------------
+
+
+def _clip(text: Any, limit: int) -> str:
+    value = str(text or "").strip()
+    return value if len(value) <= limit else value[:limit] + "…"
+
+
+def summarize_item(item: Any) -> dict[str, Any]:
+    """把 DocumentChunk / WikiPage 序列化为紧凑 dict。"""
+    module = type(item).__module__
+    name = type(item).__name__
+    if name == "DocumentChunk" or "document_chunk" in module:
+        meta = getattr(item, "chunk_metadata", None) or {}
+        return {
+            "type": "chunk",
+            "document_id": str(getattr(item, "document_id", "") or ""),
+            "doc_title": _clip(meta.get("doc_title"), 200) or "(untitled)",
+            "chunk_index": getattr(item, "chunk_index", None),
+            "content": _clip(getattr(item, "content", ""), MAX_TEXT_CHARS),
+        }
+    if name == "WikiPage" or "wiki_page" in module:
+        return {
+            "type": "wiki",
+            "title": getattr(item, "title", ""),
+            "slug": getattr(item, "slug", ""),
+            "content": _clip(getattr(item, "content", ""), MAX_TEXT_CHARS),
+        }
+    return {"type": "unknown", "summary": _clip(item, MAX_TEXT_CHARS)}
+
+
+def summarize_paper(paper: dict[str, Any]) -> dict[str, Any]:
+    """把学术搜索结果精简为标题/年份/来源/摘要/链接。"""
+    return {
+        "title": _clip(paper.get("title"), 200),
+        "year": paper.get("year"),
+        "venue": paper.get("venue") or paper.get("source"),
+        "abstract": _clip(paper.get("abstract"), MAX_ABSTRACT_CHARS),
+        "url": paper.get("url"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 工具实现
+# ---------------------------------------------------------------------------
+
+
+async def _search_knowledge(
+    ctx: ToolContext,
+    query: str,
+    top_k: int = 8,
+    research_direction: str | None = None,
+) -> dict[str, Any]:
+    """检索实验室知识库（本地文献分块 + Wiki 页面）。"""
+    query = _clip(query, 500)
+    top_k = max(1, min(int(top_k), 20))
+    items, web_papers = await retrieve_context(
+        ctx.db,
+        query,
+        ctx.user_id,
+        top_k=top_k,
+        research_direction=research_direction or ctx.research_direction,
+        include_web=False,
+        include_wiki=True,
+    )
+    return {
+        "query": query,
+        "matches": [summarize_item(item) for item in items],
+        "web_paper_count": len(web_papers),
+    }
+
+
+async def _search_web_papers(
+    ctx: ToolContext,
+    query: str,
+    limit: int = 8,
+    time_range: str = "2y",
+) -> dict[str, Any]:
+    """联网检索公开学术论文（全量结果，不做顶刊过滤）。
+
+    检索质量对模型透明：返回来源贡献与不可用来源列表，模型据此判断
+    证据是否充分，而不是把"来源缺位"误读成"该主题文献稀少"。
+    """
+    query = _clip(query, 500)
+    limit = max(1, min(int(limit), 20))
+    result = await search_academic(
+        query, limit, time_range=time_range, only_top_venues=False
+    )
+    papers = result.get("papers") or []
+    noisy = {"continue_in_source", "not_selected", "not_needed", "not_configured"}
+    unavailable = [
+        {"id": s["id"], "status": s["status"]}
+        for s in result.get("source_statuses") or []
+        if s.get("status") not in noisy and s.get("status") != "searched"
+    ]
+    payload: dict[str, Any] = {
+        "query": query,
+        "papers": [summarize_paper(p) for p in papers],
+        "source_contribution": result.get("source_contribution") or {},
+    }
+    if unavailable:
+        payload["unavailable_sources"] = unavailable
+        payload["quality_note"] = (
+            "部分检索来源当前不可用，结果可能偏少；如证据不足请考虑"
+            "换检索词或用 search_knowledge 查本地库，不要默认结论为'文献很少'。"
+        )
+    return payload
+
+
+async def _save_note(
+    ctx: ToolContext,
+    title: str,
+    content: str = "",
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
+    """保存一条笔记到当前用户的笔记本。
+
+    独立事务：用专属会话提交，绝不触碰 ToolContext.db——避免把外层
+    （请求或评测 runner）尚未落库的改动一并提交。
+    """
+    title = _clip(title, 500).strip()
+    if not title:
+        raise ValueError("笔记标题不能为空")
+    content = str(content or "")
+    if len(content) > MAX_NOTE_CHARS:
+        content = content[:MAX_NOTE_CHARS].rstrip() + "\n\n[内容超长已截断]"
+    tags = [t.strip()[:50] for t in (tags or []) if str(t).strip()][:20]
+    async with AsyncSessionLocal() as session:
+        note = Note(user_id=ctx.user_id, title=title, content=content, tags=tags)
+        session.add(note)
+        await session.commit()
+        await session.refresh(note)
+    return {"note_id": str(note.id), "title": title, "tags": tags}
+
+
+async def _list_documents(ctx: ToolContext, limit: int = 50) -> dict[str, Any]:
+    """列出当前用户可见的文献库文档。"""
+    limit = max(1, min(int(limit), 200))
+    docs = await list_documents(
+        ctx.db,
+        limit=limit,
+        research_direction=ctx.research_direction,
+        viewer_user_id=ctx.user_id,
+    )
+    payload: dict[str, Any] = {
+        "documents": [
+            {
+                "id": str(doc.id),
+                "title": _clip(doc.title, 200) or "(untitled)",
+                "year": doc.year,
+            }
+            for doc in docs
+        ],
+        "count": len(docs),
+    }
+    if len(docs) >= 200:
+        payload["note"] = "仅显示前 200 条，库里可能有更多文档。"
+    return payload
+
+
+async def _read_document(
+    ctx: ToolContext,
+    document_id: str,
+    max_chars: int = 10000,
+) -> dict[str, Any]:
+    """精读一篇本地文献：重解析原文件返回全文（含章节结构）。
+
+    向量检索只给得到零散分块，精读要看到完整的方法/实验章节——这是
+    "检索 → 精读 → 综合"多步任务的关键一环。解析结果进程内缓存 10 分钟，
+    同一篇短时间重复精读不再重复解析。
+    """
+    try:
+        doc_uuid = UUID(str(document_id).strip())
+    except ValueError as exc:
+        raise ValueError(
+            "document_id 格式无效（应为 UUID，可先用 list_documents / search_knowledge 获取）"
+        ) from exc
+    max_chars = max(2000, min(int(max_chars), 12000))
+    now = time.monotonic()
+    cache_key = (str(doc_uuid), max_chars)
+    cached = _doc_cache.get(cache_key)
+    if cached and now - cached[0] < _DOC_CACHE_TTL_S:
+        return dict(cached[1])
+    formatted, title = await retrieve_full_document(
+        ctx.db, [doc_uuid], ctx.user_id, max_chars=max_chars
+    )
+    if formatted is None:
+        return {
+            "found": False,
+            "error": "未找到该文献（可能不属于你、尚未完成解析或文件已移除）",
+        }
+    payload = {
+        "found": True,
+        "document_id": str(doc_uuid),
+        "title": title,
+        "full_text": formatted,
+        "chars": len(formatted),
+        # retrieve_full_document 超预算时会带"[全文已截断]"标记；此处再显式
+        # 告知模型，避免把截断全文当成完整证据。
+        "truncated": len(formatted) >= max_chars - 64,
+    }
+    if len(_doc_cache) >= _DOC_CACHE_MAX:
+        _doc_cache.pop(next(iter(_doc_cache)))
+    _doc_cache[cache_key] = (now, dict(payload))
+    return payload
+
+
+def _save_artifacts(user_id: UUID, artifacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把沙箱产物落盘到 uploads/sandbox/<user>/<run>/，返回描述给模型与用户。"""
+    settings = get_settings()
+    saved: list[dict[str, Any]] = []
+    run_dir = Path(settings.upload_dir) / "sandbox" / str(user_id) / uuid.uuid4().hex[:12]
+    for item in artifacts:
+        filename = str(item.get("filename") or "")
+        if not SAFE_ARTIFACT_NAME.match(filename) or ".." in filename:
+            continue
+        raw = base64.b64decode(item.get("content_b64") or "")
+        if not raw:
+            continue
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / filename).write_bytes(raw)
+        saved.append(
+            {
+                "filename": filename,
+                "size_bytes": len(raw),
+                "url": f"/agent/artifacts/{user_id}/{run_dir.name}/{filename}",
+            }
+        )
+    return saved
+
+
+async def _run_code(ctx: ToolContext, code: str, timeout_s: int = 20) -> dict[str, Any]:
+    """在隔离沙箱中执行 Python 代码（断网、限额、即弃）。"""
+    global _sandbox_cooldown_until
+    settings = get_settings()
+    if not settings.sandbox_token:
+        raise RuntimeError("代码沙箱未配置（SANDBOX_TOKEN 为空），无法执行代码")
+    if time.monotonic() < _sandbox_cooldown_until:
+        raise RuntimeError("代码沙箱暂时不可用（近期连接失败），请稍后再试或改用其他工具")
+    timeout_s = max(1, min(int(timeout_s), 30))
+    try:
+        async with httpx.AsyncClient(timeout=float(timeout_s) + 10) as client:
+            resp = await client.post(
+                f"{settings.sandbox_url}/execute",
+                headers={"X-Sandbox-Token": settings.sandbox_token},
+                json={"code": code, "timeout_s": timeout_s},
+            )
+    except httpx.HTTPError as exc:
+        # 沙箱连不上：本地冷却，避免模型后续每轮重试都吃满连接超时。
+        _sandbox_cooldown_until = time.monotonic() + SANDBOX_COOLDOWN_S
+        logger.warning("agent_tool run_code sandbox_unreachable error=%s", exc)
+        raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
+    if resp.status_code != 200:
+        raise RuntimeError(f"沙箱服务返回 HTTP {resp.status_code}")
+    data = resp.json()
+    artifacts = _save_artifacts(ctx.user_id, data.get("artifacts") or [])
+    result: dict[str, Any] = {
+        "exit_code": data.get("exit_code"),
+        "timed_out": data.get("timed_out", False),
+        "stdout": _clip(data.get("stdout"), 4000),
+        "duration_ms": data.get("duration_ms"),
+        "artifacts": artifacts,
+    }
+    if data.get("stderr"):
+        result["stderr"] = _clip(data.get("stderr"), 2000)
+    if result["timed_out"]:
+        result["error"] = f"代码执行超过 {timeout_s}s 被终止"
+    elif data.get("exit_code") not in (0, None):
+        result["error"] = "代码执行失败（非零退出码），stderr 见上"
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 注册表与执行入口
+# ---------------------------------------------------------------------------
+
+TOOL_REGISTRY: dict[str, ToolSpec] = {
+    "search_knowledge": ToolSpec(
+        name="search_knowledge",
+        description=(
+            "检索实验室私有知识库：本地文献全文分块与 Wiki 页面。"
+            "回答论文内容、实验室沉淀知识相关问题时优先使用。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "检索问题或关键词"},
+                "top_k": {
+                    "type": "integer",
+                    "description": "返回条数上限，默认 8，最大 20",
+                },
+                "research_direction": {
+                    "type": "string",
+                    "description": "限定研究方向（可选）；不填则用当前用户方向",
+                },
+            },
+        },
+        handler=_search_knowledge,
+        required=["query"],
+    ),
+    "search_web_papers": ToolSpec(
+        name="search_web_papers",
+        description=(
+            "联网检索公开学术论文，返回全量结果（不做顶刊过滤）。"
+            "返回值含来源贡献与不可用来源提示：来源不可用时结果偏少，"
+            "不要把'检索结果少'直接当成'该主题文献稀少'。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "学术检索词"},
+                "limit": {"type": "integer", "description": "返回篇数，默认 8"},
+                "time_range": {
+                    "type": "string",
+                    "enum": ["all", "2y", "5y"],
+                    "description": "时间范围：all=全部 / 2y=近2年（默认）/ 5y=近5年",
+                },
+            },
+        },
+        handler=_search_web_papers,
+        required=["query"],
+    ),
+    "save_note": ToolSpec(
+        name="save_note",
+        description="把要点保存为当前用户的一条笔记，供用户之后在笔记本中查看。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "笔记标题（必填）"},
+                "content": {"type": "string", "description": "笔记正文，Markdown"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        handler=_save_note,
+        required=["title"],
+        idempotent=False,
+    ),
+    "list_documents": ToolSpec(
+        name="list_documents",
+        description="列出当前用户可见的文献库文档（id、标题、年份），用于了解库里有什么。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "返回条数，默认 50"}
+            },
+        },
+        handler=_list_documents,
+    ),
+    "read_document": ToolSpec(
+        name="read_document",
+        description=(
+            "精读本地文献库中的一篇文献：返回重解析后的全文（含章节结构），"
+            "默认约 1 万字符，超过预算会带 truncated=true 标记。"
+            "先用 list_documents 或 search_knowledge 拿到 document_id 再调用。"
+            "适合摘要不够、需要方法/实验/结论细节的场景。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "document_id": {"type": "string", "description": "文献 ID（UUID）"},
+                "max_chars": {
+                    "type": "integer",
+                    "description": "全文字符预算，默认 10000，最大 12000",
+                },
+            },
+        },
+        handler=_read_document,
+        timeout=60.0,
+        required=["document_id"],
+    ),
+    "run_code": ToolSpec(
+        name="run_code",
+        description=(
+            "在隔离沙箱中执行 Python 代码（无网络访问，可用 pandas/numpy/matplotlib）。"
+            "适用于统计、计算、生成图表文件。代码把生成的文件写到当前目录即可被回收为产物。"
+            "画图务必用 matplotlib 且不需要 plt.show()。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "完整 Python 脚本"},
+                "timeout_s": {"type": "integer", "description": "执行超时秒数，默认 20，最大 30"},
+            },
+        },
+        handler=_run_code,
+        timeout=RUN_CODE_TOOL_TIMEOUT,
+        required=["code"],
+        idempotent=False,
+    ),
+}
+
+
+def get_tool(name: str) -> ToolSpec | None:
+    return TOOL_REGISTRY.get(name)
+
+
+def to_openai_tools() -> list[dict[str, Any]]:
+    """导出为 OpenAI function calling 的 tools 数组格式。"""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.parameters,
+            },
+        }
+        for spec in TOOL_REGISTRY.values()
+    ]
+
+
+def _friendly_error(exc: Exception, timeout: float) -> str:
+    """把异常折叠成模型可读、可决策的错误文案（保留类型名便于排查）。"""
+    if isinstance(exc, TimeoutError):
+        return f"工具执行超时（上限 {timeout:.0f}s），多为上游暂时拥挤，可稍后重试一次或改用其他工具"
+    if isinstance(exc, httpx.ConnectError):
+        return "无法连接目标服务（网络不可达），该工具暂时不可用，请改用其他工具"
+    if isinstance(exc, httpx.TimeoutException):
+        return "上游服务响应超时，可稍后重试一次或改用其他工具"
+    if isinstance(exc, ValueError):
+        return f"参数无效：{exc}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _is_transient(exc: Exception) -> bool:
+    return isinstance(exc, (TimeoutError, httpx.TimeoutException, httpx.ConnectError))
+
+
+async def execute_tool(
+    name: str, arguments: dict[str, Any] | None, ctx: ToolContext
+) -> dict[str, Any]:
+    """按注册表执行一个工具，永不抛出：所有失败折叠为 ok=False 的结构化结果。
+
+    幂等（只读）工具遇到瞬时失败（超时/网络抖动）会在工具层快速重试一次，
+    不消耗 agent 的轮数预算；有副作用的工具绝不自动重试。
+    """
+    spec = get_tool(name)
+    if spec is None:
+        return {"tool": name, "ok": False, "error": f"unknown tool: {name}"}
+
+    args = dict(arguments or {})
+    missing = [key for key in spec.required if not args.get(key)]
+    if missing:
+        return {
+            "tool": name,
+            "ok": False,
+            "error": f"missing required argument(s): {', '.join(missing)}",
+        }
+
+    started = time.perf_counter()
+    attempts = 2 if spec.idempotent else 1
+    for attempt in range(1, attempts + 1):
+        try:
+            result = await asyncio.wait_for(spec.handler(ctx, **args), timeout=spec.timeout)
+            elapsed = (time.perf_counter() - started) * 1000
+            logger.info(
+                "agent_tool name=%s user=%s status=ok elapsed_ms=%.0f%s",
+                name,
+                ctx.user_id,
+                elapsed,
+                " (retried)" if attempt > 1 else "",
+            )
+            return {"tool": name, "ok": True, "result": result}
+        except Exception as exc:  # noqa: BLE001 —— 工具层必须把异常折叠为可展示错误
+            if attempt < attempts and _is_transient(exc):
+                logger.info(
+                    "agent_tool name=%s user=%s status=transient attempt=%d error=%s",
+                    name,
+                    ctx.user_id,
+                    attempt,
+                    exc,
+                )
+                await asyncio.sleep(TRANSIENT_RETRY_BACKOFF_S)
+                continue
+            logger.warning(
+                "agent_tool name=%s user=%s status=error error=%s",
+                name,
+                ctx.user_id,
+                exc,
+            )
+            return {"tool": name, "ok": False, "error": _friendly_error(exc, spec.timeout)}

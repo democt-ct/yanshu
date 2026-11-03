@@ -24,7 +24,36 @@ document.addEventListener('DOMContentLoaded', function () {
     const fileInput = document.getElementById('file-input');
     const uploadProgress = document.getElementById('upload-progress');
     const uploadProgressText = document.getElementById('upload-progress-text');
+    const modeButtons = document.querySelectorAll('.chat-mode-btn');
+    const modeHint = document.getElementById('chat-mode-hint');
+    const webChip = document.getElementById('web-chip');
     let autoScrollEnabled = true;
+    let chatMode = 'chat';  // chat 快速问答 / deep 深度研究
+
+    // 模式切换：深度研究默认联网，联网开关置灰（后端忽略该开关）
+    function syncModeUI() {
+        modeButtons.forEach(function (btn) {
+            btn.classList.toggle('active', btn.dataset.mode === chatMode);
+        });
+        const isDeep = chatMode === 'deep';
+        if (modeHint) modeHint.classList.toggle('show', isDeep);
+        if (includeWebSwitch) {
+            includeWebSwitch.disabled = isDeep;
+            if (isDeep) includeWebSwitch.checked = true;
+        }
+        if (webChip) webChip.classList.toggle('opacity-50', isDeep);
+    }
+    modeButtons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            if (submitLocked()) return;
+            chatMode = btn.dataset.mode === 'deep' ? 'deep' : 'chat';
+            syncModeUI();
+        });
+    });
+    function submitLocked() {
+        return sendBtn && (sendBtn.disabled || sendBtn.classList.contains('chat-stop-btn'));
+    }
+    syncModeUI();
 
     // 连接超时：仅用于保护"建立连接后长时间没有任何数据"的情况。
     const CONNECTION_TIMEOUT_MS = 300000;   // 5分钟
@@ -1094,6 +1123,8 @@ document.addEventListener('DOMContentLoaded', function () {
                         highlightCode(assistant.msgDiv);
                     }
                     if (assistant) {
+                        var researchDone = assistant.msgDiv.querySelector('.chat-research-status');
+                        if (researchDone) researchDone.textContent = '✔ 研究完成';
                         if (pendingCitations.length > 0) {
                             appendCitations(assistant.msgDiv, pendingCitations);
                         }
@@ -1180,6 +1211,34 @@ document.addEventListener('DOMContentLoaded', function () {
                     // 服务端保活/开始事件，无需额外处理
                     return;
                 }
+                if (event.data.startsWith('[RESEARCH]')) {
+                    // 深度研究阶段事件：规划 / 检索 / 已检索 / 撰写
+                    var researchPayload = {};
+                    try {
+                        researchPayload = JSON.parse(event.data.slice('[RESEARCH]'.length).trim());
+                    } catch (_) {
+                        researchPayload = {};
+                    }
+                    var detail = researchPayload.detail || '深度研究中…';
+                    setStageStatus(detail, true);
+                    hideTyping();
+                    if (!assistant) assistant = appendAssistantMessage();
+                    var statusRow = assistant.msgDiv.querySelector('.chat-research-status');
+                    if (!statusRow) {
+                        statusRow = document.createElement('div');
+                        statusRow.className = 'chat-research-status';
+                        assistant.msgDiv.querySelector('.msg-bubble').prepend(statusRow);
+                    }
+                    var phasePrefix = {
+                        planning: '🧭 ',
+                        retrieving: '🔍 ',
+                        retrieved: '📚 ',
+                        writing: '✍️ ',
+                    }[researchPayload.phase] || '🔎 ';
+                    statusRow.textContent = phasePrefix + detail;
+                    if (autoScrollEnabled) scrollToBottom();
+                    return;
+                }
                 if (event.data.startsWith('[STATUS]')) {
                     // 保留服务端心跳，避免首字节超时；不展示检索内部阶段。
                     return;
@@ -1225,7 +1284,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     retryTimeoutId = setTimeout(function () {
                         retryTimeoutId = null;
                         var retryRequestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-                        var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true';
+                        var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true' + '&mode=' + chatMode;
                         if (window.attachedDocumentId) {
                             retryUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);
                         }
@@ -1246,7 +1305,7 @@ document.addEventListener('DOMContentLoaded', function () {
             };
         }
 
-        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId);
+        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode;
         // 若问答区绑定了临时文档，附上 document_ids 参数，让后端精准检索这篇文献
         if (window.attachedDocumentId) {
             initialUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);

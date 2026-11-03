@@ -429,9 +429,27 @@ users ──1:N── documents ──1:N── document_chunks
 | GET    | `/chat`                           | HTML                    | 问答页面（对话列表 + 对话区） |
 | POST   | `/chat/conversations`             | HTML (HTMX)             | 新建对话                                      |
 | GET    | `/chat/conversations/{id}`        | HTML (HTMX)             | 加载历史消息                                  |
-| GET    | `/chat/conversations/{id}/stream` | SSE (text/event-stream) | 发送问题，流式返回回答 + 引用（?query & request_id） |
+| GET    | `/chat/conversations/{id}/stream` | SSE (text/event-stream) | 发送问题，流式返回回答 + 引用（?query & request_id & mode） |
 | POST   | `/chat/conversations/{id}/stop`   | 204 No Content          | 按 request_id 停止正在进行的生成              |
 | DELETE | `/chat/conversations/{id}`        | HTML (HTMX)             | 删除对话                                      |
+
+**两种问答模式**（`mode` Query 参数，默认 `chat`）：
+
+- `chat` 快速问答：意图分析 → 检索 → 流式回答（秒级）。
+- `deep` 深度研究：跳过意图分类，走 `app/services/deep_research_service.py`
+  四阶段流水线——① 规划（1 次 LLM 产出 3 个英文检索查询，失败回退原句）
+  → ② 并行检索（本地 `retrieve_context` + 最多 3 路 `search_academic`，
+  `asyncio.gather` 并发、联网限 2、单路失败隔离、整体 30s 超时）
+  → ③ 证据压缩（按文档/URL 去重、每文档 ≤2 chunks、≤16 篇摘要、24k 字符、
+  引用编号对齐）→ ④ 流式撰写（`_stream_llm_with_retry`，带
+  `reasoning_effort` 与 8192 输出上限）。进度通过 `[RESEARCH]` 事件
+  （phase=planning/retrieving/retrieved/writing）实时下发。
+- 落库：`conversations.mode` 标记会话类型（历史列表图标区分）；
+  `messages.meta` 保存规划查询、阶段耗时、证据统计与来源状态
+  （刷新后消息下方「研究过程」可展开）。
+- 失败处理：规划失败回退原句；单路检索失败标注来源继续；撰写失败/空响应
+  降级为证据清单；无证据给明确失败文案；客户端断开时已生成内容尽力落库。
+- 独立 `/research-agent` 页面已下线（302 → `/chat`），其 API/服务保留。
 
 问答观测：每次 RAG 问答写入 `qa_runs`，回答旁的观测弹窗通过 `GET /qa-runs/{run_id}/json` 或
 `GET /qa-runs/by-request/{request_id}/json` 拉取完整运行记录；两个 JSON 接口均校验 `user_id`，
@@ -716,6 +734,22 @@ Wiki 走内置关键词兜底），降级状态经 `retrieval_status` 出参带�
 模型常驻由 `OLLAMA_KEEP_ALIVE` 控制，模型文件持久化在 `ollama-models` 卷。
 embedding 指向本地时，rerank 精排需独立配置 `RAG_RERANK_*` 指回外部服务。
 
+**Agent 代码沙箱（sandbox）**：独立容器，只连接 `sandbox-net`（`internal: true`
+的桥接网络，无出网网关，物理断网）；app 同时挂 `lab-network` 与 `sandbox-net`，
+经 `http://sandbox:8001` 调用。沙箱执行模型：
+
+- 鉴权：`X-Sandbox-Token` 头（`SANDBOX_TOKEN`），为空时 `run_code` 工具安全降级；
+- 隔离：容器 `read_only` + tmpfs 工作区（64MB）、`mem_limit 512m`、`cpus 0.5`、
+  `pids_limit 64`；子进程另有 RLIMIT_AS(1GB)/RLIMIT_CPU/RLIMIT_FSIZE 二道闸
+  （RLIMIT_AS 限制虚拟地址空间，不能压到 400MB —— numpy 导入会被误伤卡死）；
+- 执行：每次一个独立工作目录，新进程组，超时 kill 全组；执行完即删；
+- 输出：stdout/stderr 各截 32KB；产物 ≤5 个、单个 ≤2MB、扩展名白名单；
+- 产物：app 收到 base64 后落盘 `uploads/sandbox/<user_id>/<run_id>/`，
+  经 `/agent/artifacts/{user_id}/{run_id}/{filename}` 仅本人可访问；
+- 环境：`MPLBACKEND=Agg`、`MPLCONFIGDIR`/`XDG_CACHE_HOME` 指向 tmpfs
+  （否则只读根文件系统下 matplotlib 导入被拖慢）；子进程环境剔除
+  TOKEN/KEY/SECRET/PASSWORD 类变量（`python -I` 不清除普通环境变量）。
+
 ### 7.2 Docker Compose 配置
 
 The deployment stack runs a dedicated `celery-beat` service for configured periodic
@@ -787,6 +821,26 @@ services:
       - ollama-models:/root/.ollama
     ports:
       - "127.0.0.1:11434:11434"
+
+  sandbox:
+    build: ./sandbox
+    environment:
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN}
+    read_only: true
+    tmpfs:
+      - /tmp/sandbox:size=64m,mode=1777
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 64
+    networks:
+      - sandbox-net        # internal 网络，无出网
+
+networks:
+  lab-network:
+    driver: bridge
+  sandbox-net:
+    driver: bridge
+    internal: true        # 沙箱物理断网
 
 volumes:
   pgdata:       # PostgreSQL 数据持久化

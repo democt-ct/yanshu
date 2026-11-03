@@ -1071,3 +1071,53 @@
 @media (max-width: 576px) {
     .chat-theme .chat-web-chip-text { display: none; }
 }
+
+/* 问答模式切换（快速问答 / 深度研究） */
+.chat-theme .chat-mode-switch {
+    display: flex;
+    justify-content: center;
+    gap: 0.4rem;
+    margin-bottom: 0.45rem;
+}
+.chat-theme .chat-mode-btn {
+    border: 1px solid var(--chat-border);
+    border-radius: 999px;
+    padding: 0.28rem 0.85rem;
+    font-size: 0.75rem;
+    color: var(--chat-text-secondary);
+    background: transparent;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.chat-theme .chat-mode-btn:hover { background: rgba(0, 0, 0, 0.04); }
+.chat-theme .chat-mode-btn.active {
+    border-color: var(--chat-primary, #0d6efd);
+    color: var(--chat-primary, #0d6efd);
+    background: rgba(13, 110, 253, 0.06);
+}
+.chat-theme .chat-mode-hint {
+    display: none;
+    text-align: center;
+    font-size: 0.72rem;
+    color: var(--chat-text-secondary);
+    margin-bottom: 0.4rem;
+}
+.chat-theme .chat-mode-hint.show { display: block; }
+/* 深度研究进行中的阶段行 */
+.chat-theme .chat-research-status {
+    font-size: 0.78rem;
+    color: var(--chat-text-secondary);
+    background: rgba(13, 110, 253, 0.05);
+    border: 1px dashed var(--chat-border);
+    border-radius: 8px;
+    padding: 0.35rem 0.55rem;
+    margin-bottom: 0.5rem;
+}
+/* 历史消息里的研究过程折叠面板 */
+.chat-theme .chat-research-details {
+    margin-top: 0.45rem;
+    font-size: 0.75rem;
+    color: var(--chat-text-secondary);
+}
+.chat-theme .chat-research-details summary { cursor: pointer; }
+.chat-theme .chat-research-details .research-meta-row { margin-top: 0.25rem; }

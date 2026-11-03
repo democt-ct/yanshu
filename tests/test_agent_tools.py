@@ -1,0 +1,576 @@
+"""Agent 工具层测试：schema 形状、执行安全网、权限隔离与序列化。"""
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from app.models.document_chunk import DocumentChunk
+from app.models.wiki_page import WikiPage
+from app.services.agent_tools import (
+    ToolContext,
+    execute_tool,
+    summarize_item,
+    to_openai_tools,
+)
+
+
+class _FakeSession:
+    def __init__(self) -> None:
+        self.added = []
+        self.commit_count = 0
+
+    def add(self, value) -> None:
+        self.added.append(value)
+
+    async def commit(self) -> None:
+        self.commit_count += 1
+
+    async def refresh(self, value) -> None:
+        if value.id is None:
+            value.id = uuid4()
+
+
+def _ctx(db=None) -> ToolContext:
+    return ToolContext(db=db or _FakeSession(), user_id=uuid4())
+
+
+@pytest.fixture(autouse=True)
+def _reset_agent_tools_globals():
+    """沙箱冷却与解析缓存是模块级状态，测试间必须复位防串扰。"""
+    from app.services import agent_tools
+
+    agent_tools._sandbox_cooldown_until = 0.0
+    agent_tools._doc_cache.clear()
+    yield
+    agent_tools._sandbox_cooldown_until = 0.0
+    agent_tools._doc_cache.clear()
+
+
+# ---------------------------------------------------------------------------
+# schema 与注册表
+# ---------------------------------------------------------------------------
+
+
+def test_to_openai_tools_schema_shape():
+    tools = to_openai_tools()
+    names = {t["function"]["name"] for t in tools}
+    assert names == {
+        "search_knowledge",
+        "search_web_papers",
+        "save_note",
+        "list_documents",
+        "read_document",
+        "run_code",
+    }
+    for tool in tools:
+        assert tool["type"] == "function"
+        fn = tool["function"]
+        assert fn["description"]
+        assert fn["parameters"]["type"] == "object"
+        # required 必须是 parameters.properties 的子集
+        declared = set(fn["parameters"]["properties"])
+        for key in fn["parameters"].get("required", []):
+            assert key in declared
+
+
+def test_registry_has_no_identity_parameters():
+    """工具参数中不允许出现身份字段——权限只来自 ToolContext。"""
+    for tool in to_openai_tools():
+        props = set(tool["function"]["parameters"]["properties"])
+        assert "user_id" not in props
+        assert "db" not in props
+
+
+# ---------------------------------------------------------------------------
+# execute_tool 安全网
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_unknown_tool():
+    out = await execute_tool("rm_rf", {}, _ctx())
+    assert out["ok"] is False
+    assert "unknown tool" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_missing_required_argument():
+    out = await execute_tool("save_note", {}, _ctx())
+    assert out["ok"] is False
+    assert "title" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_captures_handler_exception():
+    async def boom(ctx, title: str):
+        raise RuntimeError("upstream down")
+
+    with patch(
+        "app.services.agent_tools.TOOL_REGISTRY",
+        {"boom": type("S", (), {
+            "name": "boom",
+            "description": "d",
+            "parameters": {"type": "object", "properties": {}},
+            "handler": staticmethod(boom),
+            "timeout": 5.0,
+            "required": ["title"],
+            "idempotent": False,
+        })()},
+    ):
+        out = await execute_tool("boom", {"title": "x"}, _ctx())
+    assert out["ok"] is False
+    assert "RuntimeError" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_timeout_is_captured():
+    async def slow(ctx, title: str):
+        await asyncio.sleep(5)
+
+    with patch(
+        "app.services.agent_tools.TOOL_REGISTRY",
+        {"slow": type("S", (), {
+            "name": "slow",
+            "description": "d",
+            "parameters": {"type": "object", "properties": {}},
+            "handler": staticmethod(slow),
+            "timeout": 0.05,
+            "required": ["title"],
+            "idempotent": False,
+        })()},
+    ):
+        out = await execute_tool("slow", {"title": "x"}, _ctx())
+    assert out["ok"] is False
+    assert "超时" in out["error"]
+
+
+# ---------------------------------------------------------------------------
+# 工具行为与权限隔离
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_search_knowledge_uses_ctx_identity():
+    ctx = _ctx()
+    chunk = DocumentChunk(
+        document_id=uuid4(),
+        chunk_index=0,
+        content="SA-FPN 检索增强内容",
+        embedding=[0.0] * 1024,
+        chunk_metadata={},
+    )
+    wiki = WikiPage(title="Wiki", slug="wiki", page_type="analysis", content="摘要" * 500)
+    with patch(
+        "app.services.agent_tools.retrieve_context",
+        new=AsyncMock(return_value=([chunk, wiki], [])),
+    ) as mock_rc:
+        out = await execute_tool(
+            "search_knowledge", {"query": "SA-FPN", "top_k": 5}, ctx
+        )
+
+    assert out["ok"] is True
+    # user_id 来自 ctx，不是参数
+    assert mock_rc.call_args.args[2] == ctx.user_id
+    assert mock_rc.call_args.kwargs["include_web"] is False
+    matches = out["result"]["matches"]
+    assert matches[0]["type"] == "chunk"
+    assert "SA-FPN" in matches[0]["content"]
+    assert matches[1]["type"] == "wiki"
+    assert len(matches[1]["content"]) < 1000  # 长文被截断
+
+
+@pytest.mark.asyncio
+async def test_search_web_papers_summarizes_results():
+    with patch(
+        "app.services.agent_tools.search_academic",
+        new=AsyncMock(
+            return_value={
+                "papers": [
+                    {
+                        "title": "Paper A",
+                        "year": 2026,
+                        "venue": "CVPR",
+                        "abstract": "长摘要" * 400,
+                        "url": "https://example.com/a",
+                    }
+                ]
+            }
+        ),
+    ) as mock_search:
+        out = await execute_tool(
+            "search_web_papers", {"query": "attention", "limit": 3}, _ctx()
+        )
+
+    assert out["ok"] is True
+    assert mock_search.call_args.args[1] == 3
+    paper = out["result"]["papers"][0]
+    assert paper["title"] == "Paper A"
+    assert len(paper["abstract"]) < 400
+
+
+def _note_session() -> tuple[MagicMock, type]:
+    """save_note 的独立会话桩：commit/refresh 为 AsyncMock，可断言事务行为。"""
+    session = MagicMock()
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+
+    class _SessionCtx:
+        async def __aenter__(self):
+            return session
+
+        async def __aexit__(self, *exc):
+            return None
+
+    return session, _SessionCtx
+
+
+@pytest.mark.asyncio
+async def test_save_note_binds_ctx_user_only():
+    """笔记归属只取 ctx.user_id——隔离的关键回归；且用独立会话提交。"""
+    ctx = _ctx(db=_FakeSession())
+    session, session_ctx = _note_session()
+    with patch(
+        "app.services.agent_tools.AsyncSessionLocal", return_value=session_ctx()
+    ):
+        out = await execute_tool(
+            "save_note",
+            {"title": "  要点  ", "content": "正文", "tags": ["a", " ", "b"]},
+            ctx,
+        )
+    assert out["ok"] is True
+    note = session.add.call_args.args[0]
+    assert note.user_id == ctx.user_id
+    assert note.title == "要点"  # strip 生效
+    assert note.tags == ["a", "b"]  # 空标签被过滤
+    session.commit.assert_awaited_once()
+    # 关键回归：工具不再提交 ToolContext.db（外层事务不被打断）
+    assert ctx.db.commit_count == 0
+    assert ctx.db.added == []
+
+
+@pytest.mark.asyncio
+async def test_save_note_content_is_clamped():
+    """正文超长被截断，防止模型把整篇文献塞进一条笔记。"""
+    session, session_ctx = _note_session()
+    with patch(
+        "app.services.agent_tools.AsyncSessionLocal", return_value=session_ctx()
+    ):
+        out = await execute_tool(
+            "save_note", {"title": "t", "content": "x" * 30000}, _ctx()
+        )
+    assert out["ok"] is True
+    note = session.add.call_args.args[0]
+    assert len(note.content) <= 20000 + len("\n\n[内容超长已截断]")
+    assert note.content.endswith("[内容超长已截断]")
+
+
+@pytest.mark.asyncio
+async def test_save_note_rejects_blank_title():
+    out = await execute_tool("save_note", {"title": "   "}, _ctx())
+    assert out["ok"] is False
+    assert "标题" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_list_documents_applies_viewer_gate():
+    ctx = _ctx()
+
+    class _Doc:
+        def __init__(self):
+            self.id = uuid4()
+            self.title = "Doc"
+            self.year = 2025
+
+    with patch(
+        "app.services.agent_tools.list_documents",
+        new=AsyncMock(return_value=[_Doc()]),
+    ) as mock_list:
+        out = await execute_tool("list_documents", {"limit": 10}, ctx)
+
+    assert out["ok"] is True
+    assert mock_list.call_args.kwargs["viewer_user_id"] == ctx.user_id
+    assert out["result"]["count"] == 1
+    assert out["result"]["documents"][0]["title"] == "Doc"
+
+
+# ---------------------------------------------------------------------------
+# 序列化
+# ---------------------------------------------------------------------------
+
+
+def test_summarize_item_unknown_type_degrades_gracefully():
+    out = summarize_item({"foo": "bar"})
+    assert out["type"] == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# run_code：沙箱调用与产物落盘
+# ---------------------------------------------------------------------------
+
+
+def _sandbox_settings(upload_dir=None):
+    settings = MagicMock()
+    settings.sandbox_url = "http://sandbox.test:8001"
+    settings.sandbox_token = "tok-" + "test"
+    settings.upload_dir = upload_dir
+    return settings
+
+
+def _sandbox_response(**overrides):
+    base = {
+        "exit_code": 0,
+        "timed_out": False,
+        "stdout": "42",
+        "stderr": "",
+        "duration_ms": 120,
+        "artifacts": [
+            {
+                "filename": "chart.png",
+                "size_bytes": 8,
+                "content_b64": "aGVsbG8=",  # b"hello"
+            }
+        ],
+    }
+    base.update(overrides)
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = base
+    return resp
+
+
+@pytest.mark.asyncio
+async def test_run_code_saves_artifacts_and_returns_url(tmp_path, monkeypatch):
+    from app.services import agent_tools
+
+    ctx = _ctx()
+    settings = _sandbox_settings(upload_dir=str(tmp_path))
+    monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(return_value=_sandbox_response())
+
+    with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
+        out = await execute_tool(
+            "run_code", {"code": "print(6*7)", "timeout_s": 15}, ctx
+        )
+
+    assert out["ok"] is True
+    result = out["result"]
+    assert result["stdout"] == "42"
+    assert result["exit_code"] == 0
+    # 产物落盘并返回本人鉴权 URL
+    artifact = result["artifacts"][0]
+    assert artifact["filename"] == "chart.png"
+    url_parts = artifact["url"].split("/")  # ['', 'agent', 'artifacts', user, run, file]
+    assert url_parts[3] == str(ctx.user_id)
+    stored = (
+        tmp_path / "sandbox" / str(ctx.user_id) / url_parts[4] / "chart.png"
+    ).read_bytes()
+    assert stored == b"hello"
+    # 请求参数透传超时
+    assert client.post.call_args.kwargs["json"]["timeout_s"] == 15
+
+
+@pytest.mark.asyncio
+async def test_run_code_reports_timeout_and_errors(tmp_path, monkeypatch):
+    from app.services import agent_tools
+
+    settings = _sandbox_settings(upload_dir=str(tmp_path))
+    monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
+    resp = _sandbox_response(
+        exit_code=None, timed_out=True, stdout="", artifacts=[]
+    )
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(return_value=resp)
+
+    with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
+        out = await execute_tool("run_code", {"code": "while True: pass"}, _ctx())
+
+    assert out["ok"] is True
+    assert out["result"]["timed_out"] is True
+    assert "超过" in out["result"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_run_code_degrades_when_unconfigured(monkeypatch):
+    from app.services import agent_tools
+
+    settings = _sandbox_settings()
+    settings.sandbox_token = ""
+    monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
+
+    out = await execute_tool("run_code", {"code": "print(1)"}, _ctx())
+
+    assert out["ok"] is False
+    assert "未配置" in out["error"]
+
+
+# ---------------------------------------------------------------------------
+# read_document：精读本地文献
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_read_document_returns_full_text():
+    with patch(
+        "app.services.agent_tools.retrieve_full_document",
+        new=AsyncMock(return_value=("《Test Paper》\n\nfull text ...", "Test Paper")),
+    ) as retrieve:
+        out = await execute_tool(
+            "read_document", {"document_id": str(uuid4())}, _ctx()
+        )
+
+    assert out["ok"] is True
+    assert out["result"]["found"] is True
+    assert out["result"]["title"] == "Test Paper"
+    assert out["result"]["full_text"].startswith("《Test Paper》")
+    retrieve.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_read_document_not_found_is_soft_failure():
+    with patch(
+        "app.services.agent_tools.retrieve_full_document",
+        new=AsyncMock(return_value=(None, None)),
+    ):
+        out = await execute_tool(
+            "read_document", {"document_id": str(uuid4())}, _ctx()
+        )
+
+    assert out["ok"] is True
+    assert out["result"]["found"] is False
+    assert "未找到" in out["result"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_read_document_rejects_invalid_id():
+    out = await execute_tool("read_document", {"document_id": "not-a-uuid"}, _ctx())
+
+    assert out["ok"] is False
+    assert "document_id" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_read_document_second_call_uses_cache():
+    """同一篇短时间重复精读不再重复解析（进程内 TTL 缓存）。"""
+    retrieve = AsyncMock(
+        return_value=("《P》\n\nfull text", "P")
+    )
+    with patch("app.services.agent_tools.retrieve_full_document", new=retrieve):
+        doc_id = str(uuid4())
+        first = await execute_tool("read_document", {"document_id": doc_id}, _ctx())
+        second = await execute_tool("read_document", {"document_id": doc_id}, _ctx())
+
+    assert first["ok"] and second["ok"]
+    assert second["result"]["title"] == "P"
+    retrieve.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_idempotent_tool_retries_once_on_transient_failure():
+    """只读工具遇瞬时错误在工具层快速重试一次，成功不烧轮数。"""
+    from app.services import agent_tools
+
+    flaky = AsyncMock(side_effect=[TimeoutError("boom"), {"found": False}])
+    original = agent_tools.TOOL_REGISTRY["read_document"]
+    try:
+        agent_tools.TOOL_REGISTRY["read_document"] = original.__class__(
+            name="read_document",
+            description="t",
+            parameters={"type": "object", "properties": {}},
+            handler=flaky,
+            timeout=5.0,
+            required=["document_id"],
+            idempotent=True,
+        )
+        out = await execute_tool("read_document", {"document_id": str(uuid4())}, _ctx())
+    finally:
+        agent_tools.TOOL_REGISTRY["read_document"] = original
+
+    assert out["ok"] is True
+    assert flaky.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_non_idempotent_tool_never_retries():
+    """有副作用的工具（写库）绝不自动重试，避免重复写入。"""
+    from app.services import agent_tools
+
+    original = agent_tools.TOOL_REGISTRY["save_note"]
+    flaky = AsyncMock(side_effect=TimeoutError("boom"))
+    try:
+        agent_tools.TOOL_REGISTRY["save_note"] = original.__class__(
+            name="save_note",
+            description="t",
+            parameters={"type": "object", "properties": {}},
+            handler=flaky,
+            timeout=5.0,
+            required=["title"],
+            idempotent=False,
+        )
+        out = await execute_tool("save_note", {"title": "x"}, _ctx())
+    finally:
+        agent_tools.TOOL_REGISTRY["save_note"] = original
+
+    assert out["ok"] is False
+    assert "超时" in out["error"]
+    assert flaky.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_search_web_papers_reports_quality_context():
+    """来源不可用时模型必须知道，避免把'结果少'误读成'文献少'。"""
+    with patch(
+        "app.services.agent_tools.search_academic",
+        new=AsyncMock(
+            return_value={
+                "papers": [{"title": "T", "year": 2025, "abstract": "a", "url": "u"}],
+                "source_statuses": [
+                    {"id": "openalex", "status": "searched"},
+                    {"id": "semantic_scholar", "status": "cooldown"},
+                ],
+                "source_contribution": {"openalex": 1},
+            }
+        ),
+    ) as mock_search:
+        out = await execute_tool(
+            "search_web_papers", {"query": "defect detection"}, _ctx()
+        )
+
+    assert out["ok"] is True
+    result = out["result"]
+    assert result["source_contribution"] == {"openalex": 1}
+    assert result["unavailable_sources"] == [{"id": "semantic_scholar", "status": "cooldown"}]
+    assert "不要" in result["quality_note"]
+    # agent 工具用全量口径（不做顶刊过滤）
+    assert mock_search.call_args.kwargs.get("only_top_venues") is False
+
+
+@pytest.mark.asyncio
+async def test_run_code_sandbox_unreachable_sets_cooldown(tmp_path, monkeypatch):
+    """沙箱连接失败：友好错误 + 本地冷却，冷却期内秒拒。"""
+    from app.services import agent_tools
+
+    settings = _sandbox_settings(upload_dir=str(tmp_path))
+    monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
+
+    with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
+        first = await execute_tool("run_code", {"code": "print(1)"}, _ctx())
+        second = await execute_tool("run_code", {"code": "print(1)"}, _ctx())
+
+    assert first["ok"] is False
+    assert "不可达" in first["error"]
+    assert second["ok"] is False
+    assert "暂时不可用" in second["error"]
+    # 冷却期内不再发起网络请求
+    assert client.post.await_count == 1
