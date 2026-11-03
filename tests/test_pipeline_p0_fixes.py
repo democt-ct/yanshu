@@ -53,7 +53,9 @@ class TestKindSelection:
         from app.routers.chat import _qa_event_stream
 
         source = inspect.getsource(_qa_event_stream)
-        assert '"deep_search" if mode == "deep"' in source
+        # 模块 C 起改为映射表：deep_search / agent 各归其位，默认 qa
+        assert '"deep": "deep_search"' in source
+        assert '"agent": "agent"' in source
 
 
 class TestPipelineRetention:

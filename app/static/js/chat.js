@@ -693,6 +693,17 @@ document.addEventListener('DOMContentLoaded', function () {
             var gm = info.meta || {};
             return '模型：' + (gm.model || '—') + '；模式：' + (gm.answer_mode || '—');
         }
+        if (info.phase === 'agent' && info.meta) {
+            // 智能体工具行：耗时/结果数/参数摘要（摘要已在行首，正文放补充明细）
+            var am = info.meta;
+            if (am.tool && am.ms != null) {
+                var bits = ['耗时 ' + am.ms + 'ms'];
+                if (am.result_count != null) bits.push('结果 ' + am.result_count + ' 条');
+                if (am.round) bits.push('第 ' + am.round + ' 轮');
+                return bits.join(' · ');
+            }
+            return '';
+        }
         return '';
     }
 
@@ -731,6 +742,7 @@ document.addEventListener('DOMContentLoaded', function () {
             retrieval: '📚 ',
             generation: '✍️ ',
             screening: '🔬 ',
+            agent: '🤖 ',
         }[info.phase] || '🔎 ';
 
         var key = _traceStepKey(info);

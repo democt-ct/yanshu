@@ -288,6 +288,14 @@ class Settings(BaseSettings):
     # 为空时 run_code 工具返回未配置错误（安全降级），不中断 agent 循环
     sandbox_token: str = Field(default="", alias="SANDBOX_TOKEN")
 
+    # 聊天 Agent（PLAN 模块 C）：聊天场景比评测（240s）收紧的执行预算，.env 可调
+    agent_max_rounds: int = Field(default=6, alias="AGENT_MAX_ROUNDS")
+    agent_total_budget_s: float = Field(default=180.0, alias="AGENT_TOTAL_BUDGET_S")
+    # 自动升级（PLAN 模块 D）：快速问答命中升级信号时自动切换 Agent；关闭后回纯手动
+    agent_auto_escalate_enabled: bool = Field(
+        default=True, alias="AGENT_AUTO_ESCALATE_ENABLED"
+    )
+
     @property
     def max_upload_size_bytes(self) -> int:
         """返回最大上传文件大小（字节）。"""

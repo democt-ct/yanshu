@@ -1,6 +1,7 @@
 """RAG 问答路由（支持会话持久化）。"""
 
 import asyncio
+import contextlib
 import json
 import logging
 import re as _re
@@ -37,6 +38,12 @@ from app.models.message import Message
 from app.models.recommendation import RecommendedPaper
 from app.models.user import User
 from app.schemas.chat import ConversationCreate
+from app.services.agent_loop import AgentLoopResult, run_agent_loop
+from app.services.agent_tools import (
+    CHAT_AGENT_SYSTEM_PROMPT,
+    CHAT_AGENT_TOOLS,
+    ToolContext,
+)
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.conversation_service import (
     add_message,
@@ -1481,6 +1488,264 @@ async def _deep_research_event_stream(
         yield "data: [DONE]\n\n"
 
 
+async def _persist_agent_message(
+    *,
+    conversation_id: UUID,
+    text: str,
+    request_id: str,
+    meta: dict[str, Any],
+) -> Any:
+    """智能体最终答案落库（独立会话，与流式生成解耦）。"""
+    async with AsyncSessionLocal() as db:
+        return await add_message(
+            db,
+            conversation_id,
+            "assistant",
+            text,
+            request_id=request_id,
+            meta=meta,
+        )
+
+
+def _agent_tool_trace_payload(step: dict[str, Any]) -> dict[str, Any]:
+    """把 agent_loop 的工具步骤转成统一链路事件负载（前端工具行渲染）。"""
+    tool = str(step.get("tool") or "tool")
+    status = str(step.get("status") or "running")
+    if status == "running":
+        detail = f"正在调用 {tool}…"
+    elif status == "ok":
+        count = step.get("result_count")
+        detail = f"✔ {tool} · {count} 条结果" if count is not None else f"✔ {tool}"
+    else:
+        detail = f"✕ {tool} 调用失败"
+    args_summary = str(step.get("args_summary") or "")
+    if args_summary:
+        detail = f"{detail}（{args_summary}）" if status == "running" else detail
+    return {
+        "phase": "agent",
+        "step": f"tool:{step.get('idx') or tool}",
+        "status": status,
+        "detail": detail,
+        "meta": {
+            "idx": step.get("idx"),
+            "round": step.get("round"),
+            "tool": tool,
+            "args_summary": args_summary,
+            "ms": step.get("elapsed_ms"),
+            "result_count": step.get("result_count"),
+            "ok": step.get("ok"),
+        },
+    }
+
+
+async def _agent_event_stream(
+    *,
+    conversation_id: UUID,
+    query: str,
+    current_user: User,
+    effective_request_id: str,
+    skip_user_message: bool,
+    stop_signal: StopSignal,
+    recorder: PipelineRecorder | None = None,
+    trace_enabled: bool = False,
+) -> AsyncGenerator[str, None]:
+    """智能体 SSE 编排：agent_loop 自主调工具，工具步骤实时下发，最终答案
+    以普通 token 流输出；落库与观测骨架与 deep 分支同构。
+
+    run_agent_loop 的 on_step 回调无法直接 yield——用 asyncio.Queue 把步骤
+    事件搬回生成器，轮询窗口 0.25s（既实时又不会空转）。
+    """
+    run_info = await _new_qa_run_info(
+        effective_request_id, conversation_id, query, True, current_user
+    )
+    run_info["intent_category"] = "agent"
+    run_info["answer_mode"] = "agent"
+    if recorder is not None:
+        recorder.attach_run_info(run_info)
+
+    started = time.perf_counter()
+    trace: list[dict[str, Any]] = []
+    settings = get_settings()
+
+    yield "data: [START]\n\n"
+    # 模式行：执行过程首行明示当前是智能体（不混入回答正文）
+    mode_frame = _trace_event(
+        trace,
+        {
+            "phase": "agent",
+            "step": "mode",
+            "status": "ok",
+            "detail": "智能体模式：自主调用工具（检索/精读/计算），逐步可见",
+        },
+        trace_enabled,
+    )
+    if mode_frame:
+        yield mode_frame
+    loop_task: asyncio.Task | None = None
+    stopped = False
+    result: AgentLoopResult | None = None
+    llm_error: str | None = None
+    try:
+        async with AsyncSessionLocal() as db:
+            conversation = await get_conversation(db, conversation_id, current_user.id)
+            if conversation is None:
+                run_info["error_stage"] = "conversation"
+                yield "data: [ERROR] 会话不存在\n\n"
+                yield "data: [DONE]\n\n"
+                return
+            if not skip_user_message:
+                await add_message(db, conversation_id, "user", query)
+            # 会话标记为智能体型（历史列表图标区分）
+            await set_conversation_mode(db, conversation_id, "agent")
+
+        queue: asyncio.Queue[str] = asyncio.Queue()
+
+        async def on_step(steps: list[dict[str, Any]]) -> None:
+            for step in steps:
+                frame = _trace_event(
+                    trace, _agent_tool_trace_payload(step), trace_enabled
+                )
+                if frame:
+                    queue.put_nowait(frame)
+
+        # 独立 DB 会话给工具层（save_note/run_code 本就自管会话，检索类工具
+        # 只读）：循环与流式下发并行，队列桥接步骤事件。
+        async with AsyncSessionLocal() as tool_db:
+            ctx = ToolContext(
+                db=tool_db,
+                user_id=current_user.id,
+                research_direction=current_user.research_direction,
+            )
+            loop_task = asyncio.ensure_future(
+                run_agent_loop(
+                    ctx,
+                    system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
+                    user_message=query,
+                    tool_names=CHAT_AGENT_TOOLS,
+                    max_rounds=settings.agent_max_rounds,
+                    total_budget_s=settings.agent_total_budget_s,
+                    on_step=on_step,
+                )
+            )
+            while True:
+                if stop_signal is not None and stop_signal.is_set():
+                    stopped = True
+                    loop_task.cancel()
+                    with contextlib.suppress(
+                        asyncio.CancelledError, Exception
+                    ):  # noqa: BLE001 —— 停止路径不向外抛
+                        await loop_task
+                    break
+                try:
+                    frame = await asyncio.wait_for(queue.get(), timeout=0.25)
+                except TimeoutError:
+                    if loop_task.done():
+                        while not queue.empty():
+                            yield queue.get_nowait()
+                        break
+                    continue
+                yield frame
+            if not stopped:
+                try:
+                    result = await loop_task
+                except asyncio.CancelledError:
+                    stopped = True
+                except Exception as exc:  # noqa: BLE001 —— 循环异常按 LLM 失败降级
+                    logger.exception("agent loop failed in chat stream")
+                    llm_error = str(exc)
+
+        # 工具轨迹 → 观测时间线（stage=工具名，meta 带参数摘要/结果数）
+        agent_steps = result.steps if result else []
+        if recorder is not None and agent_steps:
+            recorder.steps.clear()
+            for step in agent_steps:
+                record(
+                    recorder.steps,
+                    str(step.get("tool") or "unknown"),
+                    float(step.get("elapsed_ms") or 0),
+                    status=str(step.get("status") or "ok"),
+                    round_no=step.get("round"),
+                    args=str(step.get("args_summary") or "")[:140],
+                    **({"result_count": step["result_count"]} if step.get("result_count") is not None else {}),
+                )
+
+        final_text = (result.final_text if result else "") or ""
+        if stopped:
+            done_count = sum(1 for s in agent_steps if s.get("status") == "ok")
+            final_text = (
+                f"已按停止键中断。本次共执行 {len(agent_steps)} 步工具调用"
+                f"（成功 {done_count} 步），已获取的资料未生成结论。"
+            )
+        elif not final_text.strip():
+            final_text = (
+                "智能体本轮未能生成结论"
+                + (f"（模型服务异常：{llm_error}）" if llm_error else "")
+                + "。已执行的工具步骤见下方执行过程，可稍后重试。"
+            )
+            run_info["error_stage"] = "generation"
+
+        # 最终答案走普通 token 流（agent_loop 非流式产出，分段下发）
+        for i in range(0, len(final_text), 24):
+            yield f"data: {json.dumps(final_text[i:i + 24], ensure_ascii=False)}\n\n"
+
+        run_info["generate_ms"] = int((time.perf_counter() - started) * 1000)
+        status = STATUS_STOPPED if stopped else (
+            STATUS_FAILED if run_info.get("error_stage") else STATUS_COMPLETED
+        )
+        meta = {
+            "mode": "agent",
+            "trace": trace or [],
+            "pipeline_steps": [
+                {
+                    "stage": str(s.get("tool") or "unknown"),
+                    "status": str(s.get("status") or "ok"),
+                    "ms": s.get("elapsed_ms"),
+                    "meta": {
+                        "round": s.get("round"),
+                        "args": s.get("args_summary"),
+                        "result_count": s.get("result_count"),
+                    },
+                }
+                for s in agent_steps
+            ],
+            "stopped_reason": (
+                "stopped" if stopped else (result.stopped_reason if result else "error")
+            ),
+            "total_ms": run_info["generate_ms"],
+        }
+        message = await _persist_agent_message(
+            conversation_id=conversation_id,
+            text=final_text,
+            request_id=effective_request_id,
+            meta=meta,
+        )
+        yield (
+            "data: [MSG_ID] "
+            f"{json.dumps({'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
+        )
+        if recorder is not None and recorder.collect():
+            yield "data: [STEPS] " + json.dumps(
+                {
+                    "total_ms": int((time.perf_counter() - started) * 1000),
+                    "steps": recorder.collect(),
+                },
+                ensure_ascii=False,
+            ) + "\n\n"
+        run_payload = await _complete_despite_cancellation(
+            _finalize_qa_run(run_info, status)
+        )
+        yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+    except asyncio.CancelledError:
+        # 断连/停止：已完成的轨迹同步进时间线后传播取消
+        if loop_task is not None and not loop_task.done():
+            loop_task.cancel()
+        raise
+    finally:
+        if loop_task is not None and not loop_task.done():
+            loop_task.cancel()
+
+
 def _evidence_all_metadata_only(
     local_items: list[Any],
     web_papers: list[dict[str, Any]],
@@ -1525,9 +1790,12 @@ async def _qa_event_stream(
     """
     recorder = PipelineRecorder(
         user_id=current_user.id,
-        # 深度研究是独立任务形态，不能记成"问答"——否则观测页会出现
+        # 深度研究/智能体是独立任务形态，不能记成"问答"——否则观测页会出现
         # 「问答 · 完成 · 0 步」的幽灵记录（耗时却是整段研究的）。
-        kind="deep_search" if mode == "deep" else "qa",
+        kind={
+            "deep": "deep_search",
+            "agent": "agent",
+        }.get(mode, "qa"),
         input_summary=query,
     )
     try:
@@ -1598,6 +1866,22 @@ async def _qa_event_stream_inner(
             deep_range=deep_range,
             deep_top_venues=deep_top_venues,
             deep_screen_mode=deep_screen_mode,
+        ):
+            yield chunk
+        return
+
+    # 智能体模式（PLAN 模块 C）：agent_loop 自主决策调工具，每步工具调用
+    # 经 SSE 实时下发；与 deep 分支同构（复用会话/落库/停止/观测骨架）
+    if mode == "agent":
+        async for chunk in _agent_event_stream(
+            conversation_id=conversation_id,
+            query=query,
+            current_user=current_user,
+            effective_request_id=effective_request_id,
+            skip_user_message=skip_user_message,
+            stop_signal=stop_signal,
+            recorder=recorder,
+            trace_enabled=trace_enabled,
         ):
             yield chunk
         return

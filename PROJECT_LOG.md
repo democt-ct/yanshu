@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-11-04 模块 C：Agent 第三模式上线（聊天接 agent_loop + SSE 工具步骤流）
+
+来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 C + 决策 1/2（自研接线、run_code 默认开）。
+
+- **mode=agent 分支**：`_qa_event_stream` 新增智能体分支 → `_agent_event_stream`，与 deep 分支同构（复用会话/落库/停止信号/观测骨架）。run_agent_loop 以独立任务并行运行，on_step 快照经 asyncio.Queue 桥接回 SSE 生成器（0.25s 轮询窗口），工具步骤实时下发。
+- **白名单（决策 2）**：search_knowledge / list_documents / search_web_papers / read_document / save_note / run_code 六工具；run_code 沙箱不可用时返回失败原因、循环继续（既有冷却机制）。系统提示词从 routers/agent.py 迁到 agent_tools 统一维护，聊天场景追加面向用户的表达要求。
+- **SSE 协议**：工具行走统一链路事件（phase=agent，step=tool:<序号>，meta 带轮次/参数摘要/耗时/结果数），running→ok/failed 原地更新；执行过程首行明示"智能体模式"；最终答案走普通 token 流；收尾 [STEPS]→[RUN]→[DONE] 与其他模式一致。agent_loop 的步骤结构新增 idx 与 args_summary（参数摘要，代码只露开头）。
+- **预算（.env 可调）**：AGENT_MAX_ROUNDS=6、AGENT_TOTAL_BUDGET_S=180（比评测 240s 收紧）；轮数耗尽/预算见底由既有强制总结机制收尾。停止按钮可用：轮询停止信号 → 取消循环任务 → 如实落库"已按停止键中断（成功 N 步）"。
+- **落库与观测**：pipeline_runs.kind="agent"；每工具一行 pipeline_steps（stage=工具名，meta 带轮次/参数摘要/结果数）；消息 meta.mode="agent" 带 pipeline_steps，历史可回看（messages.html 执行过程面板扩展到 agent，工具名中文标签齐了）；会话列表智能体专属图标（bi-robot）；观测页 KIND_LABELS 新增"智能体"。
+- **验证**：ruff 全过；全量 pytest **804 passed**（+3 例：工具事件流+落库断言、停止信号中断、mode 路由）；真实 LLM GUI 实测：智能体模式提问 → 6 轮 14 步工具调用（139s）实时可见、最终答案成文（含来源冷却的如实说明）、流正常收尾，观测页出现 kind=agent 记录（截图 gui-test/shots-c/）。
+
 ## 2026-11-04 模块 B：深度研究去面板化（参数从问句解析 + 非文献路径）
 
 来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 B（用户实测反馈：深度研究被绑死在文献上、参数不该让用户点）。

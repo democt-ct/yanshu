@@ -15,7 +15,7 @@ from app.dependencies import get_current_user
 from app.models.user import User
 from app.schemas.agent import AgentRunRequest, AgentRunResponse
 from app.services.agent_loop import run_agent_loop
-from app.services.agent_tools import ToolContext
+from app.services.agent_tools import AGENT_SYSTEM_PROMPT, ToolContext
 
 logger = logging.getLogger(__name__)
 
@@ -32,13 +32,6 @@ INLINE_TYPES = {
     ".md": "text/markdown",
 }
 
-AGENT_SYSTEM_PROMPT = (
-    "你是实验室知识管理系统的文献研究助手。可调用工具检索本地知识库、"
-    "联网搜索学术论文、精读库内文献全文、做计算和保存笔记。\n"
-    "工作原则：先检索再回答；证据不足就说明不足，不要编造；引用来源；"
-    "涉及具体文献细节（方法/实验/数据）时优先精读原文而不是只看摘要。"
-)
-
 ALL_TOOLS = [
     "search_knowledge",
     "list_documents",
@@ -46,8 +39,8 @@ ALL_TOOLS = [
     "read_document",
     "save_note",
     # PLAN 阶段 4.4 白名单极简化：run_code 移出默认白名单（学术问答用不上，
-    # 且是最宽的攻击面）；工具实现保留，明确需要时临时加入。
-    # generate_document 待阶段 5.3 实现后加入。
+    # 且是最宽的攻击面）；聊天 Agent 的白名单见 agent_tools.CHAT_AGENT_TOOLS
+    # （决策 2：run_code 默认开）。generate_document 待阶段 5.3 实现后加入。
 ]
 
 

@@ -32,11 +32,19 @@ STAGE_LABELS: dict[str, str] = {
     "write": "撰写",
     # 深度研究文献筛选（PLAN 阶段 5.2）
     "screening": "文献筛选",
+    # 智能体工具调用（PLAN 模块 C：stage = 工具名，与 agent_tools.TOOL_LABELS 对应）
+    "search_knowledge": "检索知识库",
+    "list_documents": "列出文献",
+    "search_web_papers": "联网搜论文",
+    "read_document": "精读文献",
+    "save_note": "保存笔记",
+    "run_code": "执行代码",
 }
 
 KIND_LABELS: dict[str, str] = {
     "qa": "问答",
     "deep_search": "深度检索",
+    "agent": "智能体",
     "doc_gen": "文档生成",
 }
 

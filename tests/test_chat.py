@@ -1,6 +1,7 @@
 """AI 智能问答路由测试。"""
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -1189,3 +1190,229 @@ class TestCompressMemoryCard:
             mock_settings.llm_api_key = None
             assert await _compress_old_messages([{"role": "user", "content": "x"}]) is None
 
+
+
+# ---------------------------------------------------------------------------
+# 智能体模式（PLAN 模块 C）：mode=agent 分支接线
+# ---------------------------------------------------------------------------
+
+
+def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
+    """打桩 agent 流的全部外呼，返回调用记录。"""
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+    from app.services.agent_loop import AgentLoopResult
+
+    calls: dict = {"persist_kwargs": None, "run_kwargs": None, "mode": None}
+
+    def default_run(ctx, **kwargs):
+        calls["run_kwargs"] = kwargs
+
+        async def _run():
+            # 忠实模拟 agent_loop 的快照语义：每次回调给当前完整快照
+            running = {
+                "idx": 1,
+                "round": 1,
+                "tool": "search_web_papers",
+                "status": "running",
+                "args_summary": "query=small object detection, limit 5",
+            }
+            done = {
+                **running,
+                "status": "ok",
+                "elapsed_ms": 1200,
+                "result_count": 5,
+                "ok": True,
+            }
+            steps = [done]
+            if kwargs.get("on_step"):
+                await kwargs["on_step"]([running])
+                await kwargs["on_step"](steps)
+            return result or AgentLoopResult(
+                final_text="结论：小目标检测常用 COCO 与 VisDrone。",
+                steps=steps,
+                rounds_used=1,
+                stopped_reason="final_answer",
+            )
+
+        return _run()
+
+    async def fake_persist(**kwargs):
+        calls["persist_kwargs"] = kwargs
+        return SimpleNamespace(id=uuid4())
+
+    monkeypatch.setattr(chat_router, "get_conversation", AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[])))
+    monkeypatch.setattr(chat_router, "add_message", AsyncMock())
+    monkeypatch.setattr(
+        chat_router,
+        "set_conversation_mode",
+        AsyncMock(side_effect=lambda db, cid, mode: calls.__setitem__("mode", mode)),
+    )
+    monkeypatch.setattr(chat_router, "run_agent_loop", run_impl or default_run)
+    monkeypatch.setattr(chat_router, "_persist_agent_message", fake_persist)
+    monkeypatch.setattr(chat_router, "_finalize_qa_run", AsyncMock(return_value={"run_id": "x"}))
+    return calls
+
+
+def _collect_agent_stream(**kwargs) -> list[str]:
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+    from app.services.pipeline_observability import PipelineRecorder
+
+    recorder = PipelineRecorder(user_id=uuid4(), kind="agent", input_summary="测试")
+
+    async def _collect() -> list[str]:
+        user = SimpleNamespace(id=uuid4(), research_direction="object_detection")
+        chunks = []
+        async for chunk in chat_router._agent_event_stream(
+            conversation_id=uuid4(),
+            query="看看库里有哪些小目标检测文献",
+            current_user=user,
+            effective_request_id="req-agent",
+            skip_user_message=False,
+            stop_signal=SimpleNamespace(is_set=lambda: False),
+            trace_enabled=True,
+            recorder=recorder,
+            **kwargs,
+        ):
+            chunks.append(chunk)
+        return chunks
+
+    return asyncio.run(_collect())
+
+
+def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
+    from app.services.agent_tools import CHAT_AGENT_SYSTEM_PROMPT, CHAT_AGENT_TOOLS
+
+    calls = _agent_test_env(monkeypatch)
+    chunks = _collect_agent_stream()
+
+    trace_frames = []
+    tokens = []
+    controls = []
+    for chunk in chunks:
+        for line in chunk.splitlines():
+            if line.startswith("data: [TRACE] "):
+                trace_frames.append(json.loads(line[len("data: [TRACE] "):]))
+            elif line.startswith("data: [DONE]"):
+                controls.append("DONE")
+            elif line.startswith("data: [STEPS]"):
+                controls.append("STEPS")
+            elif line.startswith("data: [RUN]"):
+                controls.append("RUN")
+            elif line.startswith("data: ") and not line.startswith("data: ["):
+                tokens.append(json.loads(line[len("data: "):]))
+
+    # 模式行在最前，工具行 running→ok 各一条
+    assert trace_frames[0]["phase"] == "agent" and trace_frames[0]["step"] == "mode"
+    tool_frames = [f for f in trace_frames if str(f.get("step", "")).startswith("tool:")]
+    assert [f["status"] for f in tool_frames] == ["running", "ok"]
+    assert tool_frames[1]["meta"]["result_count"] == 5
+    assert tool_frames[1]["meta"]["args_summary"].startswith("query=")
+
+    # 最终答案走普通 token 流；收尾 STEPS → RUN → DONE
+    assert "小目标检测" in "".join(tokens)
+    assert controls == ["STEPS", "RUN", "DONE"]
+
+    # 观测时间线：工具行进入 [STEPS]
+    steps_lines = [
+        line for chunk in chunks for line in chunk.splitlines()
+        if line.startswith("data: [STEPS] ")
+    ]
+    assert steps_lines, "缺少 [STEPS] 事件"
+    steps_frame = json.loads(steps_lines[0][len("data: [STEPS] "):])
+    assert any(s["stage"] == "search_web_papers" for s in steps_frame["steps"])
+
+    # 循环参数：白名单六工具（含 run_code）+ 预算来自 settings
+    assert calls["run_kwargs"]["tool_names"] == CHAT_AGENT_TOOLS
+    assert "run_code" in calls["run_kwargs"]["tool_names"]
+    assert calls["run_kwargs"]["system_prompt"] == CHAT_AGENT_SYSTEM_PROMPT
+
+    # 落库：meta 带工具轨迹与会话标记为智能体
+    meta = calls["persist_kwargs"]["meta"]
+    assert meta["mode"] == "agent"
+    assert meta["stopped_reason"] == "final_answer"
+    assert meta["pipeline_steps"][0]["stage"] == "search_web_papers"
+    assert calls["mode"] == "agent"
+
+
+def test_agent_stream_stop_signal_interrupts(monkeypatch):
+    from app.services.agent_loop import AgentLoopResult
+
+    async def never_ending(ctx, **kwargs):
+        async def _run():
+            await asyncio.sleep(30)
+            return AgentLoopResult(final_text="不该出现")
+
+        return _run()
+
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+
+    calls = _agent_test_env(monkeypatch, run_impl=never_ending)
+
+    async def _collect_stopped() -> list[str]:
+        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        chunks = []
+        async for chunk in chat_router._agent_event_stream(
+            conversation_id=uuid4(),
+            query="长任务",
+            current_user=user,
+            effective_request_id="req-stop",
+            skip_user_message=False,
+            stop_signal=SimpleNamespace(is_set=lambda: True),
+            trace_enabled=True,
+        ):
+            chunks.append(chunk)
+        return chunks
+
+    chunks = asyncio.run(_collect_stopped())
+    text = "".join(
+        json.loads(line[len("data: "):])
+        for chunk in chunks
+        for line in chunk.splitlines()
+        if line.startswith("data: ") and not line.startswith("data: [")
+    )
+    assert "已按停止键中断" in text
+    assert calls["persist_kwargs"]["meta"]["stopped_reason"] == "stopped"
+    assert any("data: [DONE]" in c for c in chunks)
+
+
+def test_agent_mode_routes_from_qa_stream(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+
+    routed = {}
+
+    async def fake_agent_stream(**kwargs):
+        routed["kwargs"] = kwargs
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(chat_router, "_agent_event_stream", fake_agent_stream)
+    recorder = MagicMock()
+
+    async def _run():
+        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        async for _ in chat_router._qa_event_stream_inner(
+            request=MagicMock(),
+            conversation_id=uuid4(),
+            query="q",
+            current_user=user,
+            document_ids=None,
+            include_web=True,
+            rewrite_query=False,
+            effective_request_id="req-r",
+            skip_user_message=True,
+            stop_signal=SimpleNamespace(is_set=lambda: False),
+            mode="agent",
+            trace_enabled=True,
+            recorder=recorder,
+        ):
+            pass
+
+    asyncio.run(_run())
+    assert routed["kwargs"]["effective_request_id"] == "req-r"

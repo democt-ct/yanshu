@@ -55,6 +55,46 @@ _DOC_CACHE_MAX = 32
 _sandbox_cooldown_until = 0.0
 _doc_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
+# ---------------------------------------------------------------------------
+# 聊天 Agent（PLAN 模块 C）：系统提示词 + 工具白名单
+# ---------------------------------------------------------------------------
+
+# 与评测 /agent/run 共用的系统提示词（原 routers/agent.py 定义，迁移到工具层统一维护）
+AGENT_SYSTEM_PROMPT = (
+    "你是实验室知识管理系统的文献研究助手。可调用工具检索本地知识库、"
+    "联网搜索学术论文、精读库内文献全文、做计算和保存笔记。\n"
+    "工作原则：先检索再回答；证据不足就说明不足，不要编造；引用来源；"
+    "涉及具体文献细节（方法/实验/数据）时优先精读原文而不是只看摘要。"
+)
+
+# 聊天场景在通用提示词上追加面向会话用户的表达要求
+CHAT_AGENT_SYSTEM_PROMPT = (
+    AGENT_SYSTEM_PROMPT
+    + "\n回答直接面向提问的用户：用中文、结构清晰、先给结论；"
+    "用到的来源在结尾以列表形式给出标题与链接。"
+)
+
+# 聊天 Agent 工具白名单（决策 2：run_code 默认开；沙箱不可用时该工具返回
+# 失败原因，循环继续，不影响其他工具）
+CHAT_AGENT_TOOLS = [
+    "search_knowledge",
+    "list_documents",
+    "search_web_papers",
+    "read_document",
+    "save_note",
+    "run_code",
+]
+
+# 观测页工具名中文映射（pipeline_steps.stage = 工具名）
+TOOL_LABELS: dict[str, str] = {
+    "search_knowledge": "检索知识库",
+    "list_documents": "列出文献",
+    "search_web_papers": "联网搜论文",
+    "read_document": "精读文献",
+    "save_note": "保存笔记",
+    "run_code": "执行代码",
+}
+
 
 @dataclass
 class ToolSpec:

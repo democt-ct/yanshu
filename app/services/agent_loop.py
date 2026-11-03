@@ -250,7 +250,14 @@ async def run_agent_loop(
                     arguments = {"_error": "arguments must be a JSON object"}
             except json.JSONDecodeError:
                 arguments = {"_error": f"arguments is not valid JSON: {raw_args[:120]}"}
-            step = {"round": round_no, "tool": name, "status": "running"}
+            step = {
+                "idx": len(result.steps) + 1,
+                "round": round_no,
+                "tool": name,
+                "status": "running",
+                # 参数摘要：聊天 SSE 实时展示用（"正在调用 search_web_papers(query=…, limit 5)"）
+                "args_summary": _args_summary(arguments),
+            }
             result.steps.append(step)
             parsed_calls.append((call, name, arguments, step))
         if len(parsed_calls) > 1:
@@ -373,6 +380,17 @@ async def run_agent_loop(
         elapsed_ms,
     )
     return result
+
+
+def _args_summary(arguments: dict[str, Any]) -> str:
+    """把工具调用参数压成一行摘要（SSE 实时行展示用，不进模型上下文）。"""
+    parts: list[str] = []
+    for key, value in (arguments or {}).items():
+        # 代码只露开头，避免整段贴进界面
+        text = str(value).replace("\n", " ")[:60] if key == "code" else str(value)[:40]
+        parts.append(f"{key}={text}")
+    summary = ", ".join(parts[:4])
+    return summary[:140]
 
 
 def _tool_message_content(payload: Any) -> str:
