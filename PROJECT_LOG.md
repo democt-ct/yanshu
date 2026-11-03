@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-11-04 模块 B：深度研究去面板化（参数从问句解析 + 非文献路径）
+
+来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 B（用户实测反馈：深度研究被绑死在文献上、参数不该让用户点）。
+
+- **规划一次 LLM 调用同时产出参数**：plan_research 输出从 `{queries}` 扩展为 `{queries, paper_intent, limit, time_range, screen_mode, top_venues_only}`；问句显式数字优先（"找10篇"→10），默认 5 篇/2y/survey/仅顶刊；limit 夹在 3–20，非法值一律回默认。解析结果 params_source（parsed/default/fallback）随 meta 落库，便于复盘。
+- **非文献调研路径**：paper_intent=false 时 retrieve_evidence 跳过全部学术源（来源面板如实记 `academic: skipped`，不再伪装失败）、整段跳过文献筛选、撰写按主题综述（数据集清单只对文献调研有意义）；执行过程回显"本次为网页调研，未走文献管线"。
+- **一句话回显**：规划后新增 `planned` 阶段事件，"本次按 10 篇 / 近 5 年 / 数据集调研 筛选 / 仅顶刊顶会"，前端执行过程实时可见（chat.js 新增 planned 行渲染）。
+- **兼容**：`paper_limit/deep_range/deep_top_venues/deep_screen_mode` URL 参数保留（旧前端缓存仍带参），显式传参优先于问句解析；UI 不再暴露（模块 A 已删面板）。
+- **验证**：ruff 全过；全量 pytest **801 passed**（新增 8 例：参数解析钳制/回退、retrieve include_papers=False 不触学术源、3 例深分支集成测试锁定回显与跳过逻辑）；容器内 Playwright 真实 LLM 全链路：选型问句→网页调研路径+报告成文（47s，pipeline_run kind=deep_search completed）、"找 10 篇近五年小目标检测的数据集论文"→回显 10 篇/近 5 年/数据集调研，筛选漏斗可见（截图 gui-test/shots-b/）。
+- **插曲**：验证初期误判 LLM 401——是验证脚本自己没带 Authorization 头，MiniMax 链路本身正常。
+
 ## 2026-11-04 模块 A：输入区排版重构（模式胶囊三选一 + 移动端溢出修复）
 
 来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 A（用户实测反馈：模式按钮/深度参数栏/提示语摊三行太乱、联网勾选多余）。

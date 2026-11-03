@@ -1051,12 +1051,13 @@ async def chat_stream_with_history(
     rewrite_query: bool = Query(False, description="是否启用 RAG 查询改写"),
     request_id: str | None = Query(None, description="前端生成的唯一请求 ID，用于停止生成"),
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
-    mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究"),
+    mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究 / agent 智能体"),
     trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
-    paper_limit: int = Query(5, ge=3, le=20, description="深度研究：精选篇数"),
-    deep_range: str = Query("2y", description="深度研究：时间范围 2y/5y/all"),
-    deep_top_venues: bool = Query(True, description="深度研究：仅顶刊顶会"),
-    deep_screen_mode: str = Query("survey", description="深度研究：survey 主题综述 / dataset 数据集调研"),
+    # 深度研究四参数 UI 已下线（PLAN 模块 B）：问句解析出参，URL 显式传参仍兼容并优先
+    paper_limit: int | None = Query(None, ge=3, le=20, description="深度研究：精选篇数（旧客户端兼容）"),
+    deep_range: str | None = Query(None, description="深度研究：时间范围 2y/5y/all（旧客户端兼容）"),
+    deep_top_venues: bool | None = Query(None, description="深度研究：仅顶刊顶会（旧客户端兼容）"),
+    deep_screen_mode: str | None = Query(None, description="深度研究：survey/dataset（旧客户端兼容）"),
     current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """SSE 流式问答接口（保存用户消息与助手回答）。
@@ -1191,12 +1192,18 @@ async def _deep_research_event_stream(
     skip_user_message: bool,
     stop_signal: StopSignal,
     recorder: PipelineRecorder | None = None,
-    paper_limit: int = 5,
-    deep_range: str = "2y",
-    deep_top_venues: bool = True,
-    deep_screen_mode: str = "survey",
+    # 四个参数均来自旧版深度参数面板（URL 显式传参优先于问句解析，UI 已下线）；
+    # None = 未传，用问句解析结果
+    paper_limit: int | None = None,
+    deep_range: str | None = None,
+    deep_top_venues: bool | None = None,
+    deep_screen_mode: str | None = None,
 ) -> AsyncGenerator[str, None]:
-    """深度研究 SSE 编排：规划 → 并行检索 → 压缩 → 流式撰写 → 落库。"""
+    """深度研究 SSE 编排：规划 → 并行检索 → 压缩 → 流式撰写 → 落库。
+
+    筛选参数（篇数/时间/类型/顶刊）由规划阶段从问句解析（PLAN 模块 B）；
+    paper_intent=false 的非文献调研跳过学术源与筛选，只走本地库 + 通用网页。
+    """
     run_info = await _new_qa_run_info(
         effective_request_id, conversation_id, query, True, current_user
     )
@@ -1228,7 +1235,7 @@ async def _deep_research_event_stream(
             if not skip_user_message:
                 await add_message(db, conversation_id, "user", query)
 
-            # 1) 规划：一次 LLM 产出全部检索查询（失败回退原句）
+            # 1) 规划：一次 LLM 同时产出检索查询与筛选参数（失败回退原句 + 默认参数）
             yield _sse_research_event({"phase": "planning", "detail": "正在规划检索方向…"})
             plan = await plan_research(query)
             phases.append(
@@ -1239,12 +1246,49 @@ async def _deep_research_event_stream(
                     "fallback": plan["fallback"],
                 }
             )
+            # 参数合成：URL 显式传参（旧客户端兼容）优先，其次问句解析，兜底默认
+            plan_params = plan.get("params") or {}
+            paper_intent = bool(plan_params.get("paper_intent", True))
+            limit = paper_limit if paper_limit is not None else int(plan_params.get("limit") or 5)
+            time_range = deep_range or str(plan_params.get("time_range") or "2y")
+            screen_mode = deep_screen_mode or str(plan_params.get("screen_mode") or "survey")
+            top_venues_only = (
+                deep_top_venues
+                if deep_top_venues is not None
+                else bool(plan_params.get("top_venues_only", True))
+            )
+            plan["resolved_params"] = {
+                "paper_intent": paper_intent,
+                "limit": limit,
+                "time_range": time_range,
+                "screen_mode": screen_mode,
+                "top_venues_only": top_venues_only,
+            }
+            # 执行过程一句话回显本次参数（PLAN 模块 B 验收项）
+            if paper_intent:
+                range_label = {"2y": "近 2 年", "5y": "近 5 年", "all": "全部年份"}.get(
+                    time_range, time_range
+                )
+                mode_label = "数据集调研" if screen_mode == "dataset" else "主题综述"
+                echo = f"本次按 {limit} 篇 / {range_label} / {mode_label} 筛选"
+                if top_venues_only:
+                    echo += " / 仅顶刊顶会"
+            else:
+                echo = "本次为网页调研，未走文献管线"
+            yield _sse_research_event(
+                {"phase": "planned", "detail": echo, "params": plan["resolved_params"]}
+            )
 
-            # 2) 并行检索：本地知识库 + 多路学术搜索同时发起
+            # 2) 并行检索：本地知识库 + （文献诉求时）多路学术搜索 + 通用网页
+            retrieval_detail = (
+                f"正在并行检索：本地知识库 + {len(plan['queries'])} 路学术搜索…"
+                if paper_intent
+                else "正在并行检索：本地知识库 + 通用网页…"
+            )
             yield _sse_research_event(
                 {
                     "phase": "retrieving",
-                    "detail": f"正在并行检索：本地知识库 + {len(plan['queries'])} 路学术搜索…",
+                    "detail": retrieval_detail,
                     "queries": plan["queries"],
                 }
             )
@@ -1254,7 +1298,8 @@ async def _deep_research_event_stream(
                 user_id=current_user.id,
                 queries=plan["queries"],
                 research_direction=current_user.research_direction,
-                time_range=deep_range,
+                time_range=time_range,
+                include_papers=paper_intent,
             )
             source_stats = evidence["source_stats"]
             phases.append(
@@ -1267,44 +1312,50 @@ async def _deep_research_event_stream(
 
             # 2.5) 文献精选（PLAN 阶段 5.2）：硬过滤 + 批量判摘要，一次调用判全部候选。
             # 筛选是增强而非硬门槛：未选出任何一篇时回退用未筛选候选，避免空报告。
-            yield _sse_research_event(
-                {"phase": "screening", "detail": "正在精选文献（年份/期刊硬过滤 + 批量语义匹配）…"}
-            )
-            screening = await screen_papers(
-                query,
-                evidence.get("web_papers") or [],
-                limit=paper_limit,
-                year_from=time_range_to_year_from(deep_range),
-                top_venues_only=deep_top_venues,
-                mode=deep_screen_mode,
-                research_direction=current_user.research_direction,
-            )
-            screened_papers = [item["paper"] for item in screening["selected"]]
-            for item in screening["selected"]:
-                item["paper"]["match_reason"] = item["reason"]
-                if item.get("datasets"):
-                    item["paper"]["datasets"] = item["datasets"]
-            phases.append(
-                {
-                    "phase": "screening",
-                    "elapsed_ms": screening["elapsed_ms"],
-                    "stats": screening["stats"],
-                    "fallback": screening["fallback"],
-                }
-            )
-            yield _sse_research_event(
-                {
-                    "phase": "screened",
-                    "detail": (
-                        f"文献精选完成：候选 {screening['stats'].get('input', 0)} → "
-                        f"硬过滤后 {screening['stats'].get('candidates', 0)} → "
-                        f"精选 {screening['stats'].get('matched', 0)} 篇"
-                        + ("（LLM 暂不可用，按年份回退）" if screening["fallback"] else "")
-                    ),
-                    "stats": screening["stats"],
-                    "fallback": screening["fallback"],
-                }
-            )
+            # 非文献调研（paper_intent=false）整段跳过。
+            screening: dict[str, Any] | None = None
+            screened_papers: list[dict[str, Any]] = []
+            if paper_intent:
+                yield _sse_research_event(
+                    {"phase": "screening", "detail": "正在精选文献（年份/期刊硬过滤 + 批量语义匹配）…"}
+                )
+                screening = await screen_papers(
+                    query,
+                    evidence.get("web_papers") or [],
+                    limit=limit,
+                    year_from=time_range_to_year_from(time_range),
+                    top_venues_only=top_venues_only,
+                    mode=screen_mode,
+                    research_direction=current_user.research_direction,
+                )
+                screened_papers = [item["paper"] for item in screening["selected"]]
+                for item in screening["selected"]:
+                    item["paper"]["match_reason"] = item["reason"]
+                    if item.get("datasets"):
+                        item["paper"]["datasets"] = item["datasets"]
+                phases.append(
+                    {
+                        "phase": "screening",
+                        "elapsed_ms": screening["elapsed_ms"],
+                        "stats": screening["stats"],
+                        "fallback": screening["fallback"],
+                    }
+                )
+                yield _sse_research_event(
+                    {
+                        "phase": "screened",
+                        "detail": (
+                            f"文献精选完成：候选 {screening['stats'].get('input', 0)} → "
+                            f"硬过滤后 {screening['stats'].get('candidates', 0)} → "
+                            f"精选 {screening['stats'].get('matched', 0)} 篇"
+                            + ("（LLM 暂不可用，按年份回退）" if screening["fallback"] else "")
+                        ),
+                        "stats": screening["stats"],
+                        "fallback": screening["fallback"],
+                    }
+                )
+            else:
+                phases.append({"phase": "screening", "elapsed_ms": 0, "status": "skipped"})
 
             # 3) 证据压缩（去重、限量、编号与引用对齐）：优先使用精选文献
             compressed = compress_evidence(
@@ -1352,7 +1403,8 @@ async def _deep_research_event_stream(
                 async for token in stream_report(
                     query,
                     compressed["context_text"],
-                    mode=deep_screen_mode,
+                    # 数据集清单只对文献调研有意义；非文献路径按主题综述撰写
+                    mode=screen_mode if paper_intent else "survey",
                     stop_signal=stop_signal,
                 ):
                     report += token
@@ -1460,10 +1512,10 @@ async def _qa_event_stream(
     stop_signal: StopSignal,
     mode: str = "chat",
     trace_enabled: bool = False,
-    paper_limit: int = 5,
-    deep_range: str = "2y",
-    deep_top_venues: bool = True,
-    deep_screen_mode: str = "survey",
+    paper_limit: int | None = None,
+    deep_range: str | None = None,
+    deep_top_venues: bool | None = None,
+    deep_screen_mode: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """问答 SSE 入口：本层只负责可观测（阶段耗时落库），编排在 inner。
 
@@ -1521,10 +1573,10 @@ async def _qa_event_stream_inner(
     mode: str = "chat",
     trace_enabled: bool = False,
     recorder: PipelineRecorder,
-    paper_limit: int = 5,
-    deep_range: str = "2y",
-    deep_top_venues: bool = True,
-    deep_screen_mode: str = "survey",
+    paper_limit: int | None = None,
+    deep_range: str | None = None,
+    deep_top_venues: bool | None = None,
+    deep_screen_mode: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """问答统一 SSE 编排：分析 → 检索 → 生成 → 落库（全系统唯一流水线）。
 
@@ -2181,12 +2233,12 @@ async def chat_stream(
     rewrite_query: bool = Query(False, description="是否启用 RAG 查询改写"),
     request_id: str | None = Query(None, description="前端生成的唯一请求 ID，用于停止生成"),
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
-    mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究"),
+    mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究 / agent 智能体"),
     trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
-    paper_limit: int = Query(5, ge=3, le=20, description="深度研究：精选篇数"),
-    deep_range: str = Query("2y", description="深度研究：时间范围 2y/5y/all"),
-    deep_top_venues: bool = Query(True, description="深度研究：仅顶刊顶会"),
-    deep_screen_mode: str = Query("survey", description="深度研究：survey 主题综述 / dataset 数据集调研"),
+    paper_limit: int | None = Query(None, ge=3, le=20, description="深度研究：精选篇数（旧客户端兼容）"),
+    deep_range: str | None = Query(None, description="深度研究：时间范围 2y/5y/all（旧客户端兼容）"),
+    deep_top_venues: bool | None = Query(None, description="深度研究：仅顶刊顶会（旧客户端兼容）"),
+    deep_screen_mode: str | None = Query(None, description="深度研究：survey/dataset（旧客户端兼容）"),
     current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """向后兼容的 SSE 流式接口：自动创建新会话并保存问答记录。

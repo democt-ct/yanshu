@@ -647,6 +647,21 @@ document.addEventListener('DOMContentLoaded', function () {
         if (info.phase === 'planning') {
             return '正在分析主题，生成多路互补的检索查询（本地知识库 + 学术搜索 + 网页检索）。';
         }
+        if (info.phase === 'planned' && info.params) {
+            // 深度研究本次生效的筛选参数（问句解析结果，模块 B 回显）
+            var pp = info.params;
+            if (!pp.paper_intent) {
+                return '非文献调研：跳过学术检索与文献筛选，只走本地知识库 + 通用网页。';
+            }
+            var rangeText = { '2y': '近 2 年', '5y': '近 5 年', all: '全部年份' }[pp.time_range] || pp.time_range;
+            var parts = [
+                '精选 ' + (pp.limit || 5) + ' 篇',
+                rangeText,
+                pp.screen_mode === 'dataset' ? '数据集调研' : '主题综述',
+            ];
+            if (pp.top_venues_only) parts.push('仅顶刊顶会');
+            return '本次筛选参数：' + parts.join(' · ');
+        }
         if (info.phase === 'intent' && info.meta) {
             var m = info.meta;
             var parts = [
@@ -708,6 +723,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         var phasePrefix = {
             planning: '🧭 ',
+            planned: '⚙️ ',
             retrieving: '🔍 ',
             retrieved: '📚 ',
             writing: '✍️ ',
@@ -729,7 +745,7 @@ document.addEventListener('DOMContentLoaded', function () {
             row.appendChild(summary);
             // 深度研究阶段保留正文（来源/证据构成，原有行为）；快速问答保持
             // 原始单行——不做前端二次加工，逐步详情在观测页看
-            if (['planning', 'retrieving', 'retrieved', 'writing'].indexOf(info.phase || '') !== -1) {
+            if (['planning', 'planned', 'retrieving', 'retrieved', 'writing'].indexOf(info.phase || '') !== -1) {
                 var body = document.createElement('div');
                 body.className = 'chat-research-step-body';
                 row.appendChild(body);

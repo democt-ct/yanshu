@@ -1,6 +1,9 @@
 """深度研究模式服务测试：规划、并行检索、证据压缩、流式撰写、文献精选。"""
 
+import asyncio
 import json
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -76,6 +79,105 @@ async def test_plan_research_uses_llm_queries(monkeypatch):
 
     assert plan["queries"] == ["fpn defect detection", "surface defect segmentation"]
     assert plan["fallback"] is False
+
+
+# ---------------------------------------------------------------------------
+# 问句参数解析（PLAN 模块 B：深度研究去面板化）
+# ---------------------------------------------------------------------------
+
+
+def test_parse_plan_params_defaults_on_missing_or_invalid():
+    assert service.parse_plan_params(None) == service.DEEP_RESEARCH_DEFAULTS
+    params = service.parse_plan_params(
+        {"limit": "abc", "time_range": "10y", "screen_mode": "x", "paper_intent": "maybe"}
+    )
+    assert params == service.DEEP_RESEARCH_DEFAULTS
+
+
+def test_parse_plan_params_clamps_and_coerces():
+    params = service.parse_plan_params(
+        {
+            "paper_intent": False,
+            "limit": 99,
+            "time_range": "5y",
+            "screen_mode": "dataset",
+            "top_venues_only": "false",
+        }
+    )
+    assert params == {
+        "paper_intent": False,
+        "limit": 20,
+        "time_range": "5y",
+        "screen_mode": "dataset",
+        "top_venues_only": False,
+    }
+    assert service.parse_plan_params({"limit": 1})["limit"] == 3
+
+
+@pytest.mark.asyncio
+async def test_plan_research_parses_paper_intent_params(monkeypatch):
+    content = (
+        '说明文字 {"queries": ["edge deployment benchmark"], "paper_intent": false, '
+        '"limit": 10, "time_range": "5y", "screen_mode": "dataset", '
+        '"top_venues_only": false} 尾部'
+    )
+    monkeypatch.setattr(
+        service, "chat_complete", AsyncMock(return_value={"role": "assistant", "content": content})
+    )
+    plan = await service.plan_research("找10篇近五年小目标检测的数据集论文")
+
+    assert plan["fallback"] is False
+    assert plan["params_source"] == "parsed"
+    assert plan["params"] == {
+        "paper_intent": False,
+        "limit": 10,
+        "time_range": "5y",
+        "screen_mode": "dataset",
+        "top_venues_only": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_plan_research_fallback_uses_default_params(monkeypatch):
+    monkeypatch.setattr(
+        service, "chat_complete", AsyncMock(side_effect=AgentLLMError("HTTP 500"))
+    )
+    plan = await service.plan_research("随便调研下")
+
+    assert plan["queries"] == ["随便调研下"]
+    assert plan["params"] == service.DEEP_RESEARCH_DEFAULTS
+    assert plan["params_source"] == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_retrieve_evidence_skips_academic_without_paper_intent(monkeypatch):
+    async def forbidden_search(*args, **kwargs):
+        raise AssertionError("非文献路径不应调用学术检索")
+
+    async def fake_retrieve(*args, **kwargs):
+        return [], []
+
+    monkeypatch.setattr(service, "retrieve_context", fake_retrieve)
+    monkeypatch.setattr(service, "search_academic", forbidden_search)
+    monkeypatch.setattr(
+        service,
+        "search_web_general",
+        AsyncMock(return_value=[{"title": "网页", "snippet": "s", "url": "https://e.com"}]),
+    )
+
+    evidence = await service.retrieve_evidence(
+        MagicMock(),
+        topic="边缘推理框架选型",
+        user_id=uuid4(),
+        queries=["q1"],
+        research_direction=None,
+        include_papers=False,
+    )
+
+    assert evidence["web_papers"] == []
+    assert len(evidence["general_results"]) == 1
+    statuses = {s["source"]: s["status"] for s in evidence["source_stats"]}
+    assert statuses["academic"] == "skipped"
 
 
 # ---------------------------------------------------------------------------
@@ -316,3 +418,196 @@ def test_time_range_to_year_from_mapping():
     assert service.time_range_to_year_from("5y") == this_year - 5
     assert service.time_range_to_year_from("all") is None
     assert service.time_range_to_year_from(None) is None
+
+
+# ---------------------------------------------------------------------------
+# 深度研究分支接线（PLAN 模块 B：参数解析回显 + 非文献路径跳过）
+# ---------------------------------------------------------------------------
+
+
+def _parse_sse_events(chunks: list[str]) -> list[tuple[str, Any]]:
+    """把 SSE 帧解析为 (类型, 负载)：research/token/control。"""
+    events: list[tuple[str, Any]] = []
+    for chunk in chunks:
+        for line in chunk.splitlines():
+            if not line.startswith("data: "):
+                continue
+            payload = line[len("data: "):]
+            if payload.startswith("[RESEARCH] "):
+                events.append(("research", json.loads(payload[len("[RESEARCH] "):])))
+            elif payload.startswith("[DONE]"):
+                events.append(("done", None))
+            elif payload.startswith("[ERROR]"):
+                events.append(("error", payload[len("[ERROR]"):].strip()))
+            elif payload.startswith("[RUN]"):
+                events.append(("run", json.loads(payload[len("[RUN] "):])))
+            elif payload.startswith("["):
+                events.append(("control", payload))
+            else:
+                events.append(("token", json.loads(payload)))
+    return events
+
+
+def _stub_deep_env(monkeypatch, *, plan: dict[str, Any]) -> dict[str, Any]:
+    """打桩深度研究分支的全部外呼：DB 会话、检索、筛选、撰写、落库。"""
+    from app.routers import chat as chat_router
+
+    calls: dict[str, Any] = {"retrieve_kwargs": None, "screen_kwargs": None, "write_mode": None}
+    compressed = {
+        "context_text": "[1] 证据",
+        "citations": [{"number": 1, "type": "web", "title": "论文", "url": "https://e.com"}],
+        "stats": {
+            "local_documents": 0,
+            "wiki_pages": 0,
+            "public_abstracts": 1,
+            "public_metadata_only": 0,
+            "web_pages": 0,
+            "chars": 10,
+        },
+    }
+
+    async def fake_retrieve(*args, **kwargs):
+        calls["retrieve_kwargs"] = kwargs
+        return {
+            "local_items": [],
+            "web_papers": [{"title": "论文", "abstract": "摘要", "year": 2025}],
+            "general_results": [{"title": "网页", "snippet": "s", "url": "https://e.com"}],
+            "source_stats": [],
+            "elapsed_ms": 5,
+        }
+
+    async def fake_screen(*args, **kwargs):
+        calls["screen_kwargs"] = kwargs
+        return {
+            "selected": [{"paper": {"title": "论文"}, "reason": "r", "datasets": []}],
+            "stats": {"input": 5, "candidates": 3, "matched": 1},
+            "fallback": False,
+            "elapsed_ms": 5,
+        }
+
+    async def fake_stream_report(*args, **kwargs):
+        calls["write_mode"] = kwargs.get("mode")
+        yield "综述"
+        yield "正文"
+
+    async def fake_persist(**kwargs):
+        calls["persist_meta"] = kwargs.get("meta")
+        return SimpleNamespace(id=uuid4())
+
+    monkeypatch.setattr(chat_router, "get_conversation", AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[])))
+    monkeypatch.setattr(chat_router, "add_message", AsyncMock())
+    monkeypatch.setattr(chat_router, "set_conversation_mode", AsyncMock())
+    monkeypatch.setattr(chat_router, "plan_research", AsyncMock(return_value=plan))
+    monkeypatch.setattr(chat_router, "retrieve_evidence", fake_retrieve)
+    monkeypatch.setattr(chat_router, "screen_papers", fake_screen)
+    monkeypatch.setattr(chat_router, "compress_evidence", MagicMock(return_value=compressed))
+    monkeypatch.setattr(chat_router, "stream_report", fake_stream_report)
+    monkeypatch.setattr(chat_router, "_persist_deep_research_message", fake_persist)
+    monkeypatch.setattr(chat_router, "_finalize_qa_run", AsyncMock(return_value={"run_id": "x"}))
+    return calls
+
+
+def _run_deep_stream(**kwargs) -> list[str]:
+    from app.routers import chat as chat_router
+
+    async def _collect() -> list[str]:
+        user = SimpleNamespace(id=uuid4(), research_direction="object_detection")
+        chunks = []
+        async for chunk in chat_router._deep_research_event_stream(
+            conversation_id=uuid4(),
+            query="测试主题",
+            current_user=user,
+            effective_request_id="req-b",
+            skip_user_message=False,
+            stop_signal=SimpleNamespace(is_set=lambda: False),
+            **kwargs,
+        ):
+            chunks.append(chunk)
+        return chunks
+
+    return asyncio.run(_collect())
+
+
+def test_deep_stream_non_paper_intent_skips_academic_and_screening(monkeypatch):
+    plan = {
+        "queries": ["edge inference frameworks"],
+        "fallback": False,
+        "params": {
+            "paper_intent": False,
+            "limit": 5,
+            "time_range": "2y",
+            "screen_mode": "survey",
+            "top_venues_only": True,
+        },
+        "params_source": "parsed",
+        "elapsed_ms": 1,
+    }
+    calls = _stub_deep_env(monkeypatch, plan=plan)
+    events = _parse_sse_events(_run_deep_stream())
+
+    research = [payload for kind, payload in events if kind == "research"]
+    planned = next(p for p in research if p["phase"] == "planned")
+    assert "网页调研" in planned["detail"]
+    assert planned["params"]["paper_intent"] is False
+    assert calls["retrieve_kwargs"]["include_papers"] is False
+    assert all(p["phase"] != "screening" or p.get("status") == "skipped" for p in research)
+    assert not any(p["phase"] == "screened" for p in research)
+    assert calls["write_mode"] == "survey"  # 数据集清单只对文献调研有意义
+    assert events[-1][0] == "done"
+    assert calls["persist_meta"]["plan"]["resolved_params"]["paper_intent"] is False
+
+
+def test_deep_stream_paper_params_echoed_and_applied(monkeypatch):
+    plan = {
+        "queries": ["small object detection dataset"],
+        "fallback": False,
+        "params": {
+            "paper_intent": True,
+            "limit": 10,
+            "time_range": "5y",
+            "screen_mode": "dataset",
+            "top_venues_only": True,
+        },
+        "params_source": "parsed",
+        "elapsed_ms": 1,
+    }
+    calls = _stub_deep_env(monkeypatch, plan=plan)
+    events = _parse_sse_events(_run_deep_stream())
+
+    research = [payload for kind, payload in events if kind == "research"]
+    planned = next(p for p in research if p["phase"] == "planned")
+    assert "10 篇" in planned["detail"] and "近 5 年" in planned["detail"]
+    assert "数据集调研" in planned["detail"] and "仅顶刊顶会" in planned["detail"]
+    from datetime import datetime
+
+    assert calls["screen_kwargs"]["limit"] == 10
+    assert calls["screen_kwargs"]["year_from"] == datetime.now().year - 5
+    assert calls["screen_kwargs"]["mode"] == "dataset"
+    assert calls["screen_kwargs"]["top_venues_only"] is True
+    assert calls["write_mode"] == "dataset"
+
+
+def test_deep_stream_explicit_url_params_override_parsed(monkeypatch):
+    plan = {
+        "queries": ["q"],
+        "fallback": False,
+        "params": {
+            "paper_intent": True,
+            "limit": 10,
+            "time_range": "5y",
+            "screen_mode": "dataset",
+            "top_venues_only": True,
+        },
+        "params_source": "parsed",
+        "elapsed_ms": 1,
+    }
+    calls = _stub_deep_env(monkeypatch, plan=plan)
+    events = _parse_sse_events(_run_deep_stream(paper_limit=7, deep_range="2y"))
+
+    research = [payload for kind, payload in events if kind == "research"]
+    planned = next(p for p in research if p["phase"] == "planned")
+    assert "7 篇" in planned["detail"] and "近 2 年" in planned["detail"]
+    from datetime import datetime
+
+    assert calls["screen_kwargs"]["limit"] == 7
+    assert calls["screen_kwargs"]["year_from"] == datetime.now().year - 2

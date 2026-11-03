@@ -12,6 +12,7 @@
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -51,11 +52,21 @@ SCREEN_MAX_CANDIDATES = 30
 DEEP_TIME_RANGES = {"2y": 2, "5y": 5, "all": None}
 
 PLAN_SYSTEM_PROMPT = (
-    "你是学术研究检索规划助手。针对用户给出的研究主题，生成 3 个互补的学术检索查询，"
-    "覆盖不同侧面（方法、应用、对比）。查询使用英文关键词，适合学术搜索引擎。"
-    "查询应偏向最近 2-3 年的最新进展，可包含 2025、2026、recent、latest 等限定词，"
-    "避免只召回老旧文献。"
-    '只输出 JSON，格式：{"queries": ["query 1", "query 2", "query 3"]}'
+    "你是学术研究检索规划助手。先判断用户的调研诉求，再规划检索。\n"
+    "第一步判断是否需要学术文献：问句想找论文/文献/综述/数据集/benchmark，"
+    "或要求梳理某主题的研究现状 → paper_intent=true；"
+    "问句是选型/科普/怎么做的泛调研（如\"调研下边缘部署框架哪个好\"），没有文献诉求 → paper_intent=false。\n"
+    "第二步生成 3 个互补的英文检索查询（覆盖方法、应用、对比），偏向最近 2-3 年，"
+    "可包含 2025、2026、recent、latest 等限定词。\n"
+    "第三步从问句读取筛选参数：问句出现显式数字（如\"找10篇\"）时 limit 用该数字，"
+    "否则 limit=5；\"近三年\"等时间表述 N≤2 年 → time_range=\"2y\"、3-5 年 → \"5y\"、"
+    "要更早或全部 → \"all\"，未提时间 → \"2y\"；问句要数据集/基准 → screen_mode=\"dataset\"，"
+    "否则 \"survey\"；问句说\"不限期刊/广泛看看\" → top_venues_only=false，否则 true。\n"
+    '只输出 JSON，格式：{"queries": ["query 1", "query 2", "query 3"], '
+    '"paper_intent": true, "limit": 5, "time_range": "2y", '
+    '"screen_mode": "survey", "top_venues_only": true}。'
+    "字段缺失或类型错误一律按默认值处理（paper_intent=true, limit=5, "
+    'time_range="2y", screen_mode="survey", top_venues_only=true）。'
 )
 
 REPORT_SYSTEM_PROMPT = (
@@ -76,13 +87,7 @@ REPORT_SYSTEM_PROMPT = (
 
 def parse_plan_queries(content: str) -> list[str]:
     """从模型输出中解析查询列表；容忍 ```json 包裹与前后说明文字。"""
-    match = re.search(r"\{.*\}", content or "", re.DOTALL)
-    if not match:
-        return []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
+    data = _extract_plan_json(content)
     queries = data.get("queries") if isinstance(data, dict) else None
     if not isinstance(queries, list):
         return []
@@ -90,10 +95,71 @@ def parse_plan_queries(content: str) -> list[str]:
     return cleaned[:MAX_PLANNED_QUERIES]
 
 
+def _extract_plan_json(content: str) -> dict[str, Any] | None:
+    match = re.search(r"\{.*\}", content or "", re.DOTALL)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+# 问句未提供参数时的兜底（PLAN 模块 B：解析失败宁可信其要文献，且不阻断）
+DEEP_RESEARCH_DEFAULTS: dict[str, Any] = {
+    "paper_intent": True,
+    "limit": 5,
+    "time_range": "2y",
+    "screen_mode": "survey",
+    "top_venues_only": True,
+}
+
+
+def _coerce_bool(value: Any) -> bool | None:
+    """布尔字段宽容解析：True/False 原样；明确字符串照语义；其余 None 回默认。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes"}:
+            return True
+        if lowered in {"false", "0", "no"}:
+            return False
+    return None
+
+
+def parse_plan_params(data: dict[str, Any] | None) -> dict[str, Any]:
+    """校验规划输出里的筛选参数；缺失/类型错误/越界一律回默认值。"""
+    params = dict(DEEP_RESEARCH_DEFAULTS)
+    if not isinstance(data, dict):
+        return params
+    paper_intent = _coerce_bool(data.get("paper_intent"))
+    if paper_intent is not None:
+        params["paper_intent"] = paper_intent
+    limit = data.get("limit")
+    if limit is not None:
+        with contextlib.suppress(TypeError, ValueError):
+            params["limit"] = max(3, min(20, int(limit)))
+    time_range = data.get("time_range")
+    if isinstance(time_range, str) and time_range.strip() in DEEP_TIME_RANGES:
+        params["time_range"] = time_range.strip()
+    screen_mode = data.get("screen_mode")
+    if isinstance(screen_mode, str) and screen_mode.strip() in {"survey", "dataset"}:
+        params["screen_mode"] = screen_mode.strip()
+    top_venues = _coerce_bool(data.get("top_venues_only"))
+    if top_venues is not None:
+        params["top_venues_only"] = top_venues
+    return params
+
+
 async def plan_research(topic: str) -> dict[str, Any]:
-    """生成检索查询；LLM 不可用或输出不可解析时回退原句。"""
+    """生成检索查询与筛选参数；LLM 不可用或输出不可解析时回退原句 + 默认参数。"""
     started = time.perf_counter()
     queries: list[str] = []
+    params = dict(DEEP_RESEARCH_DEFAULTS)
+    # params_source：参数从哪来（parsed 问句解析 / default 未启用解析 / fallback 失败兜底）
+    params_source = "default"
     fallback = True
     try:
         message = await chat_complete(
@@ -105,16 +171,23 @@ async def plan_research(topic: str) -> dict[str, Any]:
             temperature=0.2,
             timeout_s=PLAN_TIMEOUT_S,
         )
-        queries = parse_plan_queries(str(message.get("content") or ""))
+        content = str(message.get("content") or "")
+        queries = parse_plan_queries(content)
         if queries:
             fallback = False
+            params = parse_plan_params(_extract_plan_json(content))
+            params_source = "parsed"
     except (AgentLLMError, Exception) as exc:  # noqa: BLE001 —— 规划失败必须可回退
         logger.warning("deep research planning failed, fallback to raw topic: %s", exc)
     if not queries:
         queries = [topic]
+        params = dict(DEEP_RESEARCH_DEFAULTS)
+        params_source = "fallback"
     return {
         "queries": queries,
         "fallback": fallback,
+        "params": params,
+        "params_source": params_source,
         "elapsed_ms": int((time.perf_counter() - started) * 1000),
     }
 
@@ -132,8 +205,13 @@ async def retrieve_evidence(
     queries: list[str],
     research_direction: str | None,
     time_range: str = "3y",
+    include_papers: bool = True,
 ) -> dict[str, Any]:
-    """本地检索、多路学术检索、通用网页检索并行执行；单路失败隔离。"""
+    """本地检索、多路学术检索、通用网页检索并行执行；单路失败隔离。
+
+    include_papers=False（非文献调研，PLAN 模块 B）：跳过全部学术源，
+    只走本地知识库 + 通用网页检索。
+    """
     started = time.perf_counter()
     semaphore = asyncio.Semaphore(2)  # 联网学术并发限 2，避免学术源限流
 
@@ -172,7 +250,8 @@ async def retrieve_evidence(
         ),
         asyncio.ensure_future(general_task()),
     ]
-    tasks.extend(asyncio.ensure_future(web_task(query)) for query in queries)
+    if include_papers:
+        tasks.extend(asyncio.ensure_future(web_task(query)) for query in queries)
 
     try:
         results = await asyncio.wait_for(
@@ -226,6 +305,9 @@ async def retrieve_evidence(
                 "result_count": len(papers),
             }
         )
+    if not include_papers:
+        # 非文献路径如实留痕，来源面板不会出现"academic 失败"的误导
+        source_stats.append({"source": "academic", "status": "skipped"})
 
     return {
         "local_items": local_items,
