@@ -997,6 +997,8 @@
     .chat-theme .quick-questions { max-width: 100%; }
     .chat-theme .quick-question-card { flex: 1 1 100%; }
     .chat-theme .chat-input-area { padding: 0.75rem 0.75rem 1rem; }
+    /* main 在 ≤768px 的内边距是 1rem，chat-page 的 -1.5rem 负边距会两侧各溢出 8px */
+    .chat-page { margin: -1rem; }
 }
 
 /* ===== 问答观测弹窗 ===== */
@@ -1043,73 +1045,80 @@
 .qa-run-open-btn { text-decoration: none; }
 .qa-run-open-btn:hover { text-decoration: underline; }
 
-/* ── 输入框内工具片：联网开关 ── */
-.chat-theme .chat-web-chip {
-    display: inline-flex;
-    align-items: center;
-    align-self: center;
-    border: 1px solid var(--chat-border);
-    border-radius: 999px;
-    padding: 0.28rem 0.65rem;
-    cursor: pointer;
-    background: transparent;
-    transition: all 0.15s ease;
-    flex-shrink: 0;
-}
-.chat-theme .chat-web-chip:hover { background: rgba(0,0,0,0.04); }
-.chat-theme .chat-web-chip-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    cursor: pointer;
-    font-size: 0.75rem;
-    color: var(--chat-text-secondary);
-    margin: 0;
-}
-.chat-theme .chat-web-chip .form-check-input { margin: 0; cursor: pointer; }
-.chat-theme .chat-web-chip:has(.form-check-input:checked) {
-    border-color: var(--chat-primary, #0d6efd);
-    background: rgba(13, 110, 253, 0.06);
-}
-.chat-theme .chat-web-chip:has(.form-check-input:checked) .chat-web-chip-label {
-    color: var(--chat-primary, #0d6efd);
-}
-/* 窄屏隐藏文字只留图标 */
-@media (max-width: 576px) {
-    .chat-theme .chat-web-chip-text { display: none; }
-}
-
-/* 问答模式切换（快速问答 / 深度研究） */
-.chat-theme .chat-mode-switch {
+/* ── 输入框上方工具行：模式胶囊（左）+ 附加文档按钮（右）── */
+.chat-theme .chat-input-toolbar {
     display: flex;
-    justify-content: center;
-    gap: 0.4rem;
-    margin-bottom: 0.45rem;
+    align-items: center;
+    justify-content: space-between;
+    max-width: var(--chat-max-width);
+    margin: 0 auto 0.45rem;
 }
-.chat-theme .chat-mode-btn {
+.chat-theme .mode-capsule { position: relative; }
+.chat-theme .mode-capsule-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
     border: 1px solid var(--chat-border);
     border-radius: 999px;
-    padding: 0.28rem 0.85rem;
+    padding: 0.28rem 0.7rem;
     font-size: 0.75rem;
     color: var(--chat-text-secondary);
     background: transparent;
     cursor: pointer;
     transition: all 0.15s ease;
 }
-.chat-theme .chat-mode-btn:hover { background: rgba(0, 0, 0, 0.04); }
-.chat-theme .chat-mode-btn.active {
-    border-color: var(--chat-primary, #0d6efd);
-    color: var(--chat-primary, #0d6efd);
-    background: rgba(13, 110, 253, 0.06);
+.chat-theme .mode-capsule-btn:hover {
+    background: rgba(0, 0, 0, 0.04);
+    color: var(--chat-text);
 }
-.chat-theme .chat-mode-hint {
-    display: none;
-    text-align: center;
-    font-size: 0.72rem;
+.chat-theme .mode-capsule-btn .mode-capsule-caret { font-size: 0.6rem; opacity: 0.6; }
+/* 弹层向上展开（胶囊位于页面底部） */
+.chat-theme .mode-capsule-menu {
+    position: absolute;
+    bottom: calc(100% + 0.4rem);
+    left: 0;
+    z-index: 30;
+    min-width: 15rem;
+    background: var(--chat-surface, #fff);
+    border: 1px solid var(--chat-border);
+    border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+    padding: 0.3rem;
+    display: flex;
+    flex-direction: column;
+}
+.chat-theme .mode-capsule-menu[hidden] { display: none; }
+.chat-theme .mode-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.55rem;
+    border: none;
+    background: transparent;
+    border-radius: 8px;
+    padding: 0.45rem 0.6rem;
+    cursor: pointer;
+    text-align: left;
+    font-size: 0.8rem;
+    color: var(--chat-text);
+    transition: background 0.12s ease;
+}
+.chat-theme .mode-option:hover { background: rgba(0, 0, 0, 0.05); }
+.chat-theme .mode-option > i {
+    margin-top: 0.1rem;
     color: var(--chat-text-secondary);
-    margin-bottom: 0.4rem;
+    font-size: 0.9rem;
 }
-.chat-theme .chat-mode-hint.show { display: block; }
+.chat-theme .mode-option-text { display: flex; flex-direction: column; gap: 0.05rem; }
+.chat-theme .mode-option-name { font-weight: 500; }
+.chat-theme .mode-option-desc { font-size: 0.7rem; color: var(--chat-text-secondary); }
+.chat-theme .mode-option.active { background: rgba(13, 110, 253, 0.07); }
+.chat-theme .mode-option.active > i,
+.chat-theme .mode-option.active .mode-option-name { color: var(--chat-primary, #0d6efd); }
+/* 窄屏收窄弹层，避免溢出 */
+@media (max-width: 576px) {
+    .chat-theme .mode-capsule-menu { min-width: 12.5rem; }
+    .chat-theme .mode-option-desc { display: none; }
+}
 /* 深度研究进行中的阶段清单（逐条累积，不覆盖） */
 .chat-theme .chat-research-status {
     background: rgba(13, 110, 253, 0.04);
@@ -1162,27 +1171,6 @@
 }
 .chat-theme .chat-research-details summary { cursor: pointer; }
 .chat-theme .chat-research-details .research-meta-row { margin-top: 0.25rem; }
-
-/* 深度研究参数（篇数/时间范围/类型/仅顶刊）——仅深度模式显示 */
-.chat-theme .deep-params {
-    display: flex;
-    justify-content: center;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem 0.9rem;
-    font-size: 0.75rem;
-    color: var(--chat-text-secondary);
-    margin-bottom: 0.4rem;
-}
-.chat-theme .deep-params[hidden] { display: none; }
-.chat-theme .deep-params select {
-    font-size: 0.75rem;
-    border: 1px solid var(--chat-border);
-    border-radius: 0.35rem;
-    padding: 0.1rem 0.3rem;
-    background: #fff;
-}
-.chat-theme .deep-params-check { display: inline-flex; align-items: center; gap: 0.25rem; }
 
 /* 深度研究报告导出入口 */
 .chat-theme .report-export-btn { font-size: 0.72rem; }

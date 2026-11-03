@@ -12,7 +12,6 @@ document.addEventListener('DOMContentLoaded', function () {
     const chatTheme = document.getElementById('chat-theme');
     const convList = document.getElementById('conv-list');
     const messagesArea = document.getElementById('chat-messages-area');
-    const includeWebSwitch = document.getElementById('include-web-switch');
     const rightbar = document.getElementById('chat-rightbar');
     const rightbarToggle = document.getElementById('chat-rightbar-toggle');
     const rightbarExpandBtn = document.getElementById('rightbar-expand-btn');
@@ -24,39 +23,68 @@ document.addEventListener('DOMContentLoaded', function () {
     const fileInput = document.getElementById('file-input');
     const uploadProgress = document.getElementById('upload-progress');
     const uploadProgressText = document.getElementById('upload-progress-text');
-    const modeButtons = document.querySelectorAll('.chat-mode-btn');
-    const modeHint = document.getElementById('chat-mode-hint');
-    const webChip = document.getElementById('web-chip');
+    const modeCapsule = document.getElementById('mode-capsule');
+    const modeCapsuleBtn = document.getElementById('mode-capsule-btn');
+    const modeCapsuleMenu = document.getElementById('mode-capsule-menu');
+    const modeCapsuleLabel = document.getElementById('mode-capsule-label');
+    const modeCapsuleIcon = document.getElementById('mode-capsule-icon');
+    const modeOptions = document.querySelectorAll('.mode-option');
     let autoScrollEnabled = true;
-    let chatMode = 'chat';  // chat 快速问答 / deep 深度研究
+    // 三种问答模式：chat 快速问答 / deep 深度研究 / agent 智能体
+    const MODE_META = {
+        chat: { label: '快速问答', icon: 'bi-lightning-charge', status: '当前模式：快速问答' },
+        deep: { label: '深度研究', icon: 'bi-stars', status: '当前模式：深度研究（并行检索，约 1–2 分钟）' },
+        agent: { label: '智能体', icon: 'bi-robot', status: '当前模式：智能体（自主调用工具，最多约 3 分钟）' }
+    };
+    let chatMode = 'chat';
+    // 模式选择被记住：localStorage 持久化，刷新/下次进入仍生效
+    try {
+        var savedMode = localStorage.getItem('chatMode');
+        if (savedMode && MODE_META[savedMode]) chatMode = savedMode;
+    } catch (e) { /* 隐私模式等场景下 localStorage 不可用，用默认值 */ }
 
-    // 模式切换：深度研究默认联网，联网开关置灰（后端忽略该开关）
     function syncModeUI() {
-        modeButtons.forEach(function (btn) {
+        var meta = MODE_META[chatMode] || MODE_META.chat;
+        if (modeCapsuleLabel) modeCapsuleLabel.textContent = meta.label;
+        if (modeCapsuleIcon) {
+            modeCapsuleIcon.className = 'bi ' + meta.icon;
+        }
+        modeOptions.forEach(function (btn) {
             btn.classList.toggle('active', btn.dataset.mode === chatMode);
         });
-        const isDeep = chatMode === 'deep';
-        if (modeHint) modeHint.classList.toggle('show', isDeep);
-        // 深度研究参数（篇数/时间范围/类型/期刊级别）仅深度模式可见
-        const deepParams = document.getElementById('deep-params');
-        if (deepParams) deepParams.hidden = !isDeep;
-        if (includeWebSwitch) {
-            includeWebSwitch.disabled = isDeep;
-            if (isDeep) includeWebSwitch.checked = true;
-        }
-        if (webChip) webChip.classList.toggle('opacity-50', isDeep);
         // 底部状态条显示当前模式，确认切换已生效
-        setStageStatus(
-            isDeep ? '当前模式：深度研究（并行检索，约 1–2 分钟）' : '当前模式：快速问答',
-            false
-        );
+        setStageStatus(meta.status, false);
     }
-    modeButtons.forEach(function (btn) {
+
+    function closeModeMenu() {
+        if (modeCapsuleMenu) modeCapsuleMenu.hidden = true;
+        if (modeCapsuleBtn) modeCapsuleBtn.setAttribute('aria-expanded', 'false');
+    }
+
+    if (modeCapsuleBtn) {
+        modeCapsuleBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            if (submitLocked()) return;
+            var willOpen = modeCapsuleMenu.hidden;
+            modeCapsuleMenu.hidden = !willOpen;
+            modeCapsuleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        });
+    }
+    modeOptions.forEach(function (btn) {
         btn.addEventListener('click', function () {
             if (submitLocked()) return;
-            chatMode = btn.dataset.mode === 'deep' ? 'deep' : 'chat';
+            chatMode = MODE_META[btn.dataset.mode] ? btn.dataset.mode : 'chat';
+            try { localStorage.setItem('chatMode', chatMode); } catch (e) { /* 同上 */ }
+            closeModeMenu();
             syncModeUI();
         });
+    });
+    // 点外部 / Esc 关闭弹层
+    document.addEventListener('click', function (e) {
+        if (modeCapsule && !modeCapsule.contains(e.target)) closeModeMenu();
+    });
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') closeModeMenu();
     });
     function submitLocked() {
         return sendBtn && (sendBtn.disabled || sendBtn.classList.contains('chat-stop-btn'));
@@ -72,6 +100,11 @@ document.addEventListener('DOMContentLoaded', function () {
     const convCollapseBtn = document.getElementById('conv-collapse-btn');
     const convExpandBtn = document.getElementById('conv-expand-btn');
     // chatTheme 已在上方声明
+
+    // 移动端默认收起对话历史：≤768px 时面板是全宽的，不收起会把输入区挤出屏幕
+    if (window.innerWidth <= 768 && chatConvPanel) {
+        chatConvPanel.classList.add('collapsed');
+    }
 
     function collapseConvPanel() {
         if (chatConvPanel) chatConvPanel.classList.add('collapsed');
@@ -1437,23 +1470,10 @@ document.addEventListener('DOMContentLoaded', function () {
             window.preSSEActive = false;
         }
 
-        var includeWeb = includeWebSwitch && includeWebSwitch.checked ? 'true' : 'false';
+        // 联网恒开（界面已无联网开关）：include_web 参数保留，兼容后端与旧客户端
+        var includeWeb = 'true';
         // 生成唯一请求 ID，用于服务端停止生成
         var requestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-
-        // 深度研究参数（篇数/时间范围/类型/仅顶刊）——仅深度模式附带
-        function deepParamsQuery() {
-            if (chatMode !== 'deep') return '';
-            const limitEl = document.getElementById('deep-limit');
-            const rangeEl = document.getElementById('deep-range');
-            const modeEl = document.getElementById('deep-screen-mode');
-            const venuesEl = document.getElementById('deep-top-venues');
-            if (!limitEl || !rangeEl || !modeEl) return '';
-            return '&paper_limit=' + encodeURIComponent(limitEl.value)
-                 + '&deep_range=' + encodeURIComponent(rangeEl.value)
-                 + '&deep_top_venues=' + (venuesEl && venuesEl.checked ? 'true' : 'false')
-                 + '&deep_screen_mode=' + encodeURIComponent(modeEl.value);
-        }
 
         function createEventSource(url, currentRequestId) {
             window.preSSEActive = false; // SSE 接管，清除检索阶段标志
@@ -1664,7 +1684,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     retryTimeoutId = setTimeout(function () {
                         retryTimeoutId = null;
                         var retryRequestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-                        var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true' + '&mode=' + chatMode + '&trace=1' + deepParamsQuery();
+                        var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true' + '&mode=' + chatMode + '&trace=1';
                         if (window.attachedDocumentId) {
                             retryUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);
                         }
@@ -1685,7 +1705,7 @@ document.addEventListener('DOMContentLoaded', function () {
             };
         }
 
-        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1' + deepParamsQuery();
+        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1';
         // 若问答区绑定了临时文档，附上 document_ids 参数，让后端精准检索这篇文献
         if (window.attachedDocumentId) {
             initialUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);
