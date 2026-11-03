@@ -32,6 +32,7 @@ STAGE_LABELS: dict[str, str] = {
     "write": "撰写",
     # 深度研究文献筛选（PLAN 阶段 5.2）
     "screening": "文献筛选",
+    "escalation": "升级判定",
     # 智能体工具调用（PLAN 模块 C：stage = 工具名，与 agent_tools.TOOL_LABELS 对应）
     "search_knowledge": "检索知识库",
     "list_documents": "列出文献",

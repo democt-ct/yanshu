@@ -108,3 +108,82 @@ class TestPipelinePage:
         assert "TimeoutError" in body
         # 失败任务的摘要行要点出卡在哪一步
         assert "卡在 答案校验" in body
+
+
+class TestPipelineStepMetaRendering:
+    def test_renders_agent_details_and_escalation_badge(self, client_with_auth, mock_user):
+        """agent 工具步骤显示轮次/参数/结果数；escalation_suggested 出'已建议升级'徽标。"""
+        from datetime import datetime
+        from uuid import UUID as UUID4
+
+        run = MagicMock(
+            id=UUID4("550e8400-e29b-41d4-a716-446655440001"),
+            kind="agent",
+            status="completed",
+            total_ms=15000,
+            input_summary="这个领域都用了哪些数据集？",
+            error_stage=None,
+            created_at=datetime.now(),
+        )
+        steps = [
+            MagicMock(
+                seq=0, stage="search_knowledge", status="ok", ms=120, error=None,
+                meta={"round": 1, "args": "query=小目标检测, top_k=12", "result_count": 6},
+            ),
+            MagicMock(
+                seq=1, stage="llm_validate", status="degraded", ms=4000, error=None,
+                meta={"issue_count": 1, "issues": ["论断A缺乏检索资料支持"], "escalation_suggested": True},
+            ),
+            MagicMock(seq=2, stage="persist", status="ok", ms=5, error=None, meta={}),
+        ]
+        with patch(
+            "app.routers.qa_runs.list_pipeline_runs",
+            new=AsyncMock(return_value=[{"run": run, "steps": steps, "slowest_ms": 4000}]),
+        ), patch(
+            "app.routers.qa_runs.pipeline_summary", new=AsyncMock(return_value=EMPTY_SUMMARY)
+        ):
+            response = client_with_auth.get("/qa-runs/pipeline")
+
+        assert response.status_code == 200
+        # 智能体工具步骤的参数摘要/结果数/轮次（不再裸 dict）
+        assert "轮次：1" in response.text
+        assert "round_no" not in response.text
+        assert "参数：query=小目标检测" in response.text
+        assert "结果数：6" in response.text
+        # 自评建议升级的徽标 + 证据不足信号的中文化
+        assert "已建议升级" in response.text
+        assert "问题列表：论断A缺乏检索资料支持" in response.text
+        # 裸 dict 痕迹消失（{"issue_count": 之类不应出现）
+        assert "'escalation_suggested'" not in response.text
+
+    def test_escalation_signals_rendered_in_chinese(self, client_with_auth, mock_user):
+        """escalation 步骤的命中信号翻译成人话（开放式/多文献串行）。"""
+        from datetime import datetime
+        from uuid import UUID as UUID4
+
+        run = MagicMock(
+            id=UUID4("550e8400-e29b-41d4-a716-446655440002"),
+            kind="qa",
+            status="completed",
+            total_ms=9000,
+            input_summary="q",
+            error_stage=None,
+            created_at=datetime.now(),
+        )
+        steps = [
+            MagicMock(
+                seq=0, stage="escalation", status="ok", ms=0, error=None,
+                meta={"signals": "open_ended,cross_doc", "auto_switch": True},
+            ),
+        ]
+        with patch(
+            "app.routers.qa_runs.list_pipeline_runs",
+            new=AsyncMock(return_value=[{"run": run, "steps": steps, "slowest_ms": 0}]),
+        ), patch(
+            "app.routers.qa_runs.pipeline_summary", new=AsyncMock(return_value=EMPTY_SUMMARY)
+        ):
+            response = client_with_auth.get("/qa-runs/pipeline")
+
+        assert response.status_code == 200
+        assert "命中信号：开放式,多文献串行" in response.text
+        assert "自动切换：是" in response.text

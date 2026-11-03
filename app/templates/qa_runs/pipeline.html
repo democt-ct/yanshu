@@ -8,6 +8,23 @@
 {% endblock %}
 
 {% block content %}
+{# 步骤 meta 的中文名与值格式化（观测页可读性）：未知键原样展示，不丢信息 #}
+{% set step_meta_labels = {
+    'route': '判定来源', 'category': '意图', 'answer_mode': '回答模式', 'question_type': '问题类型',
+    'retrieval_query': '检索词', 'degraded': '已降级', 'parallel_with_intent': '与意图并行',
+    'fallback': '回退', 'sources': '来源数', 'input': '候选', 'candidates': '硬过滤后',
+    'judged': '已判', 'matched': '精选', 'no_abstract_dropped': '无摘要剔除',
+    'signals': '命中信号', 'auto_switch': '自动切换', 'first_token_ms': '首字耗时',
+    'model': '模型', 'answer_chars': '字数', 'issue_count': '问题数', 'issues': '问题列表',
+    'escalation_suggested': '建议升级', 'round': '轮次', 'round_no': '轮次', 'args': '参数', 'result_count': '结果数',
+} %}
+{% macro fmt_meta_val(v) -%}
+    {%- if v is boolean -%}{{ '是' if v else '否' }}
+    {%- elif v is string -%}{{ v | replace('open_ended', '开放式') | replace('cross_doc', '多文献串行') | replace('self_eval_failed', '证据不足') }}
+    {%- elif v is iterable -%}{{ v | join('；') }}
+    {%- else -%}{{ v }}
+    {%- endif -%}
+{%- endmacro %}
 <p class="text-muted small">
     每次任务一行，展开看每个节点耗时。数据来自 <code>pipeline_runs</code> / <code>pipeline_steps</code>，
     统计范围：近 {{ summary.days }} 天。
@@ -97,7 +114,12 @@
                     <td class="small text-break">
                         {% if step.error %}<span class="text-danger">{{ step.error }}</span>{% endif %}
                         {% if step.meta %}
-                        <span class="text-muted">{{ step.meta }}</span>
+                        {% for k, v in step.meta.items() %}
+                        <span class="text-muted d-inline-block me-2">{{ step_meta_labels.get(k, k) }}：{{ fmt_meta_val(v) }}</span>
+                        {% endfor %}
+                        {% endif %}
+                        {% if step.meta and step.meta.get('escalation_suggested') %}
+                        <span class="badge text-bg-info">已建议升级</span>
                         {% endif %}
                     </td>
                 </tr>
