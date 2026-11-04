@@ -1387,6 +1387,10 @@ async def _deep_research_event_stream(
                 web_papers_count=stats["public_abstracts"],
                 no_context=not citations,
             )
+            # 观测详情页"本次回答使用的资料"清单（quick QA 同口径；F3 反馈修复）
+            run_info["context_titles"] = [
+                str(c.get("title")) for c in citations[:10] if c.get("title")
+            ]
             yield _sse_research_event(
                 {
                     "phase": "retrieved",
@@ -1779,6 +1783,9 @@ async def _agent_event_stream(
         citations = _agent_citations_from_tool_results(
             result.tool_results if result else []
         )
+        run_info["context_titles"] = [
+            str(c.get("title")) for c in citations[:10] if c.get("title")
+        ]
         meta = {
             "mode": "agent",
             "trace": trace or [],

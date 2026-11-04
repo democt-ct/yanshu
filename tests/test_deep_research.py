@@ -503,7 +503,14 @@ def _stub_deep_env(monkeypatch, *, plan: dict[str, Any]) -> dict[str, Any]:
     monkeypatch.setattr(chat_router, "compress_evidence", MagicMock(return_value=compressed))
     monkeypatch.setattr(chat_router, "stream_report", fake_stream_report)
     monkeypatch.setattr(chat_router, "_persist_deep_research_message", fake_persist)
-    monkeypatch.setattr(chat_router, "_finalize_qa_run", AsyncMock(return_value={"run_id": "x"}))
+    finalize_calls: dict = {}
+
+    async def fake_finalize(run_info, status, error=None):
+        finalize_calls["run_info"] = run_info
+        return {"run_id": "x"}
+
+    monkeypatch.setattr(chat_router, "_finalize_qa_run", fake_finalize)
+    calls["finalize"] = finalize_calls
     return calls
 
 
@@ -585,6 +592,8 @@ def test_deep_stream_paper_params_echoed_and_applied(monkeypatch):
     assert calls["screen_kwargs"]["mode"] == "dataset"
     assert calls["screen_kwargs"]["top_venues_only"] is True
     assert calls["write_mode"] == "dataset"
+    # 文献路径同样透传资料标题清单（观测详情页"本次回答使用的资料"）
+    assert calls["finalize"]["run_info"]["context_titles"] == ["论文"]
 
 
 def test_deep_stream_explicit_url_params_override_parsed(monkeypatch):

@@ -826,12 +826,21 @@ document.addEventListener('DOMContentLoaded', function () {
         var panel = document.createElement('details');
         panel.className = 'pipeline-steps-panel';
         var summary = document.createElement('summary');
-        summary.textContent = summaryText;
+        summary.textContent = '⚙️ ' + summaryText;
         panel.appendChild(summary);
-        // 流式期间的原始行原样移入（是什么就保留什么）
+        // 流式期间的原始行原样移入（是什么就保留什么）；
+        // 行收拢成单行（思考面板式），失败/降级行保持展开一眼可见
         while (statusBox.firstChild) panel.appendChild(statusBox.firstChild);
+        panel.querySelectorAll('details.chat-research-step').forEach(function (row) {
+            if (!row.classList.contains('failed') && !row.classList.contains('degraded')) {
+                row.removeAttribute('open');
+            }
+        });
         statusBox.appendChild(panel);
     }
+
+    // 测试钩子：供容器内 Playwright 验证渲染管线（不影响正常使用）
+    window.__renderMarkdown = renderMarkdown;
 
     function isNearBottom() {
         return messagesArea.scrollHeight - messagesArea.scrollTop - messagesArea.clientHeight <= 50;
@@ -1151,9 +1160,11 @@ document.addEventListener('DOMContentLoaded', function () {
         text = text.replace(/([^\n#])(#{1,6}\s)/g, '$1\n$2');
 
         // 1. 无空格格式 + 句末标点：##标题。正文
-        text = text.replace(/^(#{1,6})([^#\s][^。！？.!?]*[。！？.!?])(.+)$/gm, '$1 $2\n\n$3');
+        //    编号守卫："2.2"/"2." 这类编号的点号不是句号，含编号前缀的标题不拆
+        //    （否则 "### 2.2 区分研究与生产目标" 会被劈成 "### 2." + "2 区分…"）
+        text = text.replace(/^(#{1,6})(?!\d+(?:\.\d+)*\.?\s)([^#\s][^。！？.!?]*[。！？.!?])(.+)$/gm, '$1 $2\n\n$3');
         // 2. 有空格格式 + 句末标点：## 标题。正文（LLM 最常见输出）
-        text = text.replace(/^(#{1,6}\s)([^。！？.!?\n]+[。！？.!?])([^\n]+)$/gm, '$1$2\n\n$3');
+        text = text.replace(/^(#{1,6}\s)(?!\d+(?:\.\d+)*\.?\s)([^。！？.!?\n]+[。！？.!?])([^\n]+)$/gm, '$1$2\n\n$3');
 
         // 3. 有空格格式 + 句中停顿标点（，、；：）：## 核心结论，正文...
         //    {4,30}? 保证标题至少 4 字，且优先在第一个停顿标点处拆分
