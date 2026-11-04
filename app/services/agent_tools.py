@@ -80,6 +80,9 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     "\n4) 最终回答报告页数与文件名，不要复述全部要点。"
     "\n\n用户要求修改/调整已生成的产物时：先用 read_artifact 读回上一版结构，"
     "只改用户点名的部分后重新生成，其余页保持原样；不确定用户想怎么改时先问。"
+    "\n\n科研任务（做PPT/检索策略/引文/精读/审稿/写作/润色/图表/统计等）开工前，"
+    "先用 load_skill 加载对应技能（工具说明里有完整清单与触发时机），按技能方法论执行；"
+    "技能是经过打磨的专家工作流，优先于你自己拟的草稿方案。"
 )
 
 # 聊天 Agent 工具白名单（决策 2：run_code 默认开；沙箱不可用时该工具返回
@@ -95,6 +98,8 @@ CHAT_AGENT_TOOLS = [
     "read_artifact",
     "save_to_library",
     "ask_user",
+    "load_skill",
+    "read_skill_file",
 ]
 
 # 观测页工具名中文映射（pipeline_steps.stage = 工具名）
@@ -109,6 +114,8 @@ TOOL_LABELS: dict[str, str] = {
     "read_artifact": "读取产物",
     "save_to_library": "入库文献",
     "ask_user": "询问用户",
+    "load_skill": "加载技能",
+    "read_skill_file": "读技能分片",
 }
 
 
@@ -602,6 +609,21 @@ async def _export_citation(
     }
 
 
+async def _load_skill(ctx: ToolContext, name: str) -> dict[str, Any]:
+    """加载技能路由器（SKILL.md + 分片清单 + 本系统适配说明）。"""
+    from app.services.skill_registry import get_skill_registry
+
+    return get_skill_registry().load(name)
+
+
+async def _read_skill_file(ctx: ToolContext, name: str, path: str) -> dict[str, Any]:
+    """读技能目录内的分片文件（渐进加载，单次 ≤8k 字符）。"""
+    from app.services.skill_registry import get_skill_registry
+
+    return get_skill_registry().read_file(name, path)
+
+
+
 TOOL_REGISTRY: dict[str, ToolSpec] = {
     "search_knowledge": ToolSpec(
         name="search_knowledge",
@@ -793,6 +815,39 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=_ask_user,
         required=["question", "options"],
         idempotent=False,
+    ),
+    "load_skill": ToolSpec(
+        name="load_skill",
+        description=(
+            "加载一个科研技能的完整方法论（路由器）。可用技能与触发时机：\n"
+            + '- nature-academic-search（文献检索策略/引文核对/检索式）\n- nature-citation（引用格式与引文管理）\n- nature-figure（科研图表绘制）\n- nature-literature-pipeline（文献综述流水线）\n- nature-paper-card（论文要点卡片）\n- nature-paper2ppt（论文做PPT/文献汇报/组会PPT）\n- nature-polishing（润色/降重/语言润饰）\n- nature-reader（论文精读方法）\n- nature-ref-verifier（参考文献真实性验证）\n- nature-reviewer（审稿视角分析/找问题）\n- nature-statistics（统计方法与结果报告）\n- nature-writing（学术论文写作）'
+            + "\n遇到上述任务时先 load_skill 对应技能，按其方法论执行；"
+            "路由器里引用的分片文件用 read_skill_file 读取。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "技能名，如 nature-paper2ppt"},
+            },
+        },
+        handler=_load_skill,
+        required=["name"],
+    ),
+    "read_skill_file": ToolSpec(
+        name="read_skill_file",
+        description=(
+            "读取技能目录内的分片文件（manifest.yaml / core / 工作流片段）。"
+            "先 load_skill 拿到文件清单，再按需读取；单次最多 8k 字符。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "技能名"},
+                "path": {"type": "string", "description": "技能内相对路径，如 manifest.yaml"},
+            },
+        },
+        handler=_read_skill_file,
+        required=["name", "path"],
     ),
 }
 

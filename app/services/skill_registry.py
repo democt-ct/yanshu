@@ -1,0 +1,138 @@
+"""技能注册表（PLAN：agent 模式技能接口）。
+
+技能 = agent_skills/<name>/ 目录（SKILL.md 路由器 + manifest/分片文件）。
+智能体通过两个工具渐进加载：先 load_skill 拿路由器与文件清单，
+需要细节再 read_skill_file 读分片——与 ZCode/Claude 的 Skill 机制同构，
+且天然控制上下文成本（路由器 ≤16k 字符、分片单次 ≤8k）。
+
+技能来自通用科研技能库（nature-*），加载时注入本系统工具适配说明
+（MCP/网络工具 → 本系统对应工具），避免模型照抄不可用的指令。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+SKILLS_DIR = Path(__file__).resolve().parent.parent / "agent_skills"
+SKILL_MD_MAX_CHARS = 16000
+FRAGMENT_MAX_CHARS = 8000
+
+# 本系统适配说明：通用技能库里的工具名与本系统工具的映射（加载结果前置）
+ADAPTATION_PREAMBLE = (
+    "【本系统适配说明】本技能来自通用科研技能库。文中提到的外部工具在本系统的对应：\n"
+    "- 联网检索/MCP 搜索 → search_web_papers\n"
+    "- 本地文献库检索 → search_knowledge\n"
+    "- 读文献全文 → read_document\n"
+    "- 执行 Python（绘图/pptx/统计/文件处理）→ run_code（沙箱断网；"
+    "已预装 numpy/pandas/matplotlib/python-pptx）\n"
+    "- 读取产物 → read_artifact；引用格式 → export_citation；"
+    "入库 → save_to_library；问用户 → ask_user\n"
+    "- 技能目录内其他文件（manifest/分片）用 read_skill_file 读取\n"
+    "技能中与本系统工具冲突或引用不存在工具的指令，以本系统为准；"
+    "示例图片等资产未随技能安装，不影响方法本身。"
+)
+
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
+_NAME_RE = re.compile(r"^name:\s*[\"']?([^\"'\n]+?)[\"']?\s*$", re.MULTILINE)
+_DESC_RE = re.compile(r"^description:\s*[\"']?(.*?)[\"']?\s*$", re.MULTILINE | re.DOTALL)
+
+
+class SkillRegistry:
+    """扫描 agent_skills/ 目录，提供目录清单与渐进加载。"""
+
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = Path(root) if root else SKILLS_DIR
+
+    def _skill_dir(self, name: str) -> Path | None:
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            return None
+        path = self.root / name
+        if (path / "SKILL.md").is_file():
+            return path
+        return None
+
+    def catalog(self) -> list[dict[str, Any]]:
+        """全部技能清单：name + description（供工具描述与提示词使用）。"""
+        items: list[dict[str, Any]] = []
+        if not self.root.is_dir():
+            return items
+        for skill_md in sorted(self.root.glob("*/SKILL.md")):
+            try:
+                text = skill_md.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            m = _FRONTMATTER_RE.match(text)
+            body = m.group(1) if m else text[:2000]
+            name_m = _NAME_RE.search(body)
+            desc_m = _DESC_RE.search(body)
+            items.append(
+                {
+                    "name": name_m.group(1).strip() if name_m else skill_md.parent.name,
+                    "dir": skill_md.parent.name,
+                    "description": (desc_m.group(1).strip() if desc_m else "")[:300],
+                }
+            )
+        return items
+
+    def load(self, name: str) -> dict[str, Any]:
+        """加载技能路由器：SKILL.md 内容 + 可用分片文件清单。"""
+        skill_dir = self._skill_dir(name)
+        if skill_dir is None:
+            return {
+                "found": False,
+                "available": [c["dir"] for c in self.catalog()],
+                "error": f"技能不存在：{name}",
+            }
+        md_path = skill_dir / "SKILL.md"
+        content = md_path.read_text(encoding="utf-8", errors="ignore")
+        truncated = len(content) > SKILL_MD_MAX_CHARS
+        if truncated:
+            content = content[:SKILL_MD_MAX_CHARS] + "\n...[路由器截断，用 read_skill_file 继续]"
+        files = [
+            str(p.relative_to(skill_dir))
+            for p in sorted(skill_dir.rglob("*"))
+            if p.is_file() and p.name != "SKILL.md" and p.suffix in {".md", ".yaml", ".yml", ".py", ".json"}
+        ]
+        return {
+            "found": True,
+            "skill": name,
+            "adaptation": ADAPTATION_PREAMBLE,
+            "content": content,
+            "truncated": truncated,
+            "files": files,
+        }
+
+    def read_file(self, name: str, rel_path: str) -> dict[str, Any]:
+        """读技能目录内的分片文件（路径穿越防护 + 尺寸上限）。"""
+        skill_dir = self._skill_dir(name)
+        if skill_dir is None:
+            return {"found": False, "error": f"技能不存在：{name}"}
+        rel = rel_path.strip().lstrip("/")
+        if not rel or ".." in rel or "\\" in rel:
+            return {"found": False, "error": "路径不合法"}
+        target = (skill_dir / rel).resolve()
+        if not str(target).startswith(str(skill_dir.resolve())) or not target.is_file():
+            return {"found": False, "error": f"分片不存在：{rel_path}"}
+        content = target.read_text(encoding="utf-8", errors="ignore")
+        truncated = len(content) > FRAGMENT_MAX_CHARS
+        if truncated:
+            content = content[:FRAGMENT_MAX_CHARS] + "\n...[截断]"
+        return {
+            "found": True,
+            "skill": name,
+            "path": rel,
+            "content": content,
+            "truncated": truncated,
+        }
+
+
+_skill_registry = SkillRegistry()
+
+
+def get_skill_registry() -> SkillRegistry:
+    return _skill_registry

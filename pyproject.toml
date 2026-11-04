@@ -11,6 +11,8 @@ requires-python = ">=3.12"
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+# 第三方技能库（nature-* 原样引入，不参与本仓库 lint）
+extend-exclude = ["app/agent_skills"]
 
 [tool.ruff.lint]
 select = [

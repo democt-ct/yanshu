@@ -1,5 +1,15 @@
 # 项目修改日志
 
+## 2026-11-05 Agent 技能接口：nature-* 科研技能装进智能体（12 个技能渐进加载）
+
+来源：用户"agent 模式做全 + 装 skill + 定义什么时候用"的夜班指令；技能库来自本机 nature-* 通用科研技能集。
+
+- **技能接口**：新增 `skill_registry.py`（扫描 `app/agent_skills/*/SKILL.md` frontmatter，路由器 ≤16k、分片单次 ≤8k 渐进加载，路径穿越防护）+ 两个工具：`load_skill`（路由器+分片清单+**本系统适配说明**——通用技能里的 MCP/网络工具映射到 search_web_papers/search_knowledge/read_document/run_code 等）+ `read_skill_file`（按需读 manifest/核心/工作流分片）。`load_skill` 的描述**动态嵌入 12 个技能目录与触发时机**（论文做PPT/检索策略/引文/精读/审稿/写作/润色/图表/统计等），模型每轮可见"什么时候用哪个"。
+- **装库**：nature-paper2ppt/academic-search/citation/reader/reviewer/writing/polishing/literature-pipeline/figure/statistics/paper-card/ref-verifier 共 12 个技能 309 文件 2.1MB（剔除示例图片资产 34MB/README_EN/install.sh），原样 vendored 不参与 lint（pyproject extend-exclude）；提示词加"科研任务开工前先 load_skill 对应技能"。
+- **连带完成（优化计划 A2）**：挂载 pyproject.toml 进容器（此前容器读的是 2 个月前镜像里的旧拷贝）；**app 镜像重建固化 defusedxml**——容器重建导致手装依赖丢失的问题根治。
+- **验证**：ruff 全过；全量 pytest **852 passed**（+7 技能测试：目录/路由器加载/穿越防护/尺寸截断/wrapper/白名单对齐）；真实 LLM GUI：agent 真实调用 load_skill → read_skill_file 渐进加载 → 按技能方法论输出双格式引用（日志实锤工具调用链）。工具总数 12。
+- **待续（夜班）**：逐个技能做本系统适配打磨（去掉对不存在工具的引用）；PPT 任务端到端（paper2ppt 技能 + 沙箱 python-pptx）；存档引导收尾模板；F1 真实点击补验。
+
 ## 2026-11-04 回路批次 1-4：产物预览面板 + 交付自检 + 个人库入库 + ask_user 交互
 
 来源：docs/PLAN-产物预览与用户交互回路.md（"回路优先于加工具"讨论的四点拍板）。
