@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -74,6 +74,32 @@ async def run_agent(
         steps=result.steps,
         llm_error=result.llm_error,
     )
+
+
+@router.get("/artifacts/{user_id}/{run_id}/{filename}/preview")
+async def preview_artifact(
+    user_id: UUID,
+    run_id: str,
+    filename: str,
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """产物结构预览（右侧面板用）：pptx 每页标题+要点；文本类开头内容。本人可见。"""
+    if current_user.id != user_id:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    if not SAFE_NAME.match(run_id) or not SAFE_NAME.match(filename) or ".." in filename:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    path = (
+        Path(get_settings().upload_dir)
+        / "sandbox"
+        / str(user_id)
+        / run_id
+        / filename
+    )
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    from app.services.agent_tools import extract_artifact_structure
+
+    return JSONResponse(extract_artifact_structure(path))
 
 
 @router.get("/artifacts/{user_id}/{run_id}/{filename}")

@@ -65,6 +65,9 @@ def test_to_openai_tools_schema_shape():
         "read_document",
         "run_code",
         "export_citation",
+        "read_artifact",
+        "save_to_library",
+        "ask_user",
     }
     for tool in tools:
         assert tool["type"] == "function"
@@ -614,3 +617,120 @@ async def test_export_citation_requires_title():
     outcome = await execute_tool("export_citation", {}, None)
     assert outcome["ok"] is False
     assert "title" in outcome["error"]
+
+
+@pytest.mark.asyncio
+async def test_save_to_library_creates_doc_and_chunk(monkeypatch):
+    """建档：个人可见、合成 1 个检索 chunk；DOI 重复时不重复建档。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services import agent_tools
+
+    user_id = uuid4()
+    added = []
+
+    class FakeScalars:
+        def first(self):
+            return None
+
+    class FakeResult:
+        def scalars(self):
+            return FakeScalars()
+
+    class FakeDB:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def execute(self, stmt):
+            return FakeResult()
+
+        def add(self, obj):
+            added.append(obj)
+
+        async def flush(self):
+            for obj in added:
+                if hasattr(obj, "id") and getattr(obj, "id", None) is None:
+                    obj.id = uuid4()
+
+        async def commit(self):
+            pass
+
+    def fake_session():
+        return FakeDB()
+
+    monkeypatch.setattr(agent_tools, "AsyncSessionLocal", fake_session)
+
+    outcome = await agent_tools.execute_tool(
+        "save_to_library",
+        {"title": "新论文X", "authors": "A, B", "year": 2025,
+         "venue": "CVPR", "doi": "10.1/new", "abstract": "摘要内容"},
+        SimpleNamespace(user_id=user_id),
+    )
+    # execute_tool 包装约定：handler 结果在 outcome["result"] 里
+    assert outcome["ok"] is True and outcome["result"]["saved"] is True
+    docs = [o for o in added if hasattr(o, "visibility")]
+    chunks = [o for o in added if hasattr(o, "chunk_index")]
+    assert len(docs) == 1 and docs[0].visibility == "personal"
+    assert docs[0].doi == "10.1/new"
+    assert len(chunks) == 1
+    assert "新论文X" in chunks[0].content and "摘要内容" in chunks[0].content
+
+    # 去重：同 DOI 已存在 → saved=False
+    class ExistsScalars:
+        def first(self):
+            return SimpleNamespace(id=user_id)
+
+    class ExistsResult:
+        def scalars(self):
+            return ExistsScalars()
+
+    class ExistsDB(FakeDB):
+        async def execute(self, stmt):
+            return ExistsResult()
+
+    def fake_session2():
+        return ExistsDB()
+
+    monkeypatch.setattr(agent_tools, "AsyncSessionLocal", fake_session2)
+    outcome2 = await agent_tools.execute_tool(
+        "save_to_library", {"title": "新论文X", "doi": "10.1/new"},
+        SimpleNamespace(user_id=user_id),
+    )
+    assert outcome2["ok"] is True and outcome2["result"]["saved"] is False
+
+
+@pytest.mark.asyncio
+async def test_ask_user_stub_outside_chat():
+    """评测入口（无交互通道）→ ask_user 返回明确提示而非挂起。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services.agent_tools import execute_tool
+
+    outcome = await execute_tool(
+        "ask_user",
+        {"question": "方向?", "options": ["A", "B"]},
+        SimpleNamespace(user_id=uuid4()),
+    )
+    assert outcome["ok"] is True  # 包装层 ok；handler 的业务结果在 result
+    assert outcome["result"]["ok"] is False
+    assert "不支持向用户提问" in outcome["result"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_ask_user_requires_options():
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services.agent_tools import execute_tool
+
+    outcome = await execute_tool(
+        "ask_user", {"question": "方向?"}, SimpleNamespace(user_id=uuid4())
+    )
+    # 缺必填参数走 execute_tool 层校验：wrapper 直接 False
+    assert outcome["ok"] is False
+    assert "options" in outcome["error"]

@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-11-04 回路批次 1-4：产物预览面板 + 交付自检 + 个人库入库 + ask_user 交互
+
+来源：docs/PLAN-产物预览与用户交互回路.md（"回路优先于加工具"讨论的四点拍板）。
+
+- **批次1 产物迭代回路**：`read_artifact` 工具（读回本人产物结构，pptx=zip+xml 零依赖解析每页标题/要点）+ `GET /agent/artifacts/.../preview` 结构预览接口 + **右侧 ZCode 式预览抽屉**（点产物卡滑出，每页卡片+面板内下载，Esc/×关闭，手机全宽）；提示词规则"改产物先读旧版只改点名部分"。
+- **批次2 交付前自检**：agent_loop 新增 `artifact_verifier`——run_code 产出文件后系统强制校验（文件存在/非空/pptx 页数>0/无整页空白），失败回喂原因让模型**轮内自动重试**，通过则结果带 self_check 标记并在流内亮"✔ 自检通过"行。
+- **批次3 个人库入库**：`save_to_library` 工具（用户确认后调用）——按元数据建档 Document（visibility=personal、status=completed、无正文文件）+ **合成 1 个检索 chunk（标题/作者/年份/DOI/摘要）立即可被 RAG 命中**；DOI/标题去重。归属口径=个人库（用户拍板），为未来"软件安装"类产物留 meta 来源标记口子。
+- **批次4 ask_user 交互**：新 `user_reply_service` + agent_loop `interactive_tools` 钩子——模型拿不准时发问题+2-4 选项（`[ASK]` 事件→流内选项按钮），等待**不烧 180s 预算**（pause_tracker）；180s 无响应回喂"用户未响应"模型自行继续；每任务限问 2 次；评测入口（/agent/run）返回明确"不支持提问"。POST /chat/conversations/{id}/ask。
+- **验证**：ruff 全过；全量 pytest **845 passed**（+9：回复服务 3、interactive 接管 1、自检失败重试 1、建档+去重 1、ask 占位/必填 2、ask 流帧 1）；真实 LLM GUI 端到端：ask 选项行→选"测试标题甲"→确认行→允许→report.pptx→**点产物卡右侧面板渲染"第 1 页 测试标题甲"**（截图 gui-test/shots-loop/）。chat.js v=70、chat.css v=15。
+- **回路状态**：执行/安全/观测 ✅ + 产物迭代（半闭→✅）+ 自检 ✅ + 知识回路（入库 ✅、存档引导 🟡 待接收尾模板）。预算 240s 决策继续挂起（交互回路落地后重估）。
+
 ## 2026-11-04 PLAN-PPT 批次 1-4：论文→PPT 产物闭环 + run_code 确认机制 + token 成本观测 + export_citation
 
 来源：docs/PLAN-PPT产物闭环与确认机制.md（用户拍板：骨架版先跑通、闭环先于确认、确认超时 120s）。

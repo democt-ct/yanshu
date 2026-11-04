@@ -78,6 +78,8 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     "\n3) 用一次 run_code 调 python-pptx 生成 report.pptx：每页=标题+3-5条要点短语"
     "（不要整段文字），保存为 report.pptx；"
     "\n4) 最终回答报告页数与文件名，不要复述全部要点。"
+    "\n\n用户要求修改/调整已生成的产物时：先用 read_artifact 读回上一版结构，"
+    "只改用户点名的部分后重新生成，其余页保持原样；不确定用户想怎么改时先问。"
 )
 
 # 聊天 Agent 工具白名单（决策 2：run_code 默认开；沙箱不可用时该工具返回
@@ -90,6 +92,9 @@ CHAT_AGENT_TOOLS = [
     "save_note",
     "run_code",
     "export_citation",
+    "read_artifact",
+    "save_to_library",
+    "ask_user",
 ]
 
 # 观测页工具名中文映射（pipeline_steps.stage = 工具名）
@@ -101,6 +106,9 @@ TOOL_LABELS: dict[str, str] = {
     "save_note": "保存笔记",
     "run_code": "执行代码",
     "export_citation": "导出引用",
+    "read_artifact": "读取产物",
+    "save_to_library": "入库文献",
+    "ask_user": "询问用户",
 }
 
 
@@ -337,6 +345,168 @@ async def _read_document(
     return payload
 
 
+async def _save_to_library(
+    ctx: ToolContext,
+    title: str,
+    authors: str = "",
+    year: int | None = None,
+    venue: str = "",
+    doi: str = "",
+    url: str = "",
+    abstract: str = "",
+) -> dict[str, Any]:
+    """把一篇论文按元数据建档进用户个人库（回路批次3，用户确认后调用）。
+
+    仅元数据+摘要合成 1 个 chunk（立即可被本地检索命中）；不含正文文件，
+    后续可补 PDF。visibility=personal：不进方向共享池、不走审核。
+    """
+    from sqlalchemy import select
+
+    from app.models.document import Document
+    from app.models.document_chunk import DocumentChunk
+
+    title = title.strip()[:255]
+    if not title:
+        return {"ok": False, "error": "title 不能为空"}
+
+    async def _create(db):
+        # DOI 去重（同一用户同名 DOI 不重复建档）；无 DOI 按标题去重
+        stmt = select(Document).where(
+            Document.user_id == ctx.user_id,
+            (Document.doi == doi.strip()) if doi.strip() else (Document.title == title),
+        )
+        existing = (await db.execute(stmt)).scalars().first()
+        if existing is not None:
+            return {
+                "ok": True,
+                "saved": False,
+                "document_id": str(existing.id),
+                "message": "库内已存在同篇文献，未重复建档",
+            }
+        doc = Document(
+            user_id=ctx.user_id,
+            title=title,
+            journal=(venue or "")[:255] or None,
+            description=abstract.strip()[:2000] or None,
+            file_path="",
+            file_name=f"{(doi.strip() or title)[:80]}.meta.json",
+            file_size=0,
+            file_type="meta",
+            status="completed",
+            chunk_count=1,
+            year=year,
+            doi=doi.strip() or None,
+            visibility="personal",
+            review_status=None,
+        )
+        db.add(doc)
+        await db.flush()
+        # 合成检索 chunk：标题/作者/年份/期刊/摘要 → RAG 立即可命中
+        meta_lines = [f"标题：{title}"]
+        if authors.strip():
+            meta_lines.append(f"作者：{authors.strip()}")
+        if year:
+            meta_lines.append(f"年份：{year}")
+        if venue.strip():
+            meta_lines.append(f"期刊：{venue.strip()}")
+        if doi.strip():
+            meta_lines.append(f"DOI：{doi.strip()}")
+        if abstract.strip():
+            meta_lines.append(f"摘要：{abstract.strip()[:1500]}")
+        db.add(
+            DocumentChunk(
+                document_id=doc.id,
+                chunk_index=0,
+                content="\n".join(meta_lines),
+                chunk_metadata={"doc_title": title, "source": "agent_saved_metadata"},
+            )
+        )
+        await db.commit()
+        return {
+            "ok": True,
+            "saved": True,
+            "document_id": str(doc.id),
+            "message": f"已入库（个人文献）：《{title}》",
+        }
+
+    try:
+        async with AsyncSessionLocal() as db:
+            return await _create(db)
+    except Exception as exc:  # noqa: BLE001 —— 建档失败折叠为模型可读错误
+        logger.warning("save_to_library failed user=%s: %s", ctx.user_id, exc)
+        return {"ok": False, "error": "入库失败（数据库暂时不可用），请稍后重试"}
+
+
+async def _ask_user(
+    ctx: ToolContext,
+    question: str,
+    options: list[str] | None = None,
+) -> dict[str, Any]:
+    """占位 handler：真实执行由聊天流的 interactive_tools 钩子接管（需 SSE 交互）。
+
+    评测入口（/agent/run）没有交互通道，返回明确提示。
+    """
+    return {
+        "ok": False,
+        "error": "当前入口不支持向用户提问，请基于现有信息自行判断并继续",
+    }
+
+
+def extract_artifact_structure(path: Path, max_pages: int = 20) -> dict[str, Any]:
+    """产物结构解析（预览面板/read_artifact 共用；零新依赖：pptx 即 zip+xml）。"""
+    suffix = path.suffix.lower()
+    if suffix == ".pptx":
+        import re as _re2
+        import zipfile
+
+        pages: list[dict[str, Any]] = []
+        total = 0
+        with zipfile.ZipFile(path) as zf:
+            slide_names = [
+                n for n in zf.namelist() if _re2.fullmatch(r"ppt/slides/slide\d+\.xml", n)
+            ]
+            total = len(slide_names)
+            slide_names.sort(key=lambda n: int(_re2.search(r"(\d+)", n).group(1)))
+            for name in slide_names[:max_pages]:
+                xml = zf.read(name).decode("utf-8", "ignore")
+                texts = [t.strip() for t in _re2.findall(r"<a:t>([^<]*)</a:t>", xml) if t.strip()]
+                pages.append(
+                    {
+                        "page": len(pages) + 1,
+                        "title": texts[0] if texts else "(空页)",
+                        "texts": texts[1:8],
+                    }
+                )
+        return {
+            "filename": path.name,
+            "type": "pptx",
+            "total_pages": total,
+            "pages": pages,
+        }
+    # 文本类产物：前 4000 字符预览
+    text = path.read_text(encoding="utf-8", errors="ignore")[:4000]
+    return {"filename": path.name, "type": suffix.lstrip("."), "preview": text}
+
+
+async def _read_artifact(ctx: ToolContext, url: str) -> dict[str, Any]:
+    """读回本人某次 run_code 产物的结构（修改产物前先读旧版，PLAN 回路批次1）。"""
+    settings = get_settings()
+    parts = url.strip("/").split("/")
+    if len(parts) != 5 or parts[0] != "agent" or parts[1] != "artifacts":
+        return {"found": False, "error": "URL 格式不正确（应为 /agent/artifacts/...）"}
+    if str(parts[2]) != str(ctx.user_id):
+        return {"found": False, "error": "只能读取本人名下的产物"}
+    if not SAFE_ARTIFACT_NAME.match(parts[3]) or not SAFE_ARTIFACT_NAME.match(parts[4]):
+        return {"found": False, "error": "路径不合法"}
+    path = Path(settings.upload_dir) / "sandbox" / parts[2] / parts[3] / parts[4]
+    if not path.is_file():
+        return {"found": False, "error": "产物文件不存在（可能已被清理）"}
+    structure = extract_artifact_structure(path)
+    structure["found"] = True
+    structure["url"] = url
+    return structure
+
+
 def _save_artifacts(user_id: UUID, artifacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """把沙箱产物落盘到 uploads/sandbox/<user>/<run>/，返回描述给模型与用户。"""
     settings = get_settings()
@@ -564,6 +734,65 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_export_citation,
         required=["title"],
+    ),
+    "read_artifact": ToolSpec(
+        name="read_artifact",
+        description=(
+            "读回你之前用 run_code 生成的产物结构（pptx 返回每页标题与要点；"
+            "文本类返回开头内容）。用户要求修改产物时必须先读本工具核对旧版，"
+            "只改用户点名的部分，不要凭记忆重做。传产物下载 URL。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "产物 URL（artifact 卡片上的下载链接）"},
+            },
+        },
+        handler=_read_artifact,
+        required=["url"],
+    ),
+    "save_to_library": ToolSpec(
+        name="save_to_library",
+        description=(
+            "把一篇论文按元数据建档进用户个人文献库（仅元数据+摘要，不含正文文件）。"
+            "仅在用户明确同意入库后调用；DOI 相同或标题相同会自动去重。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "论文标题（必填）"},
+                "authors": {"type": "string", "description": "作者，逗号分隔"},
+                "year": {"type": "integer", "description": "发表年份"},
+                "venue": {"type": "string", "description": "期刊/会议名"},
+                "doi": {"type": "string", "description": "DOI"},
+                "url": {"type": "string", "description": "原文链接"},
+                "abstract": {"type": "string", "description": "摘要（用于检索命中）"},
+            },
+        },
+        handler=_save_to_library,
+        required=["title"],
+        idempotent=False,
+    ),
+    "ask_user": ToolSpec(
+        name="ask_user",
+        description=(
+            "向用户提问并提供选项，等用户选择后继续。仅在答案会显著改变任务方向时使用"
+            "（如综述范围、产物风格二选一），每个任务最多问 2 次；不要问常识问题。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "问题（一句话）"},
+                "options": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "2-4 个选项",
+                },
+            },
+        },
+        handler=_ask_user,
+        required=["question", "options"],
+        idempotent=False,
     ),
 }
 

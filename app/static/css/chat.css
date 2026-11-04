@@ -1242,3 +1242,78 @@
 .chat-theme .confirm-btn.confirm-allow { color: #198754; border-color: #198754; }
 .chat-theme .confirm-btn.confirm-deny { color: #dc3545; border-color: #dc3545; }
 .chat-theme .confirm-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* 右侧产物预览抽屉（ZCode 式） */
+.artifact-viewer {
+    position: fixed;
+    top: 56px;
+    right: 0;
+    bottom: 0;
+    width: 360px;
+    max-width: 100vw;
+    background: #fff;
+    border-left: 1px solid var(--chat-border, #e5e7eb);
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.08);
+    z-index: 45;
+    display: flex;
+    flex-direction: column;
+    transform: translateX(100%);
+    transition: transform 0.2s ease;
+}
+.artifact-viewer.open { transform: translateX(0); }
+.artifact-viewer[hidden] { display: none; }
+.artifact-viewer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.7rem 0.9rem;
+    border-bottom: 1px solid var(--chat-border, #e5e7eb);
+}
+.artifact-viewer-title {
+    font-weight: 600;
+    font-size: 0.85rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.artifact-viewer-close {
+    border: none;
+    background: transparent;
+    font-size: 1.2rem;
+    cursor: pointer;
+    color: #6b7280;
+    line-height: 1;
+}
+.artifact-viewer-body { flex: 1; overflow-y: auto; padding: 0.8rem; }
+.artifact-viewer-loading { font-size: 0.8rem; color: #6b7280; padding: 1rem 0; }
+.artifact-viewer-download {
+    display: inline-block;
+    font-size: 0.78rem;
+    color: #0d6efd;
+    margin-bottom: 0.6rem;
+}
+.artifact-viewer-meta { font-size: 0.75rem; color: #6b7280; margin-bottom: 0.5rem; }
+.slide-card {
+    border: 1px solid var(--chat-border, #e5e7eb);
+    border-radius: 8px;
+    padding: 0.55rem 0.7rem;
+    margin-bottom: 0.5rem;
+    background: #fafafa;
+}
+.slide-card-num { font-size: 0.68rem; color: #9ca3af; }
+.slide-card-title { font-size: 0.82rem; font-weight: 600; margin: 0.15rem 0; }
+.slide-card ul { margin: 0.2rem 0 0; padding-left: 1.1rem; }
+.slide-card li { font-size: 0.75rem; color: #4b5563; line-height: 1.5; }
+.artifact-viewer-pre {
+    font-size: 0.72rem;
+    white-space: pre-wrap;
+    word-break: break-all;
+    background: #f8f9fa;
+    border-radius: 6px;
+    padding: 0.6rem;
+}
+@media (max-width: 768px) {
+    .artifact-viewer { width: 100vw; top: 0; }
+}
+.chat-theme .ask-buttons { flex-direction: column; align-items: flex-start; }
+.chat-theme .ask-options { display: flex; flex-wrap: wrap; gap: 0.4rem; }

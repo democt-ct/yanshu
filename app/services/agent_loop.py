@@ -178,6 +178,8 @@ async def run_agent_loop(
     before_tool: Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[bool]] | None = None,
     confirm_tools: set[str] | None = None,
     pause_tracker: dict[str, float] | None = None,
+    artifact_verifier: Callable[[list[dict[str, Any]]], Awaitable[list[str]]] | None = None,
+    interactive_tools: dict[str, Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]] | None = None,
 ) -> AgentLoopResult:
     """执行一次 agent 循环。
 
@@ -330,6 +332,15 @@ async def run_agent_loop(
             t0 = time.perf_counter()
             if _solo == 1:
                 await emit()  # 单调用保持原有的"正在调用 X"即时播报
+            if interactive_tools and name in interactive_tools:
+                # 交互工具（ask_user 等）：钩子全权接管，返回即 outcome，不走执行层（回路批次4）
+                outcome = await interactive_tools[name](arguments, step)
+                step.update({
+                    "status": "ok" if outcome["ok"] else "failed",
+                    "ok": outcome["ok"],
+                    "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                })
+                return call, outcome
             if before_tool is not None and confirm_tools and name in confirm_tools:
                 allowed = await before_tool(name, arguments, step)
                 if not allowed:
@@ -344,6 +355,21 @@ async def run_agent_loop(
                 )
             except TimeoutError:
                 outcome = {"ok": False, "error": f"工具执行超过 {_deadline:.0f}s 被终止"}
+            if (
+                artifact_verifier is not None
+                and name == "run_code"
+                and outcome["ok"]
+                and isinstance(outcome.get("result"), dict)
+                and outcome["result"].get("artifacts")
+            ):
+                problems = await artifact_verifier(outcome["result"]["artifacts"])
+                if problems:
+                    outcome = {
+                        "ok": False,
+                        "error": "产物自检未通过：" + "；".join(problems) + "。请修正代码后重试",
+                    }
+                else:
+                    outcome["result"]["self_check"] = "passed"  # 交付前自检（回路批次2）
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             step.update(
                 {

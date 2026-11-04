@@ -102,6 +102,7 @@ from app.services.report_export_service import markdown_to_docx
 from app.services.search_service import top_text_relevance
 from app.services.stage_timer import record
 from app.services.stop_signal_service import StopSignal, get_stop_signal_service
+from app.services.user_reply_service import get_user_reply_service
 from app.templating import templates
 
 _FILE_NAME_INVALID_CHARS = _re.compile(r'[\\/:*?"<>|]')
@@ -1655,6 +1656,40 @@ def _agent_artifacts_from_tool_results(
     return artifacts
 
 
+async def _verify_agent_artifacts(artifacts: list[dict[str, Any]]) -> list[str]:
+    """交付前自检（回路批次2）：产物文件存在且结构有效；pptx 页数>0 且无整页空白。"""
+    settings = get_settings()
+    problems: list[str] = []
+    from app.services.agent_tools import extract_artifact_structure
+
+    for art in artifacts[:5]:
+        url = str(art.get("url") or "")
+        parts = url.strip("/").split("/")
+        if len(parts) != 5:
+            continue
+        path = _Path(settings.upload_dir) / "sandbox" / parts[2] / parts[3] / parts[4]
+        if not path.is_file() or path.stat().st_size == 0:
+            problems.append(f"{art.get('filename')} 文件缺失或为空")
+            continue
+        if path.suffix.lower() == ".pptx":
+            try:
+                structure = extract_artifact_structure(path)
+                if not structure.get("total_pages"):
+                    problems.append(f"{art.get('filename')} 没有任何页面")
+                else:
+                    empty = [
+                        pg["page"] for pg in structure.get("pages", [])
+                        if pg.get("title") == "(空页)" and not pg.get("texts")
+                    ]
+                    if empty:
+                        problems.append(
+                            f"{art.get('filename')} 第 {empty} 页为空白页"
+                        )
+            except Exception as exc:  # noqa: BLE001 —— 损坏文件给出可读原因
+                problems.append(f"{art.get('filename')} 无法解析（{type(exc).__name__}）")
+    return problems
+
+
 async def _agent_event_stream(
     *,
     conversation_id: UUID,
@@ -1730,6 +1765,77 @@ async def _agent_event_stream(
         # pause_tracker 从 180s 预算中扣除（用户思考不烧执行预算）
         pause_tracker = {"total": 0.0}
         confirm_service = get_confirm_signal_service()
+        reply_service = get_user_reply_service()
+        ask_count = {"n": 0}
+
+        async def ask_user_hook(arguments: dict[str, Any], step: dict[str, Any]) -> dict[str, Any]:
+            """ask_user 交互（回路批次4）：弹选项等用户选；等待不烧预算。"""
+            if ask_count["n"] >= 2:
+                return {
+                    "ok": False,
+                    "error": "本次任务提问次数已达上限（2 次），请基于现有信息自行判断继续",
+                }
+            question = str(arguments.get("question") or "").strip()[:200]
+            options = [str(o).strip()[:60] for o in (arguments.get("options") or [])[:4] if str(o).strip()]
+            if not question or len(options) < 2:
+                return {"ok": False, "error": "ask_user 需要 question 和至少 2 个 options"}
+            ask_count["n"] += 1
+            idx = step.get("idx") or 0
+            ask_key = f"{effective_request_id}:ask:{idx}"
+            frame = _trace_event(
+                trace,
+                {
+                    "phase": "agent",
+                    "step": f"ask:{idx}",
+                    "status": "running",
+                    "detail": question,
+                    "meta": {"options": options, "idx": idx},
+                },
+                trace_enabled,
+            )
+            if frame:
+                queue.put_nowait(frame)
+            t0 = time.perf_counter()
+            answer = await reply_service.wait(
+                ask_key, timeout_s=settings.agent_ask_timeout_s
+            )
+            paused = time.perf_counter() - t0
+            pause_tracker["total"] += paused
+            if answer is None:
+                frame2 = _trace_event(
+                    trace,
+                    {
+                        "phase": "agent",
+                        "step": f"ask:{idx}",
+                        "status": "degraded",
+                        "detail": "用户未响应，已基于现有信息自行继续",
+                        "meta": {"idx": idx, "waited_ms": int(paused * 1000)},
+                    },
+                    trace_enabled,
+                )
+                if frame2:
+                    queue.put_nowait(frame2)
+                return {
+                    "ok": True,
+                    "result": {
+                        "user_reply": None,
+                        "note": "用户未响应，请基于现有信息自行判断并继续任务",
+                    },
+                }
+            frame2 = _trace_event(
+                trace,
+                {
+                    "phase": "agent",
+                    "step": f"ask:{idx}",
+                    "status": "ok",
+                    "detail": f"用户选择：{answer}",
+                    "meta": {"idx": idx},
+                },
+                trace_enabled,
+            )
+            if frame2:
+                queue.put_nowait(frame2)
+            return {"ok": True, "result": {"user_reply": answer}}
 
         async def before_tool(name: str, arguments: dict[str, Any], step: dict[str, Any]) -> bool:
             if name != "run_code":
@@ -1796,6 +1902,8 @@ async def _agent_event_stream(
                     before_tool=before_tool,
                     confirm_tools={"run_code"},
                     pause_tracker=pause_tracker,
+                    artifact_verifier=_verify_agent_artifacts,
+                    interactive_tools={"ask_user": ask_user_hook},
                 )
             )
             while True:
@@ -1824,6 +1932,27 @@ async def _agent_event_stream(
                 except Exception as exc:  # noqa: BLE001 —— 循环异常按 LLM 失败降级
                     logger.exception("agent loop failed in chat stream")
                     llm_error = str(exc)
+
+        # 交付前自检（回路批次2）：结果在流内亮一行
+        self_checked = [
+            r for r in (result.tool_results if result else [])
+            if r.get("tool") == "run_code"
+            and isinstance(r.get("result"), dict)
+            and r["result"].get("self_check") == "passed"
+        ]
+        if self_checked:
+            frame = _trace_event(
+                trace,
+                {
+                    "phase": "agent",
+                    "step": "self_check",
+                    "status": "ok",
+                    "detail": "自检通过：产物文件结构完整",
+                },
+                trace_enabled,
+            )
+            if frame:
+                yield frame
 
         # 工具轨迹 → 观测时间线（stage=工具名，meta 带参数摘要/结果数）。
         # 不清空既有步骤：自动升级路径在切换前已记入 escalation 行
@@ -2861,6 +2990,33 @@ async def confirm_tool_execution(
     logger.info(
         "tool confirm user=%s request_id=%s seq=%d allow=%s",
         current_user.id, request_id, seq, allow,
+    )
+    return Response(status_code=204)
+
+
+@router.post("/conversations/{conversation_id}/ask")
+async def answer_ask_user(
+    request: Request,
+    conversation_id: UUID,
+    request_id: str = Query(..., description="SSE 连接的 X-Request-Id"),
+    seq: int = Query(0, description="ask_user 调用序号"),
+    choice: str = Query(..., min_length=1, max_length=100, description="用户选择的选项"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """用户回答智能体的 ask_user 提问（回路批次4）。"""
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    from app.services.rate_limit_service import check_stop_rate_limit
+
+    await check_stop_rate_limit(request, str(current_user.id))
+    resolved = get_user_reply_service().resolve(f"{request_id}:ask:{seq}", choice)
+    if not resolved:
+        raise HTTPException(status_code=404, detail="未找到对应的提问或已处理")
+    logger.info(
+        "ask answered user=%s request_id=%s seq=%d choice=%s",
+        current_user.id, request_id, seq, choice[:40],
     )
     return Response(status_code=204)
 

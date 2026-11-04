@@ -297,6 +297,8 @@ class Settings(BaseSettings):
     )
     # 重型工具（run_code）执行前用户确认的超时秒数：超时按拒绝处理（PLAN-PPT 批次2）
     agent_confirm_timeout_s: float = Field(default=120.0, alias="AGENT_CONFIRM_TIMEOUT_S")
+    # ask_user 等待用户选择的超时秒数：超时回喂"用户未响应"，模型自行继续（回路批次4）
+    agent_ask_timeout_s: float = Field(default=180.0, alias="AGENT_ASK_TIMEOUT_S")
 
     @property
     def max_upload_size_bytes(self) -> int:

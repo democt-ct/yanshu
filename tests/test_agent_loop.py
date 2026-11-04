@@ -668,3 +668,73 @@ async def test_loop_accumulates_usage_via_sink():
             tool_names=["search_knowledge"], max_rounds=3,
         )
     assert result.usage == {"prompt_tokens": 200, "completion_tokens": 60}
+
+
+@pytest.mark.asyncio
+async def test_loop_interactive_tool_hook_takes_over():
+    """interactive_tools 命中的工具由钩子全权接管，execute_tool 不触达。"""
+    ctx = _ctx()
+    execute_calls = []
+
+    async def fake_execute(name, arguments, ctx2):
+        execute_calls.append(name)
+        return {"ok": True, "result": {}}
+
+    async def ask_hook(arguments, step):
+        return {"ok": True, "result": {"user_reply": arguments["options"][0]}}
+
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "ask_user",
+                                       {"question": "方向?", "options": ["A", "B"]})]),
+        _llm_message("按选择完成"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["ask_user"], max_rounds=3,
+            interactive_tools={"ask_user": ask_hook},
+        )
+    assert execute_calls == []
+    assert result.steps[0]["ok"] is True
+    # 钩子结果作为 tool 消息回喂模型
+    tool_msgs = [m for m in result.messages if m.get("role") == "tool"]
+    assert "A" in tool_msgs[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_loop_artifact_verifier_failure_triggers_retry():
+    """产物自检失败 → run_code 记失败（带原因），模型可轮内重试。"""
+    ctx = _ctx()
+    attempts = {"n": 0}
+
+    async def verifier(artifacts):
+        attempts["n"] += 1
+        return [] if attempts["n"] >= 2 else ["report.pptx 没有任何页面"]
+
+    async def fake_execute(name, arguments, ctx2):
+        return {"ok": True, "result": {"exit_code": 0, "artifacts": [
+            {"filename": "report.pptx", "size_bytes": 100, "url": "/agent/artifacts/u/r/report.pptx"}
+        ]}}
+
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "run_code", {"code": "x"})]),
+        _llm_message(calls=[_tool_call("c2", "run_code", {"code": "y"})]),
+        _llm_message("修复完成"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["run_code"], max_rounds=4,
+            artifact_verifier=verifier,
+        )
+    assert attempts["n"] == 2
+    assert result.steps[0]["ok"] is False  # 第一次自检失败
+    assert result.steps[1]["ok"] is True
+    # 第二次成功的结果带 self_check 标记并进入 tool_results
+    assert result.tool_results[-1]["result"]["self_check"] == "passed"

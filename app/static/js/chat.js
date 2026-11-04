@@ -238,10 +238,14 @@ document.addEventListener('DOMContentLoaded', function () {
             var li = document.createElement('li');
             var a2 = document.createElement('a');
             a2.href = a.url;
-            a2.target = '_blank';
             a2.rel = 'noopener';
             a2.className = 'artifact-link';
             a2.textContent = a.filename || '下载';
+            // 点击文件名 → 右侧预览面板（下载入口在面板内），ZCode 式
+            a2.addEventListener('click', function (e) {
+                e.preventDefault();
+                openArtifactViewer(a.url, a.filename || '产物');
+            });
             li.appendChild(a2);
             var kb = (a.size_bytes || 0) / 1024;
             var size = document.createElement('span');
@@ -253,6 +257,82 @@ document.addEventListener('DOMContentLoaded', function () {
         block.appendChild(ul);
         bubble.parentNode.insertBefore(block, bubble.nextSibling);
     }
+
+    // 右侧产物预览抽屉：拉取结构 JSON，渲染每页卡片（pptx）或文本预览
+    function openArtifactViewer(url, filename) {
+        var panel = document.getElementById('artifact-viewer');
+        var body = document.getElementById('artifact-viewer-body');
+        var title = document.getElementById('artifact-viewer-title');
+        if (!panel || !body) return;
+        panel.hidden = false;
+        requestAnimationFrame(function () { panel.classList.add('open'); });
+        if (title) title.textContent = filename;
+        body.innerHTML = '<div class="artifact-viewer-loading">正在加载预览…</div>';
+        fetch(url + '/preview').then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+        }).then(function (data) {
+            body.innerHTML = '';
+            var dl = document.createElement('a');
+            dl.href = url;
+            dl.className = 'artifact-viewer-download';
+            dl.textContent = '⬇ 下载原文件';
+            dl.setAttribute('download', filename);
+            body.appendChild(dl);
+            if (data.type === 'pptx' && data.pages) {
+                var head = document.createElement('div');
+                head.className = 'artifact-viewer-meta';
+                head.textContent = '共 ' + (data.total_pages || data.pages.length) + ' 页';
+                body.appendChild(head);
+                data.pages.forEach(function (pg) {
+                    var card = document.createElement('div');
+                    card.className = 'slide-card';
+                    var num = document.createElement('div');
+                    num.className = 'slide-card-num';
+                    num.textContent = '第 ' + pg.page + ' 页';
+                    card.appendChild(num);
+                    var t = document.createElement('div');
+                    t.className = 'slide-card-title';
+                    t.textContent = pg.title || '(无标题)';
+                    card.appendChild(t);
+                    if (pg.texts && pg.texts.length) {
+                        var ul = document.createElement('ul');
+                        pg.texts.forEach(function (line) {
+                            var li = document.createElement('li');
+                            li.textContent = line;
+                            ul.appendChild(li);
+                        });
+                        card.appendChild(ul);
+                    }
+                    body.appendChild(card);
+                });
+            } else {
+                var pre = document.createElement('pre');
+                pre.className = 'artifact-viewer-pre';
+                pre.textContent = data.preview || '(无预览内容)';
+                body.appendChild(pre);
+            }
+        }).catch(function (e) {
+            body.innerHTML = '<div class="artifact-viewer-loading">预览加载失败：' + e.message + '</div>';
+        });
+    }
+
+    (function bindArtifactViewerClose() {
+        var panel = document.getElementById('artifact-viewer');
+        var btn = document.getElementById('artifact-viewer-close');
+        if (panel && btn) {
+            btn.addEventListener('click', function () {
+                panel.classList.remove('open');
+                setTimeout(function () { panel.hidden = true; }, 200);
+            });
+        }
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && panel && !panel.hidden) {
+                panel.classList.remove('open');
+                setTimeout(function () { panel.hidden = true; }, 200);
+            }
+        });
+    })();
 
     /**
      * 回答完成后，在消息气泡下方渲染问答观测指标条：
@@ -812,6 +892,15 @@ document.addEventListener('DOMContentLoaded', function () {
         // 确认交互行（PLAN-PPT 批次2）：run_code 执行前渲染 [允许执行][拒绝]；
         // 后续同键状态帧（ok/failed）到达时移除按钮
         var stepKey = String(info.step || '');
+        if (stepKey.indexOf('ask:') === 0) {
+            if (info.status === 'running' && info.meta && info.meta.options) {
+                row.setAttribute('open', '');
+                renderAskOptions(row, info);
+            } else {
+                var oldOpts = row.querySelector('.confirm-buttons');
+                if (oldOpts) oldOpts.remove();
+            }
+        }
         if (stepKey.indexOf('confirm:') === 0) {
             if (info.status === 'running') {
                 row.setAttribute('open', '');
@@ -829,6 +918,52 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         });
         if (autoScrollEnabled) scrollToBottom();
+    }
+
+    // ask_user 选项行：问题 + 2-4 个选项按钮 → POST /ask（回路批次4）
+    function renderAskOptions(row, info) {
+        if (row.querySelector('.confirm-buttons')) return;
+        var meta = info.meta || {};
+        var seq = meta.idx != null ? meta.idx : 0;
+        var box = document.createElement('div');
+        box.className = 'confirm-buttons ask-buttons';
+        var q = document.createElement('span');
+        q.className = 'confirm-tip';
+        q.textContent = info.detail || '';
+        box.appendChild(q);
+        var optBox = document.createElement('div');
+        optBox.className = 'ask-options';
+        (meta.options || []).forEach(function (opt) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'confirm-btn confirm-allow';
+            btn.textContent = opt;
+            btn.addEventListener('click', function () {
+                var convId = getConversationId();
+                var reqId = window.activeRequestId;
+                if (!convId || !reqId) return;
+                optBox.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+                fetch(
+                    '/chat/conversations/' + convId + '/ask?request_id='
+                    + encodeURIComponent(reqId) + '&seq=' + seq
+                    + '&choice=' + encodeURIComponent(opt),
+                    { method: 'POST' }
+                ).then(function (resp) {
+                    if (resp.ok) {
+                        q.textContent = '已选择：' + opt;
+                    } else {
+                        q.textContent = '提交失败（可能已超时）';
+                        optBox.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+                    }
+                }).catch(function () {
+                    q.textContent = '网络错误，请重试';
+                    optBox.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+                });
+            });
+            optBox.appendChild(btn);
+        });
+        box.appendChild(optBox);
+        row.appendChild(box);
     }
 
     // 确认按钮行：允许/拒绝 → POST 确认接口；按钮置灰防重复点击

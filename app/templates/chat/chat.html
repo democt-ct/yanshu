@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=13">
+    <link rel="stylesheet" href="/static/css/chat.css?v=15">
 
 {% endblock %}
 
@@ -207,6 +207,16 @@
     </div><!-- /.chat-layout -->
 </div><!-- /.chat-page -->
 
+<!-- 右侧产物预览抽屉（ZCode 式）：点产物卡滑出，结构化预览 + 下载 -->
+<aside class="artifact-viewer" id="artifact-viewer" hidden>
+    <div class="artifact-viewer-header">
+        <span class="artifact-viewer-title" id="artifact-viewer-title">产物预览</span>
+        <button type="button" class="artifact-viewer-close" id="artifact-viewer-close"
+                title="关闭" aria-label="关闭预览">×</button>
+    </div>
+    <div class="artifact-viewer-body" id="artifact-viewer-body"></div>
+</aside>
+
 <!-- 问答观测弹窗：单条回答的完整运行记录，直接小弹窗展示 -->
 <div class="modal fade" id="qa-run-modal" tabindex="-1" aria-labelledby="qa-run-modal-title" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-lg">
@@ -224,5 +234,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/chat.js?v=68"></script>
+<script src="/static/js/chat.js?v=70"></script>
 {% endblock %}

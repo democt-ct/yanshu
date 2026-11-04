@@ -1801,3 +1801,43 @@ def test_agent_usage_recorded_in_meta(monkeypatch):
     assert calls["persist_kwargs"]["meta"]["tokens"] == {
         "prompt_tokens": 500, "completion_tokens": 120
     }
+
+
+def test_agent_stream_ask_frames_timeout_degraded(monkeypatch):
+    """批次4：ask_user 帧（问题+选项）→ 超时未响应 → degraded 帧回喂自行继续。"""
+    from app.config import get_settings
+    from app.services.agent_loop import AgentLoopResult
+
+    monkeypatch.setattr(get_settings(), "agent_ask_timeout_s", 0.2)
+    _agent_test_env(monkeypatch)
+
+    async def run_with_ask(ctx, **kwargs):
+        hook = kwargs["interactive_tools"]["ask_user"]
+        running = {"idx": 1, "round": 1, "tool": "ask_user", "status": "running",
+                   "args_summary": "方向?"}
+        outcome = await hook(
+            {"question": "综述哪个方向？", "options": ["小目标检测", "表面缺陷"]},
+            running,
+        )
+        assert outcome["ok"] is True and outcome["result"]["user_reply"] is None
+        done = {**running, "status": "ok", "elapsed_ms": 200, "ok": True}
+        if kwargs.get("on_step"):
+            await kwargs["on_step"]([running])
+            await kwargs["on_step"]([done])
+        return AgentLoopResult(
+            final_text="已按默认方向完成。", steps=[done],
+            rounds_used=1, stopped_reason="final_answer",
+        )
+
+    from app.routers import chat as chat_router
+    monkeypatch.setattr(chat_router, "run_agent_loop", run_with_ask)
+    chunks = _collect_agent_stream()
+    trace_frames = [
+        json.loads(line[len("data: [TRACE] "):])
+        for chunk in chunks for line in chunk.splitlines()
+        if line.startswith("data: [TRACE] ")
+    ]
+    ask_frames = [f for f in trace_frames if str(f.get("step", "")).startswith("ask:")]
+    assert [f["status"] for f in ask_frames] == ["running", "degraded"]
+    assert ask_frames[0]["meta"]["options"] == ["小目标检测", "表面缺陷"]
+    assert "用户未响应" in ask_frames[1]["detail"]
