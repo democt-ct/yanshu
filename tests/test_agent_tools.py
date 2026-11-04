@@ -68,6 +68,8 @@ def test_to_openai_tools_schema_shape():
         "read_artifact",
         "save_to_library",
         "ask_user",
+        "load_skill",
+        "read_skill_file",
     }
     for tool in tools:
         assert tool["type"] == "function"
