@@ -4,3 +4,4 @@ pydantic==2.13.4
 numpy==2.2.6
 pandas==2.2.3
 matplotlib==3.10.7
+python-pptx==1.0.2

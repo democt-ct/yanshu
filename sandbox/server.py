@@ -25,7 +25,7 @@ MAX_CODE_CHARS = 20000
 MAX_OUTPUT_CHARS = 32768
 MAX_ARTIFACTS = 5
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
-ARTIFACT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".csv", ".json", ".txt", ".md"}
+ARTIFACT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".csv", ".json", ".txt", ".md", ".pptx"}
 DEFAULT_TIMEOUT_S = 20
 MAX_TIMEOUT_S = 30
 # RLIMIT_AS 限的是虚拟地址空间：numpy/matplotlib 导入时 VSZ 即可超过 400MB

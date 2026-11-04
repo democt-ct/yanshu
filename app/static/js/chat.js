@@ -221,6 +221,39 @@ document.addEventListener('DOMContentLoaded', function () {
         renderRightbar(citations);
     }
 
+    // 产物下载卡（PPT/图表等 run_code 产物）：文件名+大小+下载链接，全部走 textContent 防注入
+    function appendArtifactCards(msgDiv, artifacts) {
+        if (!msgDiv || !artifacts || !artifacts.length) return;
+        var bubble = msgDiv.querySelector('.msg-bubble');
+        if (!bubble) return;
+        var block = document.createElement('div');
+        block.className = 'artifact-block';
+        var label = document.createElement('strong');
+        label.textContent = '📎 产物下载';
+        block.appendChild(label);
+        var ul = document.createElement('ul');
+        ul.className = 'artifact-list';
+        artifacts.forEach(function (a) {
+            if (!a || !a.url || !isSafeUrl(a.url)) return;
+            var li = document.createElement('li');
+            var a2 = document.createElement('a');
+            a2.href = a.url;
+            a2.target = '_blank';
+            a2.rel = 'noopener';
+            a2.className = 'artifact-link';
+            a2.textContent = a.filename || '下载';
+            li.appendChild(a2);
+            var kb = (a.size_bytes || 0) / 1024;
+            var size = document.createElement('span');
+            size.className = 'artifact-size text-muted';
+            size.textContent = kb < 1024 ? ' ' + kb.toFixed(0) + ' KB' : ' ' + (kb / 1024).toFixed(1) + ' MB';
+            li.appendChild(size);
+            ul.appendChild(li);
+        });
+        block.appendChild(ul);
+        bubble.parentNode.insertBefore(block, bubble.nextSibling);
+    }
+
     /**
      * 回答完成后，在消息气泡下方渲染问答观测指标条：
      * 耗时、检索命中数、缓存/校验徽标与"查看观测"按钮（点击打开观测弹窗；全部走 textContent，防 XSS）。
@@ -776,6 +809,18 @@ document.addEventListener('DOMContentLoaded', function () {
         rowSummary.textContent = text;
         var rowBody = row.querySelector('.chat-research-step-body');
         if (rowBody) rowBody.textContent = buildResearchStepBody(info);
+        // 确认交互行（PLAN-PPT 批次2）：run_code 执行前渲染 [允许执行][拒绝]；
+        // 后续同键状态帧（ok/failed）到达时移除按钮
+        var stepKey = String(info.step || '');
+        if (stepKey.indexOf('confirm:') === 0) {
+            if (info.status === 'running') {
+                row.setAttribute('open', '');
+                renderConfirmButtons(row, info);
+            } else {
+                var oldBtns = row.querySelector('.confirm-buttons');
+                if (oldBtns) oldBtns.remove();
+            }
+        }
         // 新一步开始 = 之前的进行中行收尾（仅收尾 running 行，失败行保持原样）
         statusBox.querySelectorAll('.chat-research-step.active').forEach(function (el) {
             if (el !== row) {
@@ -784,6 +829,48 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         });
         if (autoScrollEnabled) scrollToBottom();
+    }
+
+    // 确认按钮行：允许/拒绝 → POST 确认接口；按钮置灰防重复点击
+    function renderConfirmButtons(row, info) {
+        if (row.querySelector('.confirm-buttons')) return;
+        var meta = info.meta || {};
+        var seq = meta.idx != null ? meta.idx : 0;
+        var box = document.createElement('div');
+        box.className = 'confirm-buttons';
+        var tip = document.createElement('span');
+        tip.className = 'confirm-tip';
+        tip.textContent = meta.args_summary ? '将执行：' + meta.args_summary : '即将在沙箱执行代码';
+        box.appendChild(tip);
+        [['允许执行', true, 'confirm-allow'], ['拒绝', false, 'confirm-deny']].forEach(function (pair) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'confirm-btn ' + pair[2];
+            btn.textContent = pair[0];
+            btn.addEventListener('click', function () {
+                var convId = getConversationId();
+                var reqId = window.activeRequestId;
+                if (!convId || !reqId) return;
+                box.querySelectorAll('.confirm-btn').forEach(function (b) { b.disabled = true; });
+                fetch(
+                    '/chat/conversations/' + convId + '/confirm?request_id='
+                    + encodeURIComponent(reqId) + '&seq=' + seq + '&allow=' + pair[1],
+                    { method: 'POST' }
+                ).then(function (resp) {
+                    if (resp.ok) {
+                        tip.textContent = pair[1] ? '已允许，正在执行…' : '已拒绝';
+                    } else {
+                        tip.textContent = '确认失败（可能已超时）';
+                        box.querySelectorAll('.confirm-btn').forEach(function (b) { b.disabled = false; });
+                    }
+                }).catch(function () {
+                    tip.textContent = '网络错误，请重试';
+                    box.querySelectorAll('.confirm-btn').forEach(function (b) { b.disabled = false; });
+                });
+            });
+            box.appendChild(btn);
+        });
+        row.appendChild(box);
     }
 
     // [STATUS] 事件接入：更新当前进行中那一行的文字（那十几秒等待期最缺的反馈）
@@ -1404,6 +1491,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var pendingCitations = [];
         var pendingRun = null;
         var pendingPipeline = null;
+        var pendingArtifacts = null;
         var clarifyRendered = false;
         var hasReceivedData = false;
         var errorHandled = false;
@@ -1559,6 +1647,9 @@ document.addEventListener('DOMContentLoaded', function () {
                         if (pendingCitations.length > 0) {
                             appendCitations(assistant.msgDiv, pendingCitations);
                         }
+                        if (pendingArtifacts && pendingArtifacts.length > 0) {
+                            appendArtifactCards(assistant.msgDiv, pendingArtifacts);
+                        }
                         if (pendingRun) {
                             appendRunMetrics(assistant.msgDiv, pendingRun);
                         }
@@ -1618,6 +1709,14 @@ document.addEventListener('DOMContentLoaded', function () {
                     } catch (e) {
                         console.error('解析引用失败:', e);
                         pendingCitations = [];
+                    }
+                    return;
+                }
+                if (event.data.startsWith('[ARTIFACTS]')) {
+                    try {
+                        pendingArtifacts = JSON.parse(event.data.substring('[ARTIFACTS]'.length).trim());
+                    } catch (_) {
+                        pendingArtifacts = null;
                     }
                     return;
                 }

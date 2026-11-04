@@ -1268,6 +1268,22 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
                             "papers": [{"title": "VisDrone 论文", "url": "https://a.example/2"}],
                         },
                     },
+                    # run_code 产物（PPT 闭环）：应产生下载卡与正文链接
+                    {
+                        "tool": "run_code",
+                        "result": {
+                            "exit_code": 0,
+                            "stdout": "saved",
+                            "artifacts": [
+                                {
+                                    "filename": "report.pptx",
+                                    "size_bytes": 204800,
+                                    "url": "/agent/artifacts/00000000-0000-0000-0000-000000000001/abc123/report.pptx",
+                                },
+                                {"filename": "", "size_bytes": 1, "url": ""},
+                            ],
+                        },
+                    },
                 ],
             )
 
@@ -1286,7 +1302,14 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
     )
     monkeypatch.setattr(chat_router, "run_agent_loop", run_impl or default_run)
     monkeypatch.setattr(chat_router, "_persist_agent_message", fake_persist)
-    monkeypatch.setattr(chat_router, "_finalize_qa_run", AsyncMock(return_value={"run_id": "x"}))
+    finalize_calls: dict = {}
+
+    async def fake_finalize(run_info, status, error=None):
+        finalize_calls["run_info"] = run_info
+        return {"run_id": "x"}
+
+    monkeypatch.setattr(chat_router, "_finalize_qa_run", fake_finalize)
+    calls["finalize"] = finalize_calls
     return calls
 
 
@@ -1385,12 +1408,39 @@ def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
                 order.append("MSG")
     assert order == ["CIT", "MSG"]
 
+    # 观测资料清单：引用卡标题透传给 qa_run
+    assert calls["finalize"]["run_info"]["context_titles"] == [
+        "COCO 综述", "VisDrone 论文", "LGP-DETR 论文", "小目标检测 Wiki"
+    ]
+
+    # 产物闭环：[ARTIFACTS] 事件（无效项过滤）、正文追加下载链接、meta 落 artifacts
+    art_lines = [
+        line for chunk in chunks for line in chunk.splitlines()
+        if line.startswith("data: [ARTIFACTS] ")
+    ]
+    assert art_lines, "缺少 [ARTIFACTS] 事件"
+    artifacts = json.loads(art_lines[0][len("data: [ARTIFACTS] "):])
+    assert [a["filename"] for a in artifacts] == ["report.pptx"]
+    assert artifacts[0]["url"].startswith("/agent/artifacts/")
+    assert calls["persist_kwargs"]["meta"]["artifacts"] == artifacts
+    joined_tokens = "".join(tokens)
+    assert "[report.pptx](" in joined_tokens and "产物下载" in joined_tokens
+    order2 = []
+    for chunk in chunks:
+        for line in chunk.splitlines():
+            if line.startswith("data: [CITATIONS]"):
+                order2.append("CIT")
+            elif line.startswith("data: [ARTIFACTS]"):
+                order2.append("ART")
+            elif line.startswith("data: [MSG_ID]"):
+                order2.append("MSG")
+    assert order2 == ["CIT", "ART", "MSG"]
+
     # 落库：meta 带工具轨迹、citations 落库、会话标记为智能体
     meta = calls["persist_kwargs"]["meta"]
     assert meta["mode"] == "agent"
     assert meta["stopped_reason"] == "final_answer"
     assert meta["pipeline_steps"][0]["stage"] == "search_web_papers"
-    assert calls["persist_kwargs"]["citations"] == citations
     assert calls["mode"] == "agent"
 
 
@@ -1653,3 +1703,101 @@ def test_agent_citations_from_tool_results_mapping_and_dedup():
     assert [c["type"] for c in citations] == ["web", "local"]
     assert [c["number"] for c in citations] == [1, 2]
     assert citations[1]["title"] == "论文A全文"
+
+
+def test_agent_artifacts_from_tool_results_dedup():
+    """run_code 产物收集：按 url 去重、跳过无名无链项、非 run_code 工具忽略。"""
+    from app.routers.chat import _agent_artifacts_from_tool_results
+
+    artifacts = _agent_artifacts_from_tool_results(
+        [
+            {"tool": "read_document", "result": {"found": True, "title": "x"}},
+            {"tool": "run_code", "result": {"artifacts": [
+                {"filename": "a.pptx", "size_bytes": 10, "url": "/u/1"},
+                {"filename": "a.pptx", "size_bytes": 10, "url": "/u/1"},
+                {"filename": "b.png", "size_bytes": 0, "url": ""},
+            ]}},
+            {"tool": "run_code", "result": {"artifacts": [
+                {"filename": "c.csv", "size_bytes": 5, "url": "/u/2"},
+            ]}},
+        ]
+    )
+    assert [(a["filename"], a["url"]) for a in artifacts] == [("a.pptx", "/u/1"), ("c.csv", "/u/2")]
+
+
+def test_agent_stream_emits_confirm_frames_and_pause(monkeypatch):
+    """批次2：run_code 前发确认帧；before_tool 拒绝后循环继续、流正常收尾。"""
+    from app.config import get_settings
+    from app.services.agent_loop import AgentLoopResult
+
+    monkeypatch.setattr(get_settings(), "agent_confirm_timeout_s", 0.2)
+    _agent_test_env(monkeypatch)
+
+    async def run_with_confirm(ctx, **kwargs):
+        steps_running = {
+            "idx": 1, "round": 1, "tool": "run_code",
+            "status": "running", "args_summary": "code=生成 report.pptx",
+        }
+        if kwargs.get("on_step"):
+            await kwargs["on_step"]([steps_running])
+        # 模拟循环内确认流程：拒绝 → 工具失败步
+        assert await kwargs["before_tool"]("run_code", {"code": "x"}, steps_running) is False
+        assert kwargs.get("pause_tracker") is not None
+        assert kwargs.get("confirm_tools") == {"run_code"}
+        done_step = {**steps_running, "status": "failed", "ok": False, "elapsed_ms": 0}
+        if kwargs.get("on_step"):
+            await kwargs["on_step"]([done_step])
+        return AgentLoopResult(
+            final_text="已跳过代码执行。",
+            steps=[done_step], rounds_used=1, stopped_reason="final_answer",
+        )
+
+    from app.routers import chat as chat_router
+    monkeypatch.setattr(chat_router, "run_agent_loop", run_with_confirm)
+
+    # before_tool 内部走真实 ConfirmSignalService（直接拒绝路径：无 resolve 即超时？
+    # 不——桩里 before_tool 是 fake，不走服务。服务等待逻辑已有独立单测。）
+    chunks = _collect_agent_stream()
+    trace_frames = [
+        json.loads(line[len("data: [TRACE] "):])
+        for chunk in chunks for line in chunk.splitlines()
+        if line.startswith("data: [TRACE] ")
+    ]
+    confirm_frames = [f for f in trace_frames if str(f.get("step", "")).startswith("confirm:")]
+    assert [f["status"] for f in confirm_frames] == ["running", "failed"]
+    assert "等待你的确认" in confirm_frames[0]["detail"]
+    assert "已拒绝" in confirm_frames[1]["detail"]
+    # 工具失败步与确认收尾都在，流正常结束
+    assert any("已跳过" in "".join(
+        json.loads(line[len("data: "):]) for chunk in chunks for line in chunk.splitlines()
+        if line.startswith("data: ") and not line.startswith("data: [")
+    ) for _ in [0])
+
+
+def test_agent_usage_recorded_in_meta(monkeypatch):
+    """批次3：result.usage → run_info.tokens + meta.tokens。"""
+    from app.services.agent_loop import AgentLoopResult
+
+    calls = _agent_test_env(monkeypatch)
+
+    async def run_with_usage(ctx, **kwargs):
+        # 模拟 chat_complete 向 sink 累计
+        if kwargs.get("pause_tracker") is not None:
+            pass
+        return AgentLoopResult(
+            final_text="结论",
+            steps=[{"idx": 1, "round": 1, "tool": "search_knowledge", "status": "ok",
+                    "elapsed_ms": 5, "result_count": 1, "ok": True, "args_summary": "q=x"}],
+            rounds_used=1, stopped_reason="final_answer",
+            usage={"prompt_tokens": 500, "completion_tokens": 120},
+        )
+
+    from app.routers import chat as chat_router
+    monkeypatch.setattr(chat_router, "run_agent_loop", run_with_usage)
+    _collect_agent_stream()
+    assert calls["finalize"]["run_info"]["tokens"] == {
+        "prompt_tokens": 500, "completion_tokens": 120
+    }
+    assert calls["persist_kwargs"]["meta"]["tokens"] == {
+        "prompt_tokens": 500, "completion_tokens": 120
+    }

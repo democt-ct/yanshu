@@ -64,6 +64,7 @@ def test_to_openai_tools_schema_shape():
         "list_documents",
         "read_document",
         "run_code",
+        "export_citation",
     }
     for tool in tools:
         assert tool["type"] == "function"
@@ -574,3 +575,42 @@ async def test_run_code_sandbox_unreachable_sets_cooldown(tmp_path, monkeypatch)
     assert "暂时不可用" in second["error"]
     # 冷却期内不再发起网络请求
     assert client.post.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_export_citation_returns_both_formats():
+    """引用导出工具：BibTeX + GB/T 7714 双格式，缺字段降级简式。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services.agent_tools import TOOL_REGISTRY, execute_tool
+
+    outcome = await execute_tool(
+        "export_citation",
+        {"title": "LGP-DETR", "authors": "Zhang San, Li Si", "year": 2025,
+         "venue": "Measurement", "doi": "10.1/x"},
+        SimpleNamespace(user_id=uuid4()),
+    )
+    assert outcome["ok"] is True
+    assert "@article{" in outcome["result"]["bibtex"]
+    assert "[J]." in outcome["result"]["gbt7714"]
+
+    outcome2 = await execute_tool(
+        "export_citation",
+        {"title": "Bare"},
+        SimpleNamespace(user_id=uuid4()),
+    )
+    assert outcome2["ok"] is True
+    assert "@misc" in outcome2["result"]["bibtex"]
+
+    # 注册表与白名单一致性
+    assert "export_citation" in TOOL_REGISTRY
+
+
+@pytest.mark.asyncio
+async def test_export_citation_requires_title():
+    from app.services.agent_tools import execute_tool
+
+    outcome = await execute_tool("export_citation", {}, None)
+    assert outcome["ok"] is False
+    assert "title" in outcome["error"]

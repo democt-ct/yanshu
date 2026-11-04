@@ -1209,3 +1209,36 @@
 }
 .chat-theme details.pipeline-steps-panel[open] > summary::before { content: '▾ '; }
 .chat-theme details.pipeline-steps-panel .chat-research-step { margin-top: 0.15rem; }
+
+/* 智能体产物下载卡（PPT/图表） */
+.chat-theme .artifact-block {
+    margin-top: 0.6rem;
+    font-size: 0.82rem;
+    background: rgba(13, 110, 253, 0.04);
+    border: 1px dashed var(--chat-border);
+    border-radius: 8px;
+    padding: 0.5rem 0.7rem;
+}
+.chat-theme .artifact-list { margin: 0.3rem 0 0; padding-left: 1.1rem; }
+.chat-theme .artifact-list li { margin-bottom: 0.2rem; }
+
+/* 智能体工具确认交互行 */
+.chat-theme .confirm-buttons {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0.3rem 0 0.2rem 1rem;
+    flex-wrap: wrap;
+}
+.chat-theme .confirm-tip { font-size: 0.72rem; color: var(--chat-text-secondary); }
+.chat-theme .confirm-btn {
+    border: 1px solid var(--chat-border);
+    border-radius: 999px;
+    padding: 0.15rem 0.7rem;
+    font-size: 0.72rem;
+    cursor: pointer;
+    background: transparent;
+}
+.chat-theme .confirm-btn.confirm-allow { color: #198754; border-color: #198754; }
+.chat-theme .confirm-btn.confirm-deny { color: #dc3545; border-color: #dc3545; }
+.chat-theme .confirm-btn:disabled { opacity: 0.5; cursor: default; }

@@ -1,5 +1,17 @@
 # 项目修改日志
 
+## 2026-11-04 PLAN-PPT 批次 1-4：论文→PPT 产物闭环 + run_code 确认机制 + token 成本观测 + export_citation
+
+来源：docs/PLAN-PPT产物闭环与确认机制.md（用户拍板：骨架版先跑通、闭环先于确认、确认超时 120s）。
+
+- **批次1 产物闭环**：沙箱镜像加 python-pptx==1.0.2（重建）；系统提示词加"PPT 工作法"（读一次→8-12页组会结构→一次 run_code 生成→报页数）；run_code 产物 → `[ARTIFACTS]` SSE 事件 + 回答下方 📎 下载卡 + 正文追加 markdown 链接（落库，历史可回看）。**根因修复**：沙箱产物白名单缺 `.pptx`（只收图片/表格/文本），生成成功但回收为空——已加。
+- **批次2 确认机制**：新增 `confirm_signal_service`（按 request_id 挂起/触发，120s 超时按拒绝，与 stop 信号同构）；agent_loop 加 `before_tool`+`confirm_tools`+`pause_tracker`——run_code 执行前等用户批准，等待时长**从 180s 预算中扣除**；前端执行过程渲染交互行（[允许执行][拒绝]，与流内状态行同键更新）；save_note 维持亮行不阻塞。POST /chat/conversations/{id}/confirm。
+  - **插曲**：首次 GUI 验收前端补丁未写盘（脚本漏了写文件那行），补打后按钮才出现——后端全程正常（日志实锤确认帧已发、超时按拒绝）。
+- **批次3 token 成本观测**：chat_complete 捕获响应 usage（此前被丢弃）→ 循环累计 → 消息 meta.tokens + run_info（观测可见：本次 prompt/completion tokens）。
+- **批次4 export_citation 工具**：只读，BibTeX + GB/T 7714 双格式（复用 F1 格式化函数），白名单/中文标签同步。
+- **验证**：ruff 全过；全量 pytest **836 passed**（+13 例：确认服务 4、循环确认/暂停/usage 4、export 2、流级确认帧与 usage 2、产物收集 1）；真实 LLM GUI 全链路：提问→确认行出现→点允许→run_code(314ms)→📎 report.pptx (28KB)→下载链接 200（截图 gui-test/shots-ppt/）。chat.js ?v=68、chat.css ?v=13。
+- **遗留**：PPT 美化模板（骨架版已验收可选后续）；confirm 心跳（120s < 前端 5 分钟超时，暂不需要）；token 硬限额（先可见不设限）。
+
 ## 2026-11-04 用户验收反馈修复：编号标题渲染断裂 + 观测误报"未使用检索资料" + 执行过程收拢
 
 来源：用户浏览器实测深度研究（边缘推理框架选型）报出三个问题。

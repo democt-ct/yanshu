@@ -46,6 +46,7 @@ from app.services.agent_tools import (
     ToolContext,
 )
 from app.services.cache_service import build_qa_cache_key, get_search_cache
+from app.services.confirm_signal_service import get_confirm_signal_service
 from app.services.conversation_service import (
     add_message,
     create_conversation,
@@ -1624,6 +1625,36 @@ def _agent_tool_trace_payload(step: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _agent_artifacts_from_tool_results(
+    tool_results: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """收集 run_code 产物（沙箱落盘后带本人鉴权下载 URL），供聊天流渲染下载卡。"""
+    artifacts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in tool_results:
+        if str(item.get("tool") or "") != "run_code":
+            continue
+        payload = item.get("result")
+        if not isinstance(payload, dict):
+            continue
+        for art in payload.get("artifacts") or []:
+            if not isinstance(art, dict):
+                continue
+            url = str(art.get("url") or "")
+            filename = str(art.get("filename") or "")
+            if not url or not filename or url in seen:
+                continue
+            seen.add(url)
+            artifacts.append(
+                {
+                    "filename": filename,
+                    "size_bytes": int(art.get("size_bytes") or 0),
+                    "url": url,
+                }
+            )
+    return artifacts
+
+
 async def _agent_event_stream(
     *,
     conversation_id: UUID,
@@ -1695,6 +1726,56 @@ async def _agent_event_stream(
                 if frame:
                     queue.put_nowait(frame)
 
+        # 确认机制（PLAN-PPT 批次2）：run_code 执行前等用户批准；等待时长计入
+        # pause_tracker 从 180s 预算中扣除（用户思考不烧执行预算）
+        pause_tracker = {"total": 0.0}
+        confirm_service = get_confirm_signal_service()
+
+        async def before_tool(name: str, arguments: dict[str, Any], step: dict[str, Any]) -> bool:
+            if name != "run_code":
+                return True
+            idx = step.get("idx") or 0
+            confirm_key = f"{effective_request_id}:{idx}"
+            frame = _trace_event(
+                trace,
+                {
+                    "phase": "agent",
+                    "step": f"confirm:{idx}",
+                    "status": "running",
+                    "detail": "请求执行代码（生成产物），等待你的确认",
+                    "meta": {
+                        "tool": name,
+                        "args_summary": str(step.get("args_summary") or "")[:140],
+                        "idx": idx,
+                    },
+                },
+                trace_enabled,
+            )
+            if frame:
+                queue.put_nowait(frame)
+            t0 = time.perf_counter()
+            allowed = await confirm_service.wait(
+                confirm_key, timeout_s=settings.agent_confirm_timeout_s
+            )
+            paused = time.perf_counter() - t0
+            pause_tracker["total"] += paused
+            frame2 = _trace_event(
+                trace,
+                {
+                    "phase": "agent",
+                    "step": f"confirm:{idx}",
+                    "status": "ok" if allowed else "failed",
+                    "detail": (
+                        "已允许执行代码" if allowed else "已拒绝（或超时未响应），跳过该工具"
+                    ),
+                    "meta": {"idx": idx, "waited_ms": int(paused * 1000)},
+                },
+                trace_enabled,
+            )
+            if frame2:
+                queue.put_nowait(frame2)
+            return allowed
+
         # 独立 DB 会话给工具层（save_note/run_code 本就自管会话，检索类工具
         # 只读）：循环与流式下发并行，队列桥接步骤事件。
         async with AsyncSessionLocal() as tool_db:
@@ -1712,6 +1793,9 @@ async def _agent_event_stream(
                     max_rounds=settings.agent_max_rounds,
                     total_budget_s=settings.agent_total_budget_s,
                     on_step=on_step,
+                    before_tool=before_tool,
+                    confirm_tools={"run_code"},
+                    pause_tracker=pause_tracker,
                 )
             )
             while True:
@@ -1771,6 +1855,33 @@ async def _agent_event_stream(
             )
             run_info["error_stage"] = "generation"
 
+        # 引用卡：智能体工具结果 → 引用区 + 右侧资料栏（与深度研究同一通路）
+        citations = _agent_citations_from_tool_results(
+            result.tool_results if result else []
+        )
+        run_info["context_titles"] = [
+            str(c.get("title")) for c in citations[:10] if c.get("title")
+        ]
+        # 产物闭环（PLAN-PPT批次1）：run_code 产物 → 下载卡 + 正文追加链接
+        artifacts = _agent_artifacts_from_tool_results(
+            result.tool_results if result else []
+        )
+        # 成本观测（批次3）：全循环 LLM token 用量进观测（先可见不设限）
+        usage = getattr(result, "usage", None) or {}
+        if usage:
+            run_info["tokens"] = dict(usage)
+
+        # 产物追加为正文链接段（随 token 流下发并落库，历史可回看下载）
+        if artifacts:
+            lines = ["", "", "**📎 产物下载**"]
+            for art in artifacts:
+                size_kb = art["size_bytes"] / 1024
+                size_text = f"{size_kb:.0f} KB" if size_kb < 1024 else f"{size_kb / 1024:.1f} MB"
+                lines.append(
+                    f"- [{art['filename']}]({art['url']})（{size_text}）"
+                )
+            final_text += "\n".join(lines)
+
         # 最终答案走普通 token 流（agent_loop 非流式产出，分段下发）
         for i in range(0, len(final_text), 24):
             yield f"data: {json.dumps(final_text[i:i + 24], ensure_ascii=False)}\n\n"
@@ -1779,13 +1890,6 @@ async def _agent_event_stream(
         status = STATUS_STOPPED if stopped else (
             STATUS_FAILED if run_info.get("error_stage") else STATUS_COMPLETED
         )
-        # 引用卡：智能体工具结果 → 引用区 + 右侧资料栏（与深度研究同一通路）
-        citations = _agent_citations_from_tool_results(
-            result.tool_results if result else []
-        )
-        run_info["context_titles"] = [
-            str(c.get("title")) for c in citations[:10] if c.get("title")
-        ]
         meta = {
             "mode": "agent",
             "trace": trace or [],
@@ -1807,6 +1911,10 @@ async def _agent_event_stream(
             ),
             "total_ms": run_info["generate_ms"],
         }
+        if usage:
+            meta["tokens"] = dict(usage)
+        if artifacts:
+            meta["artifacts"] = artifacts
         message = await _persist_agent_message(
             conversation_id=conversation_id,
             text=final_text,
@@ -1816,6 +1924,8 @@ async def _agent_event_stream(
         )
         if citations:
             yield f"data: [CITATIONS] {json.dumps(citations, ensure_ascii=False)}\n\n"
+        if artifacts:
+            yield f"data: [ARTIFACTS] {json.dumps(artifacts, ensure_ascii=False)}\n\n"
         yield (
             "data: [MSG_ID] "
             f"{json.dumps({'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
@@ -2726,6 +2836,33 @@ async def stop_chat_generation(
         return Response(status_code=204)
     # request_id 不存在或不属于当前用户/会话
     raise HTTPException(status_code=404, detail="未找到对应的生成任务或无权停止")
+
+
+@router.post("/conversations/{conversation_id}/confirm")
+async def confirm_tool_execution(
+    request: Request,
+    conversation_id: UUID,
+    request_id: str = Query(..., description="SSE 连接的 X-Request-Id"),
+    seq: int = Query(0, description="待确认工具调用的序号"),
+    allow: bool = Query(True, description="true 允许 / false 拒绝"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """用户对智能体重型工具（run_code）的执行确认。"""
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    from app.services.rate_limit_service import check_stop_rate_limit
+
+    await check_stop_rate_limit(request, str(current_user.id))
+    resolved = get_confirm_signal_service().resolve(f"{request_id}:{seq}", allow)
+    if not resolved:
+        raise HTTPException(status_code=404, detail="未找到对应的确认请求或已处理")
+    logger.info(
+        "tool confirm user=%s request_id=%s seq=%d allow=%s",
+        current_user.id, request_id, seq, allow,
+    )
+    return Response(status_code=204)
 
 
 @router.get("/conversations/{conversation_id}/messages/{message_id}/export")

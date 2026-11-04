@@ -295,6 +295,8 @@ class Settings(BaseSettings):
     agent_auto_escalate_enabled: bool = Field(
         default=True, alias="AGENT_AUTO_ESCALATE_ENABLED"
     )
+    # 重型工具（run_code）执行前用户确认的超时秒数：超时按拒绝处理（PLAN-PPT 批次2）
+    agent_confirm_timeout_s: float = Field(default=120.0, alias="AGENT_CONFIRM_TIMEOUT_S")
 
     @property
     def max_upload_size_bytes(self) -> int:

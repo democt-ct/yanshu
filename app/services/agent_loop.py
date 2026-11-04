@@ -62,6 +62,8 @@ class AgentLoopResult:
     # final_answer / rounds_exhausted / budget_forced / llm_error
     tool_results: list[dict[str, Any]] = field(default_factory=list)
     llm_error: str | None = None
+    # 成本观测（PLAN-PPT 批次3）：全循环 LLM 用量累计 {"prompt_tokens", "completion_tokens"}
+    usage: dict[str, int] = field(default_factory=dict)
 
 
 def _parse_llm_message(data: dict[str, Any]) -> dict[str, Any]:
@@ -87,6 +89,18 @@ def _parse_llm_message(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _accumulate_usage(sink: dict[str, int] | None, data: dict[str, Any]) -> None:
+    """把响应 usage 累计进 sink（成本观测；缺字段静默跳过）。"""
+    if sink is None:
+        return
+    usage = data.get("usage") or {}
+    try:
+        sink["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+        sink["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+    except (TypeError, ValueError):
+        pass
+
+
 async def chat_complete(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
@@ -94,6 +108,7 @@ async def chat_complete(
     max_tokens: int = 8192,
     temperature: float = 0.3,
     timeout_s: float = LLM_TIMEOUT_S,
+    usage_sink: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """非流式 LLM 调用：网络/超时/可重试状态码各重试一次，其余直接失败。"""
     settings = get_settings()
@@ -118,7 +133,9 @@ async def chat_complete(
                     json=payload,
                 )
             if resp.status_code == 200:
-                return _parse_llm_message(resp.json())
+                data = resp.json()
+                _accumulate_usage(usage_sink, data)
+                return _parse_llm_message(data)
             last_error = f"HTTP {resp.status_code}"
             if resp.status_code in RETRYABLE_STATUS and attempt == 1:
                 await asyncio.sleep(LLM_RETRY_BACKOFF_S)
@@ -158,6 +175,9 @@ async def run_agent_loop(
     total_budget_s: float = 240.0,
     max_tokens: int = 8192,
     on_step: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+    before_tool: Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[bool]] | None = None,
+    confirm_tools: set[str] | None = None,
+    pause_tracker: dict[str, float] | None = None,
 ) -> AgentLoopResult:
     """执行一次 agent 循环。
 
@@ -166,9 +186,16 @@ async def run_agent_loop(
 
     on_step：工具开始/结束时回调当前轨迹快照（供前端轮询实时展示进度）；
     回调自身的异常只记日志，绝不影响循环。
+
+    before_tool + confirm_tools：重型工具执行前确认钩子（PLAN-PPT 批次2）——
+    名单内工具在执行前 await before_tool(name, args, step)，False = 用户未确认，
+    工具记失败"未确认跳过"，循环继续不中断。
+    pause_tracker：{"total": 秒} 累加器——确认等待等"非执行耗时"计入此处，
+    从总预算时钟中扣除（用户思考不烧执行预算）。
     """
     started = time.perf_counter()
     result = AgentLoopResult(final_text="")
+    usage_sink = {"prompt_tokens": 0, "completion_tokens": 0}
     tools = _tool_payload(tool_names)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
@@ -188,7 +215,8 @@ async def run_agent_loop(
     summary_forced = False
 
     def elapsed_s() -> float:
-        return time.perf_counter() - started
+        paused = pause_tracker.get("total", 0.0) if pause_tracker else 0.0
+        return time.perf_counter() - started - paused
 
     for round_no in range(1, max_rounds + 1):
         result.rounds_used = round_no
@@ -216,7 +244,9 @@ async def run_agent_loop(
         use_tools = None if budget_forced else tools
 
         try:
-            message = await chat_complete(messages, tools=use_tools, max_tokens=max_tokens)
+            message = await chat_complete(
+                messages, tools=use_tools, max_tokens=max_tokens, usage_sink=usage_sink
+            )
         except AgentLLMError as exc:
             result.stopped_reason = "llm_error"
             result.llm_error = str(exc)
@@ -300,6 +330,14 @@ async def run_agent_loop(
             t0 = time.perf_counter()
             if _solo == 1:
                 await emit()  # 单调用保持原有的"正在调用 X"即时播报
+            if before_tool is not None and confirm_tools and name in confirm_tools:
+                allowed = await before_tool(name, arguments, step)
+                if not allowed:
+                    step.update({"status": "failed", "ok": False, "elapsed_ms": 0})
+                    return call, {
+                        "ok": False,
+                        "error": "用户未确认，本次工具调用已跳过",
+                    }
             try:
                 outcome = await asyncio.wait_for(
                     execute_tool(name, arguments, ctx), timeout=_deadline
@@ -373,6 +411,7 @@ async def run_agent_loop(
                 tools=None,
                 max_tokens=max_tokens,
                 timeout_s=min(SUMMARY_TIMEOUT_S, remaining_s),
+                usage_sink=usage_sink,
             )
             result.final_text = str(message.get("content") or "")
             result.stopped_reason = "rounds_exhausted"
@@ -393,6 +432,7 @@ async def run_agent_loop(
         result.stopped_reason = "budget_forced"
 
     result.messages = messages
+    result.usage = dict(usage_sink)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
         "agent_loop user=%s rounds=%d steps=%d stopped=%s elapsed_ms=%d",

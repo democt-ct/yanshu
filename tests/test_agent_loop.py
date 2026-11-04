@@ -537,3 +537,134 @@ async def test_loop_rejects_tool_calls_in_budget_forced_round():
     # 只有第一轮的真实调用进了轨迹，幻觉调用未被执行
     assert len(result.steps) == 1
     assert result.steps[0]["tool"] == "search_knowledge"
+
+
+@pytest.mark.asyncio
+async def test_loop_before_tool_denial_skips_execution():
+    """确认钩子返回 False → 工具记失败"未确认跳过"，execute_tool 不被调用。"""
+    ctx = _ctx()
+    execute_calls = []
+
+    async def fake_execute(name, arguments, ctx2):
+        execute_calls.append(name)
+        return {"ok": True, "result": {}}
+
+    calls = []
+
+    async def before_tool(name, arguments, step):
+        calls.append(name)
+        return False
+
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "run_code", {"code": "print(1)"})]),
+        _llm_message("已跳过。"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["run_code"], max_rounds=3,
+            before_tool=before_tool, confirm_tools={"run_code"},
+        )
+
+    assert execute_calls == []  # 执行层未被触达
+    assert calls == ["run_code"]
+    assert result.steps[0]["ok"] is False
+    assert result.steps[0]["status"] == "failed"
+    assert result.final_text == "已跳过。"
+
+
+@pytest.mark.asyncio
+async def test_loop_confirm_tools_only_intercept_listed_tools():
+    """不在 confirm_tools 名单里的工具不经过确认钩子。"""
+    ctx = _ctx()
+
+    async def before_tool(name, arguments, step):
+        raise AssertionError("非名单工具不应触发确认钩子")
+
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "search_knowledge", {"query": "x"})]),
+        _llm_message("done"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=3,
+            before_tool=before_tool, confirm_tools={"run_code"},
+        )
+    assert result.steps[0]["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_loop_pause_tracker_excludes_wait_from_budget():
+    """确认等待时长计入 pause_tracker → 从预算时钟扣除，预算不被烧掉。"""
+    import asyncio as _asyncio
+
+    ctx = _ctx()
+    pause = {"total": 0.0}
+
+    async def before_tool(name, arguments, step):
+        t0 = _asyncio.get_event_loop().time()
+        await _asyncio.sleep(1.1)
+        pause["total"] += _asyncio.get_event_loop().time() - t0
+        return True
+
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "run_code", {"code": "x"})]),
+        _llm_message("完成"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch("app.services.agent_loop.execute_tool", new=AsyncMock(
+            return_value={"ok": True, "result": {}}
+        )),
+        patch("app.services.agent_loop.BUDGET_FORCED_REMAINING_S", new=0.5),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["run_code"], max_rounds=3, total_budget_s=3.0,
+            before_tool=before_tool, confirm_tools={"run_code"},
+            pause_tracker=pause,
+        )
+    # 1.1s 等待 + 执行 ≈ 1.2s，但预算 3s 按扣除等待后 ≈ 0.2s 计——远未触发预算拦截
+    assert result.stopped_reason in {"final_answer", "budget_forced"}
+    assert result.final_text == "完成"
+    assert pause["total"] >= 1.0
+
+
+@pytest.mark.asyncio
+async def test_loop_accumulates_usage_via_sink():
+    """chat_complete 把 usage 写进 sink → 循环结束聚到 result.usage（批次3）。"""
+    ctx = _ctx()
+
+    state = {"calls": 0}
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, usage_sink=None, **kwargs):
+        if usage_sink is not None:
+            usage_sink["prompt_tokens"] += 100
+            usage_sink["completion_tokens"] += 30
+        state["calls"] += 1
+        if state["calls"] == 1:
+            return _llm_message(calls=[_tool_call("c1", "search_knowledge", {"query": "x"})])
+        return _llm_message("done")
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=3,
+        )
+    assert result.usage == {"prompt_tokens": 200, "completion_tokens": 60}

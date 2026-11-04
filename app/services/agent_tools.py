@@ -72,6 +72,12 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     AGENT_SYSTEM_PROMPT
     + "\n回答直接面向提问的用户：用中文、结构清晰、先给结论；"
     "用到的来源在结尾以列表形式给出标题与链接。"
+    "\n\n用户要求把文献做成 PPT/演示文稿时，按以下工作法执行（控制成本）："
+    "\n1) 用 read_document 读全文，只读一次，禁止反复重读；"
+    "\n2) 基于读到的内容提炼 8-12 页组会结构：封面、研究背景、方法、实验结果、结论；"
+    "\n3) 用一次 run_code 调 python-pptx 生成 report.pptx：每页=标题+3-5条要点短语"
+    "（不要整段文字），保存为 report.pptx；"
+    "\n4) 最终回答报告页数与文件名，不要复述全部要点。"
 )
 
 # 聊天 Agent 工具白名单（决策 2：run_code 默认开；沙箱不可用时该工具返回
@@ -83,6 +89,7 @@ CHAT_AGENT_TOOLS = [
     "read_document",
     "save_note",
     "run_code",
+    "export_citation",
 ]
 
 # 观测页工具名中文映射（pipeline_steps.stage = 工具名）
@@ -93,6 +100,7 @@ TOOL_LABELS: dict[str, str] = {
     "read_document": "精读文献",
     "save_note": "保存笔记",
     "run_code": "执行代码",
+    "export_citation": "导出引用",
 }
 
 
@@ -398,6 +406,32 @@ async def _run_code(ctx: ToolContext, code: str, timeout_s: int = 20) -> dict[st
 # 注册表与执行入口
 # ---------------------------------------------------------------------------
 
+async def _export_citation(
+    ctx: ToolContext,
+    title: str,
+    authors: str = "",
+    year: int | None = None,
+    venue: str = "",
+    doi: str = "",
+    url: str = "",
+) -> dict[str, Any]:
+    """把一篇论文的元数据转成 BibTeX 与 GB/T 7714 引用文本（PLAN-PPT 批次4）。"""
+    from app.services.citation_export_service import paper_to_bibtex, paper_to_gbt7714
+
+    paper = {
+        "title": title,
+        "authors": authors,
+        "year": year,
+        "venue": venue,
+        "doi": doi,
+        "url": url,
+    }
+    return {
+        "bibtex": paper_to_bibtex(paper),
+        "gbt7714": paper_to_gbt7714(paper),
+    }
+
+
 TOOL_REGISTRY: dict[str, ToolSpec] = {
     "search_knowledge": ToolSpec(
         name="search_knowledge",
@@ -510,6 +544,26 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         timeout=RUN_CODE_TOOL_TIMEOUT,
         required=["code"],
         idempotent=False,
+    ),
+    "export_citation": ToolSpec(
+        name="export_citation",
+        description=(
+            "把一篇论文的元数据转成可复制的引用文本：BibTeX 与 GB/T 7714（国标）。"
+            "用户要引用格式/参考文献条目时使用；字段不全也能输出（自动降级简式）。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "论文标题（必填）"},
+                "authors": {"type": "string", "description": "作者，逗号分隔"},
+                "year": {"type": "integer", "description": "发表年份"},
+                "venue": {"type": "string", "description": "期刊/会议名"},
+                "doi": {"type": "string", "description": "DOI"},
+                "url": {"type": "string", "description": "原文链接"},
+            },
+        },
+        handler=_export_citation,
+        required=["title"],
     ),
 }
 
