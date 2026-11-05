@@ -1,5 +1,15 @@
 # 项目修改日志
 
+## 2026-11-05 批次 6a-1：远程登录会话（X-MOL 绑定·截图流 + 输入转发）
+
+来源：docs/PLAN-Agent体验完善第三轮.md 批次 6a（用户拍板：直接弹出界面自己滑动）。
+
+- `remote_login_service`：每用户单会话（TTL 300s）、Playwright headless Chromium 打开登录页、JPEG 帧取证（1280×800）、输入转发（click/down/move/up/type/press，坐标钳制+串行化）、SSRF 防护（仅 http(s) + x-mol 域白名单）。
+- 接口：`POST /chat/webauth/session` 建会话；`WS /chat/webauth/{sid}` 推帧+收输入；WS 鉴权新增 `get_current_user_ws`（从握手 Cookie 解析 JWT，WS 无 Request 对象）。
+- 基础设施：nginx 增设 `/chat/webauth/` WebSocket location（Upgrade/Connection map、读超时 1h）；容器已有 Chromium 复用。
+- 验证：ruff 全过；pytest **861 passed**（+3 会话测试：白名单/截图输入/单会话）；真实冒烟：登录→建会话→经 nginx WS 收到 3 帧（会话页为 x-mol.com，URL 正确回传）。
+- 待续：6a-2 登录完成检测+storage_state 加密存储+解绑；6a-3 检索接入+失效检测；6a-4 个人资料页绑定面板 UI + 全流程验收（含滑块）。
+
 ## 2026-11-05 chat.py 拆分第一批 + SSE 断线续传（帧编号/回放/续播）
 
 来源：docs/PLAN-优化与稳健性第二轮.md 批次 C（拆分）与 D（续传）。

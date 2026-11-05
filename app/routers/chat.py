@@ -1,6 +1,7 @@
 """RAG 问答路由（支持会话持久化）。"""
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -24,6 +25,7 @@ from fastapi import (
     Request,
     Response,
     UploadFile,
+    WebSocket,
     status,
 )
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
@@ -33,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.constants_questions import get_random_quick_questions
 from app.database import AsyncSessionLocal, get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_current_user_ws
 from app.models.message import Message
 from app.models.recommendation import RecommendedPaper
 from app.models.user import User
@@ -98,6 +100,7 @@ from app.services.rate_limit_service import (
     check_stream_rate_limit,
 )
 from app.services.recommendation_service import _parse_year, get_recommended_papers
+from app.services.remote_login_service import get_remote_login_manager
 from app.services.report_export_service import markdown_to_docx
 from app.services.search_service import top_text_relevance
 from app.services.sse_replay import append_frame, read_after
@@ -2758,6 +2761,69 @@ async def confirm_tool_execution(
         current_user.id, request_id, seq, allow,
     )
     return Response(status_code=204)
+
+
+XLOM_HOME_URL = "https://www.x-mol.com/"
+
+
+@router.post("/webauth/session")
+async def create_webauth_session(
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """创建远程登录会话（X-MOL 绑定，批次 6a-1）：打开登录入口页，返回会话 ID。"""
+    manager = get_remote_login_manager()
+    if not manager.allowed(XLOM_HOME_URL):
+        raise HTTPException(status_code=400, detail="目标站点不在允许列表")
+    session = await manager.create(current_user.id, XLOM_HOME_URL)
+    return {"session_id": session.id, "ttl_s": 300}
+
+
+@router.websocket("/webauth/{session_id}")
+async def webauth_ws(
+    websocket: WebSocket,
+    session_id: str,
+    current_user: User = Depends(get_current_user_ws),
+) -> None:
+    """远程登录画面流：服务端推 JPEG 帧，客户端回传 click/drag/type 事件。"""
+    manager = get_remote_login_manager()
+    session = manager.get(session_id, current_user.id)
+    if session is None:
+        await websocket.close(code=4404)
+        return
+    await websocket.accept()
+
+    async def _reader() -> None:
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                await session.dispatch(msg if isinstance(msg, dict) else {})
+        except Exception:
+            pass
+
+    reader_task = asyncio.ensure_future(_reader())
+    try:
+        while not session.expired():
+            frame = await session.frame()
+            if frame:
+                await websocket.send_json(
+                    {
+                        "type": "frame",
+                        "image": base64.b64encode(frame).decode("ascii"),
+                        "url": await session.current_url(),
+                        "closed": False,
+                    }
+                )
+            await asyncio.sleep(0.4)
+        await websocket.send_json({"type": "expired"})
+    except Exception:
+        pass
+    finally:
+        reader_task.cancel()
+        await manager.close_session(session_id)
 
 
 @router.post("/conversations/{conversation_id}/rename")

@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import TypeVar
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, WebSocket, status
 from fastapi.security import HTTPBearer
 from jose import JWTError, jwt
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,6 +71,33 @@ async def get_current_user(
             detail="用户不存在或已被禁用",
         )
 
+    return user
+
+
+async def get_current_user_ws(
+    websocket: "WebSocket",
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """WebSocket 版鉴权：从握手 Cookie 解析 JWT（WS 无 Request 对象）。"""
+    token_str = websocket.cookies.get("access_token") or ""
+    if not token_str:
+        await websocket.close(code=4401)
+        raise HTTPException(status_code=401, detail="未登录")
+    try:
+        payload = jwt.decode(
+            token_str, settings.jwt_secret, algorithms=[settings.jwt_algorithm]
+        )
+        user_id: str | None = payload.get("sub")
+    except JWTError as exc:
+        await websocket.close(code=4401)
+        raise HTTPException(status_code=401, detail="凭证无效") from exc
+    if not user_id:
+        await websocket.close(code=4401)
+        raise HTTPException(status_code=401, detail="凭证无效")
+    user = await get_user_by_id(db, user_id)
+    if user is None or not user.is_active:
+        await websocket.close(code=4401)
+        raise HTTPException(status_code=401, detail="用户不存在或已被禁用")
     return user
 
 
