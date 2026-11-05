@@ -5,6 +5,7 @@ from app.models.conversation import Conversation
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.models.eval_run import EvalRun
+from app.models.external_auth import UserExternalAuth
 from app.models.journal import JournalProfile
 from app.models.message import Message
 from app.models.note import Note
@@ -32,6 +33,7 @@ __all__ = [
     "RecommendedPaper",
     "Resource",
     "User",
+    "UserExternalAuth",
     "VenueAlias",
     "WikiLink",
     "WikiPage",

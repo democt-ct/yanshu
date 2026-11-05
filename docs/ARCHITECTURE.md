@@ -365,6 +365,21 @@ users ──1:N── documents ──1:N── document_chunks
 | target_students | UUID[]        | DEFAULT '{}'  | 空数组 = 全部学生可见 |
 | created_at      | TIMESTAMPTZ   | DEFAULT NOW() |                       |
 
+#### user_external_auth（外部来源登录态，批次 6a-2）
+
+| 列名              | 类型         | 约束                               | 说明                                   |
+| ----------------- | ------------ | ---------------------------------- | -------------------------------------- |
+| id                | UUID         | PK                                 |                                        |
+| user_id           | UUID         | FK → users, UNIQUE(user_id,source) | 绑定用户                               |
+| source            | VARCHAR(32)  | NOT NULL                           | 来源标识（当前 `xmol`）                |
+| storage_state_enc | TEXT         | NOT NULL                           | Playwright storage_state 的 Fernet 密文 |
+| status            | VARCHAR(20)  | DEFAULT 'active'                   | active / expired（检索失效检测标记）    |
+| bound_at          | TIMESTAMPTZ  |                                    | 最近一次绑定时间                       |
+| created_at        | TIMESTAMPTZ  | DEFAULT NOW()                      |                                        |
+| updated_at        | TIMESTAMPTZ  | DEFAULT NOW()                      |                                        |
+
+> 加密密钥由 `SECRET_KEY` 经 HKDF-SHA256 派生，不单独配置；解绑即删行。
+
 ---
 
 ## 5. API 路由设计
@@ -415,6 +430,10 @@ users ──1:N── documents ──1:N── document_chunks
 | GET    | `/chat/conversations/{id}/stream` | SSE (text/event-stream) | 发送问题，流式返回回答 + 引用（?query & request_id & mode） |
 | POST   | `/chat/conversations/{id}/stop`   | 204 No Content          | 按 request_id 停止正在进行的生成              |
 | DELETE | `/chat/conversations/{id}`        | HTML (HTMX)             | 删除对话                                      |
+| POST   | `/chat/webauth/session`           | JSON                    | 创建 X-MOL 远程登录会话（截图流，TTL 300s）   |
+| WS     | `/chat/webauth/{session_id}`      | JSON 帧                 | 推 JPEG 帧 + 收输入；登录成功后加密存库并推 `login_ok` |
+| GET    | `/chat/webauth/xmol/status`       | JSON                    | 查询绑定状态（bound/status/bound_at，不含凭证） |
+| DELETE | `/chat/webauth/xmol`              | JSON                    | 解绑并关闭进行中的远程登录会话                |
 
 **两种问答模式**（`mode` Query 参数，默认 `chat`）：
 

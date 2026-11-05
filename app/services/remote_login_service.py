@@ -25,10 +25,81 @@ MAX_SESSIONS_PER_USER = 1
 # SSRF 防护：只允许打开这些主机（按需增补）
 ALLOWED_HOSTS = {"www.x-mol.com", "x-mol.com"}
 
+# 登录完成检测（6a-2）：URL 出现登录特征 / 密码框可见 → 认为"到过登录页"；
+# 之后离开登录页且鉴权类 cookie 有变化，或出现新的鉴权 cookie → 判定登录成功。
+LOGIN_URL_HINTS = ("login", "signin", "sign-in", "passport", "auth")
+AUTH_COOKIE_HINTS = (
+    "session", "sess", "token", "auth", "login", "uid",
+    "user", "member", "account", "ticket", "jwt",
+)
+NON_AUTH_COOKIE_PREFIXES = (
+    "_ga", "_gid", "_gat", "hm_", "cnzz", "bd_", "sd_",
+    "sensor", "hjsdk", "ssxmod", "acw",
+)
+_PASSWORD_CHECK_INTERVAL_S = 1.0
+
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
+
+
+def _looks_like_login_url(url: str) -> bool:
+    lowered = (url or "").lower()
+    return any(hint in lowered for hint in LOGIN_URL_HINTS)
+
+
+def _is_auth_cookie(name: str) -> bool:
+    lowered = (name or "").lower()
+    if lowered.startswith(NON_AUTH_COOKIE_PREFIXES):
+        return False
+    return any(hint in lowered for hint in AUTH_COOKIE_HINTS)
+
+
+def evaluate_login_state(
+    *,
+    url: str,
+    cookies: list[dict[str, Any]],
+    baseline: dict[str, str],
+    saw_login_page: bool,
+    on_login_page: bool,
+) -> dict[str, Any]:
+    """纯函数：根据 URL / cookie 变化判断是否完成登录。
+
+    返回 logged_in、reason（cookie / left_login / 空）与更新后的 saw_login_page。
+    规则保守：只有"新出现的鉴权 cookie"或"离开登录页且鉴权 cookie 值变化"才算成功，
+    避免用户只是浏览登录页再返回也被误判。
+    """
+    current = {
+        str(c.get("name") or ""): str(c.get("value") or "")
+        for c in cookies
+        if str(c.get("name") or "")
+    }
+    new_auth = any(
+        value and _is_auth_cookie(name) and name not in baseline
+        for name, value in current.items()
+    )
+    changed_auth = any(
+        value and _is_auth_cookie(name) and name in baseline
+        and value != baseline[name]
+        for name, value in current.items()
+    )
+    left_login = saw_login_page and not on_login_page
+
+    if new_auth:
+        return {"logged_in": True, "reason": "cookie", "saw_login_page": True}
+    if left_login and changed_auth:
+        return {
+            "logged_in": True,
+            "reason": "left_login",
+            "saw_login_page": True,
+        }
+    return {
+        "logged_in": False,
+        "reason": "",
+        "saw_login_page": saw_login_page or on_login_page,
+    }
+
 
 
 class RemoteLoginSession:
@@ -45,6 +116,10 @@ class RemoteLoginSession:
         self._browser: Any = None
         self._context: Any = None
         self._lock = asyncio.Lock()
+        # 登录检测基线：匿名访问时已有的 cookie 名称/值
+        self._baseline_cookies: dict[str, str] = {}
+        self._saw_login_page = False
+        self._last_password_check = 0.0
 
     async def start(self) -> None:
         self._pw = await async_playwright().start()
@@ -54,6 +129,15 @@ class RemoteLoginSession:
         )
         self.page = await self._context.new_page()
         await self.page.goto(self.url, wait_until="domcontentloaded", timeout=30000)
+        try:
+            cookies = await self._context.cookies()
+            self._baseline_cookies = {
+                str(c.get("name") or ""): str(c.get("value") or "")
+                for c in cookies
+                if c.get("name")
+            }
+        except Exception:
+            self._baseline_cookies = {}
         logger.info("remote login session started user=%s id=%s", self.user_id, self.id)
 
     def expired(self) -> bool:
@@ -73,6 +157,52 @@ class RemoteLoginSession:
             return self.page.url if self.page else ""
         except Exception:
             return ""
+
+    async def login_state(self) -> dict[str, Any]:
+        """检测当前页面是否已完成登录（URL/cookie/密码框三路信号）。"""
+        if self.expired() or self.page is None:
+            return {"logged_in": False, "reason": "closed", "url": ""}
+        url = await self.current_url()
+        on_login_page = _looks_like_login_url(url)
+        now = time.monotonic()
+        if not on_login_page and now - self._last_password_check >= _PASSWORD_CHECK_INTERVAL_S:
+            # 登录框可能是弹层而非独立页面：低频看一眼密码框，避免拖慢帧推送
+            self._last_password_check = now
+            try:
+                on_login_page = await self.page.locator(
+                    "input[type='password']"
+                ).first.is_visible(timeout=150)
+            except Exception:
+                on_login_page = False
+        cookies: list[dict[str, Any]] = []
+        if self._context is not None:
+            try:
+                cookies = await self._context.cookies()
+            except Exception:
+                cookies = []
+        outcome = evaluate_login_state(
+            url=url,
+            cookies=cookies,
+            baseline=self._baseline_cookies,
+            saw_login_page=self._saw_login_page,
+            on_login_page=on_login_page,
+        )
+        self._saw_login_page = bool(outcome["saw_login_page"])
+        return {
+            "logged_in": bool(outcome["logged_in"]),
+            "reason": str(outcome["reason"]),
+            "url": url,
+        }
+
+    async def storage_state(self) -> dict[str, Any] | None:
+        """导出 Playwright storage_state（cookie + localStorage），供加密存库。"""
+        if self.expired() or self._context is None:
+            return None
+        try:
+            return await self._context.storage_state()
+        except Exception:
+            logger.warning("remote login storage_state export failed id=%s", self.id)
+            return None
 
     async def _clamp(self, x: Any, y: Any) -> tuple[float, float]:
         cx = max(0.0, min(float(x), VIEWPORT["width"] - 1))

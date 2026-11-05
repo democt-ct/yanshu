@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-11-05 批次 6a-2：X-MOL 登录完成检测 + 登录态加密入库 + 状态/解绑接口
+
+来源：docs/PLAN-Agent体验完善第三轮.md 批次 6a（6a-1 的收尾）。
+
+- **数据**：新表 `user_external_auth`（user_id + source 唯一；存 storage_state 密文、status、bound_at），Alembic `a4b5c6d7e8f9` 已 upgrade head。
+- **加密**：`external_auth_service` 用 SECRET_KEY 经 HKDF-SHA256 派生 Fernet 密钥；密文入库，密钥变更/数据损坏按"解密失败"降级（检索时当作未绑定），不写日志。账号密码仍不落库。
+- **登录检测**：URL 登录特征 / 密码框可见 → 记住"到过登录页"；之后出现**新的鉴权 cookie**，或离开登录页且鉴权 cookie 值变化 → 判定登录成功（忽略 _ga/HM_ 等统计 cookie）。判定保守，避免"看一眼登录页又返回"被误判。
+- **接口**：WS 推帧顺带检测，成功后导出 storage_state → 加密入库 → 推 `login_ok` 并关会话（保存失败推 `login_error`）；`GET /chat/webauth/xmol/status` 查绑定状态（不含凭证）；`DELETE /chat/webauth/xmol` 解绑并关闭进行中的会话。
+- **验证**：ruff 全过；全量 pytest **878 passed / 1 skipped**（+17：加解密 3、服务存取 6、接口 2、登录检测 6）；真实链路冒烟（nginx + 真登录 + Postgres）：未绑定 → 密文入库 → 状态 active → 解绑 → 未绑定，全部通过，且密文中不含明文 cookie。
+- **待续（6a-3）**：检索链路按 user_id 注入 storage_state + 失效检测标 expired；6a-4 个人资料页绑定面板 + 真 X-MOL 登录验收（含滑块，cookie 规则可能需按真实页面微调）。
+
 ## 2026-11-05 交接速查（上下文压缩前记录）
 
 **当前状态**：861 passed / ruff 清零 / 工作区干净 / 已全部推送 GitHub（最新 dd854cf）。

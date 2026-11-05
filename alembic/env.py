@@ -17,6 +17,7 @@ from app.models.bookmark import PaperBookmark  # noqa: F401
 from app.models.conversation import Conversation  # noqa: F401
 from app.models.document import Document  # noqa: F401
 from app.models.document_chunk import DocumentChunk  # noqa: F401
+from app.models.external_auth import UserExternalAuth  # noqa: F401
 from app.models.journal import JournalProfile  # noqa: F401
 from app.models.message import Message  # noqa: F401
 from app.models.note import Note  # noqa: F401

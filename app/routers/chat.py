@@ -68,6 +68,12 @@ from app.services.deep_research_service import (
     time_range_to_year_from,
 )
 from app.services.embedding_service import embed_texts
+from app.services.external_auth_service import (
+    SOURCE_XMOL,
+    delete_auth,
+    get_binding_status,
+    save_storage_state,
+)
 from app.services.intent_service import (
     analyze_query,
     classify_recommendation_intent,
@@ -2778,13 +2784,37 @@ async def create_webauth_session(
     return {"session_id": session.id, "ttl_s": 300}
 
 
+@router.get("/webauth/xmol/status")
+async def webauth_xmol_status(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """查询 X-MOL 绑定状态（不返回任何凭证内容）。"""
+    return await get_binding_status(db, user_id=current_user.id, source=SOURCE_XMOL)
+
+
+@router.delete("/webauth/xmol")
+async def webauth_xmol_unbind(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """解绑：删除登录态，并关闭该用户可能仍在进行的远程登录会话。"""
+    removed = await delete_auth(db, user_id=current_user.id, source=SOURCE_XMOL)
+    await get_remote_login_manager().close_user(current_user.id)
+    return {"ok": True, "removed": removed}
+
+
 @router.websocket("/webauth/{session_id}")
 async def webauth_ws(
     websocket: WebSocket,
     session_id: str,
     current_user: User = Depends(get_current_user_ws),
 ) -> None:
-    """远程登录画面流：服务端推 JPEG 帧，客户端回传 click/drag/type 事件。"""
+    """远程登录画面流：服务端推 JPEG 帧，客户端回传 click/drag/type 事件。
+
+    每次推帧顺带做登录检测；识别到登录成功后导出 storage_state、加密入库，
+    推 `login_ok` 并关闭会话（批次 6a-2）。
+    """
     manager = get_remote_login_manager()
     session = manager.get(session_id, current_user.id)
     if session is None:
@@ -2808,17 +2838,50 @@ async def webauth_ws(
     try:
         while not session.expired():
             frame = await session.frame()
+            login = await session.login_state()
             if frame:
                 await websocket.send_json(
                     {
                         "type": "frame",
                         "image": base64.b64encode(frame).decode("ascii"),
-                        "url": await session.current_url(),
+                        "url": login["url"],
+                        "logged_in": login["logged_in"],
                         "closed": False,
                     }
                 )
+            if login["logged_in"]:
+                stored = await session.storage_state()
+                saved = False
+                if stored:
+                    try:
+                        async with AsyncSessionLocal() as db:
+                            await save_storage_state(
+                                db,
+                                user_id=current_user.id,
+                                source=SOURCE_XMOL,
+                                state=stored,
+                            )
+                        saved = True
+                    except Exception:
+                        logger.exception(
+                            "webauth storage_state save failed user=%s",
+                            current_user.id,
+                        )
+                if saved:
+                    await websocket.send_json(
+                        {"type": "login_ok", "source": SOURCE_XMOL}
+                    )
+                else:
+                    await websocket.send_json(
+                        {
+                            "type": "login_error",
+                            "message": "登录态保存失败，请稍后重试",
+                        }
+                    )
+                break
             await asyncio.sleep(0.4)
-        await websocket.send_json({"type": "expired"})
+        else:
+            await websocket.send_json({"type": "expired"})
     except Exception:
         pass
     finally:
