@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-11-05 批次 6a-3：检索链路接入本人 X-MOL 登录态 + 失效检测
+
+来源：docs/PLAN-Agent体验完善第三轮.md 批次 6a（6a-2 的下一小步）。
+
+- **注入**：`search_browser_source` / `_run_browser_fetch` 新增 `storage_state`，Playwright 新建上下文时注入本人 cookie/localStorage；结构不完整时按未绑定处理，不影响检索。
+- **用户隔离**：浏览器结果缓存与 5 分钟冷却按用户 scope 隔离（键里只放 scope 哈希），避免把带权限的结果缓存给其他用户。
+- **失效检测**：带登录态仍被判 `login_required` → 来源状态打 `auth_expired`，并用**独立会话**把绑定标为 expired（不提交调用方事务）；智能体工具会回传"登录态失效，请重新绑定"提示。
+- **接入范围**：智能体 `search_web_papers`（读 ctx.db 取状态）、深度研究 `retrieve_evidence`（每次任务只读一次）、RAG `retrieve_context`（开启联网时读一次并透传各查询变体）、手动学术搜索 API/HTMX、问答"本地不足自动联网"补检索。
+- **验证**：ruff 全过；全量 pytest **884 passed / 1 skipped**（+6：注入+缓存隔离、失效标记/未绑定不标记、工具透传与提示、深度研究共享状态、RAG 透传）；真实浏览器冒烟：带 storage_state 调 X-MOL，返回 `blocked`（容器 IP/无头指纹被拦，符合既有认知），链路无异常。
+- **待续（6a-4）**：个人资料页"外部来源绑定"面板（截图流弹窗 + 状态/解绑按钮）+ 真 X-MOL 登录验收（含滑块）；若真登录后仍被 headless 拦截，再补 stealth 强化或如实提示。
+
 ## 2026-11-05 批次 6a-2：X-MOL 登录完成检测 + 登录态加密入库 + 状态/解绑接口
 
 来源：docs/PLAN-Agent体验完善第三轮.md 批次 6a（6a-1 的收尾）。

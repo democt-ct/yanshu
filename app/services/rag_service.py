@@ -21,6 +21,7 @@ from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
 from app.services import document_service, search_service
 from app.services.embedding_service import embed_text, embed_texts
+from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
 from app.services.http_client import get_async_client
 from app.services.rag_prompts import (  # noqa: F401 — 历史导入路径兼容
     CAPABILITY_PROMPT,
@@ -943,12 +944,23 @@ async def retrieve_wiki_pages(
 
 
 async def retrieve_web_papers(
-    query: str, limit: int = 3, research_direction: str | None = None
+    query: str,
+    limit: int = 3,
+    research_direction: str | None = None,
+    *,
+    storage_state: dict[str, Any] | None = None,
+    user_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
     """为 AI 问答检索最多三篇可核验的学术论文。"""
     try:
         try:
-            academic_papers = await _retrieve_academic(query, limit, research_direction)
+            academic_papers = await _retrieve_academic(
+                query,
+                limit,
+                research_direction,
+                storage_state=storage_state,
+                user_id=user_id,
+            )
         except Exception as exc:
             logger.warning("学术搜索异常: %s", exc)
             academic_papers = []
@@ -1091,15 +1103,33 @@ async def retrieve_full_document(
 
 
 async def _retrieve_academic(
-    query: str, limit: int = 3, research_direction: str | None = None
+    query: str,
+    limit: int = 3,
+    research_direction: str | None = None,
+    *,
+    storage_state: dict[str, Any] | None = None,
+    user_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
     """从统一学术搜索中取最相关的少量论文作为问答证据。"""
     results = await search_service.search_academic(
         query,
         limit=limit,
         direction=research_direction,
+        storage_state=storage_state,
+        user_id=user_id,
     )
     return results.get("papers", [])
+
+
+async def _load_xmol_storage_state(
+    db: AsyncSession, user_id: UUID
+) -> dict[str, Any] | None:
+    """读本人 X-MOL 登录态；失败按未绑定处理，不影响问答检索。"""
+    try:
+        return await load_storage_state(db, user_id=user_id, source=SOURCE_XMOL)
+    except Exception:
+        logger.warning("加载 X-MOL 登录态失败 user=%s", user_id, exc_info=True)
+        return None
 
 
 async def retrieve_context(
@@ -1232,6 +1262,11 @@ async def _retrieve_context_internal(
         if retrieval_status is not None:
             retrieval_status["embedding_degraded"] = True
 
+    # 本人 X-MOL 登录态只加载一次，供本次所有联网变体复用（未开启联网则不查）
+    xmol_storage_state = (
+        await _load_xmol_storage_state(db, user_id) if include_web else None
+    )
+
     async def _retrieve_for_query(
         q: str, qv: list[float]
     ) -> tuple[list[Any], list[Any], list[Any], list[dict[str, Any]]]:
@@ -1245,7 +1280,13 @@ async def _retrieve_context_internal(
         async with _retrieve_semaphore:
             web_task: asyncio.Task[list[dict[str, Any]]] | None = (
                 asyncio.ensure_future(
-                    retrieve_web_papers(q, limit=3, research_direction=research_direction)
+                    retrieve_web_papers(
+                        q,
+                        limit=3,
+                        research_direction=research_direction,
+                        storage_state=xmol_storage_state,
+                        user_id=user_id,
+                    )
                 )
                 if include_web
                 else None

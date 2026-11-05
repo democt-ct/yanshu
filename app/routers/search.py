@@ -17,6 +17,7 @@ from app.schemas.search import BookmarkCreate
 from app.services import search_service
 from app.services.browser_academic_search_service import get_browser_source_options
 from app.services.citation_export_service import annotate_citations
+from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
 from app.templating import templates
 
 logger = logging.getLogger(__name__)
@@ -68,7 +69,18 @@ async def _academic_results(
     time_range: str = "2y",
     browser_source: str | None = "x_mol",
     fresh: bool = False,
+    *,
+    db: AsyncSession | None = None,
+    user_id: object | None = None,
 ) -> dict:
+    storage_state = None
+    if db is not None and user_id is not None:
+        try:
+            storage_state = await load_storage_state(
+                db, user_id=user_id, source=SOURCE_XMOL
+            )
+        except Exception:
+            logger.warning("加载 X-MOL 登录态失败 user=%s", user_id)
     result = await search_service.search_academic(
         q,
         limit,
@@ -79,6 +91,8 @@ async def _academic_results(
         time_range=time_range,
         browser_source=browser_source,
         fresh=fresh,
+        storage_state=storage_state,
+        user_id=user_id,
     )
     # 引用格式导出（F1）：给每篇论文补 BibTeX / GB/T 7714 字段（卡片"引用"下拉用）
     annotate_citations(result.get("papers") or [])
@@ -98,12 +112,14 @@ async def search_api(
         default="x_mol", pattern="^(x_mol|baidu_xueshu|google_scholar_mirror|none)$"
     ),
     fresh: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
     """统一学术搜索 JSON 接口。"""
     return await _academic_results(
         q, limit, direction, only_top_venues, sources, search_mode, time_range,
         None if browser_source == "none" else browser_source, fresh,
+        db=db, user_id=current_user.id,
     )
 
 
@@ -129,6 +145,7 @@ async def search_htmx(
     results = await _academic_results(
         q, limit, direction, only_top_venues, sources, search_mode, time_range,
         effective_browser_source, fresh,
+        db=db, user_id=current_user.id,
     )
     return templates.TemplateResponse(
         request,

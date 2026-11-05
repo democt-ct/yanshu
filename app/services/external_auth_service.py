@@ -163,3 +163,17 @@ async def delete_auth(
     await db.commit()
     logger.info("external auth unbound user=%s source=%s", user_id, source)
     return True
+
+
+async def mark_expired_standalone(user_id: UUID) -> None:
+    """检索链路发现失效时用独立会话标记，避免提交调用方未完成的事务。
+
+    检索是"失败了也要继续"的路径：任何异常只记日志，不向上抛。
+    """
+    from app.database import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as db:
+            await mark_expired(db, user_id=user_id, source=SOURCE_XMOL)
+    except Exception:
+        logger.warning("external auth mark expired failed user=%s", user_id, exc_info=True)

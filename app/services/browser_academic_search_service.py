@@ -107,11 +107,19 @@ async def search_browser_academic_sources(
 
 
 async def search_browser_source(
-    source_id: str, query: str, *, limit: int, fresh: bool = False
+    source_id: str,
+    query: str,
+    *,
+    limit: int,
+    fresh: bool = False,
+    storage_state: dict[str, Any] | None = None,
+    cache_scope: str = "anon",
 ) -> BrowserSourceOutcome:
     """单来源浏览器检索：公开页免登录，结果进 Redis 缓存避免反复起 Chromium。
 
     被反爬/验证码/超时拦截时写 5 分钟本地冷却，期间不再为该来源启动浏览器。
+    `storage_state`（本人登录态）会注入浏览器上下文；缓存与冷却按用户隔离，
+    避免把带权限的结果缓存给其他用户。缓存键里只出现 scope 的哈希。
     """
     spec = BROWSER_SOURCES.get(source_id)
     if spec is None:
@@ -121,19 +129,22 @@ async def search_browser_source(
         return BrowserSourceOutcome(source_id, "not_configured", [])
 
     cache = get_search_cache()
-    cooldown_key = f"search:cooldown:browser:{source_id}"
+    scope = hashlib.sha256((cache_scope or "anon").encode("utf-8")).hexdigest()[:16]
+    cooldown_key = f"search:cooldown:browser:{source_id}:{scope}"
     if not fresh and await cache.get_json(cooldown_key):
         return BrowserSourceOutcome(source_id, "cooldown", [])
 
     cache_key = build_search_cache_key(
-        (f"browser:{source_id}:v1:limit{limit}",), query
+        (f"browser:{source_id}:v2:limit{limit}:scope{scope}",), query
     )
     if not fresh:
         cached = await cache.get_json(cache_key)
         if isinstance(cached, list):
             return BrowserSourceOutcome(source_id, "searched", cached)
 
-    outcome = await _run_browser_fetch(source_id, spec, query, limit=limit)
+    outcome = await _run_browser_fetch(
+        source_id, spec, query, limit=limit, storage_state=storage_state
+    )
     if outcome.status == "searched":
         ttl = (
             settings.search_cache_ttl_seconds
@@ -156,7 +167,12 @@ _REAL_CHROME_UA = (
 
 
 async def _run_browser_fetch(
-    source_id: str, spec: dict[str, Any], query: str, *, limit: int
+    source_id: str,
+    spec: dict[str, Any],
+    query: str,
+    *,
+    limit: int,
+    storage_state: dict[str, Any] | None = None,
 ) -> BrowserSourceOutcome:
     try:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -174,11 +190,18 @@ async def _run_browser_fetch(
                 args=["--disable-blink-features=AutomationControlled"],
             )
             try:
-                context = await browser.new_context(
-                    locale="zh-CN",
-                    user_agent=_REAL_CHROME_UA,
-                    viewport={"width": 1440, "height": 1024},
-                )
+                context_kwargs: dict[str, Any] = {
+                    "locale": "zh-CN",
+                    "user_agent": _REAL_CHROME_UA,
+                    "viewport": {"width": 1440, "height": 1024},
+                }
+                # 只有结构完整的 storage_state 才注入，避免坏数据让检索整体失败
+                if (
+                    isinstance(storage_state, dict)
+                    and isinstance(storage_state.get("cookies"), list)
+                ):
+                    context_kwargs["storage_state"] = storage_state
+                context = await browser.new_context(**context_kwargs)
                 await context.add_init_script(
                     "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
                 )

@@ -379,6 +379,7 @@ users ──1:N── documents ──1:N── document_chunks
 | updated_at        | TIMESTAMPTZ  | DEFAULT NOW()                      |                                        |
 
 > 加密密钥由 `SECRET_KEY` 经 HKDF-SHA256 派生，不单独配置；解绑即删行。
+> 检索时按 user_id 解密并注入浏览器上下文，结果缓存按用户隔离；带登录态仍被要求登录则标为 expired。
 
 ---
 

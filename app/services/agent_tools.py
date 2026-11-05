@@ -27,6 +27,7 @@ from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.models.note import Note
 from app.services.document_service import list_documents
+from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
 from app.services.rag_service import retrieve_context, retrieve_full_document
 from app.services.search_service import search_academic
 
@@ -232,8 +233,22 @@ async def _search_web_papers(
     """
     query = _clip(query, 500)
     limit = max(1, min(int(limit), 20))
+    storage_state: dict[str, Any] | None = None
+    try:
+        storage_state = await load_storage_state(
+            ctx.db, user_id=ctx.user_id, source=SOURCE_XMOL
+        )
+    except Exception:
+        logger.warning(
+            "加载 X-MOL 登录态失败 user=%s", ctx.user_id, exc_info=True
+        )
     result = await search_academic(
-        query, limit, time_range=time_range, only_top_venues=False
+        query,
+        limit,
+        time_range=time_range,
+        only_top_venues=False,
+        storage_state=storage_state,
+        user_id=ctx.user_id,
     )
     papers = result.get("papers") or []
     noisy = {"continue_in_source", "not_selected", "not_needed", "not_configured"}
@@ -242,12 +257,23 @@ async def _search_web_papers(
         for s in result.get("source_statuses") or []
         if s.get("status") not in noisy and s.get("status") != "searched"
     ]
+    expired = [
+        s["id"]
+        for s in result.get("source_statuses") or []
+        if s.get("auth_expired")
+    ]
     payload: dict[str, Any] = {
         "query": query,
         "papers": [summarize_paper(p) for p in papers],
         "source_contribution": result.get("source_contribution") or {},
     }
-    if unavailable:
+    if expired:
+        payload["auth_expired"] = expired
+        payload["quality_note"] = (
+            "已绑定的外部检索登录态失效，请在个人资料页重新绑定后再试；"
+            "本次结果可能只覆盖公开来源。"
+        )
+    elif unavailable:
         payload["unavailable_sources"] = unavailable
         payload["quality_note"] = (
             "部分检索来源当前不可用，结果可能偏少；如证据不足请考虑"

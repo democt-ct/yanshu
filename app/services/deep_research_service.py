@@ -28,6 +28,7 @@ from app.constants import STRICT_TOP_VENUES
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
 from app.services.agent_loop import AgentLLMError, chat_complete
+from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
 from app.services.rag_service import _stream_llm_with_retry, retrieve_context
 from app.services.search_service import search_academic, search_web_general
 from app.services.stop_signal_service import StopSignal
@@ -215,6 +216,16 @@ async def retrieve_evidence(
     started = time.perf_counter()
     semaphore = asyncio.Semaphore(2)  # 联网学术并发限 2，避免学术源限流
 
+    # 本人 X-MOL 登录态（6a-3）：只加载一次，三路公开检索共用
+    xmol_storage_state: dict[str, Any] | None = None
+    if include_papers:
+        try:
+            xmol_storage_state = await load_storage_state(
+                db, user_id=user_id, source=SOURCE_XMOL
+            )
+        except Exception:
+            logger.warning("加载 X-MOL 登录态失败 user=%s", user_id, exc_info=True)
+
     async def web_task(query: str) -> dict[str, Any]:
         async with semaphore:
             # 深度研究需要尽可能多的相关文献：不限顶刊顶会；时间范围由参数
@@ -222,6 +233,7 @@ async def retrieve_evidence(
             return await search_academic(
                 query, limit=10, direction=research_direction,
                 only_top_venues=False, time_range=time_range,
+                storage_state=xmol_storage_state, user_id=user_id,
             )
 
     async def general_task() -> list[dict[str, Any]]:

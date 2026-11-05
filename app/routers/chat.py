@@ -72,6 +72,7 @@ from app.services.external_auth_service import (
     SOURCE_XMOL,
     delete_auth,
     get_binding_status,
+    load_storage_state,
     save_storage_state,
 )
 from app.services.intent_service import (
@@ -2424,10 +2425,18 @@ async def _qa_event_stream_inner(
                 )
                 if top1 < settings.rag_web_trigger_score:
                     yield "data: [STATUS] 本地证据不足，正在联网补充检索...\n\n"
+                    try:
+                        trigger_storage_state = await load_storage_state(
+                            db, user_id=current_user.id, source=SOURCE_XMOL
+                        )
+                    except Exception:
+                        trigger_storage_state = None
                     web_papers = web_papers + await _retrieve_academic(
                         effective_retrieval_query,
                         limit=3,
                         research_direction=current_user.research_direction,
+                        storage_state=trigger_storage_state,
+                        user_id=current_user.id,
                     )
                     record(
                         recorder.steps,

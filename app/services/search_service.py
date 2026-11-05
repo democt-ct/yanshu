@@ -9,6 +9,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote_plus
+from uuid import UUID
 
 import httpx
 
@@ -46,6 +47,7 @@ from app.services.browser_academic_search_service import (
     search_browser_source,
 )
 from app.services.cache_service import build_search_cache_key, get_search_cache
+from app.services.external_auth_service import mark_expired_standalone
 from app.services.http_client import get_async_client
 from app.services.source_throttle import get_source_throttle
 from app.services.stop_words import get_common_stop_words
@@ -1723,11 +1725,15 @@ async def search_academic(
     time_range: str = "2y",
     browser_source: str | None = "x_mol",
     fresh: bool = False,
+    storage_state: dict[str, Any] | None = None,
+    user_id: UUID | None = None,
 ) -> dict[str, Any]:
     """统一学术搜索：返回结构化结果，或仅生成外部检索跳转入口。
 
     browser_source：免登录浏览器补充来源（默认 X-MOL），与结构化来源并行检索；
     结果不好时可切换（baidu_xueshu / google_scholar_mirror）后重搜。
+    storage_state：用户本人 X-MOL 登录态（6a-3），注入浏览器上下文并隔离缓存；
+    若带登录态仍被判定需要登录，按"登录态失效"标记并返回 auth_expired 状态。
     """
     academic_query = (await build_academic_queries(query))[0]
     if search_mode not in SEARCH_MODES:
@@ -1785,6 +1791,9 @@ async def search_academic(
     # 来源并行；换源重搜由 browser_source 参数显式控制。顶刊模式下浏览器记录
     # 缺 venue、不增加可信候选，跳过（状态标 not_needed）。
     browser_active = bool(browser_source) and not only_top_venues and browser_source_ready(browser_source)
+    browser_cache_scope = (
+        f"u:{user_id}" if storage_state and user_id else ("bound" if storage_state else "anon")
+    )
     # 网页快照旁路已按 PLAN 阶段 2.3 移除：自动抓 title+snippet 快照贡献极小、
     # 字段还弱（标 weak_source），却占用页预算；结构化来源 + 浏览器适配器已覆盖。
     # _search_public_academic_source 保留（有独立单测），供后续手动入口复用。
@@ -1806,7 +1815,12 @@ async def search_academic(
             _timed(
                 asyncio.wait_for(
                     search_browser_source(
-                        browser_source or "", academic_query, limit=min(limit, 8), fresh=fresh
+                        browser_source or "",
+                        academic_query,
+                        limit=min(limit, 8),
+                        fresh=fresh,
+                        storage_state=storage_state,
+                        cache_scope=browser_cache_scope,
                     ),
                     timeout=settings.academic_browser_timeout_seconds + 2,
                 ),
@@ -1878,15 +1892,19 @@ async def search_academic(
             )
         else:
             all_papers.extend(browser_outcome.papers)
-            source_statuses.append(
-                _source_state(
-                    browser_source or "",
-                    status=browser_outcome.status,
-                    count=len(browser_outcome.papers),
-                    label=browser_source_label(browser_source or ""),
-                    elapsed_ms=search_timings.get(browser_source or ""),
-                )
+            status_entry = _source_state(
+                browser_source or "",
+                status=browser_outcome.status,
+                count=len(browser_outcome.papers),
+                label=browser_source_label(browser_source or ""),
+                elapsed_ms=search_timings.get(browser_source or ""),
             )
+            # 带本人登录态仍被要求登录：视为绑定失效，标记并让上层提示重绑
+            if browser_outcome.status == "login_required" and storage_state:
+                status_entry["auth_expired"] = True
+                if user_id is not None:
+                    await mark_expired_standalone(user_id)
+            source_statuses.append(status_entry)
     elif browser_source and only_top_venues:
         source_statuses.append(
             _source_state(browser_source, status="not_needed", label=browser_source_label(browser_source))
