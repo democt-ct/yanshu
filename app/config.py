@@ -83,6 +83,9 @@ class Settings(BaseSettings):
     # 单源最坏白等 1.5s（原指数 2s+4s=6s）。服务端 Retry-After 仍优先尊重。
     search_max_retries: int = Field(default=1, alias="SEARCH_MAX_RETRIES")
     search_retry_base_wait: float = Field(default=1.5, alias="SEARCH_RETRY_BASE_WAIT")
+    # 上游 Retry-After 上限：超过该值直接放弃本次来源，防止 OpenAlex 之类
+    # 偶尔返回数小时等待时间把请求挂死。
+    search_retry_max_wait: float = Field(default=5.0, alias="SEARCH_RETRY_MAX_WAIT")
     # 来源级跨请求节流：同一外部来源在全局（跨用户、跨请求）层面的并发上限
     # 与两次请求启动的最小间隔。单次搜索内部的信号量只约束本次请求，叠加
     # 多用户/多轮 Agent 循环的请求风暴由这里兜住。

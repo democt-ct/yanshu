@@ -79,6 +79,7 @@
 
 - 链路现状（已核实）：X-MOL 默认浏览器源（含摘要+原文链接）、百度学术/谷歌镜像可换源；结构化源 OpenAlex/S2/Crossref/DBLP 并行；反爬被识别为 blocked/login_required 并冷却。agent 模式"检索→摘要→总结叙述→给原文地址"已具备（search_web_papers + 总结）。
 - 待验收：真实跑 3 条学生式问句（查文献→总结题目+摘要→原文链接）确认端到端文案。
+  - **进度（2026-11-05）**：3 条问句真跑通过（每条 5 篇、题目+原文链接齐全）；据此修复 Crossref 标题脏标签、补齐摘要回填（Crossref/OpenAlex 按 DOI）与 Retry-After 上限。摘要覆盖率约 2/3（剩余为出版商未存摘要）；X-MOL 摘要效果待 6a-4d 真登录验收。
 - 内置浏览器（ZCode 式）评估结论：
   - 网页版 v1 用 iframe 不可行（多数学术站点 X-Frame-Options 拒绝嵌套）
   - 可行路线：①站内"网页快照"（服务端 Playwright 截图流式返回，只对学术站点做只读浏览）②封装成桌面软件时用 Electron/WebView2/Tauri 内嵌真实浏览器，成本后置

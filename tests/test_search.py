@@ -5,16 +5,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.services.academic_sources import SearchApiError, _fetch_with_retry
 from app.services.search_service import (
     _merge_academic_papers,
     _normalize_cache_query,
     _parse_arxiv_xml,
     _source_state,
     _timed,
+    extract_search_keywords,
     search_crossref,
     search_dblp,
     search_papers,
     search_searxng,
+    translate_query_to_english,
 )
 
 ARXIV_SAMPLE_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -222,10 +225,11 @@ async def test_search_crossref_normalizes_verified_doi_record():
         "message": {
             "items": [{
                 "DOI": "10.1000/example",
-                "title": ["Verified paper"],
+                "title": ["<scp>RAG</scp>  &amp;  Verification"],
                 "author": [{"given": "Ada", "family": "Lovelace"}],
                 "published": {"date-parts": [[2025, 1, 1]]},
-                "container-title": ["Journal"],
+                "container-title": ["Journal &amp; Letters"],
+                "abstract": "<jats:p>Verified &amp; cleaned.</jats:p>",
                 "is-referenced-by-count": 12,
             }]
         }
@@ -238,6 +242,167 @@ async def test_search_crossref_normalizes_verified_doi_record():
     assert papers[0]["source"] == "crossref"
     assert papers[0]["url"] == "https://doi.org/10.1000/example"
     assert papers[0]["published_date"] == "2025"
+    # JATS/HTML 标签与实体必须清掉，标题不能带断行标签串
+    assert papers[0]["title"] == "RAG & Verification"
+    assert papers[0]["venue"] == "Journal & Letters"
+    assert papers[0]["abstract"] == "Verified & cleaned."
+
+
+@pytest.mark.asyncio
+async def test_search_papers_backfills_missing_abstract_from_crossref():
+    """缺摘要的 OpenAlex 记录按 DOI 批量查 Crossref 回填（批次6）。"""
+    cache = MagicMock()
+    cache.get_json = AsyncMock(return_value=None)
+    cache.set_json = AsyncMock()
+    paper = {
+        "source": "openalex",
+        "paper_id": "10.1000/gap",
+        "title": "Metal Surface Defect Detection with Transformers",
+        "authors": "A",
+        "abstract": "",
+        "published_date": "2025",
+        "url": "https://doi.org/10.1000/gap",
+    }
+    crossref_response = MagicMock()
+    crossref_response.raise_for_status.return_value = None
+    crossref_response.json.return_value = {
+        "message": {
+            "items": [
+                {
+                    "DOI": "10.1000/gap",
+                    "abstract": "<jats:p>Backfilled &amp; clean.</jats:p>",
+                }
+            ]
+        }
+    }
+    client = MagicMock()
+    client.get = AsyncMock(return_value=crossref_response)
+
+    with patch("app.services.search_service.get_search_cache", return_value=cache), patch(
+        "app.services.search_service.get_async_client", return_value=client
+    ), patch(
+        "app.services.search_service.build_academic_queries",
+        new=AsyncMock(return_value=["metal surface defect detection"]),
+    ), patch(
+        "app.services.search_service.search_openalex_multi_strategy",
+        new=AsyncMock(return_value=[paper]),
+    ), patch(
+        "app.services.search_service.search_semantic_scholar", new=AsyncMock(return_value=[])
+    ), patch(
+        "app.services.search_service.search_crossref", new=AsyncMock(return_value=[])
+    ), patch(
+        "app.services.search_service.search_dblp", new=AsyncMock(return_value=[])
+    ):
+        results = await search_papers("metal surface defect detection", limit=3)
+
+    assert results["papers"][0]["abstract"] == "Backfilled & clean."
+    params = client.get.await_args.kwargs["params"]
+    assert params["filter"] == "doi:10.1000/gap"
+    assert "abstract" in params["select"]
+
+
+@pytest.mark.asyncio
+async def test_search_papers_backfills_missing_abstract_from_openalex():
+    """Crossref 无摘要时再按 DOI 查 OpenAlex 的 inverted index（批次6）。"""
+    cache = MagicMock()
+    cache.get_json = AsyncMock(return_value=None)
+    cache.set_json = AsyncMock()
+    paper = {
+        "source": "crossref",
+        "paper_id": "10.1000/oa-gap",
+        "title": "Metal Surface Defect Detection Benchmark",
+        "authors": "A",
+        "abstract": "",
+        "published_date": "2025",
+        "url": "https://doi.org/10.1000/oa-gap",
+    }
+    crossref_response = MagicMock()
+    crossref_response.raise_for_status.return_value = None
+    crossref_response.json.return_value = {
+        "message": {"items": [{"DOI": "10.1000/oa-gap", "abstract": ""}]}
+    }
+    openalex_response = MagicMock()
+    openalex_response.raise_for_status.return_value = None
+    openalex_response.json.return_value = {
+        "results": [
+            {
+                "doi": "https://doi.org/10.1000/oa-gap",
+                "abstract_inverted_index": {
+                    "Metal": [0],
+                    "surface": [1],
+                    "defect": [2],
+                    "detection": [3],
+                },
+            }
+        ]
+    }
+    client = MagicMock()
+    client.get = AsyncMock(side_effect=[crossref_response, openalex_response])
+
+    with patch("app.services.search_service.get_search_cache", return_value=cache), patch(
+        "app.services.search_service.get_async_client", return_value=client
+    ), patch(
+        "app.services.search_service.build_academic_queries",
+        new=AsyncMock(return_value=["metal surface defect detection"]),
+    ), patch(
+        "app.services.search_service.search_openalex_multi_strategy",
+        new=AsyncMock(return_value=[paper]),
+    ), patch(
+        "app.services.search_service.search_semantic_scholar", new=AsyncMock(return_value=[])
+    ), patch(
+        "app.services.search_service.search_crossref", new=AsyncMock(return_value=[])
+    ), patch(
+        "app.services.search_service.search_dblp", new=AsyncMock(return_value=[])
+    ):
+        results = await search_papers("metal surface defect detection", limit=3)
+
+    assert results["papers"][0]["abstract"] == "Metal surface defect detection"
+    second_params = client.get.await_args_list[1].kwargs["params"]
+    assert second_params["filter"] == "doi:10.1000/oa-gap"
+
+
+@pytest.mark.asyncio
+async def test_huge_retry_after_fails_fast(monkeypatch):
+    """上游返回几小时的 Retry-After 时必须立即放弃，不能睡到请求超时。"""
+    response = MagicMock()
+    response.status_code = 429
+    response.headers = {"retry-after": "34681"}
+    response.request = MagicMock()
+    client = MagicMock()
+    client.get = AsyncMock(return_value=response)
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("app.services.academic_sources.asyncio.sleep", fake_sleep)
+    with pytest.raises(SearchApiError):
+        await _fetch_with_retry(
+            client, "https://api.openalex.org/works", source="OpenAlex"
+        )
+    # 只允许来源节流的小间隔，不能出现 34681s 的长睡眠
+    assert all(seconds < 0.1 for seconds in sleeps)
+
+
+@pytest.mark.asyncio
+async def test_llm_helpers_tolerate_missing_content():
+    """推理模型可能只返回 reasoning（content 缺失），检索辅助函数应回退而非抛 KeyError。"""
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        "choices": [{"message": {"reasoning_content": "thinking only"}}]
+    }
+    client = MagicMock()
+    client.post = AsyncMock(return_value=response)
+
+    with patch(
+        "app.services.search_service.get_async_client", return_value=client
+    ), patch(
+        "app.services.search_service.settings.llm_api_key", "test-key"
+    ):
+        assert await extract_search_keywords("金属表面缺陷检测缓存测试") is None
+        assert await translate_query_to_english("金属表面缺陷检测翻译测试") is None
 
 
 @pytest.mark.asyncio

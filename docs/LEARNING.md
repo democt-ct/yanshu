@@ -592,6 +592,11 @@ OpenAlex 默认 `search=keyword` + `cited_by_count:desc` 是全文模糊匹配�
 
 - 学术搜索的「准确性」不只是数据源问题，更是**查询语法、排序策略、过滤条件**的组合问题。
 - 外部 API 返回字段经常缺失，必须设计**回补机制**（fallback 到另一个 API 或本地知识），避免前端展示空白。
+- **Retry-After 必须设上限**：OpenAlex 匿名池实测返回过 `Retry-After: 34681`（≈9.6 小时），
+  原样尊重会把检索请求挂死。现在 `SEARCH_RETRY_MAX_WAIT`（默认 5s）之外直接放弃该来源；
+  补摘要这类旁路请求还要再套一层 `asyncio.wait_for` 硬超时。
+- **推理模型的 `content` 可能为空**：token 预算太小时只产出 reasoning，`json["choices"][0]["message"]["content"]`
+  会 KeyError。检索辅助函数统一按"空正文 = 本次 LLM 失败"回退，不把异常抛给主链路。
 
 ---
 

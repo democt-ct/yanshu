@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-11-05 批次6（第一批）：文献链路加固——摘要回填、标题清洗、限流上限
+
+来源：docs/PLAN-Agent体验完善第三轮.md 批次6；用 3 条学生式问句真跑后发现的问题。
+
+- **摘要回填（原计划项）**：`search_papers` 排名后对缺摘要论文按 DOI 批量补：先 Crossref（单请求），仍缺再查 OpenAlex inverted index（带 API Key）；最后保留原有 Semantic Scholar 标题回填（key 可用时）。补摘要请求带 8s 硬超时，失败不影响主结果。
+- **Crossref 标题清洗**：JATS/HTML 标签与实体（`<scp>RAG</scp>`、`&amp;`）统一去标签、反转义、压空白，标题不再显示成断行标签串。
+- **限流保护**：Retry-After 增加上限 `SEARCH_RETRY_MAX_WAIT`（默认 5s），超出直接放弃该来源。实测 OpenAlex 匿名池返回 34681s 等待，原逻辑会把检索挂死。
+- **推理模型兼容**：检索翻译/关键词抽取在 `content` 缺失（token 花在 reasoning）时按失败回退，修掉 `KeyError: 'content'`；max_tokens 120→600。
+- **验证**：ruff 全过；全量 pytest **891 passed / 1 skipped**（+4：DOI 回填、OpenAlex 回填、Retry-After 上限、空 content 回退）；3 条学生式问句真跑：每条 5 篇、题目+原文链接齐全，摘要覆盖约 2/3（剩余是出版商未存摘要且 OpenAlex 也无索引，S2 key 为占位符不可用）；X-MOL 仍被容器 IP/无头指纹拦截（待本人绑定后复验）。
+- **待续**：证据等级标注、"搜索中转补链接"（按需）；X-MOL 摘要效果需 6a-4d 真登录验收后才能评估。
+
 ## 2026-11-05 批次 6a-4：个人资料页绑定面板 + 远程登录弹窗（真登录验收待配合）
 
 来源：docs/PLAN-Agent体验完善第三轮.md 批次 6a（最后一步的 UI 部分）。

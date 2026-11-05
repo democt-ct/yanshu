@@ -24,6 +24,7 @@ PUBMED_EFETCH_URL,
 PUBMED_ESEARCH_URL,
 SEMANTIC_SCHOLAR_API_URL,
 SearchApiError,
+_clean_crossref_text,
 _dblp_article_url,
 _doi_resolver_url,
 _extract_retry_after,
@@ -653,6 +654,14 @@ async def search_papers(
         all_papers, keyword, limit=limit, top_venues=list(common_top_venues)
     )
 
+    # 摘要补全：OpenAlex/Crossref 常缺 abstract；先 DOI 批量查 Crossref，
+    # 仍缺的再按标题问 Semantic Scholar（S2 本轮已失败/冷却则跳过）。
+    if ranked:
+        ranked = await _backfill_missing_abstracts(
+            ranked,
+            allow_semantic_scholar=ss_status.get("status") == "searched",
+        )
+
     source_statuses = [openalex_status, ss_status, crossref_status, dblp_status]
     # 降级判定：任一来源未正常返回（failed/cooldown）即视为降级。降级结果只缓存
     # 短 TTL，来源恢复后能尽快重取新结果，杜绝“冷却恢复但缓存继续吐旧降级结果”。
@@ -915,6 +924,102 @@ async def _backfill_abstracts_with_semantic_scholar(
     return papers
 
 
+async def _backfill_missing_abstracts(
+    papers: list[dict[str, Any]],
+    *,
+    allow_semantic_scholar: bool = True,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """给缺摘要的论文补摘要（批次6）：先按 DOI 批量查 Crossref，再按标题问 S2。
+
+    只处理前 limit 篇，最多一次 Crossref 请求；任何失败都保留原样，
+    不让补摘要拖垮或中断主检索。结果直接写入 paper["abstract"]。
+    """
+    missing = [
+        paper for paper in papers[:limit]
+        if not str(paper.get("abstract") or "").strip()
+        or str(paper.get("abstract")).strip().lower() in ("null", "none")
+    ]
+    if not missing:
+        return papers
+
+    by_doi: dict[str, dict[str, Any]] = {}
+    for paper in missing:
+        doi = _normalize_doi(paper.get("doi") or paper.get("paper_id"))
+        if doi:
+            by_doi[doi.lower()] = paper
+
+    if by_doi:
+        try:
+            client = get_async_client()
+            response = await asyncio.wait_for(
+                _fetch_with_retry(
+                    client,
+                    CROSSREF_API_URL,
+                    params={
+                        "filter": "doi:" + ",".join(sorted(by_doi)),
+                        "select": "DOI,abstract",
+                        "rows": len(by_doi),
+                    },
+                    source="Crossref",
+                ),
+                timeout=8.0,
+            )
+            for item in response.json().get("message", {}).get("items", []) or []:
+                doi = (_normalize_doi(item.get("DOI")) or "").lower()
+                abstract = _clean_crossref_text(item.get("abstract"))
+                if doi and abstract and doi in by_doi:
+                    by_doi[doi]["abstract"] = abstract
+        except Exception as exc:  # noqa: BLE001 —— 补摘要失败不影响主结果
+            logger.debug("Crossref 摘要回填失败: %s", exc)
+
+    # Crossref 常有记录但出版商未存摘要；OpenAlex 的 inverted index 覆盖更全，
+    # 按 DOI 批量再查一次（单请求，主检索里的 OpenAlex 超时也不影响这里）。
+    remaining_doi = {
+        doi: paper for doi, paper in by_doi.items()
+        if not str(paper.get("abstract") or "").strip()
+    }
+    if remaining_doi:
+        try:
+            client = get_async_client()
+            openalex_params: dict[str, Any] = {
+                "filter": "doi:" + "|".join(sorted(remaining_doi)),
+                "select": "doi,abstract_inverted_index",
+                "per-page": len(remaining_doi),
+                "mailto": settings.openalex_mailto,
+            }
+            # 补摘要也走 API Key：匿名池会被限流到几小时（实测 Retry-After 34681s）
+            if settings.openalex_api_key:
+                openalex_params["api_key"] = settings.openalex_api_key
+            response = await asyncio.wait_for(
+                _fetch_with_retry(
+                    client,
+                    OPENALEX_API_URL,
+                    params=openalex_params,
+                    source="OpenAlex",
+                ),
+                timeout=8.0,
+            )
+            for item in response.json().get("results", []) or []:
+                doi = (_normalize_doi(item.get("doi")) or "").lower()
+                abstract = _reconstruct_abstract_from_inverted_index(
+                    item.get("abstract_inverted_index")
+                )
+                if doi and abstract and doi in remaining_doi:
+                    remaining_doi[doi]["abstract"] = abstract
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("OpenAlex 摘要回填失败: %s", exc)
+
+    if allow_semantic_scholar:
+        remaining = [
+            paper for paper in missing
+            if not str(paper.get("abstract") or "").strip()
+        ]
+        if remaining:
+            await _backfill_abstracts_with_semantic_scholar(remaining, limit=5)
+    return papers
+
+
 def _venue_key(venue: str) -> str:
     """生成稳定的 venue 比较键，忽略年份、标点和论文集前缀。"""
     key = venue.casefold()
@@ -969,6 +1074,18 @@ def _match_venue(venue: str, top_venues: list[str]) -> bool:
 _TRANSLATE_CACHE: dict[str, list[str]] = {}
 
 
+async def _llm_response_text(response: Any) -> str:
+    """读取 OpenAI 兼容响应的正文；推理模型可能只给 reasoning，content 为空。
+
+    content 缺失时返回空串，调用方按"本次 LLM 失败"处理，避免 None 进入后续解析。
+    """
+    data = response.json()
+    choices = data.get("choices") or []
+    message = (choices[0] or {}).get("message") or {} if choices else {}
+    content = message.get("content")
+    return content if isinstance(content, str) else ""
+
+
 async def translate_query_to_english(keyword: str) -> list[str] | None:
     """用 LLM 把中文研究主题翻译为英文学术检索短语（2~3 个变体）。
 
@@ -1001,12 +1118,12 @@ async def translate_query_to_english(keyword: str) -> list[str] | None:
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "temperature": 0.0,
-                "max_tokens": 400,
+                "max_tokens": 600,
             },
             timeout=15.0,
         )
         resp.raise_for_status()
-        content = strip_think_tags(resp.json()["choices"][0]["message"]["content"])
+        content = strip_think_tags(await _llm_response_text(resp))
         queries = [
             q.strip()
             for q in content.splitlines()
@@ -1064,12 +1181,12 @@ async def extract_search_keywords(query: str) -> list[str] | None:
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "temperature": 0.0,
-                "max_tokens": 120,
+                "max_tokens": 600,
             },
             timeout=15.0,
         )
         resp.raise_for_status()
-        content = strip_think_tags(resp.json()["choices"][0]["message"]["content"])
+        content = strip_think_tags(await _llm_response_text(resp))
         terms: list[str] = []
         for line in content.splitlines():
             term = _re.sub(r"^[\d\s.、)·\-*]+", "", line.strip()).strip().strip(".").lower()

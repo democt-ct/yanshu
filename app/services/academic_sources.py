@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import html
 import logging
 import re
 from datetime import UTC, datetime
@@ -103,9 +104,24 @@ async def _fetch_with_retries(
             if response.status_code == 429:
                 # 固定短退避（PLAN 阶段 2.1）：服务端给了 Retry-After 就尊重它，
                 # 否则固定 base_wait，不再指数翻倍——一次 429 白等 6 秒不可接受。
+                # 但上游偶尔返回几小时的 Retry-After（实测 OpenAlex 34681s），
+                # 超过上限时直接放弃该来源，绝不能睡到请求超时。
                 default_wait = settings.search_retry_base_wait
                 wait = _extract_retry_after(response, default_wait)
                 last_retry_after = wait
+                if wait > settings.search_retry_max_wait:
+                    logger.warning(
+                        "%s 要求等待 %.0fs，超过上限 %.0fs，本次放弃该来源",
+                        source,
+                        wait,
+                        settings.search_retry_max_wait,
+                    )
+                    raise SearchApiError(
+                        source,
+                        "来源限流等待时间过长，已跳过本次检索",
+                        is_rate_limit=True,
+                        retry_after=wait,
+                    )
                 logger.warning(
                     "%s 返回 429，等待 %.1fs 后重试（attempt %d/%d）",
                     source,
@@ -322,6 +338,19 @@ async def search_semantic_scholar(keyword: str, limit: int = 10) -> list[dict[st
 
     return papers
 
+_CROSSREF_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _clean_crossref_text(value: Any) -> str:
+    """Crossref 字段常混入 JATS/HTML 标签与实体（如 <scp>RAG</scp>、&amp;）。
+
+    统一反转义、去标签并压缩空白，避免标题在前端显示成断行标签串。
+    """
+    text = html.unescape(str(value or ""))
+    text = _CROSSREF_HTML_TAG_RE.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 async def search_crossref(keyword: str, limit: int = 10) -> list[dict[str, Any]]:
     """Search Crossref's public metadata API for verified publication records."""
     client = get_async_client()
@@ -336,7 +365,7 @@ async def search_crossref(keyword: str, limit: int = 10) -> list[dict[str, Any]]
     papers: list[dict[str, Any]] = []
     for item in (response.json().get("message", {}).get("items", []) or []):
         doi = item.get("DOI") or ""
-        title = (item.get("title") or [""])[0]
+        title = _clean_crossref_text((item.get("title") or [""])[0])
         authors = ", ".join(
             " ".join(filter(None, (author.get("given"), author.get("family"))))
             for author in item.get("author", [])
@@ -345,10 +374,10 @@ async def search_crossref(keyword: str, limit: int = 10) -> list[dict[str, Any]]
         year = str(date_parts[0]) if date_parts else ""
         papers.append({
             "source": "crossref", "paper_id": doi, "title": title, "authors": authors,
-            "abstract": re.sub(r"<[^>]+>", "", item.get("abstract") or ""),
+            "abstract": _clean_crossref_text(item.get("abstract")),
             "doi": _normalize_doi(doi),
             "url": _doi_resolver_url(doi) or item.get("URL", ""), "published_date": year,
-            "venue": (item.get("container-title") or [""])[0],
+            "venue": _clean_crossref_text((item.get("container-title") or [""])[0]),
             "cited_by_count": item.get("is-referenced-by-count", 0) or 0,
         })
     return papers
