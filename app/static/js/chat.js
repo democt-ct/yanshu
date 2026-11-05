@@ -114,6 +114,53 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
+    // 会话侧栏：搜索过滤 + 重命名（双击标题 → 弹窗输入 → POST /rename）
+    (function bindConvExtras() {
+        var convHeader = document.querySelector('.conv-header');
+        if (convHeader && !document.getElementById('conv-search')) {
+            var search = document.createElement('input');
+            search.type = 'search';
+            search.id = 'conv-search';
+            search.className = 'conv-search';
+            search.placeholder = '搜索会话…';
+            convHeader.parentNode.insertBefore(search, convHeader.nextSibling);
+            search.addEventListener('input', function () {
+                var kw = this.value.trim().toLowerCase();
+                document.querySelectorAll('#conv-list .conv-item-wrapper').forEach(function (el) {
+                    var text = (el.textContent || '').toLowerCase();
+                    el.style.display = !kw || text.indexOf(kw) !== -1 ? '' : 'none';
+                });
+            });
+        }
+        var list = document.getElementById('conv-list');
+        if (list && !list.dataset.renameBound) {
+            list.dataset.renameBound = '1';
+            list.addEventListener('dblclick', function (e) {
+                var item = e.target.closest('.conv-item');
+                if (!item) return;
+                var convId = (item.getAttribute('href') || '').split('conversation_id=')[1];
+                if (!convId) return;
+                var current = (item.querySelector('.conv-title-text') || {}).textContent || '';
+                var next = window.prompt('重命名会话：', current.trim());
+                if (!next || !next.trim() || next.trim() === current.trim()) return;
+                var body = new URLSearchParams();
+                body.append('title', next.trim());
+                fetch('/chat/conversations/' + convId + '/rename', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: body.toString(),
+                }).then(function (resp) {
+                    if (resp.ok) {
+                        var span = item.querySelector('.conv-title-text');
+                        if (span) span.textContent = next.trim();
+                    } else if (window.showToast) {
+                        window.showToast('重命名失败', 'error');
+                    }
+                });
+            });
+        }
+    })();
+
     function collapseConvPanel() {
         if (chatConvPanel) chatConvPanel.classList.add('collapsed');
         try { localStorage.setItem('convCollapsed', '1'); } catch (e) { /* 隐私模式 */ }
@@ -225,6 +272,57 @@ document.addEventListener('DOMContentLoaded', function () {
         // 同步更新右侧参考资料栏（有引用才自动打开"参考资料"tab）
         renderRightbar(citations);
         rightPanelEnsureOpen('docs');
+    }
+
+    // 引用角标：回答里的 [n] → 可悬停 <sup>（标题来自引用列表；代码块内不处理）
+    function linkifyCitationMarks(root, citations) {
+        if (!root || !citations || !citations.length) return;
+        var titleByNum = {};
+        citations.forEach(function (c) {
+            if (c && c.number != null) titleByNum[String(c.number)] = c.title || '';
+        });
+        var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+        var targets = [];
+        while (walker.nextNode()) {
+            var node = walker.currentNode;
+            if (!node.nodeValue || !/\[\d+\]/.test(node.nodeValue)) continue;
+            var el = node.parentNode;
+            if (!el || /^(PRE|CODE|A)$/.test(el.nodeName)) continue;
+            targets.push(node);
+        }
+        targets.forEach(function (node) {
+            var frag = document.createDocumentFragment();
+            var last = 0;
+            var re = /\[(\d+)\]/g;
+            var m;
+            while ((m = re.exec(node.nodeValue)) !== null) {
+                if (m.index > last) {
+                    frag.appendChild(document.createTextNode(node.nodeValue.slice(last, m.index)));
+                }
+                var sup = document.createElement('sup');
+                sup.className = 'cite-ref';
+                sup.textContent = m[1];
+                if (titleByNum[m[1]]) sup.title = titleByNum[m[1]];
+                frag.appendChild(sup);
+                last = m.index + m[0].length;
+            }
+            if (last < node.nodeValue.length) {
+                frag.appendChild(document.createTextNode(node.nodeValue.slice(last)));
+            }
+            node.parentNode.replaceChild(frag, node);
+        });
+    }
+
+    // 表格容器：加横向滚动包裹（宽表不撑破气泡）
+    function wrapTables(root) {
+        if (!root) return;
+        root.querySelectorAll('table').forEach(function (table) {
+            if (table.parentNode && table.parentNode.classList && table.parentNode.classList.contains('table-wrap')) return;
+            var wrap = document.createElement('div');
+            wrap.className = 'table-wrap';
+            table.parentNode.insertBefore(wrap, table);
+            wrap.appendChild(table);
+        });
     }
 
     // 产物下载卡（PPT/图表等 run_code 产物）：文件名+大小+下载链接，全部走 textContent 防注入
@@ -843,15 +941,13 @@ document.addEventListener('DOMContentLoaded', function () {
             return '模型：' + (gm.model || '—') + '；模式：' + (gm.answer_mode || '—');
         }
         if (info.phase === 'agent' && info.meta) {
-            // 智能体工具行：耗时/结果数/参数摘要（摘要已在行首，正文放补充明细）
+            // 智能体工具行：参数摘要/结果数/轮次（耗时已上摘要行）
             var am = info.meta;
-            if (am.tool && am.ms != null) {
-                var bits = ['耗时 ' + am.ms + 'ms'];
-                if (am.result_count != null) bits.push('结果 ' + am.result_count + ' 条');
-                if (am.round) bits.push('第 ' + am.round + ' 轮');
-                return bits.join(' · ');
-            }
-            return '';
+            var bits = [];
+            if (am.args_summary) bits.push('参数：' + am.args_summary);
+            if (am.result_count != null) bits.push('结果 ' + am.result_count + ' 条');
+            if (am.round) bits.push('第 ' + am.round + ' 轮');
+            return bits.join(' · ');
         }
         return '';
     }
@@ -909,7 +1005,10 @@ document.addEventListener('DOMContentLoaded', function () {
             row.appendChild(summary);
             // 深度研究阶段保留正文（来源/证据构成，原有行为）；快速问答保持
             // 原始单行——不做前端二次加工，逐步详情在观测页看
-            if (['planning', 'planned', 'retrieving', 'retrieved', 'writing'].indexOf(info.phase || '') !== -1) {
+            if (
+                ['planning', 'planned', 'retrieving', 'retrieved', 'writing'].indexOf(info.phase || '') !== -1 ||
+                isAgent
+            ) {
                 var body = document.createElement('div');
                 body.className = 'chat-research-step-body';
                 row.appendChild(body);
@@ -922,6 +1021,11 @@ document.addEventListener('DOMContentLoaded', function () {
         row.classList.add(statusClass);
         var rowSummary = row.querySelector('summary');
         var text = phasePrefix + (info.detail || '处理中…');
+        if (isAgent && info.meta && info.meta.ms != null) {
+            text += ' · ' + (info.meta.ms >= 1000
+                ? (Math.round(info.meta.ms / 100) / 10) + 's'
+                : info.meta.ms + 'ms');
+        }
         // 后端 detail 已带状态符（✔/✕）时不重复加，避免 "✔✔"
         if (statusClass === 'done' && text.indexOf('✔') !== 0) text = '✔ ' + text;
         else if (statusClass === 'failed' && text.indexOf('✕') !== 0) text = '✕ ' + text;
@@ -1934,6 +2038,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     // 澄清气泡场景（answerText 为空）保留气泡，仅补运行指标
                     if (assistant && !(clarifyRendered && !answerText)) {
                         assistant.content.innerHTML = renderMarkdown(answerText + '\n\n');
+                        linkifyCitationMarks(assistant.content, pendingCitations);
+                        wrapTables(assistant.content);
                         highlightCode(assistant.msgDiv);
                         renderMathIn(assistant.content);
                     }

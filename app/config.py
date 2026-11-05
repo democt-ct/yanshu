@@ -289,7 +289,8 @@ class Settings(BaseSettings):
     sandbox_token: str = Field(default="", alias="SANDBOX_TOKEN")
 
     # 聊天 Agent（PLAN 模块 C）：聊天场景比评测（240s）收紧的执行预算，.env 可调
-    agent_max_rounds: int = Field(default=6, alias="AGENT_MAX_ROUNDS")
+    # 轮数 6→8（2026-11-05 实测：技能/PPT 类任务 7/11 顶格 6 轮；时间预算不变）
+    agent_max_rounds: int = Field(default=8, alias="AGENT_MAX_ROUNDS")
     agent_total_budget_s: float = Field(default=180.0, alias="AGENT_TOTAL_BUDGET_S")
     # 自动升级（PLAN 模块 D）：快速问答命中升级信号时自动切换 Agent；关闭后回纯手动
     agent_auto_escalate_enabled: bool = Field(

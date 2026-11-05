@@ -2027,6 +2027,22 @@ async def _agent_event_stream(
         artifacts = _agent_artifacts_from_tool_results(
             result.tool_results if result else []
         )
+        # 引用编号卫生（第三轮批次1）：回答里的 [n] 超出引用数量时观测标异常
+        if citations:
+            used = {int(n) for n in _re.findall(r"\[(\d+)\]", final_text)}
+            if used and max(used) > len(citations):
+                record(
+                    recorder.steps if recorder is not None else [],
+                    "citation_gate",
+                    0,
+                    status="degraded",
+                    used_max=max(used),
+                    available=len(citations),
+                )
+                logger.warning(
+                    "agent citation mismatch user=%s used_max=%d available=%d",
+                    current_user.id, max(used), len(citations),
+                )
         # 成本观测（批次3）：全循环 LLM token 用量进观测（先可见不设限）
         usage = getattr(result, "usage", None) or {}
         if usage:
@@ -3029,6 +3045,22 @@ async def confirm_tool_execution(
         current_user.id, request_id, seq, allow,
     )
     return Response(status_code=204)
+
+
+@router.post("/conversations/{conversation_id}/rename")
+async def rename_conversation(
+    conversation_id: UUID,
+    title: str = Form(..., min_length=1, max_length=200),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """会话重命名（侧栏重命名入口）。"""
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    conversation.title = title.strip()[:200]
+    await db.commit()
+    return {"ok": True, "title": conversation.title}
 
 
 @router.post("/conversations/{conversation_id}/ask")
