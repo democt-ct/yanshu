@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-11-06 批次5：Agent 轮次重构——不设硬轮数，三重止损 + 分层工具超时
+
+来源：docs/PLAN-Agent体验完善第三轮.md 批次5（用户拍板"轮次不应硬性受限"；数值授权 AI 拍板）。
+
+- **数值**：墙钟预算 180s→**300s**（`AGENT_TOTAL_BUDGET_S`）；`AGENT_MAX_ROUNDS` 8→**100**，语义改为"防实现 bug 的安全天花板"，不再是业务限制；新增 `AGENT_TOTAL_TOKEN_BUDGET`＝**40 万**（prompt+completion 合计）。三者 .env 可覆盖。
+- **循环检测**：同工具+同参数在最近 6 步内第 3 次出现 → 该次调用不执行（不烧预算）、按结构化失败回喂，工具被收走（后续轮模型不可见），并注入"请换策略或直接作答"。
+- **Token 止损**：用量到上限即收工具只许作答，`stopped_reason=token_budget_forced`；时间止损文案同步区分时间/Token。
+- **分层工具超时**：由 ToolSpec 声明——search_knowledge 20s、search_web_papers 30s（含浏览器源）、list/export/read_artifact 15s、save_note/save_to_library 20s、read_document/run_code 60s、ask_user 190s（等待用户 180s+余量）；未声明的回退 1/3 总时间。PPT 类 120s 暂缓（沙箱内核超时上限 30s，放宽需改沙箱配置，另行拍板）。
+- **观测**：message.meta 落 `rounds_used`/`stopped_reason`/`tokens`/`disabled_tools`；系统提示词明示"预算见底会被要求直接作答、用户可随时停止"。
+- **验证**：ruff 全过；全量 pytest **894 passed / 1 skipped**（+3：循环检测拦截与收走、token 止损、分层超时声明）；旧"1/3 兜底"测试改为打桩无声明超时后复验通过。已重启 app 生效。
+
 ## 2026-11-05 批次6（第一批）：文献链路加固——摘要回填、标题清洗、限流上限
 
 来源：docs/PLAN-Agent体验完善第三轮.md 批次6；用 3 条学生式问句真跑后发现的问题。

@@ -75,6 +75,8 @@
 2. **分层工具超时**：快工具（检索/列表）≤20s；长工具（run_code/精读）单独声明 timeout（run_code 60s、PPT 生成类 120s），由 ToolSpec 携带而非全局 1/3
 3. 观测：每任务记录 rounds_used / tokens / stopped_reason 三件套，"轮数耗尽"改为"检测到循环/预算耗尽"
 
+**进度（2026-11-06 已实现，数值由用户授权 AI 拍板）**：墙钟 **300s**、轮数无硬上限（安全天花板 100 轮防实现 bug）、Token 总量上限 **40 万**（prompt+completion 合计，`AGENT_TOTAL_TOKEN_BUDGET`）；循环检测=同工具同参 6 步内第 3 次直接拦截执行并收走该工具；分层超时=检索类 15-30s / run_code·精读 60s / ask_user 190s（PPT 类 120s 暂缓——沙箱内核超时上限 30s，放宽需另改沙箱配置）；观测 meta 落 rounds_used/disabled_tools/tokens/stopped_reason（新增 token_budget_forced）。894 passed。
+
 ## 批次 6 · 文献链路验收 + 内置浏览器评估（待实现）
 
 - 链路现状（已核实）：X-MOL 默认浏览器源（含摘要+原文链接）、百度学术/谷歌镜像可换源；结构化源 OpenAlex/S2/Crossref/DBLP 并行；反爬被识别为 blocked/login_required 并冷却。agent 模式"检索→摘要→总结叙述→给原文地址"已具备（search_web_papers + 总结）。

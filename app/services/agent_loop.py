@@ -11,8 +11,8 @@
 - 工具调用失败：execute_tool 折叠为 {"error": ...} 回喂模型，模型可自行
   改道；连续 2 轮全部工具失败 → 注入 system 指引要求停止重试；
 - 模型编造不存在的工具/坏 JSON 参数：execute_tool 返回结构化错误，同上回喂；
-- 轮数耗尽 / 时间预算见底：强制进入"只许作答"的总结轮（不带工具清单），
-  总结轮失败 → 抛 AgentLLMError；
+- 时间预算见底 / Token 总量耗尽 / 同参数重复调用（循环检测）：收走工具只许
+  作答；安全轮数天花板（防实现 bug 的兜底，非业务限制）兜住极端情况；
 - 预算用尽时总结轮也无法进行：final_text 为空，stopped_reason 如实记录。
 """
 
@@ -44,6 +44,10 @@ RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 # 回喂模型的单条工具结果上限：超限降级为预览并显式告知，绝不无提示腰斩
 # （模型必须知道证据被截断了，否则会把半篇论文当完整证据）。
 TOOL_MESSAGE_MAX_CHARS = 12000
+# 循环检测（批次5）：同工具+同参数在最近 LOOP_WINDOW 步内出现 ≥ LOOP_THRESHOLD
+# 次 → 本次调用直接拒绝执行、收走该工具并提示换策略（批次5 用户拍板方向）。
+LOOP_WINDOW = 6
+LOOP_THRESHOLD = 3
 
 
 class AgentLLMError(Exception):
@@ -59,9 +63,12 @@ class AgentLoopResult:
     messages: list[dict[str, Any]] = field(default_factory=list)
     rounds_used: int = 0
     stopped_reason: str = "final_answer"
-    # final_answer / rounds_exhausted / budget_forced / llm_error
+    # final_answer / budget_forced（时间）/ token_budget_forced /
+    # rounds_exhausted（安全天花板）/ budget_exceeded / llm_error
     tool_results: list[dict[str, Any]] = field(default_factory=list)
     llm_error: str | None = None
+    # 循环检测收走的工具（观测用；模型后续轮看不到它们）
+    disabled_tools: list[str] = field(default_factory=list)
     # 成本观测（PLAN-PPT 批次3）：全循环 LLM 用量累计 {"prompt_tokens", "completion_tokens"}
     usage: dict[str, int] = field(default_factory=dict)
 
@@ -171,8 +178,8 @@ async def run_agent_loop(
     system_prompt: str,
     user_message: str,
     tool_names: list[str],
-    max_rounds: int = 6,
-    total_budget_s: float = 240.0,
+    max_rounds: int | None = None,
+    total_budget_s: float | None = None,
     max_tokens: int = 8192,
     on_step: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
     before_tool: Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[bool]] | None = None,
@@ -186,6 +193,11 @@ async def run_agent_loop(
     本函数不向调用方抛 LLM 失败：AgentLLMError 在循环内捕获并记录在
     result.llm_error，已产生的工具轨迹完整保留，供调用方降级使用。
 
+    轮次语义（批次5，用户拍板"轮次不应硬性受限"）：不设业务轮数上限，
+    用三重止损兜底——墙钟预算（到点只许作答）、Token 总量上限（到量只许
+    作答）、循环检测（同参数重复调用收走工具）。`max_rounds` 仅作防实现
+    bug 的安全天花板，缺省读配置（默认 100）。
+
     on_step：工具开始/结束时回调当前轨迹快照（供前端轮询实时展示进度）；
     回调自身的异常只记日志，绝不影响循环。
 
@@ -196,6 +208,10 @@ async def run_agent_loop(
     从总预算时钟中扣除（用户思考不烧执行预算）。
     """
     started = time.perf_counter()
+    settings = get_settings()
+    # None = 跟随配置（安全天花板 / 墙钟预算）；显式传参用于评测对照
+    safety_rounds = int(max_rounds) if max_rounds else int(settings.agent_max_rounds)
+    budget_s = float(total_budget_s) if total_budget_s else float(settings.agent_total_budget_s)
     result = AgentLoopResult(final_text="")
     usage_sink = {"prompt_tokens": 0, "completion_tokens": 0}
     tools = _tool_payload(tool_names)
@@ -214,17 +230,22 @@ async def run_agent_loop(
 
     all_tools_failed_streak = 0
     budget_forced = False
+    budget_reason = "time"  # time | token
     summary_forced = False
+    # 循环检测状态：最近调用签名窗口 + 已收走的工具 + 已提示过的工具
+    recent_call_sigs: list[str] = []
+    disabled_tools: set[str] = set()
+    loop_notified: set[str] = set()
 
     def elapsed_s() -> float:
         paused = pause_tracker.get("total", 0.0) if pause_tracker else 0.0
         return time.perf_counter() - started - paused
 
-    for round_no in range(1, max_rounds + 1):
+    for round_no in range(1, safety_rounds + 1):
         result.rounds_used = round_no
         # 总时长硬上限：到点立即停手，不再调用 LLM（由调用方降级出结果），
         # 保证用户等待时间有明确上界。
-        if elapsed_s() >= total_budget_s:
+        if elapsed_s() >= budget_s:
             result.stopped_reason = "budget_exceeded"
             logger.info(
                 "agent_loop user=%s budget_exceeded rounds=%d steps=%d elapsed=%.0fs",
@@ -234,16 +255,20 @@ async def run_agent_loop(
                 elapsed_s(),
             )
             break
-        if not budget_forced and total_budget_s - elapsed_s() <= BUDGET_FORCED_REMAINING_S:
+        if not budget_forced and budget_s - elapsed_s() <= BUDGET_FORCED_REMAINING_S:
             # 时间预算见底：收走工具，只允许作答
             budget_forced = True
+            budget_reason = "time"
             messages.append(
                 {
                     "role": "system",
                     "content": "时间预算即将耗尽，请立即基于已有信息输出最终结果，不要再调用工具。",
                 }
             )
-        use_tools = None if budget_forced else tools
+        use_tools = None if budget_forced else [
+            tool for tool in tools
+            if tool["function"]["name"] not in disabled_tools
+        ]
 
         try:
             message = await chat_complete(
@@ -262,6 +287,19 @@ async def run_agent_loop(
             )
             return result
         messages.append(message)
+
+        # Token 总量止损（批次5）：prompt+completion 合计到量即收工具只许作答，
+        # 防单次任务烧穿；不影响已经在途的这一轮工具结果回喂。
+        total_tokens = usage_sink["prompt_tokens"] + usage_sink["completion_tokens"]
+        if not budget_forced and total_tokens >= int(settings.agent_total_token_budget):
+            budget_forced = True
+            budget_reason = "token"
+            messages.append(
+                {
+                    "role": "system",
+                    "content": "Token 预算已耗尽，请立即基于已有信息输出最终结果，不要再调用工具。",
+                }
+            )
         calls = message.get("tool_calls") or []
 
         # 预算见底轮模型仍幻觉 tool_calls（实测 MiniMax 推理模型偶发）：
@@ -270,31 +308,38 @@ async def run_agent_loop(
         # 把剩余预算留给作答。
         if calls and budget_forced:
             logger.info(
-                "agent_loop user=%s budget_forced_tool_calls_ignored rounds=%d tools=%d",
+                "agent_loop user=%s budget_forced_tool_calls_ignored rounds=%d tools=%d reason=%s",
                 ctx.user_id,
                 result.rounds_used,
                 len(calls),
+                budget_reason,
             )
             messages.append(
                 {
                     "role": "system",
-                    "content": "时间预算已耗尽，本次工具调用被拒绝。请立即基于已有信息输出最终结果。",
+                    "content": (
+                        "Token 预算已耗尽" if budget_reason == "token" else "时间预算已耗尽"
+                    )
+                    + "，本次工具调用被拒绝。请立即基于已有信息输出最终结果。",
                 }
             )
             continue
 
         if not calls:
             result.final_text = str(message.get("content") or "")
-            result.stopped_reason = (
-                "budget_forced" if budget_forced else "final_answer"
-            )
+            if budget_forced:
+                result.stopped_reason = (
+                    "token_budget_forced" if budget_reason == "token" else "budget_forced"
+                )
+            else:
+                result.stopped_reason = "final_answer"
             break
 
         round_ok = False
         # 并行执行本轮全部工具调用（PLAN 阶段 4.2）：结果必须按 tool_call_id
         # 严格回喂——按原始 calls 顺序组装 tool 消息，保证每个结果只回给它
         # 自己的调用，杜绝"题目与摘要混淆"式的错配。
-        parsed_calls: list[tuple[dict[str, Any], str, dict[str, Any], dict[str, Any]]] = []
+        parsed_calls: list[tuple[dict[str, Any], str, dict[str, Any], dict[str, Any], bool]] = []
         for call in calls:
             function = call.get("function", {}) or {}
             name = str(function.get("name") or "")
@@ -305,6 +350,13 @@ async def run_agent_loop(
                     arguments = {"_error": "arguments must be a JSON object"}
             except json.JSONDecodeError:
                 arguments = {"_error": f"arguments is not valid JSON: {raw_args[:120]}"}
+            # 循环检测：同工具+同参数在窗口内已出现 ≥2 次 → 本次是第 3 次，
+            # 拒绝执行并收走该工具（先判后记，当前签名计入后续窗口）。
+            signature = f"{name}|{json.dumps(arguments, sort_keys=True, ensure_ascii=False)[:400]}"
+            is_repeat = recent_call_sigs[-LOOP_WINDOW:].count(signature) >= LOOP_THRESHOLD - 1
+            recent_call_sigs.append(signature)
+            if is_repeat:
+                disabled_tools.add(name)
             step = {
                 "idx": len(result.steps) + 1,
                 "round": round_no,
@@ -314,22 +366,53 @@ async def run_agent_loop(
                 "args_summary": _args_summary(arguments),
             }
             result.steps.append(step)
-            parsed_calls.append((call, name, arguments, step))
+            parsed_calls.append((call, name, arguments, step, is_repeat))
         if len(parsed_calls) > 1:
             await emit()  # 一次播报整组并行调用
 
-        # 单工具预算（PLAN 阶段 4.3）：最多占 1/3 总时间，防慢工具吃光预算
-        tool_deadline_s = max(1.0, total_budget_s / 3.0)
+        for repeat_name in {
+            name for (_c, name, _a, _s, is_repeat) in parsed_calls if is_repeat
+        }:
+            if repeat_name not in loop_notified:
+                loop_notified.add(repeat_name)
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            f"检测到 {repeat_name} 被重复调用（相同参数第 {LOOP_THRESHOLD} 次），"
+                            "该工具已被暂时收走。请换一种策略，或直接基于已有资料输出最终结果。"
+                        ),
+                    }
+                )
+
+        # 单工具预算：优先用 ToolSpec 声明的超时（分层超时，批次5）；
+        # 未声明的退回 1/3 总时间，防慢工具吃光预算。
+        fallback_deadline_s = max(1.0, budget_s / 3.0)
 
         async def _run_one(
             call: dict[str, Any],
             name: str,
             arguments: dict[str, Any],
             step: dict[str, Any],
+            is_repeat: bool,
             _solo: int = len(parsed_calls),
-            _deadline: float = tool_deadline_s,
+            _fallback: float = fallback_deadline_s,
         ) -> tuple[dict[str, Any], dict[str, Any]]:
             t0 = time.perf_counter()
+            if is_repeat:
+                # 循环检测命中的调用不执行、不烧预算，按结构化失败回喂
+                step.update({"status": "failed", "ok": False, "elapsed_ms": 0})
+                return call, {
+                    "ok": False,
+                    "error": (
+                        f"重复调用已被拦截：{name} 用相同参数已是第 {LOOP_THRESHOLD} 次。"
+                        "请更换参数/换工具，或直接基于已有资料作答。"
+                    ),
+                }
+            spec = TOOL_REGISTRY.get(name)
+            deadline = (
+                float(spec.timeout) if spec is not None and spec.timeout else _fallback
+            )
             if _solo == 1:
                 await emit()  # 单调用保持原有的"正在调用 X"即时播报
             if interactive_tools and name in interactive_tools:
@@ -351,10 +434,10 @@ async def run_agent_loop(
                     }
             try:
                 outcome = await asyncio.wait_for(
-                    execute_tool(name, arguments, ctx), timeout=_deadline
+                    execute_tool(name, arguments, ctx), timeout=deadline
                 )
             except TimeoutError:
-                outcome = {"ok": False, "error": f"工具执行超过 {_deadline:.0f}s 被终止"}
+                outcome = {"ok": False, "error": f"工具执行超过 {deadline:.0f}s 被终止"}
             if (
                 artifact_verifier is not None
                 and name == "run_code"
@@ -381,10 +464,13 @@ async def run_agent_loop(
             return call, outcome
 
         outcomes = await asyncio.gather(
-            *(_run_one(call, name, arguments, step) for call, name, arguments, step in parsed_calls)
+            *(
+                _run_one(call, name, arguments, step, is_repeat)
+                for call, name, arguments, step, is_repeat in parsed_calls
+            )
         )
         await emit()
-        for (_call, name, _args, step), (call_ref, outcome) in zip(
+        for (_call, name, _args, step, _is_repeat), (call_ref, outcome) in zip(
             parsed_calls, outcomes, strict=True
         ):
             if call_ref is not _call:  # 防御：错配立即暴露而不是静默喂错
@@ -412,15 +498,16 @@ async def run_agent_loop(
                 }
             )
     else:
-        # 轮数耗尽且模型始终未停手 → 一次强制总结（带剩余时间上限，失败即降级）
+        # 安全轮数天花板（防实现 bug 的兜底，正常任务不应触达）：
+        # 一次强制总结（带剩余时间上限，失败即降级）
         summary_forced = True
         messages.append(
             {
                 "role": "system",
-                "content": "已达到最大工具调用轮数，请立即输出最终结果，不要再调用工具。",
+                "content": "已达到安全轮数上限（防异常循环的兜底值），请立即输出最终结果，不要再调用工具。",
             }
         )
-        remaining_s = total_budget_s - elapsed_s()
+        remaining_s = budget_s - elapsed_s()
         if remaining_s < 20:
             result.stopped_reason = "budget_exceeded"
             result.messages = messages
@@ -459,14 +546,16 @@ async def run_agent_loop(
 
     result.messages = messages
     result.usage = dict(usage_sink)
+    result.disabled_tools = sorted(disabled_tools)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
-        "agent_loop user=%s rounds=%d steps=%d stopped=%s elapsed_ms=%d",
+        "agent_loop user=%s rounds=%d steps=%d stopped=%s elapsed_ms=%d disabled=%s",
         ctx.user_id,
         result.rounds_used,
         len(result.steps),
         result.stopped_reason,
         elapsed_ms,
+        result.disabled_tools,
     )
     return result
 

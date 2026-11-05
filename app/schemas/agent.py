@@ -9,8 +9,9 @@ class AgentRunRequest(BaseModel):
     """一次 agent 循环的输入。"""
 
     message: str = Field(min_length=1, max_length=2000, description="任务描述")
-    max_rounds: int = Field(default=6, ge=1, le=10)
-    total_budget_s: float = Field(default=240.0, ge=30.0, le=300.0)
+    # 批次5：不传则跟随配置（安全天花板 100 轮 / 墙钟 300s）；显式传参做评测对照
+    max_rounds: int | None = Field(default=None, ge=1, le=200)
+    total_budget_s: float | None = Field(default=None, ge=30.0, le=600.0)
 
 
 class AgentRunResponse(BaseModel):

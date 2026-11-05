@@ -293,8 +293,14 @@ class Settings(BaseSettings):
 
     # 聊天 Agent（PLAN 模块 C）：聊天场景比评测（240s）收紧的执行预算，.env 可调
     # 轮数 6→8（2026-11-05 实测：技能/PPT 类任务 7/11 顶格 6 轮；时间预算不变）
-    agent_max_rounds: int = Field(default=8, alias="AGENT_MAX_ROUNDS")
-    agent_total_budget_s: float = Field(default=180.0, alias="AGENT_TOTAL_BUDGET_S")
+    # 批次5（用户拍板"轮次不应硬性受限"）：agent_max_rounds 只是防实现 bug 的
+    # 安全天花板（正常任务靠墙钟/Token/循环检测止损），不是业务限制。
+    agent_max_rounds: int = Field(default=100, alias="AGENT_MAX_ROUNDS")
+    agent_total_budget_s: float = Field(default=300.0, alias="AGENT_TOTAL_BUDGET_S")
+    # 全循环 prompt+completion 合计上限：到量收工具只许作答，防单次任务烧穿
+    agent_total_token_budget: int = Field(
+        default=400_000, alias="AGENT_TOTAL_TOKEN_BUDGET"
+    )
     # 自动升级（PLAN 模块 D）：快速问答命中升级信号时自动切换 Agent；关闭后回纯手动
     agent_auto_escalate_enabled: bool = Field(
         default=True, alias="AGENT_AUTO_ESCALATE_ENABLED"

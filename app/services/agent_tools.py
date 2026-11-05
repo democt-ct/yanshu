@@ -39,7 +39,7 @@ MAX_ABSTRACT_CHARS = 300
 DEFAULT_TOOL_TIMEOUT = 45.0
 
 # run_code：沙箱外层超时略高于沙箱内超时上限（30s），留传输余量
-RUN_CODE_TOOL_TIMEOUT = 45.0
+RUN_CODE_TOOL_TIMEOUT = 60.0
 MAX_CODE_CHARS = 20000
 SAFE_ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -65,7 +65,9 @@ AGENT_SYSTEM_PROMPT = (
     "你是实验室知识管理系统的文献研究助手。可调用工具检索本地知识库、"
     "联网搜索学术论文、精读库内文献全文、做计算和保存笔记。\n"
     "工作原则：先检索再回答；证据不足就说明不足，不要编造；引用来源；"
-    "涉及具体文献细节（方法/实验/数据）时优先精读原文而不是只看摘要。"
+    "涉及具体文献细节（方法/实验/数据）时优先精读原文而不是只看摘要。\n"
+    "任务有总时长与 Token 预算：预算见底会被要求直接作答，请高效推进、"
+    "不要重复调用相同工具；用户随时可以手动停止任务。"
 )
 
 # 聊天场景在通用提示词上追加面向会话用户的表达要求
@@ -675,6 +677,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_search_knowledge,
         required=["query"],
+        timeout=20.0,
     ),
     "search_web_papers": ToolSpec(
         name="search_web_papers",
@@ -697,6 +700,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_search_web_papers,
         required=["query"],
+        timeout=30.0,
     ),
     "save_note": ToolSpec(
         name="save_note",
@@ -711,6 +715,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_save_note,
         required=["title"],
+        timeout=20.0,
         idempotent=False,
     ),
     "list_documents": ToolSpec(
@@ -723,6 +728,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             },
         },
         handler=_list_documents,
+        timeout=15.0,
     ),
     "read_document": ToolSpec(
         name="read_document",
@@ -784,6 +790,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_export_citation,
         required=["title"],
+        timeout=15.0,
     ),
     "read_artifact": ToolSpec(
         name="read_artifact",
@@ -800,6 +807,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_read_artifact,
         required=["url"],
+        timeout=15.0,
     ),
     "save_to_library": ToolSpec(
         name="save_to_library",
@@ -821,6 +829,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_save_to_library,
         required=["title"],
+        timeout=20.0,
         idempotent=False,
     ),
     "ask_user": ToolSpec(
@@ -842,6 +851,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_ask_user,
         required=["question", "options"],
+        timeout=190.0,
         idempotent=False,
     ),
     "load_skill": ToolSpec(
@@ -860,6 +870,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_load_skill,
         required=["name"],
+        timeout=20.0,
     ),
     "read_skill_file": ToolSpec(
         name="read_skill_file",
@@ -876,6 +887,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_read_skill_file,
         required=["name", "path"],
+        timeout=20.0,
     ),
 }
 

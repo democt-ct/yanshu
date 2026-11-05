@@ -1828,6 +1828,11 @@ async def _agent_event_stream(
         }
         if usage:
             meta["tokens"] = dict(usage)
+        if result is not None:
+            # 批次5 观测三件套：轮数 / 停止原因 / token（循环收走的工具一并留痕）
+            meta["rounds_used"] = result.rounds_used
+            if result.disabled_tools:
+                meta["disabled_tools"] = result.disabled_tools
         if artifacts:
             meta["artifacts"] = artifacts
         message = await _persist_agent_message(

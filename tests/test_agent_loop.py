@@ -255,7 +255,11 @@ async def test_loop_parallel_calls_bind_results_by_id():
 
 @pytest.mark.asyncio
 async def test_loop_tool_timeout_caps_at_one_third_budget():
-    """单工具预算（PLAN 4.3）：超过 1/3 总时间的工具被终止并计为失败。"""
+    """未声明超时的工具仍按 1/3 总预算兜底（批次5 分层超时的回退路径）。"""
+    from dataclasses import replace
+
+    from app.services.agent_tools import TOOL_REGISTRY
+
     ctx = _ctx()
 
     async def fake_execute(name, arguments, ctx):
@@ -266,11 +270,17 @@ async def test_loop_tool_timeout_caps_at_one_third_budget():
         _llm_message(calls=[_tool_call("c1", "search_knowledge", {"query": "x"})]),
         _llm_message("用已有信息作答。"),
     ]
+    no_timeout_spec = replace(TOOL_REGISTRY["search_knowledge"], timeout=None)
     with (
         patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
         patch("app.services.agent_loop.execute_tool", new=fake_execute),
         # 阈值打桩到 0.5s：否则 3s 预算在 75s 阈值下第一轮就被收走工具
         patch("app.services.agent_loop.BUDGET_FORCED_REMAINING_S", new=0.5),
+        # 批次5：search_knowledge 已声明 20s 超时；这里替换为 None 走 1/3 兜底
+        patch.dict(
+            "app.services.agent_loop.TOOL_REGISTRY",
+            {"search_knowledge": no_timeout_spec},
+        ),
     ):
         result = await run_agent_loop(
             ctx,
@@ -738,3 +748,92 @@ async def test_loop_artifact_verifier_failure_triggers_retry():
     assert result.steps[1]["ok"] is True
     # 第二次成功的结果带 self_check 标记并进入 tool_results
     assert result.tool_results[-1]["result"]["self_check"] == "passed"
+
+
+# ---------------------------------------------------------------------------
+# 批次5：轮次不设硬上限 → 循环检测 / Token 止损 / 分层工具超时
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_loop_detects_repeated_calls_and_disables_tool():
+    """同工具+同参数第 3 次调用：拦截执行、收走工具、提示换策略。"""
+    ctx = _ctx()
+    tool_payloads = []
+    executed = []
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        tool_payloads.append(tools)
+        if not tools:
+            return _llm_message("直接作答")
+        return _llm_message(
+            calls=[_tool_call(f"c{len(tool_payloads)}", "search_knowledge", {"query": "x"})]
+        )
+
+    async def fake_retrieve(*args, **kwargs):
+        executed.append(1)
+        return [], []
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch("app.services.agent_tools.retrieve_context", new=AsyncMock(side_effect=fake_retrieve)),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=8,
+        )
+
+    assert len(executed) == 2  # 前两次真执行，第 3 次被拦截
+    assert "search_knowledge" in result.disabled_tools
+    # 被拦截的调用按结构化失败回喂，模型随后收工具作答
+    assert result.stopped_reason == "final_answer"
+    assert sum(1 for s in result.steps if s["status"] == "failed") == 1
+    assert any(
+        m.get("role") == "tool" and "重复调用已被拦截" in str(m.get("content"))
+        for m in result.messages
+    )
+    # 第 4 轮工具清单里已没有该工具
+    assert tool_payloads[-1] in (None, [])
+
+
+@pytest.mark.asyncio
+async def test_loop_token_budget_forces_answer():
+    """Token 总量到上限：收工具只许作答，stopped_reason 记 token_budget_forced。"""
+    ctx = _ctx()
+
+    async def fake_chat(messages, tools=None, max_tokens=8192, **kwargs):
+        sink = kwargs.get("usage_sink")
+        if sink is not None:
+            sink["prompt_tokens"] += 5000
+        if not tools:
+            return _llm_message("收尾作答")
+        return _llm_message(calls=[_tool_call("c1", "search_knowledge", {"query": "x"})])
+
+    token_settings = MagicMock(
+        agent_max_rounds=50,
+        agent_total_budget_s=300.0,
+        agent_total_token_budget=10,
+    )
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch("app.services.agent_loop.get_settings", return_value=token_settings),
+        patch("app.services.agent_tools.retrieve_context", new=AsyncMock(return_value=([], []))),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q", tool_names=["search_knowledge"]
+        )
+
+    assert result.stopped_reason == "token_budget_forced"
+    assert result.final_text == "收尾作答"
+    assert result.rounds_used == 2
+
+
+def test_tool_timeouts_declared_per_tool():
+    """分层超时（批次5）：检索类快工具、run_code、ask_user 各自声明。"""
+    from app.services.agent_tools import TOOL_REGISTRY
+
+    assert TOOL_REGISTRY["search_knowledge"].timeout == 20.0
+    assert TOOL_REGISTRY["search_web_papers"].timeout == 30.0
+    assert TOOL_REGISTRY["run_code"].timeout == 60.0
+    assert TOOL_REGISTRY["read_document"].timeout == 60.0
+    assert TOOL_REGISTRY["ask_user"].timeout == 190.0
