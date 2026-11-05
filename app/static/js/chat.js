@@ -229,7 +229,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var block = document.createElement('div');
         block.className = 'artifact-block';
         var label = document.createElement('strong');
-        label.textContent = '📎 产物下载';
+        label.textContent = '产物下载';
         block.appendChild(label);
         var ul = document.createElement('ul');
         ul.className = 'artifact-list';
@@ -276,7 +276,7 @@ document.addEventListener('DOMContentLoaded', function () {
             var dl = document.createElement('a');
             dl.href = url;
             dl.className = 'artifact-viewer-download';
-            dl.textContent = '⬇ 下载原文件';
+            dl.textContent = '下载原文件';
             dl.setAttribute('download', filename);
             body.appendChild(dl);
             if (data.type === 'pptx' && data.pages) {
@@ -837,35 +837,38 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function renderTraceStep(info) {
-        if (!assistant) assistant = appendAssistantMessage();
-        var bubble = assistant.msgDiv.querySelector('.msg-bubble');
-        var statusBox = bubble.querySelector('.chat-research-status');
-        if (!statusBox) {
-            statusBox = document.createElement('div');
-            statusBox.className = 'chat-research-status';
-            bubble.prepend(statusBox);
+        // 智能体轨迹（PLAN 反馈）：每一步 = 一条独立消息，按时间顺序排在回答上方；
+        // 同一步骤（同键）原地更新 running→done，不折叠不合并
+        var isAgent = (info.phase || '') === 'agent';
+        var container;
+        var runId = window.activeRequestId || 'cur';
+        if (isAgent) {
+            container = document.getElementById('messages');
+        } else {
+            if (!assistant) assistant = appendAssistantMessage();
+            var bubble = assistant.msgDiv.querySelector('.msg-bubble');
+            var statusBox = bubble.querySelector('.chat-research-status');
+            if (!statusBox) {
+                statusBox = document.createElement('div');
+                statusBox.className = 'chat-research-status';
+                bubble.prepend(statusBox);
+            }
+            container = statusBox;
         }
-        var phasePrefix = {
-            planning: '🧭 ',
-            planned: '⚙️ ',
-            retrieving: '🔍 ',
-            retrieved: '📚 ',
-            writing: '✍️ ',
-            intent: '🎯 ',
-            retrieval: '📚 ',
-            generation: '✍️ ',
-            screening: '🔬 ',
-            agent: '🤖 ',
-        }[info.phase] || '🔎 ';
+        // 用户要求不使用 emoji：阶段前缀一律去掉，靠文字与状态符表达
+        var phasePrefix = '';
 
         var key = _traceStepKey(info);
-        var row = statusBox.querySelector('[data-step-key="' + key + '"]');
+        var row = container.querySelector(
+            '[data-step-key="' + key + '"][data-run="' + runId + '"]'
+        );
         if (!row) {
             row = document.createElement('details');
             // 类名不能漏：CSS 与"进行中→完成"收尾选择器都依赖 chat-research-step
-            row.className = 'chat-research-step';
+            row.className = 'chat-research-step' + (isAgent ? ' agent-step-msg' : '');
             row.dataset.stepKey = key;
             row.dataset.phase = info.phase || '';
+            row.dataset.run = runId;
             var summary = document.createElement('summary');
             row.appendChild(summary);
             // 深度研究阶段保留正文（来源/证据构成，原有行为）；快速问答保持
@@ -875,7 +878,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 body.className = 'chat-research-step-body';
                 row.appendChild(body);
             }
-            statusBox.appendChild(row);
+            container.appendChild(row);
         }
         // 状态按事件真实取值：失败/降级用醒目样式，不再一律标成"完成"
         var statusClass = TRACE_STEP_STATUS_CLASS[info.status] || 'active';
@@ -883,9 +886,10 @@ document.addEventListener('DOMContentLoaded', function () {
         row.classList.add(statusClass);
         var rowSummary = row.querySelector('summary');
         var text = phasePrefix + (info.detail || '处理中…');
-        if (statusClass === 'done') text = '✔ ' + text;
-        else if (statusClass === 'failed') text = '✕ ' + text;
-        else if (statusClass === 'degraded') text = '△ ' + text;
+        // 后端 detail 已带状态符（✔/✕）时不重复加，避免 "✔✔"
+        if (statusClass === 'done' && text.indexOf('✔') !== 0) text = '✔ ' + text;
+        else if (statusClass === 'failed' && text.indexOf('✕') !== 0) text = '✕ ' + text;
+        else if (statusClass === 'degraded' && text.indexOf('△') !== 0) text = '△ ' + text;
         rowSummary.textContent = text;
         var rowBody = row.querySelector('.chat-research-step-body');
         if (rowBody) rowBody.textContent = buildResearchStepBody(info);
@@ -911,7 +915,11 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         }
         // 新一步开始 = 之前的进行中行收尾（仅收尾 running 行，失败行保持原样）
-        statusBox.querySelectorAll('.chat-research-step.active').forEach(function (el) {
+        // 新一步开始 = 之前的进行中行收尾（快速/深度模式收尾气泡内行；agent 模式收尾本 run 的行）
+        var closeScope = isAgent
+            ? document.querySelectorAll('#messages > .chat-research-step.active')
+            : statusBox.querySelectorAll('.chat-research-step.active');
+        closeScope.forEach(function (el) {
             if (el !== row) {
                 el.classList.remove('active');
                 el.classList.add('done');
@@ -1048,7 +1056,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var panel = document.createElement('details');
         panel.className = 'pipeline-steps-panel';
         var summary = document.createElement('summary');
-        summary.textContent = '⚙️ ' + summaryText;
+        summary.textContent = summaryText;
         panel.appendChild(summary);
         // 流式期间的原始行原样移入（是什么就保留什么）；
         // 行收拢成单行（思考面板式），失败/降级行保持展开一眼可见
@@ -1628,21 +1636,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
         if (!text.trim()) return '';
 
-        // ---- 代码块感知：未闭合时，尾部按纯代码渲染 ----
+        // ---- 代码块感知：未闭合时补一个闭合围栏照常解析 ----
+        // （旧做法把围栏后的全部正文塞进 <pre>，整篇答案变成横向滚动的代码框）
         if (hasUnclosedFence(text)) {
-            var fenceIdx = findFenceStart(text);
-            if (fenceIdx >= 0) {
-                var lines = text.split('\n');
-                var beforeFence = lines.slice(0, fenceIdx).join('\n');
-                var codeLines = lines.slice(fenceIdx).join('\n');
-
-                var result = '';
-                if (beforeFence.trim()) {
-                    result += renderBlocks(beforeFence);
-                }
-                result += '<pre><code>' + escapeHtml(codeLines) + '</code></pre>';
-                return wrapCodeBlocks(result);
-            }
+            text = text + '\n```';
         }
 
         // ---- 正常流程：已完成块（Markdown） + 当前编辑块（内联预览） ----

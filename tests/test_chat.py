@@ -1849,7 +1849,9 @@ def test_agent_query_with_skill_strips_prefix_and_injects_hint():
 
     out = _agent_query_with_skill("/nature-paper2ppt 做成组会PPT", "nature-paper2ppt")
     assert out.startswith("【已指定技能 nature-paper2ppt】")
-    assert "load_skill" in out
+    # 路由器已服务端预加载（省模型轮数），并禁复述/禁 emoji
+    assert "技能方法论已加载如下" in out
+    assert "不要复述技能加载或工具调用过程" in out
     assert "做成组会PPT" in out
     assert not out.startswith("/")
 

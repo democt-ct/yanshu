@@ -1345,3 +1345,18 @@
 .slash-item i { color: #6b7280; font-size: 0.8rem; }
 .slash-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slash-empty { padding: 0.5rem 0.6rem; font-size: 0.75rem; color: #9ca3af; }
+
+/* 智能体轨迹：每步一条独立消息（排在回答上方，ZCode 式） */
+.chat-theme .chat-research-step.agent-step-msg {
+    background: #fafafa;
+    border: 1px solid var(--chat-border);
+    border-left: 3px solid #c9cdd4;
+    border-radius: 8px;
+    padding: 0.45rem 0.65rem;
+    margin: 0 0 0.45rem;
+    max-width: var(--chat-max-width);
+    margin-left: auto;
+    margin-right: auto;
+    width: 100%;
+}
+.chat-theme .chat-research-step.agent-step-msg[open] { padding-bottom: 0.6rem; }

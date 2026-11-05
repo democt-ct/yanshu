@@ -1123,10 +1123,11 @@ def _sse_research_event(payload: dict[str, Any]) -> str:
 
 
 def _agent_query_with_skill(query: str, skill: str | None) -> str:
-    """斜杠技能（PLAN：/skill 菜单）：剥离 /name 前缀并给模型注入加载提示。
+    """斜杠技能（PLAN：/skill 菜单）：服务端预加载技能方法论并注入任务文本。
 
-    仅 agent 模式调用；技能名不在注册表时原样返回（不影响正常提问）。
-    用户消息落库/展示仍用原文（本函数只影响喂给模型的任务文本）。
+    直接把路由器内容嵌进任务（省掉模型 load_skill/read_skill_file 的 1-3 轮）；
+    需要更多分片时模型仍可 read_skill_file。仅 agent 模式调用；技能名不在
+    注册表时原样返回。用户消息落库/展示仍用原文。
     """
     if not skill:
         return query
@@ -1134,11 +1135,18 @@ def _agent_query_with_skill(query: str, skill: str | None) -> str:
 
     if not any(c["name"] == skill for c in get_skill_registry().catalog()):
         return query
+    loaded = get_skill_registry().load(skill)
+    router_text = ""
+    if loaded.get("found"):
+        router_text = loaded.get("adaptation", "") + "\n\n" + loaded.get("content", "")
+        router_text = router_text[:8000]
     match = _re.match(r"^/[A-Za-z0-9._-]+\s+([\s\S]+)$", query)
     task = match.group(1).strip() if match else query
     return (
-        f"【已指定技能 {skill}】请先调用 load_skill 加载该技能，"
-        f"严格按其方法论完成下面的任务：\n\n{task}"
+        f"【已指定技能 {skill}】技能方法论已加载如下，严格按其执行完成下面的任务；"
+        f"回答中不要复述技能加载或工具调用过程，不要使用 emoji，直接给出结果。"
+        f"需要更多细节可用 read_skill_file 读取（已列出清单）。\n\n"
+        f"=== 技能方法论 ===\n{router_text}\n=== 方法论结束 ===\n\n任务：{task}"
     )
 
 
@@ -2025,7 +2033,7 @@ async def _agent_event_stream(
 
         # 产物追加为正文链接段（随 token 流下发并落库，历史可回看下载）
         if artifacts:
-            lines = ["", "", "**📎 产物下载**"]
+            lines = ["", "", "**产物下载**"]
             for art in artifacts:
                 size_kb = art["size_bytes"] / 1024
                 size_text = f"{size_kb:.0f} KB" if size_kb < 1024 else f"{size_kb / 1024:.1f} MB"
