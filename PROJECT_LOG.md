@@ -1,5 +1,17 @@
 # 项目修改日志
 
+## 2026-11-05 chat.py 拆分第一批 + SSE 断线续传（帧编号/回放/续播）
+
+来源：docs/PLAN-优化与稳健性第二轮.md 批次 C（拆分）与 D（续传）。
+
+- **拆分第一批（纯函数外提，零逻辑改动）**：13 个无状态辅助函数迁至 `app/services/chat_helpers.py`（374 行）：消息截断/压缩、检索统计回填、qa_run 落库、SSE 帧构造、证据闸门等；chat.py 3293 → 3046 行，`routers.chat` re-export 保持既有导入兼容；测试打桩点迁移 11 处（record_qa_run×10、settings×1）。
+- **SSE 断线续传**：
+  - 服务端：每个事件帧带 `id: <seq>` 并追加 Redis 列表 `sse:{request_id}`（保留 4000 帧 / TTL 15 分钟，Redis 故障静默降级）；新端点 `GET /chat/conversations/{id}/stream/resume?last_event_id=N` 从断点回放，25s 无新帧或 600s 兜底收尾。
+  - 前端：记录 `event.lastEventId`，断线后优先走断点续播（**保留已渲染内容，不再删消息整段重跑**）；从未收到事件时回退旧重试路径。chat.js v75。
+  - 真实链路验证：真登录+真问答流，断开于第 4 帧 → resume 从第 5 帧衔接回放（不重复渲染）。
+- **如实限制（交接第二批）**：当前「客户端断开=生成器取消」，续传保住已产出帧但不会续生成；完整「断开后后台继续生成」需把三条流（qa/agent/deep）的生成任务与请求生命周期解耦（asyncio task + 队列写 Redis），并把流外提为 services 模块（需迁移 agent 8 处 / deep 12 处测试打桩点）——留第二批。
+- 验证：ruff 全过；全量 pytest **858 passed**（+3 续传单测：存帧/编号、id 帧下发、resume 断点回放）。
+
 ## 2026-11-05 Agent 体验完善第三轮批次1-3：轮数8 + 引用角标 + 轨迹详情 + 会话搜索/重命名
 
 来源：docs/PLAN-Agent体验完善第三轮.md（用户多轮实测反馈）。

@@ -1898,10 +1898,12 @@ document.addEventListener('DOMContentLoaded', function () {
         var pendingRun = null;
         var pendingPipeline = null;
         var pendingArtifacts = null;
+        lastEventSeq = 0;
         var clarifyRendered = false;
         var hasReceivedData = false;
         var errorHandled = false;
         var retryCount = 0;
+        var lastEventSeq = 0;  // 断线续传游标（SSE id: 帧序号）
         var MAX_RETRIES = 2;
 
         // 流式渲染节流 + 增量渲染：全篇每 tick 重跑 marked+DOMPurify 是 O(n²)，
@@ -2031,6 +2033,10 @@ document.addEventListener('DOMContentLoaded', function () {
             evtSource.onmessage = function (event) {
                 hasReceivedData = true;
                 resetTimeout(false);
+                if (event.lastEventId) {
+                    var _seq = parseInt(event.lastEventId, 10);
+                    if (!isNaN(_seq)) lastEventSeq = _seq;
+                }
                 if (event.data === '[DONE]') {
                     // 取消尚未执行的节流渲染，避免收尾后又被旧内容覆盖
                     cancelStreamRender();
@@ -2221,7 +2227,20 @@ document.addEventListener('DOMContentLoaded', function () {
                     retryCount++;
                     closeActiveEventSource();
                     clearConnectionTimeout();
-                    // 移除可能不完整的助手消息，重试时重新生成
+                    errorHandled = false;
+                    if (lastEventSeq > 0) {
+                        // 断线续传（PLAN 批次D）：从已收到的最后事件续播，保留已渲染内容
+                        setStageStatus('连接中断，正在续传…', true);
+                        retryTimeoutId = setTimeout(function () {
+                            retryTimeoutId = null;
+                            var resumeUrl = '/chat/conversations/' + conversationId
+                                + '/stream/resume?request_id=' + encodeURIComponent(requestId)
+                                + '&last_event_id=' + lastEventSeq;
+                            createEventSource(resumeUrl, requestId);
+                        }, 800);
+                        return;
+                    }
+                    // 兜底（从未收到事件）：旧整段重试路径
                     if (assistant && assistant.msgDiv) {
                         assistant.msgDiv.remove();
                         assistant = null;
@@ -2231,7 +2250,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     pendingCitations = [];
                     clarifyRendered = false;
                     hasReceivedData = false;
-                    errorHandled = false;
                     window.stopRequested = false;
                     setStageStatus('连接中断，正在重试...', true);
                     retryTimeoutId = setTimeout(function () {

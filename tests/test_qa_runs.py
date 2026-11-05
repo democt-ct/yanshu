@@ -164,7 +164,7 @@ class TestQaRunRecording:
         ) as mock_session_factory, patch(
             "app.routers.chat.add_message", new_callable=AsyncMock
         ), patch(
-            "app.routers.chat.record_qa_run", new_callable=AsyncMock
+            "app.services.chat_helpers.record_qa_run", new_callable=AsyncMock
         ) as mock_record:
             self._patches(mock_session_factory)
             async for _ in _stream_answer_for_conversation(
@@ -199,7 +199,7 @@ class TestQaRunRecording:
         ) as mock_session_factory, patch(
             "app.routers.chat.add_message", new_callable=AsyncMock
         ) as mock_add_message, patch(
-            "app.routers.chat.record_qa_run", new_callable=AsyncMock
+            "app.services.chat_helpers.record_qa_run", new_callable=AsyncMock
         ) as mock_record:
             self._patches(mock_session_factory)
             async for sse in _stream_answer_for_conversation(
@@ -235,7 +235,7 @@ class TestQaRunRecording:
         ) as mock_session_factory, patch(
             "app.routers.chat.add_message", new_callable=AsyncMock
         ), patch(
-            "app.routers.chat.record_qa_run", new_callable=AsyncMock
+            "app.services.chat_helpers.record_qa_run", new_callable=AsyncMock
         ) as mock_record:
             self._patches(mock_session_factory)
             async for _ in _stream_answer_for_conversation(
@@ -262,7 +262,7 @@ class TestQaRunRecording:
         ) as mock_session_factory, patch(
             "app.routers.chat.add_message", new_callable=AsyncMock
         ), patch(
-            "app.routers.chat.record_qa_run", new_callable=AsyncMock
+            "app.services.chat_helpers.record_qa_run", new_callable=AsyncMock
         ) as mock_record:
             self._patches(mock_session_factory)
             async for _ in _stream_answer_for_conversation(
@@ -292,7 +292,7 @@ class TestQaRunRecording:
         ) as mock_session_factory, patch(
             "app.routers.chat.add_message", new_callable=AsyncMock
         ), patch(
-            "app.routers.chat.record_qa_run", new_callable=AsyncMock
+            "app.services.chat_helpers.record_qa_run", new_callable=AsyncMock
         ) as mock_record:
             self._patches(mock_session_factory)
             async for _ in _stream_answer_for_conversation(
@@ -325,7 +325,7 @@ class TestQaRunEndpointRecording:
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.retrieve_context", new_callable=AsyncMock) as mock_context, \
-             patch("app.routers.chat.record_qa_run", new_callable=AsyncMock) as mock_record, \
+             patch("app.services.chat_helpers.record_qa_run", new_callable=AsyncMock) as mock_record, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
             mock_route.return_value = (
@@ -370,7 +370,7 @@ class TestQaRunEndpointRecording:
              patch("app.routers.chat.add_message", new_callable=AsyncMock), \
              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.get_search_cache", return_value=mock_cache), \
-             patch("app.routers.chat.record_qa_run", new_callable=AsyncMock) as mock_record, \
+             patch("app.services.chat_helpers.record_qa_run", new_callable=AsyncMock) as mock_record, \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
             mock_route.return_value = (
@@ -640,7 +640,7 @@ class TestRunEventEmission:
         ) as mock_session_factory, patch(
             "app.routers.chat.add_message", new_callable=AsyncMock
         ) as mock_add, patch(
-            "app.routers.chat.record_qa_run", new_callable=AsyncMock
+            "app.services.chat_helpers.record_qa_run", new_callable=AsyncMock
         ):
             self._patches(mock_session_factory)
             events = [
@@ -677,7 +677,7 @@ class TestRunEventEmission:
         ) as mock_session_factory, patch(
             "app.routers.chat.add_message", new_callable=AsyncMock
         ), patch(
-            "app.routers.chat.record_qa_run", new_callable=AsyncMock
+            "app.services.chat_helpers.record_qa_run", new_callable=AsyncMock
         ):
             self._patches(mock_session_factory)
             events = [
@@ -712,7 +712,7 @@ class TestRunEventEmission:
              patch("app.routers.chat.add_message", new_callable=AsyncMock) as mock_add, \
              patch("app.routers.chat.analyze_query", new_callable=AsyncMock) as mock_route, \
              patch("app.routers.chat.get_search_cache", return_value=mock_cache), \
-             patch("app.routers.chat.record_qa_run", new_callable=AsyncMock), \
+             patch("app.services.chat_helpers.record_qa_run", new_callable=AsyncMock), \
              patch("app.routers.chat.AsyncSessionLocal") as mock_session_factory:
             mock_create.return_value = mock_conv
             mock_route.return_value = (

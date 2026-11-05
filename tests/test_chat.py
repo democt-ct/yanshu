@@ -1186,7 +1186,7 @@ class TestCompressMemoryCard:
     async def test_no_api_key_returns_none(self):
         from app.routers.chat import _compress_old_messages
 
-        with patch("app.routers.chat.settings") as mock_settings:
+        with patch("app.services.chat_helpers.settings") as mock_settings:
             mock_settings.llm_api_key = None
             assert await _compress_old_messages([{"role": "user", "content": "x"}]) is None
 
