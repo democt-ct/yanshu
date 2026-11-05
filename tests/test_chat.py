@@ -1864,6 +1864,7 @@ def test_agent_stream_uses_skill_hint_for_model_keeps_raw_for_storage(monkeypatc
     """skill 参数：模型拿到带提示的任务文本；落库用户消息仍是原文（历史一致）。"""
     _agent_test_env(monkeypatch)
     from app.routers import chat as chat_router
+    from app.services.agent_loop import AgentLoopResult
 
     seen = {}
     import asyncio as _a
@@ -1872,7 +1873,6 @@ def test_agent_stream_uses_skill_hint_for_model_keeps_raw_for_storage(monkeypatc
         seen["user_message"] = kwargs["user_message"]
         return AgentLoopResult(final_text="ok", steps=[], rounds_used=1, stopped_reason="final_answer")
 
-    from app.services.agent_loop import AgentLoopResult as _R
     monkeypatch.setattr(chat_router, "run_agent_loop", run_capture)
 
     async def _collect():
