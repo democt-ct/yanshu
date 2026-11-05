@@ -154,6 +154,10 @@ class TestService:
 def mock_user():
     user = MagicMock(spec=User)
     user.id = USER_ID
+    user.username = "测试用户"
+    user.email = "test@example.com"
+    user.role = "student"
+    user.research_direction = "computer_vision"
     return user
 
 
@@ -190,3 +194,50 @@ class TestEndpoints:
             resp = client.delete("/chat/webauth/xmol")
         assert resp.status_code == 200
         assert resp.json() == {"ok": True, "removed": True}
+
+
+class TestProfileBindingPanel:
+    def test_profile_renders_bound_state(self, client):
+        with patch(
+            "app.routers.auth.get_binding_status",
+            new=AsyncMock(
+                return_value={
+                    "source": "xmol",
+                    "bound": True,
+                    "status": "active",
+                    "bound_at": "2026-11-05T09:30:00+00:00",
+                }
+            ),
+        ):
+            resp = client.get("/auth/profile")
+        assert resp.status_code == 200
+        assert "X-MOL 账号绑定" in resp.text
+        assert "已绑定" in resp.text
+        assert 'id="xmol-bind-btn"' in resp.text
+        assert 'id="webauth-modal"' in resp.text
+
+    def test_profile_renders_unbound_state(self, client):
+        with patch(
+            "app.routers.auth.get_binding_status",
+            new=AsyncMock(
+                return_value={
+                    "source": "xmol",
+                    "bound": False,
+                    "status": None,
+                    "bound_at": None,
+                }
+            ),
+        ):
+            resp = client.get("/auth/profile")
+        assert resp.status_code == 200
+        assert "未绑定" in resp.text
+        assert "解除绑定" in resp.text
+
+    def test_profile_survives_status_lookup_failure(self, client):
+        with patch(
+            "app.routers.auth.get_binding_status",
+            new=AsyncMock(side_effect=RuntimeError("db down")),
+        ):
+            resp = client.get("/auth/profile")
+        assert resp.status_code == 200
+        assert "未绑定" in resp.text

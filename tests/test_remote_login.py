@@ -35,6 +35,7 @@ async def test_session_screenshot_and_inputs():
         await session.dispatch({"type": "down", "x": 20, "y": 20})
         await session.dispatch({"type": "move", "x": 60, "y": 20})
         await session.dispatch({"type": "up", "x": 60, "y": 20})
+        await session.dispatch({"type": "wheel", "dx": 0, "dy": 120})
         # 越界坐标被钳制，不抛异常
         await session.dispatch({"type": "click", "x": 99999, "y": -5})
         assert session.expired() is False

@@ -11,6 +11,7 @@ from app.dependencies import get_current_user
 from app.schemas.auth import UserRegister
 from app.services import auth_service
 from app.services.captcha_service import generate_captcha, verify_captcha
+from app.services.external_auth_service import SOURCE_XMOL, get_binding_status
 from app.services.rate_limit_service import (
     check_login_rate_limit,
     check_register_rate_limit,
@@ -195,9 +196,21 @@ async def logout() -> RedirectResponse:
 async def profile_page(
     request: Request,
     setup: int = 0,
+    db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ) -> HTMLResponse:
     """个人资料页面，可修改研究方向。setup=1 时显示首次引导 banner。"""
+    try:
+        external_auth = await get_binding_status(
+            db, user_id=current_user.id, source=SOURCE_XMOL
+        )
+    except Exception:
+        external_auth = {
+            "source": SOURCE_XMOL,
+            "bound": False,
+            "status": None,
+            "bound_at": None,
+        }
     return templates.TemplateResponse(
         request,
         "auth/profile.html",
@@ -205,6 +218,7 @@ async def profile_page(
             "user": current_user,
             "directions": RESEARCH_DIRECTIONS,
             "setup": setup == 1,
+            "external_auth": external_auth,
         },
     )
 

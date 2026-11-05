@@ -233,6 +233,10 @@ class RemoteLoginSession:
                     await self.page.keyboard.type(text, delay=20)
                 elif kind == "press":
                     await self.page.keyboard.press(str(msg.get("key") or "Enter"))
+                elif kind == "wheel":
+                    dx = max(-2000.0, min(float(msg.get("dx", 0)), 2000.0))
+                    dy = max(-2000.0, min(float(msg.get("dy", 0)), 2000.0))
+                    await self.page.mouse.wheel(dx, dy)
             except Exception:
                 logger.debug("remote login input failed kind=%s", kind, exc_info=True)
 
