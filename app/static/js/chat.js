@@ -1153,7 +1153,7 @@ document.addEventListener('DOMContentLoaded', function () {
             queryInput.focus();
             return;
         }
-        queryInput.value = it.value;
+        queryInput.value = '/' + it.name + ' ';
         queryInput.focus();
         queryInput.dispatchEvent(new Event('input'));
     }
@@ -1205,7 +1205,14 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     queryInput.addEventListener('input', function () {
         var v = queryInput.value;
-        if (v.charAt(0) === '/' && v.indexOf('\n') === -1 && v.length <= 40) {
+        // 只在"正在敲技能名"时弹菜单：/ 开头、未换行、且 / 后没有空格
+        // （选中技能后插入 "/name "，敲空格即进入任务描述，菜单自然收起）
+        if (
+            v.charAt(0) === '/' &&
+            v.indexOf('\n') === -1 &&
+            v.indexOf(' ') === -1 &&
+            v.length <= 40
+        ) {
             slashShow();
         } else if (slashState.open) {
             slashHide();
@@ -1861,6 +1868,13 @@ document.addEventListener('DOMContentLoaded', function () {
 
         // 联网恒开（界面已无联网开关）：include_web 参数保留，兼容后端与旧客户端
         var includeWeb = 'true';
+        // 斜杠技能："/nature-paper2ppt 任务…" → 技能名单独带参；
+        // 输入原文照常发送与展示（聊天记录一致），服务端剥离前缀并给模型注入技能提示
+        var skillParam = '';
+        var slashMatch = String(query).match(/^\/([A-Za-z0-9._-]+)\s+[\s\S]+$/);
+        if (slashMatch) {
+            skillParam = '&skill=' + encodeURIComponent(slashMatch[1]);
+        }
         // 生成唯一请求 ID，用于服务端停止生成
         var requestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
 
@@ -2084,7 +2098,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     retryTimeoutId = setTimeout(function () {
                         retryTimeoutId = null;
                         var retryRequestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-                        var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true' + '&mode=' + chatMode + '&trace=1';
+                        var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true' + '&mode=' + chatMode + '&trace=1' + skillParam;
                         if (window.attachedDocumentId) {
                             retryUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);
                         }
@@ -2105,7 +2119,7 @@ document.addEventListener('DOMContentLoaded', function () {
             };
         }
 
-        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1';
+        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1' + skillParam;
         // 若问答区绑定了临时文档，附上 document_ids 参数，让后端精准检索这篇文献
         if (window.attachedDocumentId) {
             initialUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);

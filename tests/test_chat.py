@@ -1841,3 +1841,65 @@ def test_agent_stream_ask_frames_timeout_degraded(monkeypatch):
     assert [f["status"] for f in ask_frames] == ["running", "degraded"]
     assert ask_frames[0]["meta"]["options"] == ["小目标检测", "表面缺陷"]
     assert "用户未响应" in ask_frames[1]["detail"]
+
+
+def test_agent_query_with_skill_strips_prefix_and_injects_hint():
+    """斜杠技能：/name 前缀剥离 + 注入 load_skill 提示；未知技能/无技能原样。"""
+    from app.routers.chat import _agent_query_with_skill
+
+    out = _agent_query_with_skill("/nature-paper2ppt 做成组会PPT", "nature-paper2ppt")
+    assert out.startswith("【已指定技能 nature-paper2ppt】")
+    assert "load_skill" in out
+    assert "做成组会PPT" in out
+    assert not out.startswith("/")
+
+    assert _agent_query_with_skill("/x 任务", "nature-nonexist") == "/x 任务"
+    assert _agent_query_with_skill("普通问题", None) == "普通问题"
+    # 前缀但无任务体：保底把原文带回，不丢内容
+    out2 = _agent_query_with_skill("/nature-paper2ppt", "nature-paper2ppt")
+    assert "nature-paper2ppt" in out2
+
+
+def test_agent_stream_uses_skill_hint_for_model_keeps_raw_for_storage(monkeypatch):
+    """skill 参数：模型拿到带提示的任务文本；落库用户消息仍是原文（历史一致）。"""
+    _agent_test_env(monkeypatch)
+    from app.routers import chat as chat_router
+
+    seen = {}
+    import asyncio as _a
+
+    async def run_capture(ctx, **kwargs):
+        seen["user_message"] = kwargs["user_message"]
+        return AgentLoopResult(final_text="ok", steps=[], rounds_used=1, stopped_reason="final_answer")
+
+    from app.services.agent_loop import AgentLoopResult as _R
+    monkeypatch.setattr(chat_router, "run_agent_loop", run_capture)
+
+    async def _collect():
+        from types import SimpleNamespace
+        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        chunks = []
+        async for chunk in chat_router._agent_event_stream(
+            conversation_id=uuid4(),
+            query="/nature-paper2ppt 做成组会PPT",
+            current_user=user,
+            effective_request_id="req-skill",
+            skip_user_message=False,
+            stop_signal=SimpleNamespace(is_set=lambda: False),
+            trace_enabled=True,
+            skill="nature-paper2ppt",
+        ):
+            chunks.append(chunk)
+        return chunks
+
+    _a.run(_collect())
+    assert seen["user_message"].startswith("【已指定技能 nature-paper2ppt】")
+    assert "做成组会PPT" in seen["user_message"]
+    # 落库的用户消息 = 原文（历史展示与输入一致）
+    from app.routers import chat as chat_router2
+
+    stored = [
+        c.args[3] for c in chat_router2.add_message.call_args_list
+        if len(c.args) >= 4 and c.args[2] == "user"
+    ]
+    assert "/nature-paper2ppt 做成组会PPT" in stored

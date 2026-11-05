@@ -1063,6 +1063,7 @@ async def chat_stream_with_history(
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
     mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究 / agent 智能体"),
     trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
+    skill: str | None = Query(None, max_length=60, description="斜杠技能名（/name 菜单选中时携带）"),
     # 深度研究四参数 UI 已下线（PLAN 模块 B）：问句解析出参，URL 显式传参仍兼容并优先
     paper_limit: int | None = Query(None, ge=3, le=20, description="深度研究：精选篇数（旧客户端兼容）"),
     deep_range: str | None = Query(None, description="深度研究：时间范围 2y/5y/all（旧客户端兼容）"),
@@ -1111,6 +1112,7 @@ async def chat_stream_with_history(
             stop_signal=stop_signal,
             mode=mode,
             trace_enabled=trace,
+            skill=skill,
         ),
         effective_request_id,
     )
@@ -1118,6 +1120,26 @@ async def chat_stream_with_history(
 
 def _sse_research_event(payload: dict[str, Any]) -> str:
     return f"data: [RESEARCH] {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _agent_query_with_skill(query: str, skill: str | None) -> str:
+    """斜杠技能（PLAN：/skill 菜单）：剥离 /name 前缀并给模型注入加载提示。
+
+    仅 agent 模式调用；技能名不在注册表时原样返回（不影响正常提问）。
+    用户消息落库/展示仍用原文（本函数只影响喂给模型的任务文本）。
+    """
+    if not skill:
+        return query
+    from app.services.skill_registry import get_skill_registry
+
+    if not any(c["name"] == skill for c in get_skill_registry().catalog()):
+        return query
+    match = _re.match(r"^/[A-Za-z0-9._-]+\s+([\s\S]+)$", query)
+    task = match.group(1).strip() if match else query
+    return (
+        f"【已指定技能 {skill}】请先调用 load_skill 加载该技能，"
+        f"严格按其方法论完成下面的任务：\n\n{task}"
+    )
 
 
 # 自动升级信号的用户可读文案（PLAN 模块 D：执行过程首行明示原因）
@@ -1701,6 +1723,7 @@ async def _agent_event_stream(
     recorder: PipelineRecorder | None = None,
     trace_enabled: bool = False,
     intro_detail: str | None = None,
+    skill: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """智能体 SSE 编排：agent_loop 自主调工具，工具步骤实时下发，最终答案
     以普通 token 流输出；落库与观测骨架与 deep 分支同构。
@@ -1894,7 +1917,7 @@ async def _agent_event_stream(
                 run_agent_loop(
                     ctx,
                     system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
-                    user_message=query,
+                    user_message=_agent_query_with_skill(query, skill),
                     tool_names=CHAT_AGENT_TOOLS,
                     max_rounds=settings.agent_max_rounds,
                     total_budget_s=settings.agent_total_budget_s,
@@ -2113,6 +2136,7 @@ async def _qa_event_stream(
     stop_signal: StopSignal,
     mode: str = "chat",
     trace_enabled: bool = False,
+    skill: str | None = None,
     paper_limit: int | None = None,
     deep_range: str | None = None,
     deep_top_venues: bool | None = None,
@@ -2176,6 +2200,7 @@ async def _qa_event_stream_inner(
     stop_signal: StopSignal,
     mode: str = "chat",
     trace_enabled: bool = False,
+    skill: str | None = None,
     recorder: PipelineRecorder,
     paper_limit: int | None = None,
     deep_range: str | None = None,
@@ -2218,6 +2243,7 @@ async def _qa_event_stream_inner(
             stop_signal=stop_signal,
             recorder=recorder,
             trace_enabled=trace_enabled,
+            skill=skill,
         ):
             yield chunk
         return
@@ -2894,6 +2920,7 @@ async def chat_stream(
     skip_user_message: bool = Query(False, description="重试时跳过重复保存用户消息"),
     mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究 / agent 智能体"),
     trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
+    skill: str | None = Query(None, max_length=60, description="斜杠技能名（/name 菜单选中时携带）"),
     paper_limit: int | None = Query(None, ge=3, le=20, description="深度研究：精选篇数（旧客户端兼容）"),
     deep_range: str | None = Query(None, description="深度研究：时间范围 2y/5y/all（旧客户端兼容）"),
     deep_top_venues: bool | None = Query(None, description="深度研究：仅顶刊顶会（旧客户端兼容）"),
@@ -2934,6 +2961,7 @@ async def chat_stream(
             stop_signal=stop_signal,
             mode=mode,
             trace_enabled=trace,
+            skill=skill,
             paper_limit=paper_limit,
             deep_range=deep_range,
             deep_top_venues=deep_top_venues,
