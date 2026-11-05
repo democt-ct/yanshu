@@ -96,7 +96,22 @@
 
 用户拍板：走方案一（登录态复用），**每个用户绑定自己的 X-MOL 账号**，不做共享账号。
 
-### 绑定交互（待选，推荐 A）
+### 绑定交互（2026-11-05 拍板：交互式远程登录——"直接弹出界面让用户滑动"）
+
+**方案：服务端 Playwright + 截图流 + 输入转发（自研轻量"远程浏览器"）**
+- 创建会话：`POST /chat/webauth/xmol/session`（每用户单会话，TTL 5 分钟）；后端 Playwright 打开 X-MOL 登录页
+- 帧通道：WebSocket `/chat/webauth/{session_id}`，服务端 ~500ms 推 JPEG 截图（宽≤1000px，质 60）+ 当前 URL
+- 输入转发：前端在截图上画布捕获 click/mousedown/mousemove/mouseup（滑块拖动即 down→move→up 序列，按缩放比换算坐标）+ 键盘事件 → 后端 page.mouse.* / page.keyboard.type
+- 完成检测：登录 cookie 出现 / 离开登录页 → 导出 storage_state → Fernet 加密存库 → 会话关闭、前端提示成功
+- 超时/取消：5 分钟自动关闭；用户可取消；截图与输入仅本会话可见
+- 前端：个人资料页"外部来源绑定"区块 → 点"绑定"弹出面板（截图交互区）→ 完成/取消
+
+基础设施注意：nginx 需支持 WebSocket（proxy_set_header Upgrade/Connection）；app 容器已有 Chromium（学术搜索用）
+
+数据：新表 `user_external_auth`（user_id, source, storage_state_enc, status, bound_at）+ Alembic 迁移；
+加密 key 从 SECRET_KEY 经 HKDF/Fernet 派生；解绑接口一键清除。
+
+### 原备选方案（留档）
 - A. 系统内代登录（推荐）：用户在我们页面输入 X-MOL 账号密码 → 服务端 Playwright 打开登录页代填 →
   如有图形验证码，截图回传由用户输入 → 登录成功捕获 storage_state 加密存储。
   账号密码**只在内存中使用一次、不落库**。
@@ -119,4 +134,6 @@
 - 带登录态仍可能被识别 headless → 保留 stealth 强化与冷却兜底
 
 ### 实施顺序
-6a-1 绑定服务（代登录+验证码回传+加密存储+状态/解绑接口）→ 6a-2 检索接入与失效检测 → 6a-3 个人资料页绑定 UI → 6a-4 端到端验收（绑定→检索出摘要→模拟失效→提示重绑）
+6a-1 远程登录会话（WS 帧推流 + 输入转发，可用任意网页联调）→ 6a-2 登录完成检测 + 加密存储 + 状态/解绑接口
+→ 6a-3 检索接入 storage_state + 失效检测（重定向登录页即标 expired）
+→ 6a-4 个人资料页绑定面板 + 端到端验收（真 X-MOL 登录含滑块）
