@@ -189,33 +189,37 @@
         <!-- 右侧参考资料栏 -->
         <aside class="chat-rightbar" id="chat-rightbar">
             <div class="rightbar-header">
-                <span class="rightbar-title">参考资料</span>
+                <div class="rightbar-tabs" role="tablist">
+                    <button type="button" class="rightbar-tab active" data-tab="docs" role="tab">参考资料</button>
+                    <button type="button" class="rightbar-tab" data-tab="artifacts" role="tab">产物</button>
+                </div>
                 <button type="button" class="rightbar-toggle-btn" id="chat-rightbar-toggle"
                         title="收起资料栏" aria-label="收起资料栏">
-                    <span class="rightbar-close-glyph" aria-hidden="true">×</span>
+                    <i class="bi bi-chevron-right" aria-hidden="true"></i>
                 </button>
             </div>
-            <div class="rightbar-content" id="rightbar-content">
+            <div class="rightbar-content" id="rightbar-pane-docs">
                 <div class="rightbar-empty" id="rightbar-empty">
                     <div class="rightbar-empty-icon"><i class="bi bi-journal-text"></i></div>
-                    <div class="rightbar-empty-title">暂无推荐文章</div>
-                    <div class="rightbar-empty-hint">输入学术问题后，系统将自动检索本地文献与联网论文，点击卡片即可查看原文。</div>
+                    <div class="rightbar-empty-title">暂无参考资料</div>
+                    <div class="rightbar-empty-hint">回答带引用时这里列出本次用到的文献与网页；纯闲聊/计算类回答不产生参考资料。</div>
                 </div>
                 <div class="rightbar-list" id="rightbar-list"></div>
+            </div>
+            <div class="rightbar-content" id="rightbar-pane-artifacts" hidden>
+                <div class="artifact-viewer-body" id="artifact-viewer-body">
+                    <div class="rightbar-empty" id="artifact-empty">
+                        <div class="rightbar-empty-icon"><i class="bi bi-file-earmark-arrow-down"></i></div>
+                        <div class="rightbar-empty-title">暂无产物</div>
+                        <div class="rightbar-empty-hint">智能体生成的 PPT/图表等文件会出现在这里，点击聊天里的产物卡即可查看。</div>
+                    </div>
+                </div>
             </div>
         </aside>
     </div><!-- /.chat-layout -->
 </div><!-- /.chat-page -->
 
-<!-- 右侧产物预览抽屉（ZCode 式）：点产物卡滑出，结构化预览 + 下载 -->
-<aside class="artifact-viewer" id="artifact-viewer" hidden>
-    <div class="artifact-viewer-header">
-        <span class="artifact-viewer-title" id="artifact-viewer-title">产物预览</span>
-        <button type="button" class="artifact-viewer-close" id="artifact-viewer-close"
-                title="关闭" aria-label="关闭预览">×</button>
-    </div>
-    <div class="artifact-viewer-body" id="artifact-viewer-body"></div>
-</aside>
+
 
 <!-- 问答观测弹窗：单条回答的完整运行记录，直接小弹窗展示 -->
 <div class="modal fade" id="qa-run-modal" tabindex="-1" aria-labelledby="qa-run-modal-title" aria-hidden="true">

@@ -101,35 +101,40 @@ document.addEventListener('DOMContentLoaded', function () {
     const convExpandBtn = document.getElementById('conv-expand-btn');
     // chatTheme 已在上方声明
 
-    // 移动端默认收起对话历史：≤768px 时面板是全宽的，不收起会把输入区挤出屏幕
-    if (window.innerWidth <= 768 && chatConvPanel) {
-        chatConvPanel.classList.add('collapsed');
+    // 桌面端恢复用户上次的手动选择；移动端强制收起（≤768px 全宽面板会挤出输入区）
+    if (chatConvPanel) {
+        if (window.innerWidth <= 768) {
+            chatConvPanel.classList.add('collapsed');
+        } else {
+            try {
+                if (localStorage.getItem('convCollapsed') === '1') {
+                    chatConvPanel.classList.add('collapsed');
+                }
+            } catch (e) { /* 隐私模式 */ }
+        }
     }
 
     function collapseConvPanel() {
         if (chatConvPanel) chatConvPanel.classList.add('collapsed');
+        try { localStorage.setItem('convCollapsed', '1'); } catch (e) { /* 隐私模式 */ }
     }
     function expandConvPanel() {
         if (chatConvPanel) chatConvPanel.classList.remove('collapsed');
+        try { localStorage.setItem('convCollapsed', '0'); } catch (e) { /* 隐私模式 */ }
     }
     if (convCollapseBtn) convCollapseBtn.addEventListener('click', collapseConvPanel);
     if (convExpandBtn) convExpandBtn.addEventListener('click', expandConvPanel);
 
     // 右侧参考资料栏收起：收起后若仍有引用，边缘展开按钮要回来（否则关了就开不了）
     if (rightbar && rightbarToggle) {
-        rightbarToggle.addEventListener('click', function () {
-            rightbar.classList.remove('expanded');
-            if (rightbarList && rightbarList.children.length > 0) {
-                rightbarExpandBtn.classList.add('visible');
-            }
-        });
+        rightbarToggle.addEventListener('click', rightPanelClose);
     }
 
     // 右侧栏展开按钮
     if (rightbarExpandBtn) {
         rightbarExpandBtn.addEventListener('click', function () {
-            rightbar.classList.add('expanded');
-            rightbarExpandBtn.classList.remove('visible');
+            rightPanelUserClosed = false;  // 用户主动打开：恢复后续自动弹出
+            rightPanelOpen();
         });
     }
 
@@ -217,8 +222,9 @@ document.addEventListener('DOMContentLoaded', function () {
         block.appendChild(ul);
         bubble.parentNode.insertBefore(block, bubble.nextSibling);
 
-        // 同步更新右侧参考资料栏
+        // 同步更新右侧参考资料栏（有引用才自动打开"参考资料"tab）
         renderRightbar(citations);
+        rightPanelEnsureOpen('docs');
     }
 
     // 产物下载卡（PPT/图表等 run_code 产物）：文件名+大小+下载链接，全部走 textContent 防注入
@@ -256,17 +262,14 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         block.appendChild(ul);
         bubble.parentNode.insertBefore(block, bubble.nextSibling);
+        rightPanelEnsureOpen('artifacts');
     }
 
-    // 右侧产物预览抽屉：拉取结构 JSON，渲染每页卡片（pptx）或文本预览
+    // 右侧产物预览：拉取结构 JSON，渲染每页卡片（pptx）或文本预览
     function openArtifactViewer(url, filename) {
-        var panel = document.getElementById('artifact-viewer');
         var body = document.getElementById('artifact-viewer-body');
-        var title = document.getElementById('artifact-viewer-title');
-        if (!panel || !body) return;
-        panel.hidden = false;
-        requestAnimationFrame(function () { panel.classList.add('open'); });
-        if (title) title.textContent = filename;
+        if (!body) return;
+        rightPanelEnsureOpen('artifacts');
         body.innerHTML = '<div class="artifact-viewer-loading">正在加载预览…</div>';
         fetch(url + '/preview').then(function (r) {
             if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -317,22 +320,6 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    (function bindArtifactViewerClose() {
-        var panel = document.getElementById('artifact-viewer');
-        var btn = document.getElementById('artifact-viewer-close');
-        if (panel && btn) {
-            btn.addEventListener('click', function () {
-                panel.classList.remove('open');
-                setTimeout(function () { panel.hidden = true; }, 200);
-            });
-        }
-        document.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape' && panel && !panel.hidden) {
-                panel.classList.remove('open');
-                setTimeout(function () { panel.hidden = true; }, 200);
-            }
-        });
-    })();
 
     /**
      * 回答完成后，在消息气泡下方渲染问答观测指标条：
@@ -656,6 +643,55 @@ document.addEventListener('DOMContentLoaded', function () {
         block.appendChild(btn);
         bubble.parentNode.insertBefore(block, bubble.nextSibling);
     }
+
+    // ===== 右侧面板（参考资料 + 产物 两个 tab，统一开合）=====
+    var rightPanelUserClosed = false;  // 用户手动收起后，本次会话不再自动弹
+
+    function rightPanelTab(name) {
+        document.querySelectorAll('.rightbar-tab').forEach(function (tab) {
+            tab.classList.toggle('active', tab.dataset.tab === name);
+        });
+        var docsPane = document.getElementById('rightbar-pane-docs');
+        var artPane = document.getElementById('rightbar-pane-artifacts');
+        if (docsPane) docsPane.hidden = name !== 'docs';
+        if (artPane) artPane.hidden = name !== 'artifacts';
+    }
+
+    function rightPanelOpen() {
+        if (!rightbar) return;
+        rightbar.classList.add('expanded');
+        if (rightbarExpandBtn) rightbarExpandBtn.classList.remove('visible');
+    }
+
+    function rightPanelClose() {
+        if (!rightbar) return;
+        rightbar.classList.remove('expanded');
+        rightPanelUserClosed = true;
+        if (rightbarList && rightbarList.children.length > 0 && rightbarExpandBtn) {
+            rightbarExpandBtn.classList.add('visible');
+        }
+    }
+
+    // 事件驱动的自动打开：有引用/产物才开；桌面自动弹一次，手机只亮边缘提示
+    function rightPanelEnsureOpen(tab) {
+        rightPanelTab(tab);
+        if (rightPanelUserClosed) {
+            if (rightbarExpandBtn && window.innerWidth <= 768) rightbarExpandBtn.classList.add('visible');
+            return;
+        }
+        if (window.innerWidth <= 768) {
+            if (rightbarExpandBtn) rightbarExpandBtn.classList.add('visible');
+            return;
+        }
+        rightPanelOpen();
+    }
+
+    document.querySelectorAll('.rightbar-tab').forEach(function (tab) {
+        tab.addEventListener('click', function () {
+            rightPanelTab(tab.dataset.tab);
+            rightPanelOpen();
+        });
+    });
 
     function renderRightbar(citations) {
         if (!rightbarList || !rightbarEmpty) return;
@@ -1868,7 +1904,7 @@ document.addEventListener('DOMContentLoaded', function () {
         // 斜杠技能："/nature-paper2ppt 任务…" → 技能名单独带参；
         // 输入原文照常发送与展示（聊天记录一致），服务端剥离前缀并给模型注入技能提示
         var skillParam = '';
-        var slashMatch = String(query).match(/^\/([A-Za-z0-9._-]+)\s+[\s\S]+$/);
+        var slashMatch = String(query).match(/^\/([A-Za-z0-9._-\u4e00-\u9fff]+)\s+[\s\S]+$/);
         if (slashMatch) {
             skillParam = '&skill=' + encodeURIComponent(slashMatch[1]);
         }

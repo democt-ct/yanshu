@@ -1133,6 +1133,7 @@ def _agent_query_with_skill(query: str, skill: str | None) -> str:
         return query
     from app.services.skill_registry import get_skill_registry
 
+    skill = get_skill_registry().resolve_alias(skill) or skill  # 中文/短别名归一
     if not any(c["name"] == skill for c in get_skill_registry().catalog()):
         return query
     loaded = get_skill_registry().load(skill)
@@ -1140,7 +1141,7 @@ def _agent_query_with_skill(query: str, skill: str | None) -> str:
     if loaded.get("found"):
         router_text = loaded.get("adaptation", "") + "\n\n" + loaded.get("content", "")
         router_text = router_text[:8000]
-    match = _re.match(r"^/[A-Za-z0-9._-]+\s+([\s\S]+)$", query)
+    match = _re.match(r"^/[A-Za-z0-9._-一-鿿]+\s+([\s\S]+)$", query)
     task = match.group(1).strip() if match else query
     return (
         f"【已指定技能 {skill}】技能方法论已加载如下，严格按其执行完成下面的任务；"

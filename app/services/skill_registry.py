@@ -53,6 +53,24 @@ SKILL_LABELS = {
     "nature-ref-verifier": "参考文献验证",
 }
 
+# 短别名（斜杠命令高频场景）：/ppt → nature-paper2ppt 等
+SKILL_ALIASES = {
+    "ppt": "nature-paper2ppt",
+    "综述": "nature-literature-pipeline",
+    "引用": "nature-citation",
+    "精读": "nature-reader",
+    "润色": "nature-polishing",
+    "审稿": "nature-reviewer",
+    "检索": "nature-academic-search",
+    "绘图": "nature-figure",
+    "图表": "nature-figure",
+    "统计": "nature-statistics",
+    "卡片": "nature-paper-card",
+    "验证": "nature-ref-verifier",
+}
+ALIAS_TO_SKILL = {**SKILL_ALIASES}
+
+
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _NAME_RE = re.compile(r"^name:\s*[\"']?([^\"'\n]+?)[\"']?\s*$", re.MULTILINE)
 _DESC_RE = re.compile(r"^description:\s*[\"']?(.*?)[\"']?\s*$", re.MULTILINE | re.DOTALL)
@@ -63,6 +81,11 @@ class SkillRegistry:
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = Path(root) if root else SKILLS_DIR
+
+    def resolve_alias(self, name: str) -> str | None:
+        """别名/全名 → 已安装技能名；未知返回 None（调用方当普通文本）。"""
+        candidate = SKILL_ALIASES.get(name) or name
+        return candidate if self._skill_dir(candidate) else None
 
     def _skill_dir(self, name: str) -> Path | None:
         if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
