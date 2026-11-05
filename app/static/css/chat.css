@@ -1317,3 +1317,31 @@
 }
 .chat-theme .ask-buttons { flex-direction: column; align-items: flex-start; }
 .chat-theme .ask-options { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+
+/* 斜杠命令菜单（输入框 / 触发） */
+.slash-menu {
+    position: fixed;
+    z-index: 50;
+    width: 340px;
+    max-height: 320px;
+    overflow-y: auto;
+    background: #fff;
+    border: 1px solid var(--chat-border, #e5e7eb);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+    padding: 0.25rem;
+}
+.slash-menu[hidden] { display: none; }
+.slash-item {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.4rem 0.55rem;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 0.78rem;
+}
+.slash-item.active { background: rgba(13, 110, 253, 0.08); }
+.slash-item i { color: #6b7280; font-size: 0.8rem; }
+.slash-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slash-empty { padding: 0.5rem 0.6rem; font-size: 0.75rem; color: #9ca3af; }

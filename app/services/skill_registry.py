@@ -37,6 +37,22 @@ ADAPTATION_PREAMBLE = (
     "示例图片等资产未随技能安装，不影响方法本身。"
 )
 
+# 中文触发说明（斜杠菜单/工具描述共用一份事实源）
+SKILL_LABELS = {
+    "nature-paper2ppt": "论文做PPT/组会汇报",
+    "nature-academic-search": "检索策略/引文核对",
+    "nature-citation": "引用格式生成",
+    "nature-reader": "论文精读",
+    "nature-reviewer": "审稿视角分析",
+    "nature-writing": "论文写作",
+    "nature-polishing": "润色/降重",
+    "nature-literature-pipeline": "综述流水线",
+    "nature-figure": "科研绘图",
+    "nature-statistics": "统计方法",
+    "nature-paper-card": "论文要点卡片",
+    "nature-ref-verifier": "参考文献验证",
+}
+
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _NAME_RE = re.compile(r"^name:\s*[\"']?([^\"'\n]+?)[\"']?\s*$", re.MULTILINE)
 _DESC_RE = re.compile(r"^description:\s*[\"']?(.*?)[\"']?\s*$", re.MULTILINE | re.DOTALL)
@@ -74,7 +90,11 @@ class SkillRegistry:
                 {
                     "name": name_m.group(1).strip() if name_m else skill_md.parent.name,
                     "dir": skill_md.parent.name,
-                    "description": (desc_m.group(1).strip() if desc_m else "")[:300],
+                    "label": SKILL_LABELS.get(
+                        name_m.group(1).strip() if name_m else skill_md.parent.name,
+                        "科研技能",
+                    ),
+                    "description": (desc_m.group(1).strip() if desc_m else "")[:160],
                 }
             )
         return items

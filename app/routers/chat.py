@@ -3021,6 +3021,16 @@ async def answer_ask_user(
     return Response(status_code=204)
 
 
+@router.get("/skills")
+async def list_agent_skills(
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """斜杠菜单数据源：已安装技能目录（名称+中文触发说明）。"""
+    from app.services.skill_registry import get_skill_registry
+
+    return {"skills": get_skill_registry().catalog()}
+
+
 @router.get("/conversations/{conversation_id}/messages/{message_id}/export")
 async def export_report_message(
     conversation_id: UUID,

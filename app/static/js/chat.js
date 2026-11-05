@@ -1077,11 +1077,138 @@ document.addEventListener('DOMContentLoaded', function () {
         this.style.height = Math.min(this.scrollHeight, 140) + 'px';
     });
 
+    // ===== 斜杠命令菜单（ZCode 式）：输入 / 弹出快捷命令与技能选择 =====
+    var slashMenu = document.createElement('div');
+    slashMenu.className = 'slash-menu';
+    slashMenu.hidden = true;
+    document.body.appendChild(slashMenu);
+    var slashState = { open: false, items: [], active: 0, catalog: null };
+
+    function slashBuildItems(filter) {
+        var items = [
+            { type: 'cmd', label: '切换到深度研究模式', value: 'deep' },
+            { type: 'cmd', label: '切换到智能体模式', value: 'agent' },
+            { type: 'cmd', label: '切换到快速问答模式', value: 'chat' },
+        ];
+        (slashState.catalog || []).forEach(function (c) {
+            items.push({
+                type: 'skill',
+                name: c.name,
+                label: c.label || '科研技能',
+                value: '请先 load_skill 加载 ' + c.name + ' 技能，按其方法论完成下面的任务：',
+            });
+        });
+        if (!filter) return items;
+        return items.filter(function (it) {
+            return (it.label + ' ' + (it.name || '')).toLowerCase().indexOf(filter) !== -1;
+        });
+    }
+
+    function slashShow() {
+        var filter = queryInput.value.slice(1).trim().toLowerCase();
+        if (slashState.catalog === null) {
+            fetch('/chat/skills').then(function (r) { return r.json(); }).then(function (data) {
+                slashState.catalog = data.skills || [];
+                if (slashState.open) slashRender(filter);
+            }).catch(function () { slashState.catalog = []; });
+        }
+        slashState.open = true;
+        slashRender(filter);
+        var rect = queryInput.getBoundingClientRect();
+        slashMenu.style.left = Math.max(8, rect.left) + 'px';
+        slashMenu.style.bottom = (window.innerHeight - rect.top + 8) + 'px';
+    }
+
+    function slashRender(filter) {
+        slashState.items = slashBuildItems(filter);
+        slashState.active = 0;
+        slashMenu.innerHTML = '';
+        if (!slashState.items.length) {
+            slashMenu.innerHTML = '<div class="slash-empty">没有匹配的命令/技能</div>';
+        }
+        slashState.items.forEach(function (it, i) {
+            var item = document.createElement('div');
+            item.className = 'slash-item' + (i === slashState.active ? ' active' : '');
+            var icon = document.createElement('i');
+            icon.className = it.type === 'cmd' ? 'bi bi-shuffle' : 'bi bi-lightbulb';
+            item.appendChild(icon);
+            var txt = document.createElement('span');
+            txt.className = 'slash-item-label';
+            txt.textContent = it.type === 'cmd' ? it.label : it.label + '（' + it.name + '）';
+            item.appendChild(txt);
+            item.addEventListener('click', function () { slashPick(i); });
+            slashMenu.appendChild(item);
+        });
+        slashMenu.hidden = false;
+    }
+
+    function slashPick(i) {
+        var it = slashState.items[i];
+        if (!it) return;
+        slashHide();
+        if (it.type === 'cmd') {
+            chatMode = it.value;
+            try { localStorage.setItem('chatMode', chatMode); } catch (e) { /* 同上 */ }
+            syncModeUI();
+            queryInput.focus();
+            return;
+        }
+        queryInput.value = it.value;
+        queryInput.focus();
+        queryInput.dispatchEvent(new Event('input'));
+    }
+
+    function slashHide() {
+        slashState.open = false;
+        slashMenu.hidden = true;
+    }
+
+    function slashHandleKey(e) {
+        if (!slashState.open) return false;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            var delta = e.key === 'ArrowDown' ? 1 : -1;
+            slashState.active = (slashState.active + delta + slashState.items.length) % slashState.items.length;
+            slashMenu.querySelectorAll('.slash-item').forEach(function (el, i) {
+                el.classList.toggle('active', i === slashState.active);
+            });
+            return true;
+        }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+            e.preventDefault();
+            slashPick(slashState.active);
+            return true;
+        }
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            slashHide();
+            return true;
+        }
+        return false;
+    }
+
+    document.addEventListener('click', function (e) {
+        if (slashState.open && !slashMenu.contains(e.target) && e.target !== queryInput) {
+            slashHide();
+        }
+    });
+
+
     queryInput.addEventListener('keydown', function (e) {
         if (e.isComposing) return;
+        if (slashHandleKey(e)) return;  // 斜杠菜单打开时，方向键/回车/Esc 由菜单接管
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
+            slashHide();
             form.dispatchEvent(new Event('submit'));
+        }
+    });
+    queryInput.addEventListener('input', function () {
+        var v = queryInput.value;
+        if (v.charAt(0) === '/' && v.indexOf('\n') === -1 && v.length <= 40) {
+            slashShow();
+        } else if (slashState.open) {
+            slashHide();
         }
     });
 
