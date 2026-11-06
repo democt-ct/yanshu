@@ -70,6 +70,15 @@
 - 验收四条：①按用户会话隔离 ②工具白名单/审批可控 ③事件流能映射到我们的 SSE ④双并发不串会话。
 - 输出：跑通记录 + 事件样例 + 资源占用（冷启动/内存）。**过三条才进 P1。**
 
+**P0 结果（2026-11-06 已验证，脚手架 `dsh-spike/`）**：
+- ✅ Linux（node:24-slim）无头运行 DSH 0.2.2-rc.1；依赖必须在 Linux 容器内安装（Windows 原生模块不兼容）。
+- ✅ MiniMax 通过 `dsh-llm-pi-ai` 的 `openai-completions` 路由接入（apiKeyEnv 引用，不落盘）。
+- ✅ MCP stdio 工具注册成功，模型侧名为 `mcp__lab__search_knowledge`；OS 工具（bash/pwsh/fs 等）已禁用。
+- ✅ `--json` NDJSON 事件：`session / status(turn_start,step_start,step_end) / thinking / tool_call / tool_result / text / final`，每步带 usage（input/output/totalTokens），可直接映射我们的 `[TRACE]/[STEPS]`。
+- ✅ 双并发：同一 DSH_HOME 两个会话并行 26s 各自完成，工具调用与输出不串。
+- ⚠️ 待 P1 验证：审批交互（`--approval-policy ask|never`）、按用户 DSH_HOME 隔离的资源占用、断线/取消。
+- 坑：新插件必须用 `- insert:` 包裹，直接写 `id` 会被当作覆盖已有条目报 "not found"。
+
 ### P1 · 工具桥与运行时适配（约 1 周）
 - 新增 `lab-tools-mcp`：5 个只读工具（search_knowledge、search_web_papers、list_documents、read_document、export_citation），JWT 鉴权，跨用户 404。
 - 新增 `dsh_runtime_service`：建会话/发消息/取消/事件转换；`conversation_id ↔ session_id` 落 Redis。

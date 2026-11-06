@@ -1,5 +1,18 @@
 # 项目修改日志
 
+## 2026-11-06 DSH P0 验证通过：可作为 agent 运行时
+
+用户拍板"用 DSH 做二次开发、我执行"。P0 只做可行性验证，不动生产链路；脚手架在 `dsh-spike/`。
+
+- **环境**：DSH 0.2.2-rc.1（MIT，Node.js）在 node:24-slim 容器内无头运行；依赖必须在 Linux 容器内安装（Windows 原生模块不兼容）。
+- **模型**：`dsh-llm-pi-ai` 手写 `minimax` 路由（api: openai-completions，baseURL 指向 MiniMax，apiKeyEnv 引用），跑通。
+- **工具**：`dsh-mcp-client` 以 stdio 接入最小 MCP server，模型侧工具名 `mcp__lab__search_knowledge`；bash/pwsh/fs 等 OS 工具已在 profile 禁用。
+- **事件流**：`--json` 输出 NDJSON：session / status(turn/step) / thinking / tool_call / tool_result / text / final；step_end 带 usage（input/output/total tokens）→ 可映射现有 [TRACE]/[STEPS]。
+- **并发**：同一 DSH_HOME 两个会话并行 26s 各自完成，工具调用与输出不串。
+- **坑**：profile 新增插件必须用 `- insert:` 包裹；直接写 `id` 会被当作覆盖已有条目报 "not found"。
+- **未验**：审批交互（`--approval-policy ask|never`）、按用户 DSH_HOME 的资源占用、断线与取消。
+- **下一步 P1**：MCP 工具桥接我们 5 个只读工具 + JWT、会话映射、SSE 转换、`AGENT_RUNTIME` 双运行时开关。
+
 ## 2026-11-06 批次5：Agent 轮次重构——不设硬轮数，三重止损 + 分层工具超时
 
 来源：docs/PLAN-Agent体验完善第三轮.md 批次5（用户拍板"轮次不应硬性受限"；数值授权 AI 拍板）。
