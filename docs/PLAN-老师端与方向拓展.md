@@ -37,10 +37,18 @@ AI 背后调用受权限约束的组内工具，推送/提交前弹确认卡；�
 2. **工具互通（MCP 桥，Web 与桌面都受益）**
    - 我们暴露一个 MCP server：只读检索、知识库、文献、产物、组内推送等；按用户签发短期 token，工具白名单；
    - DSH 若支持 MCP，配置为**只挂我们的工具、禁用 OS 级工具**——这样桌面本地大脑也碰不到服务器文件系统，信任边界可接受。
-3. **运行时可选（桌面优先，Web 不启用）**
-   - 定义 `AgentRuntime` 接口：`ServerLoopRuntime`（默认，Web 与桌面瘦客户端共用）与 `DshRuntime`（桌面本地、单用户）；
+3. **运行时可选（桌面优先，Web 视验证结果）**
+   - 定义 `AgentRuntime` 接口：`ServerLoopRuntime`（默认，Web 与桌面瘦客户端共用）与 `DshRuntime`（DSH 无头/Web 服务，单会话或按用户隔离）；
    - `DshRuntime`：无头 CLI + `--session-id` + NDJSON → 映射成我们的 SSE；`conversation_id ↔ DSH session-id`；
-   - Web 多用户不启用 `DshRuntime`（Windows Electron + OS 工具，不适合多租户服务端）。
+   - Web 是否启用 DSH，取决于"按用户隔离 + 工具白名单"验证结果（见下）。
+
+### 0.2.1 事实核对（2026-11-06，修正此前保守判断）
+
+- **agent loop 可改**：`@deepseek-ai/dsh-agent-loop` 是独立 npm 包（MIT），源码在 `deepseek-ai/deepseek-harness`；README 明确"标准循环不满足时可选自定义 `Agent` 实现"，且循环通过 `ctx.agents.create/resume` 编程接入。控制权在三个层级：配置（agents/model/maxParallelToolCalls）→ 插件/自定义 Agent → fork 该 MIT 包。
+- **DSH 本体 MIT、Node.js**：`npx @deepseek-ai/dsh web` 起 Web UI（默认 127.0.0.1:3080），不绑定 Windows 桌面；桌面只是其中一种壳。项目处于 developer preview，会有破坏性变更。
+- **含义**：DSH 可以进 Web——作为 Node sidecar 运行，我们的 FastAPI 继续做领域服务与工具（MCP），前端仍可是我们的页面；不是"桌面专属"。
+
+**验证计划（1-2 天 spike，未过不动生产）**：Linux 容器跑 `@deepseek-ai/dsh` 无头/Web → 挂一个 MCP 只读工具（search_knowledge）→ 接 MiniMax → 验证：①按用户会话隔离 ②工具白名单/审批 ③NDJSON→SSE 映射 ④双并发不串会话。四条过三条再把 agent/问答切到 DSH；否则 Web 保持自研 loop。
 
 **待确认（决定能否落地）**：
 - DSH 是否有 Linux/服务端版本（还是只有 Windows 桌面）？
@@ -53,7 +61,7 @@ AI 背后调用受权限约束的组内工具，推送/提交前弹确认卡；�
 
 - **Web 先行**：主要用于面试呈现，要求好看、能演示完整故事；当前前端不满意，需要一次界面刷新。
 - **桌面最终形态**：DSH 当壳/大脑 + 我们的 cordis 插件 + 领域服务；Web 与桌面共用同一套 API 与事件契约。
-- **Agent 控制权**（解释）：指谁决定循环与停止、工具清单与权限、确认/提问交互、事件流格式（轨迹/引用/产物卡）、会话与上下文压缩、模型与成本。自己写 loop = 这些都能随时改；DSH 插件 = 只能在它暴露的插件面上改，超出部分受它约束。桌面用 DSH 可以接受，Web 面试演示需要可控，故 Web 保留自研 loop。
+- **Agent 控制权**（修正）：此前担心"接 DSH 就失去控制"不成立——`dsh-agent-loop` 是 MIT 独立包，可配置、可自定义 `Agent`、可 fork；真正的约束是它处于 developer preview（有破坏性变更），维护和升级成本要自己承担。控制权分三层：配置 → 插件/自定义 Agent → fork。
 - **面试演示脚本（3 幕）**：①学生中文问文献 → 摘要 + 原文链接 + 引用；②老师对 AI 说"把这篇推给组里" → 学生问 AI"老师推了什么"；③智能体生成组会 PPT → 预览/下载。
 - **Web 刷新范围（先做，不全量重写）**：统一设计 token（颜色/字号/间距/圆角）、登录页、首页、聊天页（模式切换/轨迹/产物）、搜索页、个人资料页；保留 Jinja+HTMX+Bootstrap 骨架，不做 SPA 重写（除非面试时间允许且明确要求）。
 - **顺序调整**：权限地基（可讲"多身份隔离"）→ 前端刷新（演示观感）→ 课题组 + AI 推送（演示第二幕）。
