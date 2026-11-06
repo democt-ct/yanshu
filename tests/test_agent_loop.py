@@ -390,11 +390,29 @@ async def test_loop_hard_budget_stops_before_next_round():
 
 @pytest.mark.asyncio
 async def test_loop_captures_llm_error_without_raising():
-    """LLM 中途失败：不抛异常，轨迹保留，llm_error 记录。"""
+    """LLM 首轮就失败（无工具结果）：不抛异常，llm_error 记录。"""
+    ctx = _ctx()
+    with patch(
+        "app.services.agent_loop.chat_complete",
+        new=AsyncMock(side_effect=AgentLLMError("HTTP 500")),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q", tool_names=["search_knowledge"]
+        )
+    assert result.llm_error == "HTTP 500"
+    assert result.stopped_reason == "llm_error"
+    assert result.final_text == ""
+    assert result.steps == []
+
+
+@pytest.mark.asyncio
+async def test_loop_llm_error_after_tool_results_falls_back_to_summary():
+    """已有工具结果时 LLM 失败：试一次无工具总结，成功则保住结论。"""
     ctx = _ctx()
     turns = [
         _llm_message(calls=[_tool_call("c1", "search_knowledge", {"query": "q"})]),
         AgentLLMError("HTTP 500"),
+        _llm_message("基于已有结果的收尾结论"),
     ]
     with (
         patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
@@ -406,10 +424,10 @@ async def test_loop_captures_llm_error_without_raising():
         result = await run_agent_loop(
             ctx, system_prompt="s", user_message="q", tool_names=["search_knowledge"]
         )
-    assert result.llm_error == "HTTP 500"
-    assert result.stopped_reason == "llm_error"
-    assert result.final_text == ""
-    assert len(result.steps) == 1  # 第一轮的工具轨迹未丢
+    assert result.stopped_reason == "llm_error_fallback"
+    assert result.final_text == "基于已有结果的收尾结论"
+    assert result.llm_error == "HTTP 500"  # 原始失败原因仍留痕
+    assert len(result.steps) == 1
 
 
 @pytest.mark.asyncio

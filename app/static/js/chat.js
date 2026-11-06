@@ -1282,7 +1282,7 @@ document.addEventListener('DOMContentLoaded', function () {
             item.appendChild(icon);
             var txt = document.createElement('span');
             txt.className = 'slash-item-label';
-            txt.textContent = it.type === 'cmd' ? it.label : it.label + '（' + it.name + '）';
+            txt.textContent = it.type === 'cmd' ? it.label : it.name + ' · ' + it.label;
             item.appendChild(txt);
             item.addEventListener('click', function () { slashPick(i); });
             slashMenu.appendChild(item);
@@ -1658,25 +1658,74 @@ document.addEventListener('DOMContentLoaded', function () {
      * "## 标题。正文" → "## 标题。\n\n正文"
      */
     function fixHeadingBodySplit(text) {
-        // 0. 确保 ## 标记在行首 —— 处理 LLM 把 ## 嵌在段落中间的情况
-        //    "方法。## 架构" → "方法。\n## 架构"
-        //    [^\n#] 避免匹配行首已有的 ## 和 "###" 等三级以上标题
-        text = text.replace(/([^\n#])(#{1,6}\s)/g, '$1\n$2');
+        // 逐行处理：表格行必须原样保留——"| # | 标题 |" 里的 "#" 会被下面的
+        // 行内标题正则误判成 Markdown 标题，把整张表拆成 <h1>（实测 bug）。
+        return text.split('\n').map(function (line) {
+            if (/^\s*\|/.test(line)) return line;
 
-        // 1. 无空格格式 + 句末标点：##标题。正文
-        //    编号守卫："2.2"/"2." 这类编号的点号不是句号，含编号前缀的标题不拆
-        //    （否则 "### 2.2 区分研究与生产目标" 会被劈成 "### 2." + "2 区分…"）
-        text = text.replace(/^(#{1,6})(?!\d+(?:\.\d+)*\.?\s)([^#\s][^。！？.!?]*[。！？.!?])(.+)$/gm, '$1 $2\n\n$3');
-        // 2. 有空格格式 + 句末标点：## 标题。正文（LLM 最常见输出）
-        text = text.replace(/^(#{1,6}\s)(?!\d+(?:\.\d+)*\.?\s)([^。！？.!?\n]+[。！？.!?])([^\n]+)$/gm, '$1$2\n\n$3');
+            // 0. 确保 ## 标记在行首 —— 处理 LLM 把 ## 嵌在段落中间的情况
+            //    "方法。## 架构" → "方法。\n## 架构"
+            //    [^\n#] 避免匹配行首已有的 ## 和 "###" 等三级以上标题
+            line = line.replace(/([^\n#])(#{1,6}\s)/g, '$1\n$2');
 
-        // 3. 有空格格式 + 句中停顿标点（，、；：）：## 核心结论，正文...
-        //    {4,30}? 保证标题至少 4 字，且优先在第一个停顿标点处拆分
-        text = text.replace(/^(#{1,6}\s)([^\n]{4,30}?)([，、；：])([^\n]+)$/gm, '$1$2$3\n\n$4');
-        // 4. 无空格格式 + 句中停顿标点
-        text = text.replace(/^(#{1,6})([^#\s][^\n]{3,29}?)([，、；：])([^\n]+)$/gm, '$1 $2$3\n\n$4');
+            // 1. 无空格格式 + 句末标点：##标题。正文
+            //    编号守卫："2.2"/"2." 这类编号的点号不是句号，含编号前缀的标题不拆
+            line = line.replace(/^(#{1,6})(?!\d+(?:\.\d+)*\.?\s)([^#\s][^。！？.!?]*[。！？.!?])(.+)$/, '$1 $2\n\n$3');
+            // 2. 有空格格式 + 句末标点：## 标题。正文（LLM 最常见输出）
+            line = line.replace(/^(#{1,6}\s)(?!\d+(?:\.\d+)*\.?\s)([^。！？.!?\n]+[。！？.!?])([^\n]+)$/, '$1$2\n\n$3');
 
-        return text;
+            // 3. 有空格格式 + 句中停顿标点（，、；：）：## 核心结论，正文...
+            line = line.replace(/^(#{1,6}\s)([^\n]{4,30}?)([，、；：])([^\n]+)$/, '$1$2$3\n\n$4');
+            // 4. 无空格格式 + 句中停顿标点
+            line = line.replace(/^(#{1,6})([^#\s][^\n]{3,29}?)([，、；：])([^\n]+)$/, '$1 $2$3\n\n$4');
+            return line;
+        }).join('\n');
+    }
+
+    // 表格列数纠偏：模型偶尔写出"表头 2 列、分隔行/数据行 3 列"的坏表，
+    // GFM 会整块不解析（前端显示成原始竖线）。按分隔行宽度补齐/截断即可渲染。
+    function normalizeMarkdownTables(text) {
+        var lines = text.split('\n');
+        var i = 0;
+        while (i < lines.length) {
+            if (!/^\s*\|.*\|\s*$/.test(lines[i])) { i++; continue; }
+            var start = i;
+            var block = [];
+            while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
+                block.push(lines[i]);
+                i++;
+            }
+            if (block.length < 3 || !/^\s*\|?\s*:?-{2,}/.test(block[1])) continue;
+            var width = splitTableRow(block[1]).length;
+            if (!width) continue;
+            var header = splitTableRow(block[0]);
+            var body = block.slice(2).map(splitTableRow);
+            // 表头少一列且数据首列全是数字 → 补"序号"列（本次实测案例）
+            if (header.length === width - 1 && body.length && body.every(function (cells) {
+                return /^\d+$/.test((cells[0] || '').trim());
+            })) {
+                header = ['序号'].concat(header);
+            }
+            block[0] = rebuildTableRow(header, width);
+            for (var r = 2; r < block.length; r++) {
+                block[r] = rebuildTableRow(splitTableRow(block[r]), width);
+            }
+            for (var k = 0; k < block.length; k++) lines[start + k] = block[k];
+        }
+        return lines.join('\n');
+    }
+
+    function splitTableRow(line) {
+        var t = line.trim();
+        if (t.charAt(0) === '|') t = t.slice(1);
+        if (t.charAt(t.length - 1) === '|') t = t.slice(0, -1);
+        return t.split('|').map(function (cell) { return cell.trim(); });
+    }
+
+    function rebuildTableRow(cells, width) {
+        var out = cells.slice(0, width);
+        while (out.length < width) out.push('');
+        return '| ' + out.join(' | ') + ' |';
     }
 
     /**
@@ -1746,6 +1795,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         // 已完成块 → 完整 Markdown 解析
         if (completePart.trim()) {
+            completePart = normalizeMarkdownTables(completePart);
             completePart = fixHeadingBodySplit(completePart);
             completePart = extractMathSegments(completePart);
             var html = marked.parse(completePart, { breaks: true, gfm: true });

@@ -123,9 +123,16 @@ class RemoteLoginSession:
 
     async def start(self) -> None:
         self._pw = await async_playwright().start()
-        self._browser = await self._pw.chromium.launch(headless=True)
+        self._browser = await self._pw.chromium.launch(
+            headless=True,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
         self._context = await self._browser.new_context(
             viewport=VIEWPORT, locale="zh-CN", user_agent=_UA
+        )
+        # 与浏览器检索同一套基础指纹伪装：滑块验证会检查 webdriver 标记
+        await self._context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
         self.page = await self._context.new_page()
         await self.page.goto(self.url, wait_until="domcontentloaded", timeout=30000)

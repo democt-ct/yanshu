@@ -1797,10 +1797,6 @@ async def _agent_event_stream(
                 )
             final_text += "\n".join(lines)
 
-        # 最终答案走普通 token 流（agent_loop 非流式产出，分段下发）
-        for i in range(0, len(final_text), 24):
-            yield f"data: {json.dumps(final_text[i:i + 24], ensure_ascii=False)}\n\n"
-
         run_info["generate_ms"] = int((time.perf_counter() - started) * 1000)
         status = STATUS_STOPPED if stopped else (
             STATUS_FAILED if run_info.get("error_stage") else STATUS_COMPLETED
@@ -1842,6 +1838,10 @@ async def _agent_event_stream(
             meta=meta,
             citations=citations,
         )
+        # 先落库再下发最终答案：用户中途离开页面时消息不会丢，重进历史可回看
+        # （此前先 yield 后落库，客户端断开会让整段结果消失——用户实测 PPT 场景）
+        for i in range(0, len(final_text), 24):
+            yield f"data: {json.dumps(final_text[i:i + 24], ensure_ascii=False)}\n\n"
         if citations:
             yield f"data: [CITATIONS] {json.dumps(citations, ensure_ascii=False)}\n\n"
         if artifacts:

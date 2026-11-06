@@ -222,7 +222,7 @@
             if (!dragging) return;
             var now = performance.now();
             lastPos = posFromEvent(evt);
-            if (now - lastMoveAt < 40) return;
+            if (now - lastMoveAt < 8) return;
             lastMoveAt = now;
             send({ type: 'move', x: lastPos.x, y: lastPos.y });
         });

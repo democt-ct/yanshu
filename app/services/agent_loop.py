@@ -64,7 +64,8 @@ class AgentLoopResult:
     rounds_used: int = 0
     stopped_reason: str = "final_answer"
     # final_answer / budget_forced（时间）/ token_budget_forced /
-    # rounds_exhausted（安全天花板）/ budget_exceeded / llm_error
+    # rounds_exhausted（安全天花板）/ budget_exceeded / llm_error /
+    # llm_error_fallback（模型失败但有工具结果时收尾总结成功）
     tool_results: list[dict[str, Any]] = field(default_factory=list)
     llm_error: str | None = None
     # 循环检测收走的工具（观测用；模型后续轮看不到它们）
@@ -275,8 +276,45 @@ async def run_agent_loop(
                 messages, tools=use_tools, max_tokens=max_tokens, usage_sink=usage_sink
             )
         except AgentLLMError as exc:
-            result.stopped_reason = "llm_error"
             result.llm_error = str(exc)
+            # 已有工具结果时尝试一次收尾总结：模型调用偶发失败不该让用户只看到
+            # "未能生成结论"（实测循环检测后出现过，证据其实已经拿到）。
+            if result.tool_results:
+                remaining_s = budget_s - elapsed_s()
+                if remaining_s >= 20:
+                    messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                "上一次模型调用失败。请基于已有工具结果直接输出最终结论，"
+                                "不要再调用工具。"
+                            ),
+                        }
+                    )
+                    try:
+                        summary = await chat_complete(
+                            messages,
+                            tools=None,
+                            max_tokens=max_tokens,
+                            timeout_s=min(SUMMARY_TIMEOUT_S, remaining_s),
+                            usage_sink=usage_sink,
+                        )
+                        text = str(summary.get("content") or "").strip()
+                        if text:
+                            result.final_text = text
+                            result.stopped_reason = "llm_error_fallback"
+                            result.messages = messages
+                            result.usage = dict(usage_sink)
+                            logger.info(
+                                "agent_loop user=%s llm_error_fallback rounds=%d steps=%d",
+                                ctx.user_id,
+                                result.rounds_used,
+                                len(result.steps),
+                            )
+                            return result
+                    except AgentLLMError:
+                        pass
+            result.stopped_reason = "llm_error"
             result.messages = messages
             logger.warning(
                 "agent_loop user=%s llm_error rounds=%d steps=%d error=%s",
