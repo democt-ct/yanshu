@@ -21,6 +21,7 @@ from app.routers import (
     dashboard,
     documents,
     eval,
+    internal_tools,
     library,
     notes,
     qa_runs,
@@ -240,3 +241,4 @@ app.include_router(bookmarks.router)
 app.include_router(notes.router)
 app.include_router(teacher.router)
 app.include_router(resources.router)
+app.include_router(internal_tools.router)

@@ -26,18 +26,24 @@ def get_password_hash(password: str) -> str:
     return pwd_context.hash(password)
 
 
-def create_access_token(user_id: str, email: str, role: str) -> str:
+def create_access_token(
+    user_id: str, email: str, role: str, *, expires_minutes: int | None = None
+) -> str:
     """创建 JWT access token。
 
     Args:
         user_id: 用户 ID
         email: 用户邮箱
         role: 用户角色
+        expires_minutes: 自定义有效期（分钟）；默认跟随 JWT_EXPIRE_MINUTES。
+            内部工具桥用短 TTL（10 分钟），泄露窗口远小于登录 Cookie。
 
     Returns:
         JWT token 字符串
     """
-    expire = datetime.now(UTC) + timedelta(minutes=settings.jwt_expire_minutes)
+    expire = datetime.now(UTC) + timedelta(
+        minutes=expires_minutes or settings.jwt_expire_minutes
+    )
     to_encode = {
         "sub": str(user_id),
         "email": email,

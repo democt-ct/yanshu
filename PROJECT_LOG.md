@@ -1,5 +1,15 @@
 # 项目修改日志
 
+## 2026-11-06 P1：DSH 接入 Web agent 模式（真实链路打通）
+
+- **新增侧车 `lab-dsh`**（`dsh-runtime/`，node:24-slim）：内置 DSH 0.2.2-rc.1 + 一个 profile；`POST /run` 启动 headless DSH，把 NDJSON 原样流回；仅 compose 内网，无公网端口。
+- **MCP 工具桥**：`mcp-proxy.mjs` 以 stdio MCP 暴露 FastAPI 的 `/internal/tools`；工具名 `mcp__lab__<tool>`；token 由 `/run` 请求带入子进程环境。
+- **FastAPI 内部工具路由**：`/internal/tools/manifest` + `/{tool}`，短期 JWT（10 分钟）鉴权，只读白名单（search_knowledge/list_documents/search_web_papers/read_document/export_citation），参数禁止 user_id/group_id；nginx 对 `/internal/` 直接 404。
+- **运行时适配**：`dsh_agent_service.run_dsh_agent` 把 DSH 事件（session/status/tool_call/tool_result/text/final）映射为现有 `AgentLoopResult`，复用原 SSE、轨迹、落库、观测；`AGENT_RUNTIME=local|dsh` 开关，DSH 健康检查失败自动回退本地 loop（trace 标 degraded）。
+- **验收**：真实 Web SSE（agent 模式）→ FastAPI → DSH → `search_knowledge` 返回 6 条本地结果，轨迹 running→ok、12.8s、消息正常落库；全量 pytest **901 passed / 1 skipped**（+6：内部工具鉴权/白名单、DSH 事件映射、不可用抛错）。
+- **限制（P2/P3）**：写工具与审批（run_code 等）未开放；DSH 侧无产物/引用映射；工具桥 10 分钟 token；当前单 DSH_HOME，多用户会话隔离待验证；`AGENT_RUNTIME` 默认仍为 local，需显式开启。
+- **坑**：DSH 原生依赖必须在 Linux 容器内安装；profile 新增插件必须用 `- insert:`。
+
 ## 2026-11-06 DSH P0 验证通过：可作为 agent 运行时
 
 用户拍板"用 DSH 做二次开发、我执行"。P0 只做可行性验证，不动生产链路；脚手架在 `dsh-spike/`。

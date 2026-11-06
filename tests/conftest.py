@@ -8,6 +8,9 @@ import os
 os.environ.setdefault("SEARCH_THROTTLE_MIN_INTERVAL_MS", "10")
 os.environ.setdefault("SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS", "10")
 
+# Agent 运行时在测试里固定为本地循环（DSH 需要真实侧车，单测不依赖）
+os.environ["AGENT_RUNTIME"] = "local"
+
 from unittest.mock import patch
 
 import pytest

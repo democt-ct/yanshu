@@ -47,6 +47,7 @@ from app.services.agent_tools import (
     CHAT_AGENT_TOOLS,
     ToolContext,
 )
+from app.services.auth_service import create_access_token
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.confirm_signal_service import get_confirm_signal_service
 from app.services.conversation_service import (
@@ -67,6 +68,7 @@ from app.services.deep_research_service import (
     stream_report,
     time_range_to_year_from,
 )
+from app.services.dsh_agent_service import DSHRuntimeError, run_dsh_agent
 from app.services.embedding_service import embed_texts
 from app.services.external_auth_service import (
     SOURCE_XMOL,
@@ -1660,8 +1662,46 @@ async def _agent_event_stream(
                 user_id=current_user.id,
                 research_direction=current_user.research_direction,
             )
-            loop_task = asyncio.ensure_future(
-                run_agent_loop(
+            # P1：AGENT_RUNTIME=dsh 时用 DSH 运行时；短期 JWT 供工具桥回调
+            runtime = (settings.agent_runtime or "local").lower()
+            if runtime == "dsh":
+                ctx.agent_token = create_access_token(
+                    str(current_user.id),
+                    current_user.email,
+                    current_user.role,
+                    expires_minutes=settings.dsh_tool_token_ttl_minutes,
+                )
+
+            async def _run_agent_brain() -> AgentLoopResult:
+                if runtime == "dsh":
+                    try:
+                        return await run_dsh_agent(
+                            ctx,
+                            system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
+                            user_message=_agent_query_with_skill(query, skill),
+                            tool_names=CHAT_AGENT_TOOLS,
+                            total_budget_s=settings.agent_total_budget_s,
+                            on_step=on_step,
+                        )
+                    except DSHRuntimeError as exc:
+                        logger.warning(
+                            "dsh runtime unavailable, fallback local user=%s: %s",
+                            current_user.id,
+                            exc,
+                        )
+                        frame = _trace_event(
+                            trace,
+                            {
+                                "phase": "agent",
+                                "step": "runtime_fallback",
+                                "status": "degraded",
+                                "detail": "DSH 运行时不可用，已自动回退本地循环",
+                            },
+                            trace_enabled,
+                        )
+                        if frame:
+                            queue.put_nowait(frame)
+                return await run_agent_loop(
                     ctx,
                     system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
                     user_message=_agent_query_with_skill(query, skill),
@@ -1675,7 +1715,8 @@ async def _agent_event_stream(
                     artifact_verifier=_verify_agent_artifacts,
                     interactive_tools={"ask_user": ask_user_hook},
                 )
-            )
+
+            loop_task = asyncio.ensure_future(_run_agent_brain())
             while True:
                 if stop_signal is not None and stop_signal.is_set():
                     stopped = True

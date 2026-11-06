@@ -1,0 +1,173 @@
+"""P1：内部工具桥（DSH 回调）与 DSH 事件适配测试。"""
+
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.dependencies import get_current_user
+from app.main import app
+from app.models.user import User
+from app.services.agent_tools import ToolContext
+from app.services.dsh_agent_service import DSHRuntimeError, run_dsh_agent
+
+USER_ID = uuid4()
+
+
+@pytest.fixture
+def mock_user():
+    user = MagicMock(spec=User)
+    user.id = USER_ID
+    user.email = "dsh@example.com"
+    user.role = "student"
+    user.research_direction = "computer_vision"
+    return user
+
+
+@pytest.fixture
+def client(mock_user):
+    async def _mock_user():
+        return mock_user
+
+    app.dependency_overrides[get_current_user] = _mock_user
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+class TestInternalTools:
+    def test_manifest_lists_readonly_tools(self, client):
+        resp = client.get("/internal/tools/manifest")
+        assert resp.status_code == 200
+        names = [t["name"] for t in resp.json()["tools"]]
+        assert "search_knowledge" in names
+        assert "run_code" not in names
+
+    def test_write_tool_rejected(self, client):
+        resp = client.post("/internal/tools/run_code", json={"code": "print(1)"})
+        assert resp.status_code == 404
+
+    def test_identity_parameter_rejected(self, client):
+        resp = client.post(
+            "/internal/tools/search_knowledge",
+            json={"query": "x", "user_id": str(USER_ID)},
+        )
+        assert resp.status_code == 400
+
+    def test_tool_call_delegates_with_token_user(self, client):
+        with patch(
+            "app.routers.internal_tools.execute_tool",
+            new=AsyncMock(return_value={"tool": "search_knowledge", "ok": True, "result": {}}),
+        ) as execute:
+            resp = client.post(
+                "/internal/tools/search_knowledge", json={"query": "金属表面缺陷检测"}
+            )
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        ctx = execute.await_args.args[2]
+        assert isinstance(ctx, ToolContext)
+        assert ctx.user_id == USER_ID
+
+
+class FakeResponse:
+    status_code = 200
+
+    async def aread(self):
+        return b""
+
+    async def aiter_lines(self):
+        events = [
+            {"type": "session", "sessionId": "sess-1"},
+            {"type": "status", "phase": "step_start", "turn": 1, "step": 1},
+            {
+                "type": "tool_call",
+                "callId": "c1",
+                "tool": "mcp__lab__search_knowledge",
+                "input": {"query": "x"},
+            },
+            {
+                "type": "tool_result",
+                "callId": "c1",
+                "status": "completed",
+                "result": json.dumps(
+                    {"tool": "search_knowledge", "ok": True, "result": {"matches": [1, 2, 3]}}
+                ),
+            },
+            {
+                "type": "status",
+                "phase": "step_end",
+                "turn": 1,
+                "step": 1,
+                "usage": {"inputTokens": 100, "outputTokens": 20},
+            },
+            {"type": "text", "text": "检索到 3 条结果。"},
+            {"type": "final", "reason": {"kind": "completed"}, "text": "检索到 3 条结果。"},
+            {"type": "runtime_exit", "code": 0},
+        ]
+        for event in events:
+            yield json.dumps(event, ensure_ascii=False)
+
+
+class FakeStream:
+    async def __aenter__(self):
+        return FakeResponse()
+
+    async def __aexit__(self, *args):
+        return False
+
+
+class FakeClient:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    def stream(self, *args, **kwargs):
+        return FakeStream()
+
+
+@pytest.mark.asyncio
+async def test_dsh_events_map_to_agent_result():
+    ctx = ToolContext(db=MagicMock(), user_id=USER_ID, agent_token="token-1")
+    steps_snapshots = []
+
+    async def on_step(steps):
+        steps_snapshots.append(list(steps))
+
+    with patch(
+        "app.services.dsh_agent_service._health_ok", new=AsyncMock(return_value=True)
+    ), patch(
+        "app.services.dsh_agent_service.httpx.AsyncClient", new=FakeClient
+    ):
+        result = await run_dsh_agent(
+            ctx,
+            system_prompt="s",
+            user_message="q",
+            tool_names=["search_knowledge"],
+            on_step=on_step,
+        )
+
+    assert result.final_text == "检索到 3 条结果。"
+    assert result.stopped_reason == "final_answer"
+    assert result.rounds_used == 1
+    assert result.steps[0]["tool"] == "search_knowledge"
+    assert result.steps[0]["status"] == "ok"
+    assert result.steps[0]["result_count"] == 3
+    assert result.usage == {"prompt_tokens": 100, "completion_tokens": 20}
+    assert steps_snapshots
+
+
+@pytest.mark.asyncio
+async def test_dsh_unavailable_raises_for_fallback():
+    ctx = ToolContext(db=MagicMock(), user_id=USER_ID, agent_token="token-1")
+    with patch(
+        "app.services.dsh_agent_service._health_ok", new=AsyncMock(return_value=False)
+    ), pytest.raises(DSHRuntimeError):
+        await run_dsh_agent(
+            ctx, system_prompt="s", user_message="q", tool_names=["search_knowledge"]
+        )
