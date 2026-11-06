@@ -1,5 +1,14 @@
 # 项目修改日志
 
+## 2026-11-06 P1.5：DSH 多轮上下文打通（会话续跑）
+
+- `conversations` 新增 `agent_session_id`（迁移 `b6c7d8e9f0a1`）：首轮 DSH 返回的 sessionId 落库，下一轮通过 `--session-id` 恢复。
+- `dsh_agent_service`：请求带 `sessionId`，从 `session` 事件回写 `AgentLoopResult.session_id`；本地 loop 保持 None。
+- 聊天流：加载会话时读取 session，结束后写回；仅 `AGENT_RUNTIME=dsh` 时生效，本地回退不受影响。
+- **真实验收**：同一会话第一轮“记住 42”回复“收到”，第二轮问“刚才的数字”直接答“42”；DB 中 session 已落库。
+- 全量 pytest **901 passed / 1 skipped**；ruff 全过。
+- 说明：DSH session 持久化在 `lab-dsh` 的 `/data/dsh` 卷；会话 ID 与 DSH session 一一对应，删除会话暂不清理 DSH session（P3 处理）。
+
 ## 2026-11-06 P1：DSH 接入 Web agent 模式（真实链路打通）
 
 - **新增侧车 `lab-dsh`**（`dsh-runtime/`，node:24-slim）：内置 DSH 0.2.2-rc.1 + 一个 profile；`POST /run` 启动 headless DSH，把 NDJSON 原样流回；仅 compose 内网，无公网端口。

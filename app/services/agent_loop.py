@@ -72,6 +72,8 @@ class AgentLoopResult:
     disabled_tools: list[str] = field(default_factory=list)
     # 成本观测（PLAN-PPT 批次3）：全循环 LLM 用量累计 {"prompt_tokens", "completion_tokens"}
     usage: dict[str, int] = field(default_factory=dict)
+    # DSH 运行时返回的持久会话 ID（本地 loop 为 None）
+    session_id: str | None = None
 
 
 def _parse_llm_message(data: dict[str, Any]) -> dict[str, Any]:

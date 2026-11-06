@@ -1510,6 +1510,8 @@ async def _agent_event_stream(
     stopped = False
     result: AgentLoopResult | None = None
     llm_error: str | None = None
+    agent_session_id: str | None = None
+    runtime = "local"
     try:
         async with AsyncSessionLocal() as db:
             conversation = await get_conversation(db, conversation_id, current_user.id)
@@ -1518,6 +1520,7 @@ async def _agent_event_stream(
                 yield "data: [ERROR] 会话不存在\n\n"
                 yield "data: [DONE]\n\n"
                 return
+            agent_session_id = getattr(conversation, "agent_session_id", None)
             if not skip_user_message:
                 await add_message(db, conversation_id, "user", query)
             # 会话标记为智能体型（历史列表图标区分）
@@ -1661,6 +1664,7 @@ async def _agent_event_stream(
                 db=tool_db,
                 user_id=current_user.id,
                 research_direction=current_user.research_direction,
+                agent_session_id=agent_session_id,
             )
             # P1：AGENT_RUNTIME=dsh 时用 DSH 运行时；短期 JWT 供工具桥回调
             runtime = (settings.agent_runtime or "local").lower()
@@ -1743,6 +1747,21 @@ async def _agent_event_stream(
                 except Exception as exc:  # noqa: BLE001 —— 循环异常按 LLM 失败降级
                     logger.exception("agent loop failed in chat stream")
                     llm_error = str(exc)
+
+        # P1 续话：DSH 返回新的 session_id 时落库，下一轮带回去恢复上下文
+        if (
+            runtime == "dsh"
+            and result is not None
+            and getattr(result, "session_id", None)
+            and result.session_id != agent_session_id
+        ):
+            async with AsyncSessionLocal() as session_db:
+                conversation = await get_conversation(
+                    session_db, conversation_id, current_user.id
+                )
+                if conversation is not None:
+                    conversation.agent_session_id = result.session_id
+                    await session_db.commit()
 
         # 交付前自检（回路批次2）：结果在流内亮一行
         self_checked = [

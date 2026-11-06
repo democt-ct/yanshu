@@ -25,6 +25,8 @@ class Conversation(BaseModel):
         nullable=False,
         default=list,
     )
+    # DSH 运行时的持久会话 ID：同一会话后续轮次带它恢复上下文（本地 loop 为空）
+    agent_session_id = Column(String(128), nullable=True)
 
     user = relationship("User", backref="conversations")
     messages = relationship(

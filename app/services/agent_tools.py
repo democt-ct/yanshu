@@ -152,6 +152,8 @@ class ToolContext:
     research_direction: str | None = None
     # 外部 agent 运行时（DSH）回调内部工具时用的短期 JWT；本地 loop 为 None
     agent_token: str | None = None
+    # DSH 持久会话 ID：多轮对话恢复上下文用（本地 loop 忽略）
+    agent_session_id: str | None = None
 
 
 # ---------------------------------------------------------------------------

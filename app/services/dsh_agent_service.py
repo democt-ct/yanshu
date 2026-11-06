@@ -105,6 +105,8 @@ async def run_dsh_agent(
         "token": ctx.agent_token,
         "timeout_s": int(budget),
     }
+    if ctx.agent_session_id:
+        payload["sessionId"] = ctx.agent_session_id
     headers = {}
     runtime_token = getattr(settings, "dsh_runtime_token", "") or ""
     if runtime_token:
@@ -130,6 +132,7 @@ async def run_dsh_agent(
                     kind = event.get("type")
                     if kind == "session":
                         session_id = str(event.get("sessionId") or "")
+                        result.session_id = session_id or None
                     elif kind == "status":
                         phase = event.get("phase")
                         if phase == "step_end":

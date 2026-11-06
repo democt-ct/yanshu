@@ -118,6 +118,8 @@ class FakeStream:
 
 
 class FakeClient:
+    last_json = None
+
     def __init__(self, *args, **kwargs):
         pass
 
@@ -128,12 +130,18 @@ class FakeClient:
         return False
 
     def stream(self, *args, **kwargs):
+        FakeClient.last_json = kwargs.get("json")
         return FakeStream()
 
 
 @pytest.mark.asyncio
 async def test_dsh_events_map_to_agent_result():
-    ctx = ToolContext(db=MagicMock(), user_id=USER_ID, agent_token="token-1")
+    ctx = ToolContext(
+        db=MagicMock(),
+        user_id=USER_ID,
+        agent_token="token-1",
+        agent_session_id="sess-prev",
+    )
     steps_snapshots = []
 
     async def on_step(steps):
@@ -159,6 +167,8 @@ async def test_dsh_events_map_to_agent_result():
     assert result.steps[0]["status"] == "ok"
     assert result.steps[0]["result_count"] == 3
     assert result.usage == {"prompt_tokens": 100, "completion_tokens": 20}
+    assert result.session_id == "sess-1"
+    assert FakeClient.last_json["sessionId"] == "sess-prev"
     assert steps_snapshots
 
 

@@ -89,7 +89,8 @@
 - 侧车 `dsh-runtime/`（MCP stdio 代理 → FastAPI `/internal/tools`）；FastAPI 内部路由短 JWT + 只读白名单，nginx 对 `/internal/` 返回 404。
 - `dsh_agent_service` 完成 NDJSON → AgentLoopResult 映射，复用原 SSE/轨迹/落库/观测；`AGENT_RUNTIME=local|dsh`，DSH 不可用自动回退。
 - 真实 Web 链路验收：`search_knowledge` 6 条本地结果、轨迹 running→ok、12.8s、消息落库；901 passed。
-- 未做（顺延 P2/P3）：会话 ID 持久映射（当前每请求新会话）、取消透传、写工具/审批、产物与引用映射、按用户 DSH_HOME 隔离。
+- 已补（2026-11-06）：会话 ID 持久映射——`conversations.agent_session_id` 落库，下一轮 `--session-id` 恢复；两轮“记住 42”验收通过。
+- 未做（顺延 P2/P3）：取消透传、写工具/审批、产物与引用映射、按用户 DSH_HOME 隔离、删除会话时清理 DSH session。
 
 ### P2 · 写工具与产物闭环（约 1 周）
 - 接入 save_note / save_to_library / run_code（仍走我们的沙箱）/ read_artifact。
