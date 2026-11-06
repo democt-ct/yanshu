@@ -457,7 +457,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 fbBtn.setAttribute('data-run-id', run.run_id);
                 fbBtn.setAttribute('data-feedback', fb);
                 fbBtn.title = fb === 'helpful' ? '有帮助' : '没帮助';
-                fbBtn.textContent = fb === 'helpful' ? '👍' : '👎';
+                fbBtn.innerHTML = fb === 'helpful' ? '<i class="bi bi-hand-thumbs-up"></i>' : '<i class="bi bi-hand-thumbs-down"></i>';
                 group.appendChild(fbBtn);
             });
             bar.appendChild(group);
@@ -1026,10 +1026,17 @@ document.addEventListener('DOMContentLoaded', function () {
                 ? (Math.round(info.meta.ms / 100) / 10) + 's'
                 : info.meta.ms + 'ms');
         }
-        // 后端 detail 已带状态符（✔/✕）时不重复加，避免 "✔✔"
-        if (statusClass === 'done' && text.indexOf('✔') !== 0) text = '✔ ' + text;
-        else if (statusClass === 'failed' && text.indexOf('✕') !== 0) text = '✕ ' + text;
-        else if (statusClass === 'degraded' && text.indexOf('△') !== 0) text = '△ ' + text;
+        // 智能体步骤用左侧状态点表达状态，文本里去掉 ✔/✕/△，界面更干净
+        if (isAgent) {
+            text = text.replace(/^[✔✕△]\s*/, '');
+            if (info.meta && info.meta.tool) row.dataset.tool = String(info.meta.tool);
+        } else if (statusClass === 'done' && text.indexOf('✔') !== 0) {
+            text = '✔ ' + text;
+        } else if (statusClass === 'failed' && text.indexOf('✕') !== 0) {
+            text = '✕ ' + text;
+        } else if (statusClass === 'degraded' && text.indexOf('△') !== 0) {
+            text = '△ ' + text;
+        }
         rowSummary.textContent = text;
         var rowBody = row.querySelector('.chat-research-step-body');
         if (rowBody) rowBody.textContent = buildResearchStepBody(info);

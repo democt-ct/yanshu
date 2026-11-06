@@ -56,7 +56,7 @@
                     <td class="small text-nowrap">{{ run.chunks_count }}/{{ run.wiki_count }}/{{ run.web_papers_count }}/{{ run.general_web_count }}</td>
                     <td class="small text-nowrap">{{ '%.1fs' % (run.total_ms / 1000) if run.total_ms is not none else '-' }}</td>
                     <td>{{ validation_badge(run.validation_passed) }}</td>
-                    <td class="small text-nowrap">{% if run.feedback == 'helpful' %}👍{% elif run.feedback == 'unhelpful' %}👎{% else %}-{% endif %}</td>
+                    <td class="small text-nowrap">{% if run.feedback == 'helpful' %}有帮助{% elif run.feedback == 'unhelpful' %}没帮助{% else %}-{% endif %}</td>
                 </tr>
                 {% endfor %}
             </tbody>

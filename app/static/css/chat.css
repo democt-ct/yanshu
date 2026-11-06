@@ -1357,3 +1357,149 @@
     background: #fff;
     outline: none;
 }
+
+/* =====================================================================
+   2026-11 界面刷新（DSH 式交互语言）
+   设计目标：浅色、克制、信息密度高；侧栏轻、消息区宽、工具调用卡片化。
+   ===================================================================== */
+.chat-theme {
+    --chat-bg: #f7f7f8;
+    --chat-surface: #ffffff;
+    --chat-text: #1f2328;
+    --chat-text-secondary: #5b6472;
+    --chat-text-muted: #8b95a5;
+    --chat-border: #e6e8ec;
+    --chat-input-bg: #ffffff;
+    --chat-ring: rgba(37, 99, 235, 0.12);
+    --chat-accent: #2563eb;
+    --chat-accent-hover: #1d4ed8;
+    --chat-radius: 14px;
+    --chat-max-width: 840px;
+    --chat-conversation-width: 268px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Microsoft YaHei", sans-serif;
+}
+.chat-theme .chat-layout { background: var(--chat-bg); }
+.chat-theme .chat-conversations { background: #fbfbfc; border-right: 1px solid var(--chat-border); }
+.chat-theme .conv-header { padding: 0.75rem; }
+.chat-theme .conv-title { font-size: 0.82rem; font-weight: 600; letter-spacing: 0.02em; }
+.chat-theme .new-chat-btn {
+    width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--chat-border);
+    background: #fff; color: var(--chat-text-secondary);
+}
+.chat-theme .new-chat-btn:hover { background: #eef2ff; border-color: #c7d2fe; color: var(--chat-accent); }
+.chat-theme .conv-search {
+    margin: 0.35rem 0.65rem 0.5rem; padding: 0.42rem 0.7rem; border-radius: 9px;
+    border: 1px solid var(--chat-border); background: #fff; font-size: 0.78rem;
+}
+.chat-theme .conv-search:focus { border-color: #b9c6ff; box-shadow: 0 0 0 3px var(--chat-ring); }
+.chat-theme .conv-item-wrapper { margin: 0.1rem 0.45rem; }
+.chat-theme .conv-item {
+    border-radius: 9px; padding: 0.55rem 0.65rem; border: 1px solid transparent;
+    color: var(--chat-text-secondary); font-size: 0.82rem; gap: 0.5rem;
+}
+.chat-theme .conv-item:hover { background: #f1f3f6; border-color: transparent; color: var(--chat-text); }
+.chat-theme .conv-item.active {
+    background: #eef2ff; border-color: #dbe4ff; color: #1d4ed8; font-weight: 600;
+    box-shadow: none;
+}
+.chat-theme .conv-item i { font-size: 0.8rem; opacity: 0.75; }
+.chat-theme .conv-delete-btn { opacity: 0; border-radius: 6px; }
+.chat-theme .conv-item-wrapper:hover .conv-delete-btn { opacity: 0.7; }
+
+.chat-theme .chat-main { background: var(--chat-bg); }
+.chat-theme .chat-messages-area { padding: 1.25rem 0 0; }
+.chat-theme .chat-message-row {
+    max-width: var(--chat-max-width); margin: 0 auto 1.05rem; padding: 0 1.35rem;
+}
+.chat-theme .chat-message-row.user .chat-message-inner { align-items: flex-end; }
+.chat-theme .chat-message-row.user .msg-bubble {
+    background: var(--chat-accent); color: #fff; border: none;
+    border-radius: 18px 18px 5px 18px; padding: 0.68rem 1rem;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);
+}
+.chat-theme .chat-message-row.assistant .msg-bubble { background: transparent; padding: 0; }
+.chat-theme .msg-role {
+    font-size: 0.7rem; letter-spacing: 0.05em; color: var(--chat-text-muted);
+    margin-bottom: 0.28rem; text-transform: none;
+}
+.chat-theme .msg-content { font-size: 0.95rem; line-height: 1.78; color: var(--chat-text); }
+.chat-theme .msg-content h1, .chat-theme .msg-content h2, .chat-theme .msg-content h3 {
+    margin: 1.1rem 0 0.5rem; font-weight: 650; line-height: 1.4;
+}
+.chat-theme .msg-content code { font-size: 0.86em; }
+.chat-theme .msg-content pre { border-radius: 10px; border: 1px solid var(--chat-border); }
+
+.chat-theme .chat-input-area {
+    background: linear-gradient(to top, var(--chat-bg) 72%, rgba(247, 247, 248, 0));
+    padding: 1.1rem 0 1.35rem;
+}
+.chat-theme .chat-input-box {
+    max-width: var(--chat-max-width); margin: 0 auto; padding: 0.55rem 0.6rem 0.55rem 0.75rem;
+    border: 1px solid var(--chat-border); border-radius: 16px; background: #fff;
+    box-shadow: 0 8px 24px rgba(16, 24, 40, 0.06);
+}
+.chat-theme .chat-input-box:focus-within {
+    border-color: #b9c6ff; box-shadow: 0 0 0 4px var(--chat-ring), 0 8px 24px rgba(16, 24, 40, 0.06);
+}
+.chat-theme .chat-textarea { font-size: 0.93rem; line-height: 1.6; }
+.chat-theme .chat-send-btn {
+    width: 34px; height: 34px; border-radius: 10px; background: var(--chat-accent);
+    font-size: 0.95rem; box-shadow: none;
+}
+.chat-theme .chat-send-btn:hover { background: var(--chat-accent-hover) !important; }
+.chat-theme .chat-send-btn:disabled { background: #c7d2fe; }
+
+/* 智能体工具调用：卡片化 */
+.chat-theme .chat-research-step.agent-step-msg {
+    background: #fff; border: 1px solid var(--chat-border); border-left: 1px solid var(--chat-border);
+    border-radius: 12px; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+    padding: 0.5rem 0.75rem; margin-bottom: 0.5rem;
+}
+.chat-theme .chat-research-step.agent-step-msg summary {
+    display: flex; align-items: center; gap: 0.55rem; font-size: 0.82rem;
+    color: var(--chat-text-secondary); list-style: none;
+}
+.chat-theme .chat-research-step.agent-step-msg summary::-webkit-details-marker { display: none; }
+.chat-theme .chat-research-step.agent-step-msg summary::before {
+    content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: var(--chat-accent); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+.chat-theme .chat-research-step.agent-step-msg.done summary::before {
+    background: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.12);
+}
+.chat-theme .chat-research-step.agent-step-msg.failed summary::before {
+    background: #dc2626; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
+}
+.chat-theme .chat-research-step.agent-step-msg.degraded summary::before {
+    background: #d97706; box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.12);
+}
+.chat-theme .chat-research-step.agent-step-msg .chat-research-step-body {
+    margin-top: 0.55rem; padding: 0.55rem 0.65rem; border-radius: 8px;
+    background: #f8fafc; border: 1px solid #eef1f5;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.74rem; line-height: 1.6; color: #4b5563; white-space: pre-wrap;
+}
+.chat-theme .chat-research-step.agent-step-msg[open] summary { color: var(--chat-text); }
+
+/* 欢迎页 */
+.chat-theme .welcome-brand { font-size: 1.6rem; font-weight: 700; letter-spacing: -0.01em; }
+.chat-theme .quick-question-card {
+    background: #fff; border: 1px solid var(--chat-border); border-radius: 12px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+.chat-theme .quick-question-card:hover {
+    border-color: #c7d2fe; box-shadow: 0 6px 18px rgba(37, 99, 235, 0.08);
+}
+
+/* 聊天页去掉全局侧栏：只保留"对话历史"，主区全宽（DSH 式单栏焦点） */
+body:has(.chat-page) .sidebar { display: none; }
+body:has(.chat-page) .sidebar-toggle { display: none; }
+body:has(.chat-page) .main-wrapper { margin-left: 0 !important; }
+body:has(.chat-page) footer { display: none; }
+
+/* 助手正文不再套边框卡片 */
+.chat-theme .chat-message-row.assistant .msg-bubble {
+    border: none !important; box-shadow: none !important; background: transparent !important;
+    padding: 0 !important;
+}
