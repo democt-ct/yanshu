@@ -2,7 +2,7 @@
 // 给 FastAPI 的 dsh_agent_service 消费；不对外暴露（compose 内网）。
 import http from 'node:http'
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
 
 const PORT = Number(process.env.PORT || 8099)
 const HOME = process.env.DSH_HOME || '/data/dsh'
@@ -75,6 +75,19 @@ const server = http.createServer(async (req, res) => {
   })
   const args = [DSH_BIN, '--profile', 'lab', '--json']
   if (body.sessionId) args.push('--session-id', String(body.sessionId))
+  // 聊天层系统提示词：写成临时 --patch 覆盖层（同 id 覆盖 profile 的 system-prompt）
+  let patchPath = null
+  const systemPrompt = String(body.systemPrompt || '').trim()
+  if (systemPrompt) {
+    patchPath = `/tmp/dsh-sysprompt-${Date.now()}-${process.pid}.yml`
+    const lines = systemPrompt.replace(/\r\n/g, '\n').replace(/\t/g, '  ').split('\n')
+    const indented = lines.map((l) => '      ' + l).join('\n')
+    writeFileSync(
+      patchPath,
+      '- id: system-prompt\n  config:\n    personaPrefix: |-\n' + indented + '\n'
+    )
+    args.push('--patch', patchPath)
+  }
   args.push(task)
   const child = spawn(process.execPath, args, {
     env: {
@@ -98,6 +111,7 @@ const server = http.createServer(async (req, res) => {
   child.stdout.on('data', (chunk) => res.write(chunk))
   child.on('close', (code, signal) => {
     clearTimeout(timer)
+    if (patchPath) { try { unlinkSync(patchPath) } catch {} }
     if (code !== 0) console.error('dsh exited', code, signal, stderr)
     res.write(JSON.stringify({ type: 'runtime_exit', code, signal }) + '\n')
     res.end()

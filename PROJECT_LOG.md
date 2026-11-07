@@ -2925,3 +2925,13 @@ pytest
 - **历史消息不渲染产物卡**：产物卡只在直播 SSE 路径出现（meta.artifacts 有值），刷新/重开会话后消失。`messages.html` 给带 artifacts 的助手消息输出 `data-artifacts` 属性，`chat.js renderHistory()` 解析后调 `appendArtifactCards(msg, arts, false)`（历史加载不自动弹右侧面板，新增 openPanel 参数）。两个 Jinja 坑：① `tojson` 返回 Markup，后续 `| e` 是空操作，双引号截断 HTML 属性——须用 `| forceescape`；② 测试 mock 的 meta 是 MagicMock，需 `is mapping` 守卫。
 - **回答格式收紧**（agent_tools.py PPT 工作法第 4 步）：最终回答两三行说清交付物（页数/文件名/大小）+ 下载方式提示；禁止"已完成"式过程性开场白，禁止贴版面内容表格。
 - **验证**：全量 **906 passed / 1 skipped**；Playwright 实测：刷新后产物卡出现（artifact links 1）、点卡片文件名右侧预览面板打开、链接色 rgb(111,73,54) 可辨认、无 JS 报错。`chat.css?v=29`、`chat.js?v=80`（需强刷）。
+
+---
+
+## 2026-11-07 DSH 路径系统提示词贯通：聊天层提示词经 /run → --patch 覆盖层生效
+
+用户复测发现回答仍以"已完成：…"开场——根因不在提示词本身：**聊天层的 CHAT_AGENT_SYSTEM_PROMPT 从未传给 DSH**。`server.mjs` 只把 task 文本交给 `dsh --profile lab`，DSH 一直用的是 profile 里一句简短的 personaPrefix；此前所有提示词侧改进（PPT 工作法、回答格式、过程性开场白禁令）只对本地回退 loop 生效。工具侧约束（如沙箱禁 chdir）之所以生效，是因为工具描述经 MCP manifest 下发——两条通路只有一条是通的。
+
+- **通路修复**：`run_dsh_agent` 的 /run payload 增加 `systemPrompt`；`server.mjs` 收到后写临时覆盖层（`- id: system-prompt / config: personaPrefix: |-`，同 id 替换 profile 条目，`--patch /tmp/…yml` 追加到 dsh 启动参数），进程结束即删。单一事实源仍是 Python 侧 CHAT_AGENT_SYSTEM_PROMPT，profile 不再复制一份。
+- **覆盖机制验证**：容器内 `dsh --profile lab --patch <marker> --dump-config` 合成结果 personaPrefix 被替换（不耗 token 即确认）。
+- **验证**：自然说法 E2E（不提工具名）——回答直接以交付物开头（页数/文件名/大小 + 下载方式提示），无"已完成"开场、无版面表格，**300.4s → 49.5s**（提示词中的成本控制工作法随之生效），产物卡正常。dsh-runtime 镜像重建，40 项相关测试全绿。

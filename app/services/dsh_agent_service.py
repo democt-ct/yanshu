@@ -107,6 +107,9 @@ async def run_dsh_agent(
         "task": user_message,
         "token": ctx.agent_token,
         "timeout_s": int(budget),
+        # 聊天层系统提示词：运行时以 --patch 覆盖 lab profile 的 personaPrefix，
+        # 否则 DSH 只用 profile 里的短提示词，聊天侧约束（回答格式等）全部失效
+        "systemPrompt": system_prompt,
     }
     if ctx.agent_session_id:
         payload["sessionId"] = ctx.agent_session_id
