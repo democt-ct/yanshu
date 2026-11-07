@@ -35,6 +35,25 @@ async def get_token_from_request(request: Request) -> str:
     return token_str
 
 
+async def get_tool_claims(request: Request) -> dict:
+    """内部工具桥用：返回 JWT claims（含 rid=聊天 request_id），不做 Cookie 兜底。"""
+    auth_header = request.headers.get("authorization") or ""
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="未提供认证凭证"
+        )
+    try:
+        return jwt.decode(
+            auth_header[7:],
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],
+        )
+    except JWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="凭证已过期或无效"
+        ) from exc
+
+
 async def get_current_user(
     request: Request,
     db: AsyncSession = Depends(get_db),
