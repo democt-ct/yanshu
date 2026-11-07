@@ -57,7 +57,6 @@
                                hx-get="/chat/conversations/{{ conv.id }}"
                                hx-target="#messages"
                                hx-push-url="/chat?conversation_id={{ conv.id }}">
-                                <i class="bi {% if conv.mode == 'deep_research' %}bi-stars{% elif conv.mode == 'agent' %}bi-robot{% else %}bi-chat-left-text{% endif %}"{% if conv.mode == 'deep_research' %} title="深度研究"{% elif conv.mode == 'agent' %} title="智能体"{% endif %}></i>
                                 <span class="conv-title-text">{{ conv.title or '新对话' }}</span>
                             </a>
                             <button type="button" class="conv-delete-btn"
