@@ -50,7 +50,6 @@ from app.services.agent_tools import (
 from app.services.auth_service import create_access_token
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.confirm_signal_service import get_confirm_signal_service
-from app.services.tool_gate_service import get_tool_gate
 from app.services.conversation_service import (
     add_message,
     create_conversation,
@@ -116,6 +115,7 @@ from app.services.search_service import top_text_relevance
 from app.services.sse_replay import append_frame, read_after
 from app.services.stage_timer import record
 from app.services.stop_signal_service import StopSignal, get_stop_signal_service
+from app.services.tool_gate_service import get_tool_gate
 from app.services.user_reply_service import get_user_reply_service
 from app.templating import templates
 
@@ -188,11 +188,11 @@ from app.services.chat_helpers import (  # noqa: F401,E402 —— 从 routers.ch
     _finalize_qa_run,
     _has_recommendation_context,
     _new_qa_run_info,
-    _smart_truncate_messages,
     _sse_research_event,
     _trace_event,
     _truncate_messages,
 )
+from app.services.chat_memory_service import assemble_previous_messages  # noqa: E402
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 settings = get_settings()
@@ -2129,10 +2129,14 @@ async def _qa_event_stream_inner(
             attachments = await _build_message_attachments(db, document_ids, current_user.id)
             await add_message(db, conversation_id, "user", query, attachments=attachments)
 
-        # 获取历史消息（不包含刚保存的当前问题），并截断避免超出上下文窗口
+        # 获取历史消息（不含刚保存的当前问题）→ 记忆卡装配（落库/增量压缩/预算截断）
         history = await get_messages(db, conversation_id, current_user.id)
-        previous_messages = await _smart_truncate_messages(
-            [{"role": msg.role, "content": msg.content} for msg in history[:-1]]
+        previous_messages = await assemble_previous_messages(
+            conversation_id,
+            [
+                {"id": msg.id, "role": msg.role, "content": msg.content}
+                for msg in history[:-1]
+            ],
         )
 
         # 投机 embedding：与意图分析（灰色地带最长 5s）并行。先对原始问题起任务，

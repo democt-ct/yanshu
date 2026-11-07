@@ -273,6 +273,16 @@ async def run_agent_loop(
             if tool["function"]["name"] not in disabled_tools
         ]
 
+        # 长任务上下文保护：较早的工具结果剪成短占位（最近几条保留全文）
+        pruned = _prune_old_tool_results(messages)
+        if pruned:
+            logger.info(
+                "agent_loop user=%s tool_results_pruned=%d round=%d",
+                ctx.user_id,
+                pruned,
+                round_no,
+            )
+
         try:
             message = await chat_complete(
                 messages, tools=use_tools, max_tokens=max_tokens, usage_sink=usage_sink
@@ -609,6 +619,37 @@ def _args_summary(arguments: dict[str, Any]) -> str:
         parts.append(f"{key}={text}")
     summary = ", ".join(parts[:4])
     return summary[:140]
+
+
+TOOL_PRUNE_TRIGGER_CHARS = 30000  # 工具消息总字符超限才剪枝（短任务行为不变）
+TOOL_PRUNE_KEEP_RECENT = 6        # 保留最近几条工具结果全文
+TOOL_PRUNE_KEEP_CHARS = 400       # 被剪枝结果保留的开头字符数
+
+
+def _prune_old_tool_results(messages: list[dict[str, Any]]) -> int:
+    """把较早的工具结果替换为短占位（借鉴 DSH 的 tool-result-pruner）。
+
+    只缩短 role=tool 消息的 content 并保留 tool_call_id 配对；最近几条不动。
+    幂等：已剪枝的短内容不会被再次处理。返回剪枝条数。
+    """
+    tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    if len(tool_idx) <= TOOL_PRUNE_KEEP_RECENT:
+        return 0
+    total_chars = sum(len(str(messages[i].get("content") or "")) for i in tool_idx)
+    if total_chars <= TOOL_PRUNE_TRIGGER_CHARS:
+        return 0
+    pruned = 0
+    for i in tool_idx[: -TOOL_PRUNE_KEEP_RECENT]:
+        content = str(messages[i].get("content") or "")
+        if len(content) <= TOOL_PRUNE_KEEP_CHARS:
+            continue
+        messages[i]["content"] = (
+            content[:TOOL_PRUNE_KEEP_CHARS]
+            + f"\n…[早期工具结果已裁剪，原 {len(content)} 字；"
+            "如需细节请缩小范围重新调用工具]"
+        )
+        pruned += 1
+    return pruned
 
 
 def _tool_message_content(payload: Any) -> str:

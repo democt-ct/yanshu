@@ -2935,3 +2935,20 @@ pytest
 - **通路修复**：`run_dsh_agent` 的 /run payload 增加 `systemPrompt`；`server.mjs` 收到后写临时覆盖层（`- id: system-prompt / config: personaPrefix: |-`，同 id 替换 profile 条目，`--patch /tmp/…yml` 追加到 dsh 启动参数），进程结束即删。单一事实源仍是 Python 侧 CHAT_AGENT_SYSTEM_PROMPT，profile 不再复制一份。
 - **覆盖机制验证**：容器内 `dsh --profile lab --patch <marker> --dump-config` 合成结果 personaPrefix 被替换（不耗 token 即确认）。
 - **验证**：自然说法 E2E（不提工具名）——回答直接以交付物开头（页数/文件名/大小 + 下载方式提示），无"已完成"开场、无版面表格，**300.4s → 49.5s**（提示词中的成本控制工作法随之生效），产物卡正常。dsh-runtime 镜像重建，40 项相关测试全绿。
+
+---
+
+## 2026-11-07 P1 记忆重构：记忆卡落库 + 增量压缩 + 预算触发 + 工具结果剪枝
+
+用户定调"借 DSH 架构不搬壳"。对标 DSH 的 compaction（session + token 计量 + tool-result-pruner），重构我们最痛的对话记忆/上下文层：
+
+- **旧实现问题**（实测确认）：`_smart_truncate_messages` 每轮请求现场让 LLM 重新压缩全部早期消息（>10 条触发），不落库、不增量、按消息条数而非预算触发——每轮白烧一次 LLM 调用，且压过的内容下轮重压。
+- **新实现**（`app/services/chat_memory_service.py`）：
+  - 记忆卡持久化在 `conversations.memory_card`（JSONB，迁移 `c7d9e1f3a5b8`），卡内记录 `covered_message_id`；
+  - 增量压缩：只压缩"卡未覆盖"的早期消息并合并进旧卡，已覆盖永不重压；
+  - 触发条件按字符预算：未覆盖旧消息 >6000 字触发增量（首次仍沿用 >10 条）；最近 8 条永远保留原文（8000 字预算，超出从旧到新丢弃）；
+  - 压缩失败不丢上下文：旧消息原文继续携带（按预算截断），绝不静默丢弃。
+- **接入**：`chat.py` 的问答流改用 `assemble_previous_messages`（自管短会话读写，不影响请求事务）。
+- **工具结果剪枝**（`agent_loop._prune_old_tool_results`）：长任务中工具消息总字符 >30000 时，把最近 6 条之外的旧工具结果剪成 400 字占位 + 提示可重新调用；幂等、保留 tool_call_id 配对；短任务行为不变。
+- **验证**：新增 8 测（首压落卡/增量只压未覆盖/预算裁剪/压缩失败保上下文/卡复用不调 LLM/剪枝阈值与幂等），全量 **914 passed / 1 skipped**；迁移已执行；真实链路冒烟（单条问答 9.9s 正常，新装配器无回归）。ruff 全过。
+- 遗留：历史消息里"执行过程"折叠面板仅流式收尾时出现（刷新后无），是否彻底去掉待用户确认。

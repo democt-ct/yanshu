@@ -1,7 +1,7 @@
 """会话模型。"""
 
 from sqlalchemy import Column, ForeignKey, String
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from app.models.base import BaseModel
@@ -27,6 +27,9 @@ class Conversation(BaseModel):
     )
     # DSH 运行时的持久会话 ID：同一会话后续轮次带它恢复上下文（本地 loop 为空）
     agent_session_id = Column(String(128), nullable=True)
+    # 增量记忆卡：较早对话的结构化压缩结果（{topic/methods/.../covered_message_id}），
+    # 由 chat_memory_service 落库复用，避免每轮重新压缩
+    memory_card = Column(JSONB, nullable=True)
 
     user = relationship("User", backref="conversations")
     messages = relationship(
