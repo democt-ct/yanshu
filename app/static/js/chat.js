@@ -1883,7 +1883,7 @@ document.addEventListener('DOMContentLoaded', function () {
             var response = await fetch('/chat/conversations', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: 'title=' + encodeURIComponent(query.substring(0, 500))
+                body: ''  // 标题不传：首轮回答后由后端自动生成短标题（P4）
             });
             if (!response.ok) throw new Error('创建会话失败');
             var finalUrl = response.url;
@@ -1905,6 +1905,27 @@ document.addEventListener('DOMContentLoaded', function () {
             try { window.activeEventSource.close(); } catch (e) { /* ignore */ }
             window.activeEventSource = null;
         }
+    }
+
+    // P4：回答结束后触发一次自动短标题（幂等，非首轮后端秒回现状），同步侧栏
+    // 注意：必须显式传提问字符串——模块作用域的 query 会被 id="query" 的全局元素遮蔽
+    function scheduleTitleRefresh(queryText) {
+        var cid = getConversationId();
+        if (!cid || !queryText) return;
+        setTimeout(function () {
+            fetch(
+                '/chat/conversations/' + cid + '/auto-title?query='
+                    + encodeURIComponent(String(queryText).slice(0, 1000)),
+                { method: 'POST' }
+            )
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (data) {
+                    if (!data || !data.title || data.title === '新对话') return;
+                    var item = document.querySelector('.conv-item.active .conv-title-text');
+                    if (item) item.textContent = data.title;
+                })
+                .catch(function () { /* 标题同步失败不影响使用 */ });
+        }, 1500);
     }
 
     // 使用 pagehide 替代 beforeunload，避免 Permissions Policy violation
@@ -2090,6 +2111,7 @@ document.addEventListener('DOMContentLoaded', function () {
             window.activeRequestId = null;
             window.stopRequested = false;
             window.preSSEActive = false;
+            scheduleTitleRefresh(query);
         }
 
         // 联网恒开（界面已无联网开关）：include_web 参数保留，兼容后端与旧客户端

@@ -118,6 +118,7 @@ from app.services.search_service import top_text_relevance
 from app.services.sse_replay import append_frame, read_after
 from app.services.stage_timer import record
 from app.services.stop_signal_service import StopSignal, get_stop_signal_service
+from app.services.title_service import ensure_conversation_title
 from app.services.tool_gate_service import get_tool_gate
 from app.services.user_reply_service import get_user_reply_service
 from app.templating import templates
@@ -3085,6 +3086,24 @@ async def rename_conversation(
     conversation.title = title.strip()[:200]
     await db.commit()
     return {"ok": True, "title": conversation.title}
+
+
+@router.post("/conversations/{conversation_id}/auto-title")
+async def auto_conversation_title(
+    conversation_id: UUID,
+    query: str = Query(..., min_length=1, max_length=2000, description="该会话首条提问"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """首轮回答结束后由前端调用：给默认标题的会话生成短标题（幂等）。
+
+    已有正式标题时直接返回现状、不调模型；标题生成失败回退截断提问。
+    """
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    title = await ensure_conversation_title(conversation_id, query)
+    return {"title": title or conversation.title, "generated": title is not None}
 
 
 @router.get("/conversations/{conversation_id}/stream/resume")
