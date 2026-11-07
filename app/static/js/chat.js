@@ -1479,7 +1479,9 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!root) return;
         var first = root.firstElementChild;
         while (first && !(first.textContent || '').trim()) first = first.nextElementSibling;
-        if (first && first.tagName === 'P') first.classList.add('answer-lead');
+        if (!first || first.tagName !== 'P') return;
+        var text = (first.textContent || '').trim();
+        if (text && text.length <= 80) first.classList.add('answer-lead');
     }
 
     function renderHistory() {
