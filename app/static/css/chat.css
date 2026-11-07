@@ -516,7 +516,7 @@
 
 /* 聊天气泡 */
 .chat-theme .msg-bubble {
-    width: 100%;
+    width: fit-content;
     max-width: 100%;
     border-radius: 0;
     padding: 0;
