@@ -58,8 +58,14 @@ def _args_summary(arguments: dict) -> str:
 
 
 async def _confirm_run_code(request_id: str, arguments: dict) -> bool:
-    """投递确认事件并等待用户允许；无聊天通道按拒绝处理。"""
+    """投递确认事件并等待用户允许；无聊天通道按拒绝处理。
+
+    同一请求内不重复打扰：首次询问得到决定后记入 gate，此后
+    - 已允许 → 自动放行（模型重试/多段代码不再每次弹卡）；
+    - 已拒绝或超时未确认 → 自动跳过（不再各烧一轮等待时间）。
+    """
     gate = get_tool_gate()
+    decision = gate.get_run_code_decision(request_id)
     seq = gate.next_seq(request_id)
     summary = _args_summary(arguments)
     base = {
@@ -67,6 +73,18 @@ async def _confirm_run_code(request_id: str, arguments: dict) -> bool:
         "step": f"confirm:{seq}",
         "meta": {"idx": seq, "tool": "run_code", "args_summary": summary},
     }
+    if decision == "allowed":
+        gate.publish(
+            request_id,
+            {**base, "status": "ok", "detail": "本次请求已允许过代码执行，自动放行"},
+        )
+        return True
+    if decision == "denied":
+        gate.publish(
+            request_id,
+            {**base, "status": "failed", "detail": "此前代码执行未获确认，已自动跳过"},
+        )
+        return False
     if not gate.publish(
         request_id,
         {
@@ -80,6 +98,7 @@ async def _confirm_run_code(request_id: str, arguments: dict) -> bool:
     allowed = await confirm_service.wait(
         f"{request_id}:{seq}", timeout_s=get_settings().agent_confirm_timeout_s
     )
+    gate.set_run_code_decision(request_id, "allowed" if allowed else "denied")
     gate.publish(
         request_id,
         {

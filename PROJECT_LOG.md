@@ -2904,3 +2904,13 @@ pytest
 - **[DONE] 仍做一次全量 `renderMarkdown` + 高亮 + 公式**，修正增量解析与整篇解析的边缘差异（数学跨块、表格边角）。
 - 缓存重置点：提交开始与重试路径（`resetStreamRenderCache`）；`streamRenderTimer`/`streamStable` 提升到外层作用域与 `assistant` 同层（提交回调内声明会因 var 提升时序在首次重置时抛 TypeError——已实测踩坑）。
 - 验证（Playwright + CDN 桩 + 代码块类问题）：渲染长度单调增长（0→1846 字后稳定），无重复内容（增量缓存未损坏），无 JS 错误。版本 `chat.js?v=61`。
+
+---
+
+## 2026-11-07 PPT 制作链路实测 + run_code 重复确认修复：16s 出产物（原 302s 烧光预算）
+
+用户要求实测"能不能制作 PPT"。首跑暴露产品级缺陷：模型第一次 run_code 写了 `os.chdir("/app")`（沙箱是隔离容器，没有 /app）执行失败；其后 3 次重试**每次都重新弹确认卡**，测试脚本只点了一次，后两次各干等 120s 超时，300s 预算里 240s 烧在重复等待上，最终答案没生成（stopped=budget_exceeded）。
+
+- **请求级确认记忆**（`tool_gate_service.ToolGate`）：新增 `set/get_run_code_decision`（"allowed"/"denied"，register/unregister 时清理）。首次询问得到决定后，同一 request_id 内后续 run_code **不再重复打扰**——已允许 → 自动放行，已拒绝/超时 → 自动跳过。DSH 路径（`internal_tools._confirm_run_code`）与本地回退路径（`chat.py before_tool`）一致生效；两条路径都推帧告知用户（"自动放行"/"已自动跳过"）。
+- **沙箱说明进提示词与工具描述**（`agent_tools.py`）：明确"沙箱是独立容器，不存在 /app，产物用相对路径写当前目录，禁止 os.chdir/环境探测，代码要一次成型——失败重试会重复打扰用户并烧预算"。工具描述同步补充。
+- **验证**：新增 3 测（允许后自动放行不再询问/拒绝后自动跳过不再等待/unregister 清理记忆），全量 **906 passed / 1 skipped**。Playwright 端到端重跑：**1 次确认 → 1 次 run_code（252ms）→ 16.2s 完成回答**，产物卡出现，dsh_test.pptx（28KB）经 zip/EE 校验有效（1 页，标题"DSH 验收"+副标题+页脚），stopped=final_answer。app 容器已重启加载新代码。

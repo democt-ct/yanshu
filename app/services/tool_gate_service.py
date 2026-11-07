@@ -14,16 +14,28 @@ class ToolGate:
     def __init__(self) -> None:
         self._queues: dict[str, asyncio.Queue[dict]] = {}
         self._seq: dict[str, int] = {}
+        # run_code 请求级决定："allowed"/"denied"。同一请求内首次询问得到结果后，
+        # 后续调用不再重复打扰（自动放行或自动跳过）。
+        self._run_code_decisions: dict[str, str] = {}
 
     def register(self, request_id: str) -> asyncio.Queue[dict]:
         queue: asyncio.Queue[dict] = asyncio.Queue()
         self._queues[request_id] = queue
         self._seq[request_id] = 0
+        self._run_code_decisions.pop(request_id, None)
         return queue
 
     def unregister(self, request_id: str) -> None:
         self._queues.pop(request_id, None)
         self._seq.pop(request_id, None)
+        self._run_code_decisions.pop(request_id, None)
+
+    def set_run_code_decision(self, request_id: str, decision: str) -> None:
+        if decision in ("allowed", "denied"):
+            self._run_code_decisions[request_id] = decision
+
+    def get_run_code_decision(self, request_id: str) -> str | None:
+        return self._run_code_decisions.get(request_id)
 
     def next_seq(self, request_id: str) -> int:
         self._seq[request_id] = self._seq.get(request_id, 0) + 1

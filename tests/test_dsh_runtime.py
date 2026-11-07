@@ -118,6 +118,79 @@ class TestRunCodeApproval:
         assert frames[0]["step"].startswith("confirm:")
         assert frames[-1]["status"] == "ok"
 
+    def test_run_code_second_call_after_allow_auto_passes(self, client):
+        """首次允许后，同一请求内后续 run_code 不再询问、直接放行。"""
+        from app.services.tool_gate_service import get_tool_gate
+
+        gate = get_tool_gate()
+        queue = gate.register("test-request")
+        confirm = MagicMock()
+        confirm.wait = AsyncMock(return_value=True)
+        try:
+            with patch(
+                "app.routers.internal_tools.get_confirm_signal_service",
+                return_value=confirm,
+            ), patch(
+                "app.routers.internal_tools.execute_tool",
+                new=AsyncMock(return_value={"tool": "run_code", "ok": True, "result": {}}),
+            ) as execute:
+                resp1 = client.post("/internal/tools/run_code", json={"code": "print(1)"})
+                frames_first = []
+                while not queue.empty():
+                    frames_first.append(queue.get_nowait())
+                resp2 = client.post("/internal/tools/run_code", json={"code": "print(2)"})
+                frames_second = []
+                while not queue.empty():
+                    frames_second.append(queue.get_nowait())
+        finally:
+            gate.unregister("test-request")
+
+        assert resp1.json()["ok"] is True
+        assert resp2.json()["ok"] is True
+        confirm.wait.assert_awaited_once()  # 第二次不再询问
+        assert execute.await_count == 2  # 两次都执行了
+        assert frames_first[0]["status"] == "running"
+        assert any("已允许" in str(f.get("detail")) for f in frames_first)
+        assert len(frames_second) == 1
+        assert frames_second[0]["status"] == "ok"
+        assert "自动放行" in str(frames_second[0]["detail"])
+
+    def test_run_code_second_call_after_deny_auto_skips(self, client):
+        """首次被拒/超时后，同一请求内后续 run_code 直接跳过，不再等待。"""
+        from app.services.tool_gate_service import get_tool_gate
+
+        gate = get_tool_gate()
+        gate.register("test-request")
+        confirm = MagicMock()
+        confirm.wait = AsyncMock(return_value=False)
+        try:
+            with patch(
+                "app.routers.internal_tools.get_confirm_signal_service",
+                return_value=confirm,
+            ), patch(
+                "app.routers.internal_tools.execute_tool", new=AsyncMock()
+            ) as execute:
+                resp1 = client.post("/internal/tools/run_code", json={"code": "print(1)"})
+                resp2 = client.post("/internal/tools/run_code", json={"code": "print(2)"})
+        finally:
+            gate.unregister("test-request")
+
+        assert resp1.json()["ok"] is False
+        assert resp2.json()["ok"] is False
+        confirm.wait.assert_awaited_once()  # 第二次不再等待
+        execute.assert_not_awaited()
+
+    def test_decision_memory_cleared_on_unregister(self, client):
+        """流结束后决定记忆一并清理，新请求从零开始询问。"""
+        from app.services.tool_gate_service import get_tool_gate
+
+        gate = get_tool_gate()
+        gate.register("test-request-mem")
+        gate.set_run_code_decision("test-request-mem", "allowed")
+        assert gate.get_run_code_decision("test-request-mem") == "allowed"
+        gate.unregister("test-request-mem")
+        assert gate.get_run_code_decision("test-request-mem") is None
+
 
 class FakeResponse:
     status_code = 200

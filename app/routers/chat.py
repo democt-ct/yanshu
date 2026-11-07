@@ -50,6 +50,7 @@ from app.services.agent_tools import (
 from app.services.auth_service import create_access_token
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.confirm_signal_service import get_confirm_signal_service
+from app.services.tool_gate_service import get_tool_gate
 from app.services.conversation_service import (
     add_message,
     create_conversation,
@@ -1617,6 +1618,39 @@ async def _agent_event_stream(
                 return True
             idx = step.get("idx") or 0
             confirm_key = f"{effective_request_id}:{idx}"
+            # 请求级决定记忆：首次询问后，同请求内不再重复打扰（与 DSH 路径一致）
+            gate = get_tool_gate()
+            decision = gate.get_run_code_decision(effective_request_id)
+            if decision == "allowed":
+                frame = _trace_event(
+                    trace,
+                    {
+                        "phase": "agent",
+                        "step": f"confirm:{idx}",
+                        "status": "ok",
+                        "detail": "本次请求已允许过代码执行，自动放行",
+                        "meta": {"idx": idx},
+                    },
+                    trace_enabled,
+                )
+                if frame:
+                    queue.put_nowait(frame)
+                return True
+            if decision == "denied":
+                frame = _trace_event(
+                    trace,
+                    {
+                        "phase": "agent",
+                        "step": f"confirm:{idx}",
+                        "status": "failed",
+                        "detail": "此前代码执行未获确认，已自动跳过",
+                        "meta": {"idx": idx},
+                    },
+                    trace_enabled,
+                )
+                if frame:
+                    queue.put_nowait(frame)
+                return False
             frame = _trace_event(
                 trace,
                 {
@@ -1637,6 +1671,9 @@ async def _agent_event_stream(
             t0 = time.perf_counter()
             allowed = await confirm_service.wait(
                 confirm_key, timeout_s=settings.agent_confirm_timeout_s
+            )
+            gate.set_run_code_decision(
+                effective_request_id, "allowed" if allowed else "denied"
             )
             paused = time.perf_counter() - t0
             pause_tracker["total"] += paused
