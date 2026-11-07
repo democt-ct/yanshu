@@ -7,7 +7,7 @@
     gap: 1rem;
     flex-wrap: wrap;
     padding: 1rem 1.15rem;
-    border: 1px solid #e6e8ec;
+    border: 1px solid #dcd8d2;
     border-radius: var(--border-radius-sm, .5rem);
     background: #fff;
 }
@@ -28,15 +28,15 @@
     width: 30px;
     height: 30px;
     border-radius: 8px;
-    background: #1e293b;
-    color: #93c5fd;
+    background: #292522;
+    color: #f4b183;
     font-weight: 700;
     font-size: .95rem;
 }
 
 .external-auth-meta {
     margin: .45rem 0 0;
-    color: #5b6472;
+    color: #756b64;
     font-size: .84rem;
 }
 
@@ -48,13 +48,13 @@
 
 .external-auth-note {
     margin: .8rem 0 0;
-    color: #8b95a5;
+    color: #857970;
     font-size: .8rem;
 }
 
 /* 远程登录弹窗 */
 .webauth-subtitle {
-    color: #5b6472;
+    color: #756b64;
     font-size: .84rem;
 }
 
@@ -62,8 +62,8 @@
     margin-bottom: .65rem;
     padding: .55rem .8rem;
     border-radius: var(--border-radius-sm, .5rem);
-    background: #f1f5f9;
-    color: #475569;
+    background: #f7f2ec;
+    color: #6d5f53;
     font-size: .84rem;
 }
 
@@ -77,7 +77,7 @@
 .webauth-url {
     flex: 1;
     min-width: 0;
-    color: #8b95a5;
+    color: #857970;
     font-size: .76rem;
     white-space: nowrap;
     overflow: hidden;
@@ -116,7 +116,7 @@
     align-items: center;
     justify-content: center;
     gap: .5rem;
-    color: #cbd5e1;
+    color: #d7c8b9;
     font-size: .9rem;
 }
 
@@ -124,7 +124,7 @@
 
 .webauth-hint {
     margin: .6rem 0 0;
-    color: #8b95a5;
+    color: #857970;
     font-size: .8rem;
 }
 
