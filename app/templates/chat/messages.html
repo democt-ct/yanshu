@@ -1,5 +1,6 @@
 {% for message in messages %}
-<div class="chat-message {% if message.role == 'assistant' %}assistant-msg{% endif %}">
+<div class="chat-message {% if message.role == 'assistant' %}assistant-msg{% endif %}"
+     {%- if message.role == 'assistant' and message.meta is mapping and message.meta.get('artifacts') %} data-artifacts="{{ message.meta.get('artifacts') | tojson | forceescape }}"{% endif %}>
     <div class="chat-message-row {{ message.role }}">
         <div class="chat-message-inner">
             {% if message.role == 'user' and message.attachments %}

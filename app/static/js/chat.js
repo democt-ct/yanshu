@@ -327,7 +327,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     // 产物下载卡（PPT/图表等 run_code 产物）：文件名+大小+下载链接，全部走 textContent 防注入
-    function appendArtifactCards(msgDiv, artifacts) {
+    function appendArtifactCards(msgDiv, artifacts, openPanel) {
         if (!msgDiv || !artifacts || !artifacts.length) return;
         var bubble = msgDiv.querySelector('.msg-bubble');
         if (!bubble) return;
@@ -361,7 +361,7 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         block.appendChild(ul);
         bubble.parentNode.insertBefore(block, bubble.nextSibling);
-        rightPanelEnsureOpen('artifacts');
+        if (openPanel !== false) rightPanelEnsureOpen('artifacts');
     }
 
     // 右侧产物预览：拉取结构 JSON，渲染每页卡片（pptx）或文本预览
@@ -1472,6 +1472,13 @@ document.addEventListener('DOMContentLoaded', function () {
                 contentEl.innerHTML = renderMarkdown(rawText);
                 highlightCode(msg);
                 renderMathIn(contentEl);
+                // 历史消息里的产物卡（meta.artifacts 由模板写入 data-artifacts）
+                if (msg.dataset.artifacts) {
+                    try {
+                        var arts = JSON.parse(msg.dataset.artifacts);
+                        if (arts && arts.length) appendArtifactCards(msg, arts, false);
+                    } catch (e) { /* 数据异常时忽略，不影响正文渲染 */ }
+                }
             }
             wireCopyButton(msg);
         });

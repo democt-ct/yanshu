@@ -2914,3 +2914,14 @@ pytest
 - **请求级确认记忆**（`tool_gate_service.ToolGate`）：新增 `set/get_run_code_decision`（"allowed"/"denied"，register/unregister 时清理）。首次询问得到决定后，同一 request_id 内后续 run_code **不再重复打扰**——已允许 → 自动放行，已拒绝/超时 → 自动跳过。DSH 路径（`internal_tools._confirm_run_code`）与本地回退路径（`chat.py before_tool`）一致生效；两条路径都推帧告知用户（"自动放行"/"已自动跳过"）。
 - **沙箱说明进提示词与工具描述**（`agent_tools.py`）：明确"沙箱是独立容器，不存在 /app，产物用相对路径写当前目录，禁止 os.chdir/环境探测，代码要一次成型——失败重试会重复打扰用户并烧预算"。工具描述同步补充。
 - **验证**：新增 3 测（允许后自动放行不再询问/拒绝后自动跳过不再等待/unregister 清理记忆），全量 **906 passed / 1 skipped**。Playwright 端到端重跑：**1 次确认 → 1 次 run_code（252ms）→ 16.2s 完成回答**，产物卡出现，dsh_test.pptx（28KB）经 zip/EE 校验有效（1 页，标题"DSH 验收"+副标题+页脚），stopped=final_answer。app 容器已重启加载新代码。
+
+---
+
+## 2026-11-07 产物可见性修复：历史消息产物卡 + 链接可辨识 + 回答格式收紧
+
+用户看 GUI 测试会话反馈两点：AI 回答开头是"已完成。PPT 已生成并保存。"很怪；下载地址看不出是链接。排查定位三个问题并修复：
+
+- **消息内链接与正文同色**：上次 UI 统一时 `--chat-accent` 改成深炭 #292522，而 `.msg-content a` 用它当链接色——链接和正文长得一模一样。改用站点主题变量 `var(--primary-color)`（解析为暖棕 #6f4936）+ font-weight 600，hover 下划线保留。链接点击本身是通的（FileResponse attachment，实测 200 + 正确文件名）。
+- **历史消息不渲染产物卡**：产物卡只在直播 SSE 路径出现（meta.artifacts 有值），刷新/重开会话后消失。`messages.html` 给带 artifacts 的助手消息输出 `data-artifacts` 属性，`chat.js renderHistory()` 解析后调 `appendArtifactCards(msg, arts, false)`（历史加载不自动弹右侧面板，新增 openPanel 参数）。两个 Jinja 坑：① `tojson` 返回 Markup，后续 `| e` 是空操作，双引号截断 HTML 属性——须用 `| forceescape`；② 测试 mock 的 meta 是 MagicMock，需 `is mapping` 守卫。
+- **回答格式收紧**（agent_tools.py PPT 工作法第 4 步）：最终回答两三行说清交付物（页数/文件名/大小）+ 下载方式提示；禁止"已完成"式过程性开场白，禁止贴版面内容表格。
+- **验证**：全量 **906 passed / 1 skipped**；Playwright 实测：刷新后产物卡出现（artifact links 1）、点卡片文件名右侧预览面板打开、链接色 rgb(111,73,54) 可辨认、无 JS 报错。`chat.css?v=29`、`chat.js?v=80`（需强刷）。

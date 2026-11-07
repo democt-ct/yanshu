@@ -573,7 +573,8 @@
 .chat-theme .msg-content strong,
 .chat-theme .msg-content b { font-weight: 700; }
 .chat-theme .msg-content a {
-    color: var(--chat-accent);
+    color: var(--primary-color);
+    font-weight: 600;
     text-decoration: none;
 }
 .chat-theme .msg-content a:hover { text-decoration: underline; }
