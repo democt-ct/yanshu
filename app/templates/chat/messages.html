@@ -54,21 +54,6 @@
                 {% endif %}
             </details>
             {% endif %}
-                </div>
-                {% endfor %}
-                {% else %}
-                <summary>执行过程 · {{ message.meta.get('trace') | length }} 步</summary>
-                {% for item in message.meta.get('trace', []) %}
-                <div class="research-meta-row">
-                    <strong>{{ item.get('phase') }}</strong>：{{ item.get('detail') }}
-                </div>
-                {% endfor %}
-                {% endif %}
-                {% if message.meta.get('cache_hit') %}
-                <div class="research-meta-row">本次回答命中缓存，未调用模型。</div>
-                {% endif %}
-            </details>
-            {% endif %}
             {% if message.role == 'assistant' and message.citations %}
             <div class="citation-block">
                 <strong>本次检索资料：</strong>
