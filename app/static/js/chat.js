@@ -31,15 +31,16 @@ document.addEventListener('DOMContentLoaded', function () {
     const modeOptions = document.querySelectorAll('.mode-option');
     let autoScrollEnabled = true;
     // 三种问答模式：chat 快速问答 / deep 深度研究 / agent 智能体
+    // 两类模式：快速（RAG 秒级） / 工作（DSH 自主调工具，可多轮检索与生成）
     const MODE_META = {
         chat: { label: '快速问答', icon: 'bi-lightning-charge', status: '当前模式：快速问答' },
-        deep: { label: '深度研究', icon: 'bi-stars', status: '当前模式：深度研究（并行检索，约 1–2 分钟）' },
-        agent: { label: '智能体', icon: 'bi-robot', status: '当前模式：智能体（自主调用工具，最多约 3 分钟）' }
+        agent: { label: '工作模式', icon: 'bi-robot', status: '当前模式：工作模式（自主调用工具，逐步完成任务）' }
     };
     let chatMode = 'chat';
     // 模式选择被记住：localStorage 持久化，刷新/下次进入仍生效
     try {
         var savedMode = localStorage.getItem('chatMode');
+        if (savedMode === 'deep') savedMode = 'agent';  // 旧版深度研究并入工作模式
         if (savedMode && MODE_META[savedMode]) chatMode = savedMode;
     } catch (e) { /* 隐私模式等场景下 localStorage 不可用，用默认值 */ }
 
@@ -1241,8 +1242,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function slashBuildItems(filter) {
         var items = [
-            { type: 'cmd', label: '切换到深度研究模式', value: 'deep' },
-            { type: 'cmd', label: '切换到智能体模式', value: 'agent' },
+            { type: 'cmd', label: '切换到工作模式', value: 'agent' },
             { type: 'cmd', label: '切换到快速问答模式', value: 'chat' },
         ];
         (slashState.catalog || []).forEach(function (c) {
