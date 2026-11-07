@@ -1413,7 +1413,7 @@
 .chat-theme .chat-main { background: var(--chat-bg); }
 .chat-theme .chat-messages-area { padding: 1.25rem 0 0; }
 .chat-theme .chat-message-row {
-    max-width: var(--chat-max-width); margin: 0 auto 1.05rem; padding: 0 1.35rem;
+    padding: 0 1.35rem;
 }
 .chat-theme .chat-message-row.user .chat-message-inner { align-items: flex-end; }
 .chat-theme .chat-message-row.user .msg-bubble {
