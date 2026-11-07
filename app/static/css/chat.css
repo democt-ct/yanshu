@@ -1506,3 +1506,6 @@ body:has(.chat-page) footer { display: none; }
     border: none !important; box-shadow: none !important; background: transparent !important;
     padding: 0 !important;
 }
+
+/* AI 角色标签隐藏 */
+.chat-theme .msg-role { display: none !important; }
