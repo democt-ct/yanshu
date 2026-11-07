@@ -122,25 +122,20 @@
                         <button type="button" class="mode-capsule-btn" id="mode-capsule-btn"
                                 aria-haspopup="menu" aria-expanded="false"
                                 title="切换问答模式">
-                            <i class="bi bi-lightning-charge" id="mode-capsule-icon"></i>
-                            <span id="mode-capsule-label">快速问答</span>
+                            <i class="bi {{ mode_presets[0].icon if mode_presets else 'bi-lightning-charge' }}" id="mode-capsule-icon"></i>
+                            <span id="mode-capsule-label">{{ mode_presets[0].label if mode_presets else "快速问答" }}</span>
                             <i class="bi bi-chevron-down mode-capsule-caret"></i>
                         </button>
                         <div class="mode-capsule-menu" id="mode-capsule-menu" role="menu" hidden>
-                            <button type="button" class="mode-option active" data-mode="chat" role="menuitem">
-                                <i class="bi bi-lightning-charge"></i>
+                            {% for p in mode_presets %}
+                            <button type="button" class="mode-option{% if loop.first %} active{% endif %}" data-mode="{{ p.key }}" role="menuitem">
+                                <i class="bi {{ p.icon }}"></i>
                                 <span class="mode-option-text">
-                                    <span class="mode-option-name">快速问答</span>
-                                    <span class="mode-option-desc">直接回答，秒级响应</span>
+                                    <span class="mode-option-name">{{ p.label }}</span>
+                                    <span class="mode-option-desc">{{ p.desc }}</span>
                                 </span>
                             </button>
-                            <button type="button" class="mode-option" data-mode="agent" role="menuitem">
-                                <i class="bi bi-robot"></i>
-                                <span class="mode-option-text">
-                                    <span class="mode-option-name">工作模式</span>
-                                    <span class="mode-option-desc">自主检索、精读、生成文件，多轮完成任务</span>
-                                </span>
-                            </button>
+                            {% endfor %}
                         </div>
                     </div>
                     <button type="button" class="chat-attach-btn" id="attach-btn"
@@ -230,5 +225,6 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/chat.js?v=80"></script>
+<script>window.__MODE_PRESETS = {{ mode_presets | tojson }};</script>
+<script src="/static/js/chat.js?v=81"></script>
 {% endblock %}

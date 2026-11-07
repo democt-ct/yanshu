@@ -42,11 +42,7 @@ from app.models.user import User
 from app.schemas.chat import ConversationCreate
 from app.services.agent_escalation import should_escalate_to_agent
 from app.services.agent_loop import AgentLoopResult, run_agent_loop
-from app.services.agent_tools import (
-    CHAT_AGENT_SYSTEM_PROMPT,
-    CHAT_AGENT_TOOLS,
-    ToolContext,
-)
+from app.services.agent_tools import ToolContext
 from app.services.auth_service import create_access_token
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.confirm_signal_service import get_confirm_signal_service
@@ -83,6 +79,13 @@ from app.services.intent_service import (
     is_recent_request,
     is_recommendation_request,
     retrieval_plan_to_intent_decision,
+)
+from app.services.mode_presets import (
+    KIND_AGENT,
+    KIND_PIPELINE,
+    ModePreset,
+    get_mode_preset,
+    presets_context,
 )
 from app.services.pipeline_observability import PipelineRecorder
 from app.services.qa_run_service import (  # noqa: F401 —— record_qa_run 已迁 helpers
@@ -249,6 +252,7 @@ async def chat_page(
             "conversations": conversations,
             "current_conversation": current_conversation,
             "messages": messages,
+            "mode_presets": presets_context(),
             "quick_questions": get_random_quick_questions(
                 current_user.research_direction or "object_detection", count=4
             ),
@@ -1474,12 +1478,14 @@ async def _agent_event_stream(
     trace_enabled: bool = False,
     intro_detail: str | None = None,
     skill: str | None = None,
+    preset: ModePreset | None = None,
 ) -> AsyncGenerator[str, None]:
     """智能体 SSE 编排：agent_loop 自主调工具，工具步骤实时下发，最终答案
     以普通 token 流输出；落库与观测骨架与 deep 分支同构。
 
     run_agent_loop 的 on_step 回调无法直接 yield——用 asyncio.Queue 把步骤
     事件搬回生成器，轮询窗口 0.25s（既实时又不会空转）。
+    提示词/工具/预算来自模式预设（P2），未传时用 agent 预设。
     """
     run_info = await _new_qa_run_info(
         effective_request_id, conversation_id, query, True, current_user
@@ -1492,6 +1498,19 @@ async def _agent_event_stream(
     started = time.perf_counter()
     trace: list[dict[str, Any]] = []
     settings = get_settings()
+    # 预设解析（P2）：提示词/工具/预算一次性取出，数值字段缺省回落 settings
+    mode_preset = preset or get_mode_preset("agent")
+    preset_budget_s = (
+        mode_preset.budget_s
+        if mode_preset.budget_s is not None
+        else settings.agent_total_budget_s
+    )
+    preset_max_rounds = (
+        mode_preset.max_rounds
+        if mode_preset.max_rounds is not None
+        else settings.agent_max_rounds
+    )
+    preset_tools = list(mode_preset.tools)
 
     yield "data: [START]\n\n"
     # 模式行：执行过程首行（自动升级时展示切换原因，不混入回答正文）
@@ -1726,10 +1745,10 @@ async def _agent_event_stream(
                     try:
                         return await run_dsh_agent(
                             ctx,
-                            system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
+                            system_prompt=mode_preset.system_prompt,
                             user_message=_agent_query_with_skill(query, skill),
-                            tool_names=CHAT_AGENT_TOOLS,
-                            total_budget_s=settings.agent_total_budget_s,
+                            tool_names=preset_tools,
+                            total_budget_s=preset_budget_s,
                             on_step=on_step,
                             on_tool_frame=on_tool_frame,
                         )
@@ -1753,11 +1772,11 @@ async def _agent_event_stream(
                             queue.put_nowait(frame)
                 return await run_agent_loop(
                     ctx,
-                    system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
+                    system_prompt=mode_preset.system_prompt,
                     user_message=_agent_query_with_skill(query, skill),
-                    tool_names=CHAT_AGENT_TOOLS,
-                    max_rounds=settings.agent_max_rounds,
-                    total_budget_s=settings.agent_total_budget_s,
+                    tool_names=preset_tools,
+                    max_rounds=preset_max_rounds,
+                    total_budget_s=preset_budget_s,
                     on_step=on_step,
                     before_tool=before_tool,
                     confirm_tools={"run_code"},
@@ -2071,9 +2090,13 @@ async def _qa_event_stream_inner(
     会话式问答与旧 /chat/stream 两端点的全部差异（会话是否新建、有无历史）
     都在参数里，执行逻辑只有这一份，避免双流水线分叉。
     """
-    # 深度研究模式：一次规划 + 并行检索 + 流式撰写（独立于快速问答流水线，
-    # 跳过意图分类；研究任务不做推荐/澄清分支）
-    if mode == "deep":
+    # 模式分派统一走预设注册表（P2）：qa 继续下面的问答流水线，
+    # agent 进智能体循环，pipeline 走独立研究管线
+    preset = get_mode_preset(mode)
+
+    # 深度研究（pipeline）：一次规划 + 并行检索 + 流式撰写（独立于快速问答
+    # 流水线，跳过意图分类；研究任务不做推荐/澄清分支）
+    if preset.kind == KIND_PIPELINE:
         async for chunk in _deep_research_event_stream(
             conversation_id=conversation_id,
             query=query,
@@ -2092,7 +2115,7 @@ async def _qa_event_stream_inner(
 
     # 智能体模式（PLAN 模块 C）：agent_loop 自主决策调工具，每步工具调用
     # 经 SSE 实时下发；与 deep 分支同构（复用会话/落库/停止/观测骨架）
-    if mode == "agent":
+    if preset.kind == KIND_AGENT:
         async for chunk in _agent_event_stream(
             conversation_id=conversation_id,
             query=query,
@@ -2103,6 +2126,7 @@ async def _qa_event_stream_inner(
             recorder=recorder,
             trace_enabled=trace_enabled,
             skill=skill,
+            preset=preset,
         ):
             yield chunk
         return

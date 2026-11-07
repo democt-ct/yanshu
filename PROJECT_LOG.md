@@ -2952,3 +2952,16 @@ pytest
 - **工具结果剪枝**（`agent_loop._prune_old_tool_results`）：长任务中工具消息总字符 >30000 时，把最近 6 条之外的旧工具结果剪成 400 字占位 + 提示可重新调用；幂等、保留 tool_call_id 配对；短任务行为不变。
 - **验证**：新增 8 测（首压落卡/增量只压未覆盖/预算裁剪/压缩失败保上下文/卡复用不调 LLM/剪枝阈值与幂等），全量 **914 passed / 1 skipped**；迁移已执行；真实链路冒烟（单条问答 9.9s 正常，新装配器无回归）。ruff 全过。
 - 遗留：历史消息里"执行过程"折叠面板仅流式收尾时出现（刷新后无），是否彻底去掉待用户确认。
+
+---
+
+## 2026-11-07 P2 模式预设化：快速问答/工作模式/深度研究收敛为声明式注册表
+
+对标 DSH 的 agent-preset：模式不再散落在后端 if 分支、前端硬编码和模板里，统一到一个注册表。
+
+- **注册表**（`app/services/mode_presets.py`）：`ModePreset(key/label/菜单文案/图标/状态条/kind/legacy_aliases/system_prompt/tools/预算字段)`。kind 三值：`qa`（RAG 问答）/ `agent`（智能体循环）/ `pipeline`（深度研究独立管线）。当前预设：chat、agent、deep_research（visible=False，别名 deep，API 兼容）。
+- **后端按预设装配**：`_qa_event_stream` 分派由 `mode` 字符串比较改为 `preset.kind`；`_agent_event_stream` 新增 `preset` 参数，提示词/工具/预算从预设取（数值缺省回落 settings，配置语义不变）；`chat_page` 把可见预设注入模板。
+- **前端读预设**：模式菜单改为模板循环渲染；`window.__MODE_PRESETS` 服务端注入（缺失时内置两项兜底）；chat.js 的 MODE_META 与斜杠命令（"切换到…"）由预设生成，不再硬编码。
+- **兼容性**：`mode=deep` 走别名归一；未知模式回落 chat。既有测试中 `tool_names == CHAT_AGENT_TOOLS`、`system_prompt == CHAT_AGENT_SYSTEM_PROMPT` 断言全部通过（值来源换成预设，内容不变）。
+- **验证**：新增 8 测（别名归一/预设字段/可见列表/上下文 JSON），全量 **922 passed / 1 skipped**；ruff 全过；GUI 实测：注入两项预设、菜单渲染、切换生效、斜杠命令同步、无 JS 报错。`chat.js?v=81`（需强刷）。
+- 新增模式今后只改 `mode_presets.py` 一处。

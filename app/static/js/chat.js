@@ -30,12 +30,18 @@ document.addEventListener('DOMContentLoaded', function () {
     const modeCapsuleIcon = document.getElementById('mode-capsule-icon');
     const modeOptions = document.querySelectorAll('.mode-option');
     let autoScrollEnabled = true;
-    // 三种问答模式：chat 快速问答 / deep 深度研究 / agent 智能体
-    // 两类模式：快速（RAG 秒级） / 工作（DSH 自主调工具，可多轮检索与生成）
-    const MODE_META = {
-        chat: { label: '快速问答', icon: 'bi-lightning-charge', status: '当前模式：快速问答' },
-        agent: { label: '工作模式', icon: 'bi-robot', status: '当前模式：工作模式（自主调用工具，逐步完成任务）' }
-    };
+    // 模式预设由服务端注入（window.__MODE_PRESETS，单一事实源在
+    // app/services/mode_presets.py）；注入缺失时用内置两项兜底
+    const MODE_PRESET_LIST = (Array.isArray(window.__MODE_PRESETS) && window.__MODE_PRESETS.length)
+        ? window.__MODE_PRESETS
+        : [
+            { key: 'chat', label: '快速问答', icon: 'bi-lightning-charge', status: '当前模式：快速问答' },
+            { key: 'agent', label: '工作模式', icon: 'bi-robot', status: '当前模式：工作模式（自主调用工具，逐步完成任务）' }
+        ];
+    const MODE_META = {};
+    MODE_PRESET_LIST.forEach(function (p) {
+        MODE_META[p.key] = { label: p.label, icon: p.icon, status: p.status };
+    });
     let chatMode = 'chat';
     // 模式选择被记住：localStorage 持久化，刷新/下次进入仍生效
     try {
@@ -1241,10 +1247,9 @@ document.addEventListener('DOMContentLoaded', function () {
     var slashState = { open: false, items: [], active: 0, catalog: null };
 
     function slashBuildItems(filter) {
-        var items = [
-            { type: 'cmd', label: '切换到工作模式', value: 'agent' },
-            { type: 'cmd', label: '切换到快速问答模式', value: 'chat' },
-        ];
+        var items = MODE_PRESET_LIST.map(function (p) {
+            return { type: 'cmd', label: '切换到' + p.label, value: p.key };
+        });
         (slashState.catalog || []).forEach(function (c) {
             items.push({
                 type: 'skill',
