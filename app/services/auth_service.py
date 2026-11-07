@@ -27,7 +27,12 @@ def get_password_hash(password: str) -> str:
 
 
 def create_access_token(
-    user_id: str, email: str, role: str, *, expires_minutes: int | None = None
+    user_id: str,
+    email: str,
+    role: str,
+    *,
+    expires_minutes: int | None = None,
+    extra_claims: dict | None = None,
 ) -> str:
     """创建 JWT access token。
 
@@ -50,6 +55,10 @@ def create_access_token(
         "role": role,
         "exp": expire,
     }
+    if extra_claims:
+        to_encode.update(
+            {k: v for k, v in extra_claims.items() if k not in to_encode}
+        )
     return jwt.encode(to_encode, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 

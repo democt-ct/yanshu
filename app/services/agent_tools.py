@@ -156,6 +156,8 @@ class ToolContext:
     agent_token: str | None = None
     # DSH 持久会话 ID：多轮对话恢复上下文用（本地 loop 忽略）
     agent_session_id: str | None = None
+    # 本次聊天的 SSE request_id：工具审批事件回投时用
+    agent_request_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -765,9 +767,10 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
     "run_code": ToolSpec(
         name="run_code",
         description=(
-            "在隔离沙箱中执行 Python 代码（无网络访问，可用 pandas/numpy/matplotlib）。"
-            "适用于统计、计算、生成图表文件。代码把生成的文件写到当前目录即可被回收为产物。"
-            "画图务必用 matplotlib 且不需要 plt.show()。"
+            "在隔离沙箱中执行 Python 代码（无网络访问，预装 pandas/numpy/matplotlib/python-pptx）。"
+            "适用于统计、计算、生成图表与 PPT。代码把生成的文件写到当前目录即可被回收为产物。"
+            "画图用 matplotlib 且不需要 plt.show()；生成 PPT 时直接 import pptx 写文件，"
+            "不要先写探测环境的代码。"
         ),
         parameters={
             "type": "object",

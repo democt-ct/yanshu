@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_tool_claims
 from app.main import app
 from app.models.user import User
 from app.services.agent_tools import ToolContext
@@ -31,7 +31,11 @@ def client(mock_user):
     async def _mock_user():
         return mock_user
 
+    async def _mock_claims():
+        return {"sub": str(USER_ID), "rid": "test-request"}
+
     app.dependency_overrides[get_current_user] = _mock_user
+    app.dependency_overrides[get_tool_claims] = _mock_claims
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -42,10 +46,11 @@ class TestInternalTools:
         assert resp.status_code == 200
         names = [t["name"] for t in resp.json()["tools"]]
         assert "search_knowledge" in names
-        assert "run_code" not in names
+        assert "run_code" in names
+        assert "save_note" in names
 
-    def test_write_tool_rejected(self, client):
-        resp = client.post("/internal/tools/run_code", json={"code": "print(1)"})
+    def test_unknown_tool_rejected(self, client):
+        resp = client.post("/internal/tools/delete_everything", json={})
         assert resp.status_code == 404
 
     def test_identity_parameter_rejected(self, client):
@@ -68,6 +73,50 @@ class TestInternalTools:
         ctx = execute.await_args.args[2]
         assert isinstance(ctx, ToolContext)
         assert ctx.user_id == USER_ID
+
+
+class TestRunCodeApproval:
+    def test_run_code_without_channel_is_rejected(self, client):
+        with patch(
+            "app.routers.internal_tools.execute_tool", new=AsyncMock()
+        ) as execute:
+            resp = client.post(
+                "/internal/tools/run_code", json={"code": "print(1)"}
+            )
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is False
+        execute.assert_not_awaited()
+
+    def test_run_code_publishes_confirm_and_waits(self, client):
+        from app.services.tool_gate_service import get_tool_gate
+
+        gate = get_tool_gate()
+        queue = gate.register("test-request")
+        confirm = MagicMock()
+        confirm.wait = AsyncMock(return_value=True)
+        try:
+            with patch(
+                "app.routers.internal_tools.get_confirm_signal_service",
+                return_value=confirm,
+            ), patch(
+                "app.routers.internal_tools.execute_tool",
+                new=AsyncMock(return_value={"tool": "run_code", "ok": True, "result": {}}),
+            ) as execute:
+                resp = client.post(
+                    "/internal/tools/run_code", json={"code": "print(1)"}
+                )
+        finally:
+            gate.unregister("test-request")
+
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        execute.assert_awaited_once()
+        frames = []
+        while not queue.empty():
+            frames.append(queue.get_nowait())
+        assert frames[0]["status"] == "running"
+        assert frames[0]["step"].startswith("confirm:")
+        assert frames[-1]["status"] == "ok"
 
 
 class FakeResponse:
@@ -167,6 +216,7 @@ async def test_dsh_events_map_to_agent_result():
     assert result.steps[0]["status"] == "ok"
     assert result.steps[0]["result_count"] == 3
     assert result.usage == {"prompt_tokens": 100, "completion_tokens": 20}
+    assert result.tool_results[0]["tool"] == "search_knowledge"
     assert result.session_id == "sess-1"
     assert FakeClient.last_json["sessionId"] == "sess-prev"
     assert steps_snapshots

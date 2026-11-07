@@ -1,20 +1,25 @@
-"""内部工具桥（P1）：供 DSH agent 运行时通过 MCP 代理回调用（非公网路由）。
+"""内部工具桥（P1/P2）：供 DSH agent 运行时通过 MCP 代理回调用（非公网路由）。
 
-鉴权：短期 JWT（Authorization: Bearer），用户身份来自 token；工具白名单只含
-只读工具，写操作（run_code/入库等）后续再放，且必须走审批。
+鉴权：短期 JWT（Authorization: Bearer），用户身份来自 token；写工具：
+- save_note / save_to_library：直接执行；
+- run_code：执行前把"请确认"事件投递给聊天 SSE（request_id 在 token 的 rid claim），
+  等用户允许/拒绝后继续；无聊天通道时直接拒绝。
 """
+
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_tool_claims
 from app.models.user import User
 from app.services.agent_tools import TOOL_REGISTRY, ToolContext, execute_tool
+from app.services.confirm_signal_service import get_confirm_signal_service
+from app.services.tool_gate_service import get_tool_gate
 
 router = APIRouter(prefix="/internal/tools", tags=["internal"])
 
-# P1 只开放只读工具；参数校验/超时/错误包装复用 execute_tool
 READONLY_TOOLS = (
     "search_knowledge",
     "list_documents",
@@ -22,13 +27,15 @@ READONLY_TOOLS = (
     "read_document",
     "export_citation",
 )
+WRITE_TOOLS = ("save_note", "save_to_library", "run_code")
+ALLOWED_TOOLS = READONLY_TOOLS + WRITE_TOOLS
 
 
 @router.get("/manifest")
 async def tool_manifest(current_user: User = Depends(get_current_user)) -> dict:
-    """返回只读工具清单（MCP 代理启动时拉取，注册成同名工具）。"""
+    """返回可用工具清单（MCP 代理启动时拉取，注册成同名工具）。"""
     tools = []
-    for name in READONLY_TOOLS:
+    for name in ALLOWED_TOOLS:
         spec = TOOL_REGISTRY.get(name)
         if spec is None:
             continue
@@ -42,23 +49,80 @@ async def tool_manifest(current_user: User = Depends(get_current_user)) -> dict:
     return {"tools": tools}
 
 
+def _args_summary(arguments: dict) -> str:
+    parts = []
+    for key, value in (arguments or {}).items():
+        text = str(value).replace("\n", " ")[:60] if key == "code" else str(value)[:40]
+        parts.append(f"{key}={text}")
+    return ", ".join(parts[:4])[:140]
+
+
+async def _confirm_run_code(request_id: str, arguments: dict) -> bool:
+    """投递确认事件并等待用户允许；无聊天通道按拒绝处理。"""
+    gate = get_tool_gate()
+    seq = gate.next_seq(request_id)
+    summary = _args_summary(arguments)
+    base = {
+        "phase": "agent",
+        "step": f"confirm:{seq}",
+        "meta": {"idx": seq, "tool": "run_code", "args_summary": summary},
+    }
+    if not gate.publish(
+        request_id,
+        {
+            **base,
+            "status": "running",
+            "detail": f"即将在沙箱执行代码（{summary}），是否允许？",
+        },
+    ):
+        return False
+    confirm_service = get_confirm_signal_service()
+    allowed = await confirm_service.wait(
+        f"{request_id}:{seq}", timeout_s=get_settings().agent_confirm_timeout_s
+    )
+    gate.publish(
+        request_id,
+        {
+            **base,
+            "status": "ok" if allowed else "failed",
+            "detail": "已允许，正在执行…" if allowed else "已拒绝执行",
+        },
+    )
+    return allowed
+
+
 @router.post("/{tool_name}")
 async def call_tool(
     tool_name: str,
     arguments: dict,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    claims: dict = Depends(get_tool_claims),
 ) -> dict:
-    """执行一个只读工具；身份只来自 token，参数里不允许 user_id。"""
-    if tool_name not in READONLY_TOOLS:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="工具不存在"
-        )
+    """执行一个工具；身份只来自 token，参数里不允许 user_id/group_id。"""
+    if tool_name not in ALLOWED_TOOLS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="工具不存在")
     if any(key in arguments for key in ("user_id", "group_id", "token")):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="参数中不允许出现身份字段",
         )
+
+    if tool_name == "run_code":
+        request_id = str(claims.get("rid") or "")
+        if not request_id:
+            return {
+                "tool": tool_name,
+                "ok": False,
+                "error": "缺少聊天请求标识，无法请求用户确认，已跳过执行",
+            }
+        if not await _confirm_run_code(request_id, arguments):
+            return {
+                "tool": tool_name,
+                "ok": False,
+                "error": "用户未确认，本次工具调用已跳过",
+            }
+
     ctx = ToolContext(
         db=db,
         user_id=current_user.id,

@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-11-07 DSH P2：写工具 + 执行审批 + 产物闭环
+
+- 内部工具桥从 5 个只读扩展到 8 个：新增 `save_note`、`save_to_library`、`run_code`。
+- **run_code 执行前确认**：工具 JWT 带 `rid`（聊天 request_id）；内部端点把"请确认"事件经 `tool_gate_service` 进程内队列回投聊天 SSE，用户点允许/拒绝后等待中的端点继续/跳过（`confirm_signal_service`，超时按拒绝）。无聊天通道时直接拒绝。
+- **产物闭环**：DSH `tool_result` 中的 execute_tool 结果回填 `AgentLoopResult.tool_results`，复用现有产物卡/下载/预览链路；卡片与落库均正常。
+- **成本/稳定性**：DSH profile 工具调用超时 60s→180s（覆盖确认 120s + 执行）；模型 maxTokens 8192→32768（首次实测模型把输出预算用在探测环境上，max-tokens 截断导致没产出）。
+- **提示词**：run_code 描述补充"预装 python-pptx、直接生成不要探测环境"；PPT 工作法加"不要先探测库"；综述/调研要求多轮检索。
+- **验证**：真实 UI 工作模式 → 确认卡出现 → 允许 → 一次 run_code 生成 `dsh_test.pptx`（29KB，18.2s）→ 产物卡正常；全量 pytest **903 passed / 1 skipped**（+2 审批单测：无通道拒绝、确认后执行）。
+- **未做**：save_to_library 的"用户同意"目前靠提示词；产物自检（artifact_verifier）在 DSH 路径未接；取消透传。
+
+
 ## 2026-11-07 模式收敛：快速问答 + 工作模式（两类）
 
 - 模式胶囊从三选一改为两类：「快速问答」= 原 RAG 秒级链路；「工作模式」= DSH 智能体（自主检索/精读/生成文件，多轮完成）。

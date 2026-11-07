@@ -1674,7 +1674,15 @@ async def _agent_event_stream(
                     current_user.email,
                     current_user.role,
                     expires_minutes=settings.dsh_tool_token_ttl_minutes,
+                    extra_claims={"rid": effective_request_id},
                 )
+                ctx.agent_request_id = effective_request_id
+
+            async def on_tool_frame(payload: dict[str, Any]) -> None:
+                # 审批事件（run_code 确认）从内部工具端点回投到本 SSE 流
+                frame = _trace_event(trace, payload, trace_enabled)
+                if frame:
+                    queue.put_nowait(frame)
 
             async def _run_agent_brain() -> AgentLoopResult:
                 if runtime == "dsh":
@@ -1686,6 +1694,7 @@ async def _agent_event_stream(
                             tool_names=CHAT_AGENT_TOOLS,
                             total_budget_s=settings.agent_total_budget_s,
                             on_step=on_step,
+                            on_tool_frame=on_tool_frame,
                         )
                     except DSHRuntimeError as exc:
                         logger.warning(

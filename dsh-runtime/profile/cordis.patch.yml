@@ -22,7 +22,7 @@
           - id: MiniMax-M3.1-Flash
             name: MiniMax M3.1 Flash
             contextWindow: 131072
-            maxTokens: 8192
+            maxTokens: 32768
 
 # 禁用 OS 级工具：Web 多用户只允许领域工具
 - id: tool-bash
@@ -52,4 +52,4 @@
         env:
           LAB_API_URL: !!js process.env.LAB_API_URL
           MCP_TOKEN: !!js process.env.MCP_TOKEN
-        toolCallTimeoutMs: 60000
+        toolCallTimeoutMs: 180000

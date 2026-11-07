@@ -98,6 +98,11 @@
 - 产物卡、引用、自检（artifact_verifier）保持现有体验。
 - 验收：PPT 任务在 DSH 运行时下产出、预览、下载，stop 可中断。
 
+**P2 结果（2026-11-07 已完成）**：
+- 写工具已开放（save_note/save_to_library/run_code）；run_code 走 tool_gate + 现有 confirm 服务，审批帧回投聊天 SSE。
+- 产物闭环已通：真实 UI 允许后一次 run_code 生成 29KB PPT，产物卡/落库正常；903 passed。
+- 未做：artifact_verifier 在 DSH 路径未接、save_to_library 仅靠提示词约束、stop 取消透传。
+
 ### P3 · 聊天与身份交互（约 1 周）
 - 组内推送/周报工具进 MCP，按 token 的 role/group 限制；
 - 前端轨迹展示对齐 DSH 事件（步骤/耗时/参数摘要）；

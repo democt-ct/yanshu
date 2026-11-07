@@ -1,14 +1,15 @@
-"""DSH agent 运行时适配（P1）：调 lab-dsh 的 /run，把 NDJSON 事件转成
+"""DSH agent 运行时适配（P1/P2）：调 lab-dsh 的 /run，把 NDJSON 事件转成
 AgentLoopResult（与本地 run_agent_loop 同构），从而复用现有 SSE/落库/观测。
 
 设计约束：
-- 只读工具；写工具与审批在 P2 接入。
+- 工具权限由 /internal/tools 按短期 JWT 校验；run_code 的确认事件经
+  tool_gate 回投给聊天 SSE，用户点允许/拒绝后内部端点才继续。
 - DSH 不可用时抛 DSHRuntimeError，由聊天层回退本地 loop。
-- 不在这层做权限判断：工具调用由 FastAPI /internal/tools 按短期 JWT 校验。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -18,6 +19,7 @@ import httpx
 from app.config import get_settings
 from app.services.agent_loop import AgentLLMError, AgentLoopResult, _args_summary
 from app.services.agent_tools import ToolContext
+from app.services.tool_gate_service import get_tool_gate
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,7 @@ async def run_dsh_agent(
     total_budget_s: float | None = None,
     max_tokens: int = 8192,
     on_step: Any = None,
+    on_tool_frame: Any = None,
     before_tool: Any = None,
     confirm_tools: Any = None,
     pause_tracker: Any = None,
@@ -100,7 +103,7 @@ async def run_dsh_agent(
         except Exception:
             logger.warning("dsh on_step callback failed", exc_info=True)
 
-    payload = {
+    payload: dict[str, Any] = {
         "task": user_message,
         "token": ctx.agent_token,
         "timeout_s": int(budget),
@@ -112,16 +115,42 @@ async def run_dsh_agent(
     if runtime_token:
         headers["X-Runtime-Token"] = runtime_token
 
+    request_id = ctx.agent_request_id or ""
+    gate_queue = get_tool_gate().register(request_id) if request_id else None
+    line_queue: asyncio.Queue[str | None] = asyncio.Queue()
+
     try:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(connect=5.0, read=budget + 10, write=10.0, pool=5.0)
         ) as client, client.stream(
             "POST", f"{url}/run", json=payload, headers=headers
         ) as resp:
-                if resp.status_code != 200:
-                    body = (await resp.aread()).decode("utf-8", "ignore")[:200]
-                    raise DSHRuntimeError(f"dsh-runtime HTTP {resp.status_code}: {body}")
-                async for line in resp.aiter_lines():
+            if resp.status_code != 200:
+                body = (await resp.aread()).decode("utf-8", "ignore")[:200]
+                raise DSHRuntimeError(f"dsh-runtime HTTP {resp.status_code}: {body}")
+
+            async def _pump() -> None:
+                try:
+                    async for raw_line in resp.aiter_lines():
+                        await line_queue.put(raw_line)
+                finally:
+                    await line_queue.put(None)
+
+            pump = asyncio.ensure_future(_pump())
+            try:
+                while True:
+                    # 审批事件先推给聊天流（用户点允许/拒绝后端点才会继续）
+                    if gate_queue is not None:
+                        while not gate_queue.empty():
+                            frame = gate_queue.get_nowait()
+                            if on_tool_frame is not None:
+                                await on_tool_frame(frame)
+                    try:
+                        line = await asyncio.wait_for(line_queue.get(), timeout=0.2)
+                    except TimeoutError:
+                        continue
+                    if line is None:
+                        break
                     line = line.strip()
                     if not line:
                         continue
@@ -137,7 +166,9 @@ async def run_dsh_agent(
                         phase = event.get("phase")
                         if phase == "step_end":
                             usage_event = event.get("usage") or {}
-                            usage["prompt_tokens"] += int(usage_event.get("inputTokens") or 0)
+                            usage["prompt_tokens"] += int(
+                                usage_event.get("inputTokens") or 0
+                            )
                             usage["completion_tokens"] += int(
                                 usage_event.get("outputTokens") or 0
                             )
@@ -153,7 +184,9 @@ async def run_dsh_agent(
                             "tool": name,
                             "status": "running",
                             "args_summary": _args_summary(
-                                event.get("input") if isinstance(event.get("input"), dict) else {}
+                                event.get("input")
+                                if isinstance(event.get("input"), dict)
+                                else {}
                             ),
                         }
                         result.steps.append(step)
@@ -168,6 +201,22 @@ async def run_dsh_agent(
                             count = _result_count(step["tool"], event.get("result"))
                             if count is not None:
                                 step["result_count"] = count
+                            if ok:
+                                # 保留完整结果供产物卡/落库复用
+                                try:
+                                    payload_result = json.loads(event.get("result"))
+                                except (json.JSONDecodeError, TypeError):
+                                    payload_result = None
+                                if (
+                                    isinstance(payload_result, dict)
+                                    and payload_result.get("tool") == step["tool"]
+                                ):
+                                    result.tool_results.append(
+                                        {
+                                            "tool": step["tool"],
+                                            "result": payload_result.get("result"),
+                                        }
+                                    )
                             await emit()
                     elif kind == "text":
                         text = str(event.get("text") or "")
@@ -192,10 +241,15 @@ async def run_dsh_agent(
                         if code not in (0, None) and result.stopped_reason == "final_answer":
                             result.stopped_reason = "llm_error"
                             result.llm_error = f"dsh exited {code}"
+            finally:
+                pump.cancel()
     except DSHRuntimeError:
         raise
     except (httpx.HTTPError, OSError) as exc:
         raise DSHRuntimeError(f"dsh-runtime 请求失败: {type(exc).__name__}") from exc
+    finally:
+        if request_id:
+            get_tool_gate().unregister(request_id)
 
     if not result.final_text:
         raise AgentLLMError("DSH 未返回最终文本")
