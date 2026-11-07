@@ -2,9 +2,6 @@
 <div class="chat-message {% if message.role == 'assistant' %}assistant-msg{% endif %}">
     <div class="chat-message-row {{ message.role }}">
         <div class="chat-message-inner">
-            {% if message.role == 'assistant' %}
-            <div class="msg-role">AI</div>
-            {% endif %}
             {% if message.role == 'user' and message.attachments %}
             <div class="msg-attachments">
                 {% for att in message.attachments %}
@@ -57,17 +54,6 @@
                 {% endif %}
             </details>
             {% endif %}
-            {% if message.role == 'assistant' and message.meta and message.meta.get('mode') in ('chat', 'agent') and (message.meta.get('pipeline_steps') or message.meta.get('trace')) %}
-            {% set steps = message.meta.get('pipeline_steps') or [] %}
-            <details class="chat-research-details">
-                {% if steps %}
-                {% set stage_labels = {'intent': '意图判断', 'embed': '向量化', 'retrieve': '检索', 'general_web': '联网检索', 'llm_generate': '生成回答', 'llm_validate': '答案校验', 'persist': '保存消息', 'plan': '规划', 'write': '撰写', 'web_trigger': '联网补充', 'evidence_gate': '证据闸门', 'search_knowledge': '检索知识库', 'list_documents': '列出文献', 'search_web_papers': '联网搜论文', 'read_document': '精读文献', 'save_note': '保存笔记', 'run_code': '执行代码'} %}
-                <summary>执行过程 · 共 {{ ((steps | map(attribute='ms') | sum) / 1000) | round(1) }} 秒</summary>
-                {% for item in steps %}
-                <div class="research-meta-row pipeline-step {{ item.get('status') or 'ok' }}">
-                    <span class="step-name">{{ stage_labels.get(item.get('stage'), item.get('stage')) }}</span>
-                    <span class="step-ms">{{ item.get('ms') or 0 }} ms</span>
-                    {% if item.get('error') %}<span class="step-error">{{ item.get('error') }}</span>{% endif %}
                 </div>
                 {% endfor %}
                 {% else %}
