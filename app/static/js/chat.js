@@ -235,40 +235,48 @@ document.addEventListener('DOMContentLoaded', function () {
 
         var bubble = msgDiv.querySelector('.msg-bubble');
         if (!bubble) return;
+        if (msgDiv.querySelector('.citation-block')) return;  // 防重复渲染
 
         var block = document.createElement('div');
-        block.className = 'citation-block';
+        block.className = 'citation-block msg-sources';
         block.style.display = 'block';
-        var label = document.createElement('strong');
-        label.textContent = '本次检索资料：';
+        var label = document.createElement('span');
+        label.className = 'src-label';
+        label.textContent = '参考来源';
         block.appendChild(label);
 
         var ul = document.createElement('ul');
-        ul.className = 'citation-list';
+        ul.className = 'citation-list src-list';
+        var TYPE_TAGS = { local: '本地文献', web: '联网论文', wiki: 'Wiki' };
         var MEMORY_KIND_LABELS = { personal: '个人文献', shared_reviewed: '已审知识库', retrieved_public: '公开抓取' };
         citations.forEach(function (c) {
             if (!c) return;
             var li = document.createElement('li');
-            var displayText = '[' + (c.number || '') + '] ' + (c.title || '');
+            li.className = 'src-item';
+            var no = document.createElement('span');
+            no.className = 'src-no';
+            no.textContent = (c.number != null ? c.number : '');
+            li.appendChild(no);
             var url = c.url;
             if (url && isSafeUrl(url)) {
                 var a = document.createElement('a');
                 a.href = url;
                 a.target = '_blank';
                 a.rel = 'noopener';
-                a.className = 'citation-link';
-                a.textContent = displayText;
+                a.className = 'citation-link src-title';
+                a.textContent = c.title || '';
                 li.appendChild(a);
             } else {
                 var span = document.createElement('span');
-                span.textContent = displayText;
+                span.className = 'src-title-plain';
+                span.textContent = c.title || '';
                 li.appendChild(span);
             }
-            // 记忆分层标注（PLAN 3.3）：让用户知道证据来自个人文献还是已审知识库
-            if (c.memory_kind && MEMORY_KIND_LABELS[c.memory_kind]) {
+            var tagText = TYPE_TAGS[c.type] || (c.memory_kind && MEMORY_KIND_LABELS[c.memory_kind]) || '';
+            if (tagText) {
                 var tag = document.createElement('span');
-                tag.className = 'citation-memory-tag text-muted';
-                tag.textContent = ' ' + MEMORY_KIND_LABELS[c.memory_kind];
+                tag.className = 'src-tag';
+                tag.textContent = tagText;
                 li.appendChild(tag);
             }
             ul.appendChild(li);
@@ -1199,13 +1207,14 @@ document.addEventListener('DOMContentLoaded', function () {
 
         var totalMs = (payload && payload.total_ms != null) ? payload.total_ms
             : (run && run.total_ms != null) ? run.total_ms : null;
-        var summaryText = '执行过程';
+        var stepCount = (payload && payload.steps.length) ? payload.steps.length : 0;
+        var summaryText = '轨迹';
+        if (stepCount) summaryText += ' · ' + stepCount + ' 步';
         if (totalMs != null) {
             summaryText += totalMs < 1000
                 ? ' · ' + totalMs + ' ms'
-                : ' · 共 ' + (Math.round(totalMs / 100) / 10) + ' 秒';
+                : ' · ' + (Math.round(totalMs / 100) / 10) + ' 秒';
         }
-        if (payload && payload.steps.length) summaryText += ' · ' + payload.steps.length + ' 步';
 
         var panel = document.createElement('details');
         panel.className = 'pipeline-steps-panel';
@@ -1465,6 +1474,14 @@ document.addEventListener('DOMContentLoaded', function () {
         return text.replace(/\s+/g, ' ').trim();
     }
 
+    // 结论先行（P3）：给回答的首个段落加引导样式；首个元素不是段落时不动
+    function markLeadParagraph(root) {
+        if (!root) return;
+        var first = root.firstElementChild;
+        while (first && !(first.textContent || '').trim()) first = first.nextElementSibling;
+        if (first && first.tagName === 'P') first.classList.add('answer-lead');
+    }
+
     function renderHistory() {
         messages.querySelectorAll('.chat-message').forEach(function (msg) {
             if (msg.dataset.rendered === 'true') return;
@@ -1477,6 +1494,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 contentEl.innerHTML = renderMarkdown(rawText);
                 highlightCode(msg);
                 renderMathIn(contentEl);
+                markLeadParagraph(contentEl);
                 // 历史消息里的产物卡（meta.artifacts 由模板写入 data-artifacts）
                 if (msg.dataset.artifacts) {
                     try {
@@ -2117,6 +2135,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         wrapTables(assistant.content);
                         highlightCode(assistant.msgDiv);
                         renderMathIn(assistant.content);
+                        markLeadParagraph(assistant.content);
                     }
                     if (assistant) {
                         var researchBox = assistant.msgDiv.querySelector('.chat-research-status');

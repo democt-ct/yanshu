@@ -1905,3 +1905,44 @@ def test_agent_stream_uses_skill_hint_for_model_keeps_raw_for_storage(monkeypatc
         if len(c.args) >= 4 and c.args[2] == "user"
     ]
     assert "/nature-paper2ppt 做成组会PPT" in stored
+
+
+def test_compact_trace_steps_extracts_final_tool_frames():
+    """P3 轨迹：从 meta.trace 提取工具步骤的最终帧（running/confirm 不计）。"""
+    from app.routers.chat import _compact_trace_steps
+
+    meta = {
+        "total_ms": 16208,
+        "trace": [
+            {"step": "mode", "phase": "agent", "status": "ok"},
+            {"step": "confirm:1", "status": "running", "meta": {"idx": 1}},
+            {"step": "confirm:1", "status": "ok", "meta": {"idx": 1}},
+            {
+                "step": "tool:1",
+                "status": "running",
+                "meta": {"tool": "run_code", "args_summary": "code=from pptx import…"},
+            },
+            {
+                "step": "tool:1",
+                "status": "ok",
+                "detail": "✔ run_code",
+                "meta": {
+                    "tool": "run_code",
+                    "args_summary": "code=from pptx import…",
+                    "ms": 12300,
+                    "result_count": None,
+                },
+            },
+            {
+                "step": "tool:2",
+                "status": "failed",
+                "meta": {"tool": "search_knowledge", "args_summary": "query=x"},
+            },
+        ],
+    }
+    steps = _compact_trace_steps(meta)
+    assert [s["tool"] for s in steps] == ["run_code", "search_knowledge"]
+    assert steps[0]["ok"] is True and steps[0]["ms"] == 12300
+    assert steps[1]["ok"] is False
+    assert _compact_trace_steps(None) == []
+    assert _compact_trace_steps({"trace": "bad"}) == []

@@ -956,33 +956,57 @@
     font-size: 0.92rem;
 }
 
-/* 引用来源 */
-.chat-theme .citation-block {
-    margin-top: 0.75rem;
-    padding: 0.6rem 0.8rem;
-    background: #f9f9f9;
-    border-left: 3px solid var(--chat-accent);
-    border-radius: 0 0.375rem 0.375rem 0;
-    font-size: 0.82rem;
+/* 参考来源（P3 输出结构：编号 + 标题 + 类型标签） */
+.chat-theme .citation-block { margin-top: 1.15rem; }
+.chat-theme .src-label {
+    display: block;
+    font-size: 0.72rem;
     color: var(--chat-text-secondary);
+    letter-spacing: 0.5px;
+    margin-bottom: 0.3rem;
 }
-
-.chat-theme .citation-list {
-    margin: 0.25rem 0 0;
-    padding-left: 1.25rem;
+.chat-theme .citation-list { list-style: none; margin: 0; padding: 0; }
+.chat-theme .citation-list li.src-item {
+    display: flex;
+    align-items: baseline;
+    gap: 0.55rem;
+    padding: 0.45rem 0;
+    border-top: 1px solid var(--chat-border);
+    font-size: 0.86rem;
 }
-
-.chat-theme .citation-list li {
-    margin-bottom: 0.25rem;
+.chat-theme .citation-list li.src-item:first-child { border-top: none; }
+.chat-theme .src-no {
+    flex: none;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    border-radius: 50%;
+    background: rgba(41, 37, 34, 0.06);
+    color: var(--primary-color);
+    font-size: 0.7rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transform: translateY(0.15rem);
 }
-
+.chat-theme .src-title,
 .chat-theme .citation-link {
-    color: var(--chat-accent);
+    color: var(--primary-color);
+    font-weight: 600;
     text-decoration: none;
+    flex: 1;
+    min-width: 0;
 }
-
-.chat-theme .citation-link:hover {
-    text-decoration: underline;
+.chat-theme .src-title:hover,
+.chat-theme .citation-link:hover { text-decoration: underline; }
+.chat-theme .src-title-plain { flex: 1; min-width: 0; }
+.chat-theme .src-tag {
+    flex: none;
+    font-size: 0.7rem;
+    color: var(--chat-text-secondary);
+    border: 1px solid var(--chat-border);
+    border-radius: 4px;
+    padding: 0 0.4rem;
 }
 
 /* 响应式 */
@@ -1197,33 +1221,98 @@
 .chat-theme .pipeline-step.failed .step-name,
 .chat-theme .pipeline-step.timeout .step-name { color: #ff8a80; }
 .chat-theme .pipeline-step.degraded .step-name { color: #ffd479; }
-/* 结束后的「执行过程」折叠面板：默认收起，展开看原始步骤行 */
+/* 轨迹（P3）：默认收起一行，点开看每步；历史与直播共用同一版式 */
+.chat-theme details.msg-traj,
+.chat-theme details.pipeline-steps-panel { margin: 0.15rem 0 0.9rem; }
+.chat-theme details.msg-traj > summary,
 .chat-theme details.pipeline-steps-panel > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
     cursor: pointer;
-    font-weight: 600;
+    font-size: 0.78rem;
+    font-weight: 400;
     color: var(--chat-text-secondary);
     list-style: none;
+    padding: 0.1rem 0;
 }
+.chat-theme details.msg-traj > summary::-webkit-details-marker,
 .chat-theme details.pipeline-steps-panel > summary::-webkit-details-marker { display: none; }
-.chat-theme details.pipeline-steps-panel > summary::before {
-    content: '▸ ';
-    font-size: 0.7rem;
-    opacity: 0.6;
-}
-.chat-theme details.pipeline-steps-panel[open] > summary::before { content: '▾ '; }
+.chat-theme details.msg-traj > summary::before { content: '▶'; font-size: 0.6rem; }
+.chat-theme details.msg-traj[open] > summary::before { content: '▼'; font-size: 0.6rem; }
+.chat-theme details.pipeline-steps-panel > summary::before { content: '▶'; font-size: 0.6rem; }
+.chat-theme details.pipeline-steps-panel[open] > summary::before { content: '▼'; font-size: 0.6rem; }
+.chat-theme details.msg-traj > summary:hover,
+.chat-theme details.pipeline-steps-panel > summary:hover { color: var(--chat-text); }
 .chat-theme details.pipeline-steps-panel .chat-research-step { margin-top: 0.15rem; }
-
-/* 智能体产物下载卡（PPT/图表） */
-.chat-theme .artifact-block {
-    margin-top: 0.6rem;
-    font-size: 0.82rem;
-    background: rgba(224, 123, 60, 0.06);
-    border: 1px dashed var(--chat-border);
-    border-radius: 8px;
-    padding: 0.5rem 0.7rem;
+.chat-theme .traj-panel {
+    margin-top: 0.4rem;
+    border: 1px solid var(--chat-border);
+    background: #fffdfa;
+    border-radius: 10px;
+    padding: 0.2rem 0.85rem;
 }
-.chat-theme .artifact-list { margin: 0.3rem 0 0; padding-left: 1.1rem; }
-.chat-theme .artifact-list li { margin-bottom: 0.2rem; }
+.chat-theme .traj-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.42rem 0;
+    font-size: 0.82rem;
+    border-top: 1px solid #f4efe7;
+}
+.chat-theme .traj-row:first-child { border-top: none; }
+.chat-theme .traj-dot {
+    width: 0.42rem;
+    height: 0.42rem;
+    border-radius: 50%;
+    background: #7fa88b;
+    flex: none;
+}
+.chat-theme .traj-dot.fail { background: #d46b5f; }
+.chat-theme .traj-tool { font-weight: 600; flex: none; min-width: 4.6rem; }
+.chat-theme .traj-args {
+    color: var(--chat-text-secondary);
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.chat-theme .traj-meta { color: var(--chat-text-secondary); font-size: 0.75rem; flex: none; }
+
+/* 结论先行（P3）：回答首段加引导线 */
+.chat-theme .msg-content p.answer-lead {
+    font-size: 0.98rem;
+    font-weight: 600;
+    color: var(--chat-text);
+    border-left: 3px solid var(--primary-color);
+    padding-left: 0.75rem;
+    margin: 0.1rem 0 0.6rem;
+}
+
+/* 产物卡（P3）：白底圆角，文件名可点 */
+.chat-theme .artifact-block { margin-top: 1rem; font-size: 0.86rem; }
+.chat-theme .artifact-block > strong {
+    display: block;
+    font-size: 0.72rem;
+    font-weight: 400;
+    color: var(--chat-text-secondary);
+    letter-spacing: 0.5px;
+    margin-bottom: 0.35rem;
+}
+.chat-theme .artifact-list { list-style: none; margin: 0; padding: 0; }
+.chat-theme .artifact-list li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    background: #ffffff;
+    border: 1px solid var(--chat-border);
+    border-radius: 10px;
+    padding: 0.5rem 0.85rem;
+    margin: 0 0.5rem 0.4rem 0;
+}
+.chat-theme .artifact-link { color: var(--primary-color); font-weight: 600; text-decoration: none; }
+.chat-theme .artifact-link:hover { text-decoration: underline; }
 
 /* 智能体工具确认交互行 */
 .chat-theme .confirm-buttons {

@@ -42,7 +42,7 @@ from app.models.user import User
 from app.schemas.chat import ConversationCreate
 from app.services.agent_escalation import should_escalate_to_agent
 from app.services.agent_loop import AgentLoopResult, run_agent_loop
-from app.services.agent_tools import ToolContext
+from app.services.agent_tools import TOOL_LABELS, ToolContext
 from app.services.auth_service import create_access_token
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.confirm_signal_service import get_confirm_signal_service
@@ -207,6 +207,37 @@ def _is_htmx(request: Request) -> bool:
     return request.headers.get("HX-Request") == "true"
 
 
+def _compact_trace_steps(meta: dict | None) -> list[dict]:
+    """从消息 meta.trace 提取工具步骤（历史消息"轨迹"块用）。
+
+    只取 tool:N 帧的最终状态（ok/failed），每步含工具名/参数摘要/耗时/
+    结果条数；running 中间帧与 confirm 帧不重复计入。
+    """
+    trace = (meta or {}).get("trace") or []
+    steps: list[dict] = []
+    seen: set[str] = set()
+    for frame in trace:
+        if not isinstance(frame, dict):
+            continue
+        step_key = str(frame.get("step") or "")
+        if not step_key.startswith("tool:") or step_key in seen:
+            continue
+        if frame.get("status") not in ("ok", "failed"):
+            continue
+        info = frame.get("meta") or {}
+        seen.add(step_key)
+        steps.append(
+            {
+                "tool": str(info.get("tool") or ""),
+                "args_summary": str(info.get("args_summary") or "")[:120],
+                "ms": info.get("ms"),
+                "result_count": info.get("result_count"),
+                "ok": frame.get("status") != "failed",
+            }
+        )
+    return steps
+
+
 
 
 
@@ -239,6 +270,8 @@ async def chat_page(
                     "attachments": m.attachments or [],
                     "request_id": m.request_id,
                     "meta": m.meta or {},
+                    "trace_steps": _compact_trace_steps(m.meta),
+                    "trace_total_ms": (m.meta or {}).get("total_ms"),
                     "created_at": m.created_at,
                 }
                 for m in raw_messages
@@ -253,6 +286,7 @@ async def chat_page(
             "current_conversation": current_conversation,
             "messages": messages,
             "mode_presets": presets_context(),
+            "tool_labels": TOOL_LABELS,
             "quick_questions": get_random_quick_questions(
                 current_user.research_direction or "object_detection", count=4
             ),

@@ -14,10 +14,26 @@
             </div>
             {% endif %}
             <div class="msg-bubble">
-                <div class="msg-content" data-role="{{ message.role }}">
-                    {{ message.content | e }}
-                </div>
+                {# 注意：内容前不能有换行/缩进，否则首行会被 Markdown 当成缩进代码块 #}
+                <div class="msg-content" data-role="{{ message.role }}">{{ message.content | e }}</div>
             </div>
+            {% if message.role == 'assistant' and message.trace_steps %}
+            <details class="msg-traj">
+                <summary>
+                    轨迹 · {{ message.trace_steps | length }} 步{% if message.trace_total_ms %} · {{ (message.trace_total_ms / 1000) | round(1) }} 秒{% endif %}
+                </summary>
+                <div class="traj-panel">
+                    {% for st in message.trace_steps %}
+                    <div class="traj-row">
+                        <span class="traj-dot{% if not st.ok %} fail{% endif %}"></span>
+                        <span class="traj-tool">{{ tool_labels.get(st.tool, st.tool) }}</span>
+                        <span class="traj-args">{{ st.args_summary }}</span>
+                        <span class="traj-meta">{% if st.ms %}{{ (st.ms / 1000) | round(1) }}s{% endif %}{% if st.result_count is not none %} · {{ st.result_count }} 条{% endif %}</span>
+                    </div>
+                    {% endfor %}
+                </div>
+            </details>
+            {% endif %}
             {% if message.role == 'assistant' and message.meta and message.meta.get('mode') == 'deep_research' %}
             <details class="chat-research-details">
                 <summary>
@@ -56,29 +72,31 @@
             </details>
             {% endif %}
             {% if message.role == 'assistant' and message.citations %}
-            <div class="citation-block">
-                <strong>本次检索资料：</strong>
-                <ul class="citation-list">
+            <div class="citation-block msg-sources">
+                <span class="src-label">参考来源</span>
+                <ul class="citation-list src-list">
                     {% for citation in message.citations %}
-                    <li>
+                    <li class="src-item">
                         {% if citation is mapping %}
+                            <span class="src-no">{{ citation.number }}</span>
                             {% if citation.url %}
-                            <a href="{{ citation.url }}" target="_blank" class="citation-link" rel="noopener">
-                                [{{ citation.number }}] {{ citation.title }}
-                            </a>
+                            <a href="{{ citation.url }}" target="_blank" class="citation-link src-title" rel="noopener">{{ citation.title }}</a>
                             {% else %}
-                            <span>[{{ citation.number }}] {{ citation.title }}</span>
+                            <span class="src-title-plain">{{ citation.title }}</span>
                             {% endif %}
-                            {% if citation.memory_kind == 'personal' %}
-                            <span class="citation-memory-tag text-muted">个人文献</span>
+                            {% set type_tag = {'local': '本地文献', 'web': '联网论文', 'wiki': 'Wiki'}.get(citation.type, '') %}
+                            {% if type_tag %}
+                            <span class="src-tag">{{ type_tag }}</span>
+                            {% elif citation.memory_kind == 'personal' %}
+                            <span class="src-tag">个人文献</span>
                             {% elif citation.memory_kind == 'shared_reviewed' %}
-                            <span class="citation-memory-tag text-muted">已审知识库</span>
+                            <span class="src-tag">已审知识库</span>
                             {% elif citation.memory_kind == 'retrieved_public' %}
-                            <span class="citation-memory-tag text-muted">公开抓取</span>
+                            <span class="src-tag">公开抓取</span>
                             {% endif %}
                         {% else %}
                             {# 兼容旧版字符串引用 #}
-                            {{ citation }}
+                            <span class="src-title-plain">{{ citation }}</span>
                         {% endif %}
                     </li>
                     {% endfor %}
