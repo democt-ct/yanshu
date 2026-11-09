@@ -17,6 +17,7 @@ from app.models.user import User
 from app.services.agent_tools import TOOL_REGISTRY, ToolContext, execute_tool
 from app.services.confirm_signal_service import get_confirm_signal_service
 from app.services.tool_gate_service import get_tool_gate
+from app.services.user_reply_service import get_user_reply_service
 
 router = APIRouter(prefix="/internal/tools", tags=["internal"])
 
@@ -26,9 +27,17 @@ READONLY_TOOLS = (
     "search_web_papers",
     "read_document",
     "export_citation",
+    "load_skill",
+    "read_skill_file",
 )
 WRITE_TOOLS = ("save_note", "save_to_library", "run_code")
-ALLOWED_TOOLS = READONLY_TOOLS + WRITE_TOOLS
+INTERACTIVE_TOOLS = ("ask_user",)
+ALLOWED_TOOLS = READONLY_TOOLS + WRITE_TOOLS + INTERACTIVE_TOOLS
+
+# 单任务 ask_user 次数上限（与本地回退路径一致）
+MAX_ASK_PER_REQUEST = 2
+# DSH 侧 MCP 工具调用超时 180s，提问等待留出余量
+ASK_WAIT_TIMEOUT_S = 150.0
 
 
 @router.get("/manifest")
@@ -110,6 +119,66 @@ async def _confirm_run_code(request_id: str, arguments: dict) -> bool:
     return allowed
 
 
+async def _ask_user_via_chat(request_id: str, arguments: dict) -> dict:
+    """向用户提问并等待选择：帧经 gate 推给聊天 SSE，用户点选项后回填。
+
+    无聊天通道 / 超时 → 回"请自行判断继续"（与本地 loop 的降级语义一致）；
+    单任务最多问 2 次。
+    """
+    question = str(arguments.get("question") or "").strip()[:200]
+    options = [
+        str(o).strip()[:60]
+        for o in (arguments.get("options") or [])[:4]
+        if str(o).strip()
+    ]
+    if not question or len(options) < 2:
+        return {
+            "tool": "ask_user",
+            "ok": False,
+            "error": "ask_user 需要 question 和至少 2 个 options",
+        }
+    gate = get_tool_gate()
+    if gate.bump_ask_count(request_id) > MAX_ASK_PER_REQUEST:
+        return {
+            "tool": "ask_user",
+            "ok": False,
+            "error": "本次任务提问次数已达上限（2 次），请基于现有信息自行判断继续",
+        }
+    seq = gate.next_seq(request_id)
+    base = {
+        "phase": "agent",
+        "step": f"ask:{seq}",
+        "meta": {"options": options, "idx": seq},
+    }
+    if not gate.publish(request_id, {**base, "status": "running", "detail": question}):
+        return {
+            "tool": "ask_user",
+            "ok": False,
+            "error": "缺少聊天通道，无法询问用户，请基于现有信息自行判断",
+        }
+    reply_service = get_user_reply_service()
+    answer = await reply_service.wait(
+        f"{request_id}:ask:{seq}", timeout_s=ASK_WAIT_TIMEOUT_S
+    )
+    if answer is None:
+        gate.publish(
+            request_id,
+            {**base, "status": "degraded", "detail": "用户未响应，已基于现有信息自行继续"},
+        )
+        return {
+            "tool": "ask_user",
+            "ok": True,
+            "result": {
+                "user_reply": None,
+                "note": "用户未响应，请基于现有信息自行判断并继续任务",
+            },
+        }
+    gate.publish(
+        request_id, {**base, "status": "ok", "detail": f"用户选择：{answer}"}
+    )
+    return {"tool": "ask_user", "ok": True, "result": {"user_reply": answer}}
+
+
 @router.post("/{tool_name}")
 async def call_tool(
     tool_name: str,
@@ -141,6 +210,16 @@ async def call_tool(
                 "ok": False,
                 "error": "用户未确认，本次工具调用已跳过",
             }
+
+    if tool_name == "ask_user":
+        request_id = str(claims.get("rid") or "")
+        if not request_id:
+            return {
+                "tool": tool_name,
+                "ok": False,
+                "error": "缺少聊天请求标识，无法询问用户，请自行判断继续",
+            }
+        return await _ask_user_via_chat(request_id, arguments)
 
     ctx = ToolContext(
         db=db,

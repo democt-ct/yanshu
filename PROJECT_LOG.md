@@ -3003,3 +3003,14 @@ pytest
 - **提示词缺段落约束**：QA 系统提示词（rag_prompts）与 agent 提示词（agent_tools）补充「第一段先用一两句话给结论（≤80 字），再分段展开；每段 ≤4 行、段落间空行，不要写成一整段墙文」。
 - 附带修一次写入事故：改 agent_tools 时转义写坏（字符串里落进真实换行）导致容器启动 SyntaxError，已修复并验证 healthy。
 - **验证**：旧会话长段落不再加粗（leadCount=0）；新回答自动分成多段（130/125/145 字，此前是 447 字单段）；全量 **937 passed / 1 skipped**，ruff 全过。`chat.js?v=85`（需强刷）。
+
+---
+
+## 2026-11-09 工作模式补齐 3 个工具：ask_user 交互桥 + 技能加载进 DSH 通道
+
+此前 DSH 通道只桥了 8 个工具（5 读 + 3 写），"先问我"和技能加载只在本地回退循环可用。补齐：
+
+- **白名单**（`internal_tools.py`）：`load_skill` / `read_skill_file` 进只读集合，`ask_user` 进交互集合，manifest 自动多出 3 项（MCP 代理每次运行启动时拉清单）。
+- **ask_user 交互桥**（`_ask_user_via_chat`）：复用 run_code 确认的 gate 机制——投递 `ask:{seq}` 帧到聊天 SSE（前端已有选项按钮 UI），用户点选后经 `/chat/conversations/{cid}/ask` 回填 `user_reply_service`（key 同本地路径 `{request_id}:ask:{seq}`）；无聊天通道返回"请自行判断"，超时（150s，留 MCP 180s 超时余量）降级为"用户未响应，自行继续"；单任务最多问 2 次（`ToolGate.bump_ask_count`，随请求清理）。
+- **验证**：新增 7 测（清单含新工具/无通道拒绝/帧发布与选择回填/超时降级/2 次上限/参数校验/技能工具委派），全量 **944 passed / 1 skipped**，ruff 全过；真实 E2E（工作模式）：模型主动提问 4 个选项 → 点击"应用场景切入" → 帧显示"用户选择" → 模型继续产出完整回答，无 JS 报错。
+- 说明：`load_skill`/`read_skill_file` 为纯读操作，已验证清单暴露与执行委派；技能内容读取权限随用户身份，无新增写入面。

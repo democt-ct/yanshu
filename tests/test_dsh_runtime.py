@@ -304,3 +304,141 @@ async def test_dsh_unavailable_raises_for_fallback():
         await run_dsh_agent(
             ctx, system_prompt="s", user_message="q", tool_names=["search_knowledge"]
         )
+
+
+class TestAskUserBridge:
+    """ask_user 在工作模式（DSH 路径）的交互桥。"""
+
+    def test_manifest_lists_new_tools(self, client):
+        resp = client.get("/internal/tools/manifest")
+        names = [t["name"] for t in resp.json()["tools"]]
+        for expected in ("ask_user", "load_skill", "read_skill_file", "run_code"):
+            assert expected in names
+
+    def test_ask_without_channel_returns_error(self, client):
+        with patch(
+            "app.routers.internal_tools.execute_tool", new=AsyncMock()
+        ) as execute:
+            resp = client.post(
+                "/internal/tools/ask_user",
+                json={"question": "选哪个方案？", "options": ["方案A", "方案B"]},
+            )
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is False
+        assert "聊天通道" in resp.json()["error"]
+        execute.assert_not_awaited()
+
+    def test_ask_publishes_frames_and_returns_choice(self, client):
+        from app.services.tool_gate_service import get_tool_gate
+
+        gate = get_tool_gate()
+        queue = gate.register("test-request")
+        reply = MagicMock()
+        reply.wait = AsyncMock(return_value="方案A")
+        try:
+            with patch(
+                "app.routers.internal_tools.get_user_reply_service",
+                return_value=reply,
+            ):
+                resp = client.post(
+                    "/internal/tools/ask_user",
+                    json={"question": "选哪个方案？", "options": ["方案A", "方案B"]},
+                )
+            frames = []
+            while not queue.empty():
+                frames.append(queue.get_nowait())
+        finally:
+            gate.unregister("test-request")
+
+        assert resp.json()["ok"] is True
+        assert resp.json()["result"]["user_reply"] == "方案A"
+        assert frames[0]["step"].startswith("ask:")
+        assert frames[0]["status"] == "running"
+        assert frames[0]["detail"] == "选哪个方案？"
+        assert frames[0]["meta"]["options"] == ["方案A", "方案B"]
+        assert frames[-1]["status"] == "ok"
+        assert "方案A" in frames[-1]["detail"]
+
+    def test_ask_timeout_degrades_and_keeps_going(self, client):
+        from app.services.tool_gate_service import get_tool_gate
+
+        gate = get_tool_gate()
+        queue = gate.register("test-request")
+        reply = MagicMock()
+        reply.wait = AsyncMock(return_value=None)
+        try:
+            with patch(
+                "app.routers.internal_tools.get_user_reply_service",
+                return_value=reply,
+            ):
+                resp = client.post(
+                    "/internal/tools/ask_user",
+                    json={"question": "选哪个？", "options": ["A", "B"]},
+                )
+            frames = []
+            while not queue.empty():
+                frames.append(queue.get_nowait())
+        finally:
+            gate.unregister("test-request")
+
+        assert resp.json()["ok"] is True
+        assert resp.json()["result"]["user_reply"] is None
+        assert "未响应" in resp.json()["result"]["note"]
+        assert frames[-1]["status"] == "degraded"
+
+    def test_ask_limited_to_two_per_request(self, client):
+        from app.services.tool_gate_service import get_tool_gate
+
+        gate = get_tool_gate()
+        gate.register("test-request")
+        reply = MagicMock()
+        reply.wait = AsyncMock(return_value="A")
+        try:
+            with patch(
+                "app.routers.internal_tools.get_user_reply_service",
+                return_value=reply,
+            ):
+                r1 = client.post(
+                    "/internal/tools/ask_user",
+                    json={"question": "第一次？", "options": ["A", "B"]},
+                )
+                r2 = client.post(
+                    "/internal/tools/ask_user",
+                    json={"question": "第二次？", "options": ["A", "B"]},
+                )
+                r3 = client.post(
+                    "/internal/tools/ask_user",
+                    json={"question": "第三次？", "options": ["A", "B"]},
+                )
+        finally:
+            gate.unregister("test-request")
+
+        assert r1.json()["ok"] is True
+        assert r2.json()["ok"] is True
+        assert r3.json()["ok"] is False
+        assert "上限" in r3.json()["error"]
+
+    def test_ask_rejects_insufficient_options(self, client):
+        from app.services.tool_gate_service import get_tool_gate
+
+        gate = get_tool_gate()
+        gate.register("test-request")
+        try:
+            resp = client.post(
+                "/internal/tools/ask_user",
+                json={"question": "只有一个选项？", "options": ["A"]},
+            )
+        finally:
+            gate.unregister("test-request")
+        assert resp.json()["ok"] is False
+
+    def test_load_skill_delegates_to_execute_tool(self, client):
+        with patch(
+            "app.routers.internal_tools.execute_tool",
+            new=AsyncMock(return_value={"tool": "load_skill", "ok": True, "result": {}}),
+        ) as execute:
+            resp = client.post(
+                "/internal/tools/load_skill", json={"name": "nature-writing"}
+            )
+        assert resp.status_code == 200
+        execute.assert_awaited_once()
