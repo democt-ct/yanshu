@@ -430,3 +430,14 @@ Closes #12
 - [SQLAlchemy 2.0 文档](https://docs.sqlalchemy.org/en/20/)
 - [HTMX 文档](https://htmx.org/docs/)
 - [Bootstrap 5 文档](https://getbootstrap.com/docs/5.3/getting-started/introduction/)
+
+---
+
+## 服务器自动部署（2026-11-12 修复）
+
+- 服务器 cron 每 5 分钟执行 `/opt/lab-management/deploy/auto_deploy.sh`：
+  - 拉取 GitHub main，保留本地 Caddyfile 改动后 `reset`；
+  - 用一次性容器跑 `alembic upgrade head`，再 `--force-recreate` app/celery 三服务；
+  - 仅依赖/镜像定义变化时才 rebuild（app 约 20 分钟，sandbox 约 3 分钟）；
+  - 不触碰 caddy/postgres/redis/searxng；幂等，日志 `/var/log/lab_autodeploy.log`。
+- 服务器专属覆盖（禁用 nginx/ollama、启用 caddy）在 `docker-compose.override.yml`（未入仓库，随服务器保留）。
