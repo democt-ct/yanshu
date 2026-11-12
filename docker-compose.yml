@@ -18,9 +18,8 @@ services:
     env_file:
       - .env
     environment:
-      AGENT_RUNTIME: ${AGENT_RUNTIME:-local}
-      DSH_RUNTIME_URL: http://dsh-runtime:8099
-      DSH_RUNTIME_TOKEN: ${DSH_RUNTIME_TOKEN:-}
+      # 模型与检索配置均来自 .env；agent 循环内置（无外部运行时依赖）
+      PYTHONUNBUFFERED: "1"
     volumes:
       - uploads:/app/uploads
       - ./app:/app/app:ro
@@ -47,24 +46,6 @@ services:
       - lab-network
       - sandbox-net
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
-
-  # DSH agent 运行时（P1）：Node 侧车，仅内网；FastAPI 通过 /run 调用
-  dsh-runtime:
-    build: ./dsh-runtime
-    container_name: lab-dsh
-    environment:
-      MINIMAX_API_KEY: ${LLM_API_KEY}
-      LAB_API_URL: http://app:8000
-      DSH_HOME: /data/dsh
-      DSH_TELEMETRY_MODE: DISABLED
-      DSH_RUNTIME_TOKEN: ${DSH_RUNTIME_TOKEN:-}
-    volumes:
-      - dsh_data:/data
-    depends_on:
-      app:
-        condition: service_started
-    networks:
-      - lab-network
 
   celery-worker:
     build: .
@@ -208,7 +189,6 @@ services:
     restart: unless-stopped
 
 volumes:
-  dsh_data:
   pgdata:
   redisdata:
   searxngdata:

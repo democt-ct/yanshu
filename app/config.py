@@ -301,15 +301,6 @@ class Settings(BaseSettings):
     agent_total_token_budget: int = Field(
         default=400_000, alias="AGENT_TOTAL_TOKEN_BUDGET"
     )
-    # Agent 运行时：local=自研 loop（默认，可回滚）；dsh=DeepSeek Harness 服务
-    agent_runtime: str = Field(default="local", alias="AGENT_RUNTIME")
-    dsh_runtime_url: str = Field(
-        default="http://dsh-runtime:8099", alias="DSH_RUNTIME_URL"
-    )
-    # 工具桥短期 token 有效期（分钟）
-    dsh_tool_token_ttl_minutes: int = Field(
-        default=10, alias="DSH_TOOL_TOKEN_TTL_MINUTES"
-    )
     # 自动升级（PLAN 模块 D）：快速问答命中升级信号时自动切换 Agent；关闭后回纯手动
     agent_auto_escalate_enabled: bool = Field(
         default=True, alias="AGENT_AUTO_ESCALATE_ENABLED"

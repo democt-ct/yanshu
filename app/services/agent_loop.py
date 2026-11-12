@@ -72,8 +72,6 @@ class AgentLoopResult:
     disabled_tools: list[str] = field(default_factory=list)
     # 成本观测（PLAN-PPT 批次3）：全循环 LLM 用量累计 {"prompt_tokens", "completion_tokens"}
     usage: dict[str, int] = field(default_factory=dict)
-    # DSH 运行时返回的持久会话 ID（本地 loop 为 None）
-    session_id: str | None = None
 
 
 def _parse_llm_message(data: dict[str, Any]) -> dict[str, Any]:
@@ -635,7 +633,7 @@ TOOL_PRUNE_KEEP_CHARS = 400       # 被剪枝结果保留的开头字符数
 
 
 def _prune_old_tool_results(messages: list[dict[str, Any]]) -> int:
-    """把较早的工具结果替换为短占位（借鉴 DSH 的 tool-result-pruner）。
+    """把较早的工具结果替换为短占位（长任务上下文保护）。
 
     只缩短 role=tool 消息的 content 并保留 tool_call_id 配对；最近几条不动。
     幂等：已剪枝的短内容不会被再次处理。返回剪枝条数。

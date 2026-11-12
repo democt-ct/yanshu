@@ -1,6 +1,6 @@
 """会话记忆（P1 记忆重构）：记忆卡落库 + 增量压缩 + 预算触发。
 
-与旧的 `_smart_truncate_messages` 的区别（借鉴 DSH 的 compaction 思路）：
+与旧的 `_smart_truncate_messages` 的区别（借鉴业界压缩记忆的做法）：
 
 - **记忆卡持久化**：压缩结果写在 `conversations.memory_card`，跨轮复用；
   旧实现每轮请求都现场让 LLM 重新压缩一遍早期消息，纯浪费。

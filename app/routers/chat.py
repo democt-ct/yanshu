@@ -43,7 +43,6 @@ from app.schemas.chat import ConversationCreate
 from app.services.agent_escalation import should_escalate_to_agent
 from app.services.agent_loop import AgentLoopResult, run_agent_loop
 from app.services.agent_tools import TOOL_LABELS, ToolContext
-from app.services.auth_service import create_access_token
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.confirm_signal_service import get_confirm_signal_service
 from app.services.conversation_service import (
@@ -64,7 +63,6 @@ from app.services.deep_research_service import (
     stream_report,
     time_range_to_year_from,
 )
-from app.services.dsh_agent_service import DSHRuntimeError, run_dsh_agent
 from app.services.embedding_service import embed_texts
 from app.services.external_auth_service import (
     SOURCE_XMOL,
@@ -1507,7 +1505,7 @@ async def _build_agent_context(
     """工作模式多轮上下文（借鉴会话摘要设计）：返回（前置轮次, 记忆卡文本）。
 
     记忆卡并入系统提示词，近期 user/assistant 消息作为前置轮次；失败返回空，
-    上下文增强绝不拖垮主流程。自研循环用；DSH 走自有会话续传。
+    上下文增强绝不拖垮主流程。
     """
     try:
         async with AsyncSessionLocal() as ctx_db:
@@ -1599,8 +1597,6 @@ async def _agent_event_stream(
     stopped = False
     result: AgentLoopResult | None = None
     llm_error: str | None = None
-    agent_session_id: str | None = None
-    runtime = "local"
     try:
         async with AsyncSessionLocal() as db:
             conversation = await get_conversation(db, conversation_id, current_user.id)
@@ -1609,7 +1605,6 @@ async def _agent_event_stream(
                 yield "data: [ERROR] 会话不存在\n\n"
                 yield "data: [DONE]\n\n"
                 return
-            agent_session_id = getattr(conversation, "agent_session_id", None)
             if not skip_user_message:
                 await add_message(db, conversation_id, "user", query)
             # 会话标记为智能体型（历史列表图标区分）
@@ -1714,7 +1709,7 @@ async def _agent_event_stream(
                 return True
             idx = step.get("idx") or 0
             confirm_key = f"{effective_request_id}:{idx}"
-            # 请求级决定记忆：首次询问后，同请求内不再重复打扰（与 DSH 路径一致）
+            # 请求级决定记忆：首次询问后，同请求内不再重复打扰
             gate = get_tool_gate()
             decision = gate.get_run_code_decision(effective_request_id)
             if decision == "allowed":
@@ -1797,57 +1792,9 @@ async def _agent_event_stream(
                 db=tool_db,
                 user_id=current_user.id,
                 research_direction=current_user.research_direction,
-                agent_session_id=agent_session_id,
             )
-            # P1：AGENT_RUNTIME=dsh 时用 DSH 运行时；短期 JWT 供工具桥回调
-            runtime = (settings.agent_runtime or "local").lower()
-            if runtime == "dsh":
-                ctx.agent_token = create_access_token(
-                    str(current_user.id),
-                    current_user.email,
-                    current_user.role,
-                    expires_minutes=settings.dsh_tool_token_ttl_minutes,
-                    extra_claims={"rid": effective_request_id},
-                )
-                ctx.agent_request_id = effective_request_id
-
-            async def on_tool_frame(payload: dict[str, Any]) -> None:
-                # 审批事件（run_code 确认）从内部工具端点回投到本 SSE 流
-                frame = _trace_event(trace, payload, trace_enabled)
-                if frame:
-                    queue.put_nowait(frame)
-
-            async def _run_agent_brain() -> AgentLoopResult:
-                if runtime == "dsh":
-                    try:
-                        return await run_dsh_agent(
-                            ctx,
-                            system_prompt=mode_preset.system_prompt,
-                            user_message=_agent_query_with_skill(query, skill),
-                            tool_names=preset_tools,
-                            total_budget_s=preset_budget_s,
-                            on_step=on_step,
-                            on_tool_frame=on_tool_frame,
-                        )
-                    except DSHRuntimeError as exc:
-                        logger.warning(
-                            "dsh runtime unavailable, fallback local user=%s: %s",
-                            current_user.id,
-                            exc,
-                        )
-                        frame = _trace_event(
-                            trace,
-                            {
-                                "phase": "agent",
-                                "step": "runtime_fallback",
-                                "status": "degraded",
-                                "detail": "DSH 运行时不可用，已自动回退本地循环",
-                            },
-                            trace_enabled,
-                        )
-                        if frame:
-                            queue.put_nowait(frame)
-                return await run_agent_loop(
+            loop_task = asyncio.ensure_future(
+                run_agent_loop(
                     ctx,
                     system_prompt=local_system_prompt,
                     user_message=_agent_query_with_skill(query, skill),
@@ -1862,8 +1809,7 @@ async def _agent_event_stream(
                     artifact_verifier=_verify_agent_artifacts,
                     interactive_tools={"ask_user": ask_user_hook},
                 )
-
-            loop_task = asyncio.ensure_future(_run_agent_brain())
+            )
             while True:
                 if stop_signal is not None and stop_signal.is_set():
                     stopped = True
@@ -1890,21 +1836,6 @@ async def _agent_event_stream(
                 except Exception as exc:  # noqa: BLE001 —— 循环异常按 LLM 失败降级
                     logger.exception("agent loop failed in chat stream")
                     llm_error = str(exc)
-
-        # P1 续话：DSH 返回新的 session_id 时落库，下一轮带回去恢复上下文
-        if (
-            runtime == "dsh"
-            and result is not None
-            and getattr(result, "session_id", None)
-            and result.session_id != agent_session_id
-        ):
-            async with AsyncSessionLocal() as session_db:
-                conversation = await get_conversation(
-                    session_db, conversation_id, current_user.id
-                )
-                if conversation is not None:
-                    conversation.agent_session_id = result.session_id
-                    await session_db.commit()
 
         # 交付前自检（回路批次2）：结果在流内亮一行
         self_checked = [

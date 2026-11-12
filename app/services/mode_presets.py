@@ -1,6 +1,6 @@
 """模式预设（P2）：快速问答 / 工作模式 / 深度研究收敛为声明式预设。
 
-借鉴 DSH 的 agent-preset 思路：一个模式 = 标签 + 图标 + 菜单文案 + 系统提示词
+一个模式 = 标签 + 图标 + 菜单文案 + 系统提示词
 + 工具集 + 预算 + 链路类型（qa/agent/pipeline）。后端按预设装配链路，前端菜单
 与斜杠命令从预设生成；新增模式只改这里，不再散落 if 与硬编码常量。
 
@@ -16,7 +16,7 @@ from app.services.agent_tools import CHAT_AGENT_SYSTEM_PROMPT, CHAT_AGENT_TOOLS
 
 # 链路类型
 KIND_QA = "qa"            # RAG 问答流水线（意图→检索→生成）
-KIND_AGENT = "agent"      # 智能体循环（DSH/本地 loop，自主调工具）
+KIND_AGENT = "agent"      # 智能体循环（自主调工具）
 KIND_PIPELINE = "pipeline"  # 独立管线（深度研究：规划→检索→筛选→撰写）
 
 

@@ -3025,3 +3025,15 @@ pytest
 - **`_build_agent_context`**（chat.py）：取会话历史 → 去掉刚保存的当前问题 → 复用 `assemble_previous_messages`（记忆卡+近期消息，P1 的增量压缩/预算裁剪直接生效）→ 记忆卡并入系统提示词、近期轮次作为前置上下文；任何异常只记日志并返回空，绝不拖垮主流程。
 - **接入**：`_agent_event_stream` 本地循环调用传 `system_prompt+记忆卡` 与 `context_messages`；DSH 路径仍走自有会话续传。
 - **验证**：新增 1 测（前置轮次顺序/过滤）+ 测试环境打桩；全量 **945 passed / 1 skipped**，ruff 全过；真实追问实测——沿用已有 QA 历史的会话问"刚才说的三类方法里，第一类具体指什么？"，模型准确答出上一轮的第一类（轻量化单阶段+浅层多尺度融合），上下文接住。写入时两次踩到 heredoc 反斜杠被吃（`\n` 变真实换行），按既有约定改用 Write 落地补丁脚本修复。
+
+---
+
+## 2026-11-12 架构收敛：彻底移除 DSH 侧车，自研 agent 循环成为唯一运行时
+
+按用户决策"彻底删掉，我们自研"执行：
+
+- **删除**：`dsh-runtime/`（Node 侧车、MCP 代理、profile）、`dsh-spike/`（P0 验证脚手架，含 862MB node_modules）、`app/services/dsh_agent_service.py`、`app/routers/internal_tools.py`、`tests/test_dsh_runtime.py`。
+- **代码收敛**：`chat.py` 去掉 DSH 运行时分支与回退帧，工作模式直接跑 `run_agent_loop`（含 P1/P2/P3 已补的上下文/确认/轨迹）；`agent_loop` 去掉 `session_id` 字段；`ToolContext` 去掉 DSH 专用字段；`tool_gate_service` 精简为"请求级确认决定记忆"（保留防重弹能力，移除队列/计数桥）；config 去掉 `agent_runtime`/`dsh_*` 配置；`conversations.agent_session_id` 列随迁移 `e9f0a1b2c3d4` 删除。
+- **基础设施**：compose 去掉 `dsh-runtime` 服务与 `dsh_data` 卷；本地停删 `lab-dsh` 容器、卷与镜像（释放约 1.9GB）；`.env.example` 去掉 DSH 配置段；历史计划文档标注"已废止"。
+- **验证**：全量 **927 passed / 1 skipped**（减少的 18 项为已删除的 DSH 测试），ruff 全过；工作模式真实 E2E（本地循环）：检索知识库 6 条 386ms → 列表 2 篇 → 一句总结回答，轨迹可见、无 JS 报错。
+- 说明：`PROJECT_LOG` 中的 DSH 历史条目保留不动（决策记录）；工作模式多轮上下文、确认卡、轨迹、产物卡等能力均由自研链路提供，不依赖外部运行时。
