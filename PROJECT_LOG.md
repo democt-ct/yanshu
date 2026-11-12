@@ -3037,3 +3037,15 @@ pytest
 - **基础设施**：compose 去掉 `dsh-runtime` 服务与 `dsh_data` 卷；本地停删 `lab-dsh` 容器、卷与镜像（释放约 1.9GB）；`.env.example` 去掉 DSH 配置段；历史计划文档标注"已废止"。
 - **验证**：全量 **927 passed / 1 skipped**（减少的 18 项为已删除的 DSH 测试），ruff 全过；工作模式真实 E2E（本地循环）：检索知识库 6 条 386ms → 列表 2 篇 → 一句总结回答，轨迹可见、无 JS 报错。
 - 说明：`PROJECT_LOG` 中的 DSH 历史条目保留不动（决策记录）；工作模式多轮上下文、确认卡、轨迹、产物卡等能力均由自研链路提供，不依赖外部运行时。
+
+---
+
+## 2026-11-12 服务器自动部署修复并启用（保留 Caddyfile / 按需重建 / 幂等）
+
+服务器 `deploy/auto_deploy.sh` 此前没有执行权限（cron 每 5 分钟调用失败、六周未自动更新），且原逻辑会 `reset --hard` 冲掉服务器本地 Caddyfile 的分享路由。重写为：
+
+- **保留本地改动**：reset 前备份 Caddyfile，reset 后还原；
+- **迁移先行**：用一次性容器跑新代码的 `alembic upgrade head`，再重建应用容器，避免新代码撞旧库结构；
+- **按需重建镜像**：仅当 requirements/Dockerfile/pyproject/compose 变化时 `build`（服务器构建约 20 分钟，能省则省）；`sandbox/` 变化才重建沙箱镜像；
+- **只动应用服务**：`--no-deps` 重建 app/celery-worker/celery-beat，再确保 sandbox 运行；不触碰 caddy/postgres/redis/searxng；
+- **幂等 + 日志**：LOCAL==REMOTE 直接退出；日志超 5MB 截断。
