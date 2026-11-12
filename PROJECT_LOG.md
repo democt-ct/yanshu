@@ -3049,3 +3049,4 @@ pytest
 - **按需重建镜像**：仅当 requirements/Dockerfile/pyproject/compose 变化时 `build`（服务器构建约 20 分钟，能省则省）；`sandbox/` 变化才重建沙箱镜像；
 - **只动应用服务**：`--no-deps` 重建 app/celery-worker/celery-beat，再确保 sandbox 运行；不触碰 caddy/postgres/redis/searxng；
 - **幂等 + 日志**：LOCAL==REMOTE 直接退出；日志超 5MB 截断。
+- **验证**：推送文档提交后等待 cron 触发——22:55 自动完成 `51200f3 → b3b30cd` 部署（日志含 deploy/done 两行），Caddyfile 本地改动保留（`M Caddyfile`），app/celery 重建后 healthy，sandbox 保持运行，域名登录页 200。
