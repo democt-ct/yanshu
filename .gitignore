@@ -110,3 +110,4 @@ eval/reports/
 
 # 工具运行目录（不入库）
 .zcode/
+.mimosa/
