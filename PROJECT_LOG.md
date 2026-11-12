@@ -3014,3 +3014,14 @@ pytest
 - **ask_user 交互桥**（`_ask_user_via_chat`）：复用 run_code 确认的 gate 机制——投递 `ask:{seq}` 帧到聊天 SSE（前端已有选项按钮 UI），用户点选后经 `/chat/conversations/{cid}/ask` 回填 `user_reply_service`（key 同本地路径 `{request_id}:ask:{seq}`）；无聊天通道返回"请自行判断"，超时（150s，留 MCP 180s 超时余量）降级为"用户未响应，自行继续"；单任务最多问 2 次（`ToolGate.bump_ask_count`，随请求清理）。
 - **验证**：新增 7 测（清单含新工具/无通道拒绝/帧发布与选择回填/超时降级/2 次上限/参数校验/技能工具委派），全量 **944 passed / 1 skipped**，ruff 全过；真实 E2E（工作模式）：模型主动提问 4 个选项 → 点击"应用场景切入" → 帧显示"用户选择" → 模型继续产出完整回答，无 JS 报错。
 - 说明：`load_skill`/`read_skill_file` 为纯读操作，已验证清单暴露与执行委派；技能内容读取权限随用户身份，无新增写入面。
+
+---
+
+## 2026-11-12 工作模式多轮上下文：自研循环补齐会话记忆（借鉴 DSH 会话上下文设计）
+
+用 DSH 时工作模式靠 session 续传上下文；自研循环此前每轮只拿当前一句话（追问"再改一下"必丢上文）。本次补上，为"以自研为主"收敛铺路：
+
+- **`run_agent_loop` 新增 `context_messages`**：前置 user/assistant 轮次插在系统提示与当前问题之间（过滤非 user/assistant 与空内容）。
+- **`_build_agent_context`**（chat.py）：取会话历史 → 去掉刚保存的当前问题 → 复用 `assemble_previous_messages`（记忆卡+近期消息，P1 的增量压缩/预算裁剪直接生效）→ 记忆卡并入系统提示词、近期轮次作为前置上下文；任何异常只记日志并返回空，绝不拖垮主流程。
+- **接入**：`_agent_event_stream` 本地循环调用传 `system_prompt+记忆卡` 与 `context_messages`；DSH 路径仍走自有会话续传。
+- **验证**：新增 1 测（前置轮次顺序/过滤）+ 测试环境打桩；全量 **945 passed / 1 skipped**，ruff 全过；真实追问实测——沿用已有 QA 历史的会话问"刚才说的三类方法里，第一类具体指什么？"，模型准确答出上一轮的第一类（轻量化单阶段+浅层多尺度融合），上下文接住。写入时两次踩到 heredoc 反斜杠被吃（`\n` 变真实换行），按既有约定改用 Write 落地补丁脚本修复。

@@ -1300,6 +1300,9 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
         "set_conversation_mode",
         AsyncMock(side_effect=lambda db, cid, mode: calls.__setitem__("mode", mode)),
     )
+    monkeypatch.setattr(
+        chat_router, "_build_agent_context", AsyncMock(return_value=([], ""))
+    )
     monkeypatch.setattr(chat_router, "run_agent_loop", run_impl or default_run)
     monkeypatch.setattr(chat_router, "_persist_agent_message", fake_persist)
     finalize_calls: dict = {}

@@ -1501,6 +1501,40 @@ async def _verify_agent_artifacts(artifacts: list[dict[str, Any]]) -> list[str]:
     return problems
 
 
+async def _build_agent_context(
+    conversation_id: UUID, user_id: UUID, query: str
+) -> tuple[list[dict[str, str]], str]:
+    """工作模式多轮上下文（借鉴会话摘要设计）：返回（前置轮次, 记忆卡文本）。
+
+    记忆卡并入系统提示词，近期 user/assistant 消息作为前置轮次；失败返回空，
+    上下文增强绝不拖垮主流程。自研循环用；DSH 走自有会话续传。
+    """
+    try:
+        async with AsyncSessionLocal() as ctx_db:
+            history = await get_messages(ctx_db, conversation_id, user_id)
+        prev = list(history)
+        if prev and prev[-1].role == "user" and prev[-1].content == query:
+            prev = prev[:-1]
+        if not prev:
+            return [], ""
+        assembled = await assemble_previous_messages(
+            conversation_id,
+            [{"id": m.id, "role": m.role, "content": m.content} for m in prev],
+        )
+        turns = [
+            {"role": str(m.get("role")), "content": str(m.get("content"))}
+            for m in assembled
+            if m.get("role") in ("user", "assistant")
+        ]
+        memory = "\n\n".join(
+            m["content"] for m in assembled if m.get("role") == "system"
+        )
+        return turns, memory
+    except Exception:
+        logger.warning("agent context assembly failed", exc_info=True)
+        return [], ""
+
+
 async def _agent_event_stream(
     *,
     conversation_id: UUID,
@@ -1580,6 +1614,14 @@ async def _agent_event_stream(
                 await add_message(db, conversation_id, "user", query)
             # 会话标记为智能体型（历史列表图标区分）
             await set_conversation_mode(db, conversation_id, "agent")
+
+        # 多轮上下文：历史消息 → 记忆卡 + 近期轮次（本地循环用）
+        agent_context, agent_memory = await _build_agent_context(
+            conversation_id, current_user.id, query
+        )
+        local_system_prompt = mode_preset.system_prompt
+        if agent_memory:
+            local_system_prompt = f"{local_system_prompt}\n\n{agent_memory}"
 
         queue: asyncio.Queue[str] = asyncio.Queue()
 
@@ -1807,8 +1849,9 @@ async def _agent_event_stream(
                             queue.put_nowait(frame)
                 return await run_agent_loop(
                     ctx,
-                    system_prompt=mode_preset.system_prompt,
+                    system_prompt=local_system_prompt,
                     user_message=_agent_query_with_skill(query, skill),
+                    context_messages=agent_context or None,
                     tool_names=preset_tools,
                     max_rounds=preset_max_rounds,
                     total_budget_s=preset_budget_s,

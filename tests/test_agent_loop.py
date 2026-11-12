@@ -855,3 +855,33 @@ def test_tool_timeouts_declared_per_tool():
     assert TOOL_REGISTRY["run_code"].timeout == 60.0
     assert TOOL_REGISTRY["read_document"].timeout == 60.0
     assert TOOL_REGISTRY["ask_user"].timeout == 190.0
+
+
+@pytest.mark.asyncio
+async def test_context_messages_prepended_as_prior_turns():
+    """多轮上下文：前置 user/assistant 轮次插在系统提示与当前问题之间。"""
+    captured = {}
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        captured["messages"] = [dict(m) for m in messages]
+        return _llm_message("好的。")
+
+    with patch("app.services.agent_loop.chat_complete", new=fake_chat):
+        result = await run_agent_loop(
+            _ctx(),
+            system_prompt="sys",
+            user_message="再改一下",
+            tool_names=[],
+            context_messages=[
+                {"role": "user", "content": "我的课题是无人机小目标检测"},
+                {"role": "assistant", "content": "明白"},
+                {"role": "system", "content": "应被过滤"},
+                {"role": "user", "content": "   "},
+            ],
+        )
+
+    roles = [m["role"] for m in captured["messages"]]
+    assert roles == ["system", "user", "assistant", "user"]
+    assert captured["messages"][1]["content"] == "我的课题是无人机小目标检测"
+    assert captured["messages"][-1]["content"] == "再改一下"
+    assert result.final_text == "好的。"

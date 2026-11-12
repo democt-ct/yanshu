@@ -190,6 +190,7 @@ async def run_agent_loop(
     pause_tracker: dict[str, float] | None = None,
     artifact_verifier: Callable[[list[dict[str, Any]]], Awaitable[list[str]]] | None = None,
     interactive_tools: dict[str, Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]] | None = None,
+    context_messages: list[dict[str, str]] | None = None,
 ) -> AgentLoopResult:
     """执行一次 agent 循环。
 
@@ -218,10 +219,17 @@ async def run_agent_loop(
     result = AgentLoopResult(final_text="")
     usage_sink = {"prompt_tokens": 0, "completion_tokens": 0}
     tools = _tool_payload(tool_names)
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_message},
-    ]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    # 会话上下文（多轮）：记忆卡已由调用方并入 system_prompt，这里只放
+    # 近期的 user/assistant 轮次，让自研循环也能"接着上文说"
+    if context_messages:
+        messages.extend(
+            {"role": str(m.get("role") or "user"), "content": str(m.get("content") or "")}
+            for m in context_messages
+            if str(m.get("content") or "").strip()
+            and str(m.get("role") or "") in ("user", "assistant")
+        )
+    messages.append({"role": "user", "content": user_message})
 
     async def emit() -> None:
         if on_step is None:
