@@ -119,6 +119,10 @@ from app.services.stop_signal_service import StopSignal, get_stop_signal_service
 from app.services.title_service import ensure_conversation_title
 from app.services.tool_gate_service import get_tool_gate
 from app.services.user_reply_service import get_user_reply_service
+from app.services.workflow_context import (
+    deep_read_prompt,
+    prepare_deep_read_context,
+)
 from app.services.workflow_registry import (
     match_workflow,
     strip_workflow_prefix,
@@ -1639,15 +1643,49 @@ async def _agent_event_stream(
         local_system_prompt = mode_preset.system_prompt
         if agent_memory:
             local_system_prompt = f"{local_system_prompt}\n\n{agent_memory}"
+        workflow_max_tokens = 8192
         if workflow is not None:
             local_system_prompt = f"{local_system_prompt}\n\n{workflow.prompt}"
             if workflow.tool_names:
                 preset_tools = [t for t in preset_tools if t in workflow.tool_names]
+            workflow_max_tokens = 16384
+            # 精读卡：服务端一次定位目标文献，避免模型反复查找
+            if workflow.key == "deep_read_card":
+                prepared = None
+                try:
+                    async with AsyncSessionLocal() as wf_db:
+                        prepared = await prepare_deep_read_context(
+                            wf_db, query, current_user
+                        )
+                except Exception:
+                    logger.warning(
+                        "workflow deep read prepare failed", exc_info=True
+                    )
+                if prepared is not None:
+                    local_system_prompt += deep_read_prompt(
+                        prepared["document_id"],
+                        prepared["title"],
+                        prepared.get("fragments") or "",
+                    )
+                    preset_tools = []
 
         queue: asyncio.Queue[str] = asyncio.Queue()
 
+        seen_steps: dict[int, str] = {}
+
         async def on_step(steps: list[dict[str, Any]]) -> None:
             for step in steps:
+                step_idx = int(step.get("idx") or 0)
+                step_sig = (
+                    str(step.get("status"))
+                    + "|"
+                    + str(step.get("elapsed_ms"))
+                    + "|"
+                    + str(step.get("result_count"))
+                )
+                if seen_steps.get(step_idx) == step_sig:
+                    continue
+                seen_steps[step_idx] = step_sig
                 frame = _trace_event(
                     trace, _agent_tool_trace_payload(step), trace_enabled
                 )
@@ -1826,6 +1864,7 @@ async def _agent_event_stream(
                     user_message=_agent_query_with_skill(workflow_query, skill),
                     context_messages=agent_context or None,
                     tool_names=preset_tools,
+                    max_tokens=workflow_max_tokens,
                     max_rounds=preset_max_rounds,
                     total_budget_s=preset_budget_s,
                     on_step=on_step,
