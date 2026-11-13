@@ -1253,11 +1253,19 @@ document.addEventListener('DOMContentLoaded', function () {
     slashMenu.className = 'slash-menu';
     slashMenu.hidden = true;
     document.body.appendChild(slashMenu);
-    var slashState = { open: false, items: [], active: 0, catalog: null };
+    var slashState = { open: false, items: [], active: 0, catalog: null, workflows: null };
 
     function slashBuildItems(filter) {
         var items = MODE_PRESET_LIST.map(function (p) {
             return { type: 'cmd', label: '切换到' + p.label, value: p.key };
+        });
+        (slashState.workflows || []).forEach(function (w) {
+            items.push({
+                type: 'workflow',
+                name: w.name,
+                label: w.label || '工作流',
+                value: w.name,
+            });
         });
         (slashState.catalog || []).forEach(function (c) {
             items.push({
@@ -1275,11 +1283,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function slashShow() {
         var filter = queryInput.value.slice(1).trim().toLowerCase();
-        if (slashState.catalog === null) {
+        if (slashState.catalog === null || slashState.workflows === null) {
             fetch('/chat/skills').then(function (r) { return r.json(); }).then(function (data) {
                 slashState.catalog = data.skills || [];
+                slashState.workflows = data.workflows || [];
                 if (slashState.open) slashRender(filter);
-            }).catch(function () { slashState.catalog = []; });
+            }).catch(function () { slashState.catalog = []; slashState.workflows = []; });
         }
         slashState.open = true;
         slashRender(filter);
@@ -1299,7 +1308,7 @@ document.addEventListener('DOMContentLoaded', function () {
             var item = document.createElement('div');
             item.className = 'slash-item' + (i === slashState.active ? ' active' : '');
             var icon = document.createElement('i');
-            icon.className = it.type === 'cmd' ? 'bi bi-shuffle' : 'bi bi-lightbulb';
+            icon.className = it.type === 'cmd' ? 'bi bi-shuffle' : (it.type === 'workflow' ? 'bi bi-diagram-3' : 'bi bi-lightbulb');
             item.appendChild(icon);
             var txt = document.createElement('span');
             txt.className = 'slash-item-label';

@@ -40,7 +40,7 @@ SUMMARY_TIMEOUT_S = 60.0
 # ReadTimeout（自动升级路径 3/3 复现）。
 BUDGET_FORCED_REMAINING_S = 75.0
 LLM_RETRY_BACKOFF_S = 1.5
-RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+RETRYABLE_STATUS = {429, 500, 502, 503, 504, 529}
 # 回喂模型的单条工具结果上限：超限降级为预览并显式告知，绝不无提示腰斩
 # （模型必须知道证据被截断了，否则会把半篇论文当完整证据）。
 TOOL_MESSAGE_MAX_CHARS = 12000

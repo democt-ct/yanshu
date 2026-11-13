@@ -119,6 +119,11 @@ from app.services.stop_signal_service import StopSignal, get_stop_signal_service
 from app.services.title_service import ensure_conversation_title
 from app.services.tool_gate_service import get_tool_gate
 from app.services.user_reply_service import get_user_reply_service
+from app.services.workflow_registry import (
+    match_workflow,
+    strip_workflow_prefix,
+    workflow_catalog,
+)
 from app.templating import templates
 
 _FILE_NAME_INVALID_CHARS = _re.compile(r'[\\/:*?"<>|]')
@@ -1593,6 +1598,23 @@ async def _agent_event_stream(
     )
     if mode_frame:
         yield mode_frame
+    # 工作流（斜杠 /精读 或自然语言命中）：流程提示词随后并入系统提示
+    workflow = match_workflow(query)
+    workflow_query = strip_workflow_prefix(query, workflow) if workflow else query
+    if workflow is not None:
+        wf_frame = _trace_event(
+            trace,
+            {
+                "phase": "agent",
+                "step": "workflow",
+                "status": "ok",
+                "detail": f"工作流：{workflow.name}",
+            },
+            trace_enabled,
+        )
+        if wf_frame:
+            yield wf_frame
+
     loop_task: asyncio.Task | None = None
     stopped = False
     result: AgentLoopResult | None = None
@@ -1617,6 +1639,10 @@ async def _agent_event_stream(
         local_system_prompt = mode_preset.system_prompt
         if agent_memory:
             local_system_prompt = f"{local_system_prompt}\n\n{agent_memory}"
+        if workflow is not None:
+            local_system_prompt = f"{local_system_prompt}\n\n{workflow.prompt}"
+            if workflow.tool_names:
+                preset_tools = [t for t in preset_tools if t in workflow.tool_names]
 
         queue: asyncio.Queue[str] = asyncio.Queue()
 
@@ -1797,7 +1823,7 @@ async def _agent_event_stream(
                 run_agent_loop(
                     ctx,
                     system_prompt=local_system_prompt,
-                    user_message=_agent_query_with_skill(query, skill),
+                    user_message=_agent_query_with_skill(workflow_query, skill),
                     context_messages=agent_context or None,
                     tool_names=preset_tools,
                     max_rounds=preset_max_rounds,
@@ -2171,6 +2197,24 @@ async def _qa_event_stream_inner(
                 for msg in history[:-1]
             ],
         )
+
+        # 工作流自然语言触发：命中则直接转工作模式执行（斜杠命令同路径）
+        _wf = match_workflow(query)
+        if _wf is not None:
+            async for chunk in _agent_event_stream(
+                conversation_id=conversation_id,
+                query=query,
+                current_user=current_user,
+                effective_request_id=effective_request_id,
+                skip_user_message=True,
+                stop_signal=stop_signal,
+                recorder=recorder,
+                trace_enabled=trace_enabled,
+                skill=skill,
+                intro_detail=f"已识别「{_wf.name}」工作流，使用工作模式执行",
+            ):
+                yield chunk
+            return
 
         # 投机 embedding：与意图分析（灰色地带最长 5s）并行。先对原始问题起任务，
         # 分析后的检索 query 与其不一致时（LLM 解析了指代）取消重嵌。
@@ -3151,10 +3195,13 @@ async def answer_ask_user(
 async def list_agent_skills(
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    """斜杠菜单数据源：已安装技能目录（名称+中文触发说明）。"""
+    """斜杠菜单数据源：已安装技能目录 + workflow 目录。"""
     from app.services.skill_registry import get_skill_registry
 
-    return {"skills": get_skill_registry().catalog()}
+    return {
+        "skills": get_skill_registry().catalog(),
+        "workflows": workflow_catalog(),
+    }
 
 
 @router.get("/conversations/{conversation_id}/messages/{message_id}/export")

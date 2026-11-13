@@ -1329,7 +1329,7 @@ def _collect_agent_stream(**kwargs) -> list[str]:
         chunks = []
         async for chunk in chat_router._agent_event_stream(
             conversation_id=uuid4(),
-            query="看看库里有哪些小目标检测文献",
+            query=kwargs.pop("query", "看看库里有哪些小目标检测文献"),
             current_user=user,
             effective_request_id="req-agent",
             skip_user_message=False,
@@ -1949,3 +1949,20 @@ def test_compact_trace_steps_extracts_final_tool_frames():
     assert steps[1]["ok"] is False
     assert _compact_trace_steps(None) == []
     assert _compact_trace_steps({"trace": "bad"}) == []
+
+
+def test_agent_stream_injects_workflow_prompt(monkeypatch):
+    """工作流命中：系统提示注入流程、轨迹出现 workflow 行、/命令前缀被剥离。"""
+    calls = _agent_test_env(monkeypatch)
+    chunks = _collect_agent_stream(query="帮我精读这篇文献", skill=None)
+
+    assert "工作流：精读卡" in calls["run_kwargs"]["system_prompt"]
+    assert calls["run_kwargs"]["user_message"].startswith("帮我精读这篇文献")
+
+    trace_frames = [
+        json.loads(line[len("data: [TRACE] "):])
+        for chunk in chunks
+        for line in chunk.splitlines()
+        if line.startswith("data: [TRACE] ")
+    ]
+    assert any(frame.get("step") == "workflow" for frame in trace_frames)
