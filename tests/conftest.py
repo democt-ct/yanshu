@@ -7,9 +7,9 @@ import os
 # 测试模块导入）。节流器自身行为由 tests/test_source_throttle.py 单独验证。
 os.environ.setdefault("SEARCH_THROTTLE_MIN_INTERVAL_MS", "10")
 os.environ.setdefault("SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS", "10")
+# 测试禁用数据库连接池：TestClient 与异步用例各自事件循环，池化连接会跨循环串用
+os.environ.setdefault("DB_NULL_POOL", "true")
 
-# Agent 运行时在测试里固定为本地循环（DSH 需要真实侧车，单测不依赖）
-os.environ["AGENT_RUNTIME"] = "local"
 
 from unittest.mock import patch
 

@@ -28,6 +28,7 @@ class Settings(BaseSettings):
         default="postgresql+asyncpg://lab:lab_password@127.0.0.1:5432/lab_management",
         alias="DATABASE_URL",
     )
+    db_null_pool: bool = Field(default=False, alias="DB_NULL_POOL")
 
     # Redis
     redis_url: str = Field(default="redis://127.0.0.1:6379/0", alias="REDIS_URL")

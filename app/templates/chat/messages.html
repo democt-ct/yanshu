@@ -26,7 +26,7 @@
                     {% for st in message.trace_steps %}
                     <div class="traj-row">
                         <span class="traj-dot{% if not st.ok %} fail{% endif %}"></span>
-                        <span class="traj-tool">{{ tool_labels.get(st.tool, st.tool) }}</span>
+                        <span class="traj-tool">{{ st.tool }}</span>
                         <span class="traj-args">{{ st.args_summary }}</span>
                         <span class="traj-meta">{% if st.ms %}{{ (st.ms / 1000) | round(1) }}s{% endif %}{% if st.result_count is not none %} · {{ st.result_count }} 条{% endif %}</span>
                     </div>

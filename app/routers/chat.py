@@ -42,7 +42,7 @@ from app.models.user import User
 from app.schemas.chat import ConversationCreate
 from app.services.agent_escalation import should_escalate_to_agent
 from app.services.agent_loop import AgentLoopResult, run_agent_loop
-from app.services.agent_tools import TOOL_LABELS, ToolContext
+from app.services.agent_tools import ToolContext
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.confirm_signal_service import get_confirm_signal_service
 from app.services.conversation_service import (
@@ -294,7 +294,6 @@ async def chat_page(
             "current_conversation": current_conversation,
             "messages": messages,
             "mode_presets": presets_context(),
-            "tool_labels": TOOL_LABELS,
             "quick_questions": get_random_quick_questions(
                 current_user.research_direction or "object_detection", count=4
             ),

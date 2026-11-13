@@ -3093,3 +3093,9 @@ pytest
 
 - 新增 `collapseAgentTrace`：流结束时把顶层实时步骤行收进一条 `轨迹 · N 步 · X 秒` 的折叠面板（默认收起，点开看每步），插到该条回答之前；快速问答的行在气泡内，不受影响。
 - 验证：精读卡 E2E 完成后顶层散行 0、折叠面板"轨迹 · 2 步 · 44.8 秒"、无 JS 报错。`chat.js?v=88`。
+
+### 工具显示英文 + 测试连接池稳定化
+
+- **工具名英文**：历史轨迹（messages.html）与观测页工具阶段改为显示英文原名（search_knowledge / run_code …），业务阶段（规划/检索/生成等）仍中文；移除 chat.py 的 tool_labels 上下文与导入。
+- **测试稳定性根治**：`DB_NULL_POOL`（默认 false）——测试环境禁用连接池（NullPool），消除 asyncpg 连接跨事件循环导致的偶发 `test_qa_runs::test_detail_page` 失败；conftest 打开该开关并清理过时的 AGENT_RUNTIME 设置。
+- **验证**：全量连续两轮 **943 passed / 1 skipped**，ruff 全过。
