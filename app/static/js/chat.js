@@ -1232,6 +1232,34 @@ document.addEventListener('DOMContentLoaded', function () {
         statusBox.appendChild(panel);
     }
 
+    // 工作模式收尾：把散在消息流顶层的实时步骤行折叠成一条「轨迹」，
+    // 默认收起（ZCode 式），点开看每步；历史消息由模板自带折叠。
+    function collapseAgentTrace(msgDiv, runInfo) {
+        var rows = Array.prototype.slice.call(
+            document.querySelectorAll('#messages > .chat-research-step')
+        );
+        if (!rows.length) return;
+        var panel = document.createElement('details');
+        panel.className = 'pipeline-steps-panel';
+        var summary = document.createElement('summary');
+        var totalMs = (runInfo && runInfo.total_ms != null) ? runInfo.total_ms : null;
+        var text = '轨迹 · ' + rows.length + ' 步';
+        if (totalMs != null) {
+            text += ' · ' + (Math.round(totalMs / 100) / 10) + ' 秒';
+        }
+        summary.textContent = text;
+        panel.appendChild(summary);
+        rows.forEach(function (row) {
+            row.removeAttribute('open');
+            panel.appendChild(row);
+        });
+        if (msgDiv && msgDiv.parentNode) {
+            msgDiv.parentNode.insertBefore(panel, msgDiv);
+        } else {
+            messages.appendChild(panel);
+        }
+    }
+
     // 测试钩子：供容器内 Playwright 验证渲染管线（不影响正常使用）
     window.__renderMarkdown = renderMarkdown;
 
@@ -2186,6 +2214,9 @@ document.addEventListener('DOMContentLoaded', function () {
                             });
                             // 原始行原样收进默认收起的「执行过程」面板；逐步详情在观测页
                             renderFinalPipelineSteps(assistant.msgDiv, pendingPipeline, pendingRun);
+                        }
+                        if (assistant) {
+                            collapseAgentTrace(assistant.msgDiv, pendingRun);
                         }
                         if (pendingCitations.length > 0) {
                             appendCitations(assistant.msgDiv, pendingCitations);
