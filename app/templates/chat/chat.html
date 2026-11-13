@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=32">
+    <link rel="stylesheet" href="/static/css/chat.css?v=33">
 
 {% endblock %}
 
@@ -30,12 +30,6 @@
         <!-- 左侧对话历史面板（常驻，可收起） -->
         <aside class="chat-conversations" id="chat-conversations">
             <!-- 收起后显示的窄条展开按钮 -->
-            <button type="button" class="conv-expand-btn" id="conv-expand-btn" title="展开对话历史">
-                <i class="bi bi-chevron-right"></i>
-            </button>
-            <button type="button" class="conv-edge-btn" id="conv-edge-btn" title="收起对话历史">
-                <i class="bi bi-chevron-left"></i>
-            </button>
             <!-- 面板正常内容 -->
             <div class="conv-content">
                 <div class="conv-header">
@@ -72,9 +66,6 @@
                 </div>
             </div>
         </aside>
-        <button type="button" class="conv-float-btn" id="conv-float-btn" title="展开对话历史">
-            <i class="bi bi-chevron-right"></i>
-        </button>
         <div class="chat-main">
             <!-- 消息区域（可滚动） -->
             <div class="chat-messages-area" id="chat-messages-area">
@@ -221,5 +212,5 @@
 
 {% block extra_js %}
 <script>window.__MODE_PRESETS = {{ mode_presets | tojson }};</script>
-<script src="/static/js/chat.js?v=89"></script>
+<script src="/static/js/chat.js?v=90"></script>
 {% endblock %}

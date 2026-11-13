@@ -105,9 +105,6 @@ document.addEventListener('DOMContentLoaded', function () {
     // 对话历史面板收起/展开
     const chatConvPanel = document.getElementById('chat-conversations');
     const convCollapseBtn = document.getElementById('conv-collapse-btn');
-    const convEdgeBtn = document.getElementById('conv-edge-btn');
-    const convExpandBtn = document.getElementById('conv-expand-btn');
-    const convFloatBtn = document.getElementById('conv-float-btn');
     const chatLayout = document.querySelector('.chat-layout');
     // chatTheme 已在上方声明
 
@@ -173,6 +170,24 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     })();
 
+    // 聊天页把顶部“三根横线”用于对话历史开关（全局侧栏在聊天页是隐藏的）
+    var sidebarToggleBtn = document.getElementById('sidebar-toggle');
+    if (sidebarToggleBtn) {
+        sidebarToggleBtn.addEventListener(
+            'click',
+            function (e) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                if (chatConvPanel && chatConvPanel.classList.contains('collapsed')) {
+                    expandConvPanel();
+                } else {
+                    collapseConvPanel();
+                }
+            },
+            true
+        );
+    }
+
     function collapseConvPanel() {
         if (chatConvPanel) chatConvPanel.classList.add('collapsed');
         if (chatLayout) chatLayout.classList.add('sidebar-collapsed');
@@ -184,9 +199,6 @@ document.addEventListener('DOMContentLoaded', function () {
         try { localStorage.setItem('convCollapsed', '0'); } catch (e) { /* 隐私模式 */ }
     }
     if (convCollapseBtn) convCollapseBtn.addEventListener('click', collapseConvPanel);
-    if (convEdgeBtn) convEdgeBtn.addEventListener('click', collapseConvPanel);
-    if (convExpandBtn) convExpandBtn.addEventListener('click', expandConvPanel);
-    if (convFloatBtn) convFloatBtn.addEventListener('click', expandConvPanel);
 
     // 空会话居中态：没有消息时输入框垂直居中（ChatGPT 式），有消息恢复底部
     function syncChatEmptyState() {
