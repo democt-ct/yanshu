@@ -107,16 +107,20 @@ document.addEventListener('DOMContentLoaded', function () {
     const convCollapseBtn = document.getElementById('conv-collapse-btn');
     const convEdgeBtn = document.getElementById('conv-edge-btn');
     const convExpandBtn = document.getElementById('conv-expand-btn');
+    const convFloatBtn = document.getElementById('conv-float-btn');
+    const chatLayout = document.querySelector('.chat-layout');
     // chatTheme 已在上方声明
 
     // 桌面端恢复用户上次的手动选择；移动端强制收起（≤768px 全宽面板会挤出输入区）
     if (chatConvPanel) {
         if (window.innerWidth <= 768) {
             chatConvPanel.classList.add('collapsed');
+            if (chatLayout) chatLayout.classList.add('sidebar-collapsed');
         } else {
             try {
                 if (localStorage.getItem('convCollapsed') === '1') {
                     chatConvPanel.classList.add('collapsed');
+                    if (chatLayout) chatLayout.classList.add('sidebar-collapsed');
                 }
             } catch (e) { /* 隐私模式 */ }
         }
@@ -171,15 +175,18 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function collapseConvPanel() {
         if (chatConvPanel) chatConvPanel.classList.add('collapsed');
+        if (chatLayout) chatLayout.classList.add('sidebar-collapsed');
         try { localStorage.setItem('convCollapsed', '1'); } catch (e) { /* 隐私模式 */ }
     }
     function expandConvPanel() {
         if (chatConvPanel) chatConvPanel.classList.remove('collapsed');
+        if (chatLayout) chatLayout.classList.remove('sidebar-collapsed');
         try { localStorage.setItem('convCollapsed', '0'); } catch (e) { /* 隐私模式 */ }
     }
     if (convCollapseBtn) convCollapseBtn.addEventListener('click', collapseConvPanel);
     if (convEdgeBtn) convEdgeBtn.addEventListener('click', collapseConvPanel);
     if (convExpandBtn) convExpandBtn.addEventListener('click', expandConvPanel);
+    if (convFloatBtn) convFloatBtn.addEventListener('click', expandConvPanel);
 
     // 空会话居中态：没有消息时输入框垂直居中（ChatGPT 式），有消息恢复底部
     function syncChatEmptyState() {

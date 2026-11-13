@@ -42,9 +42,10 @@
     transition: width 0.25s ease;
 }
 
-/* 收起状态：缩成32px 窄条，展开按钮留在里面 */
+/* 收起状态：完全隐藏，左边缘保留悬浮展开按钮 */
 .chat-theme .chat-conversations.collapsed {
-    width: 32px;
+    width: 0;
+    border-right: none;
 }
 
 /* 收起时的展开按钮（始终在面板内，collapsed 时才显示） */
@@ -1667,3 +1668,26 @@ body:has(.chat-page) footer { display: none; }
 .chat-theme .live-traj-body .chat-research-step.agent-step-msg + .chat-research-step {
     border-top: 1px solid #f4efe7;
 }
+
+/* 侧栏收起后的左边缘悬浮展开按钮（与右侧栏同款） */
+.chat-theme .conv-float-btn {
+    display: none;
+    position: fixed;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 48px;
+    background: #fff;
+    border: 1px solid var(--chat-border);
+    border-left: none;
+    border-radius: 0 0.375rem 0.375rem 0;
+    align-items: center;
+    justify-content: center;
+    color: var(--chat-text-secondary);
+    cursor: pointer;
+    z-index: 1031;
+    transition: background 0.15s ease;
+}
+.chat-theme .conv-float-btn:hover { background: #f3f4f6; color: var(--chat-text); }
+.chat-theme .chat-layout.sidebar-collapsed .conv-float-btn { display: flex; }

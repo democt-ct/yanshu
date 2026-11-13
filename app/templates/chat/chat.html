@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=31">
+    <link rel="stylesheet" href="/static/css/chat.css?v=32">
 
 {% endblock %}
 
@@ -75,6 +75,9 @@
                 </div>
             </div>
         </aside>
+        <button type="button" class="conv-float-btn" id="conv-float-btn" title="展开对话历史">
+            <i class="bi bi-chevron-right"></i>
+        </button>
         <div class="chat-main">
             <!-- 消息区域（可滚动） -->
             <div class="chat-messages-area" id="chat-messages-area">
@@ -221,5 +224,5 @@
 
 {% block extra_js %}
 <script>window.__MODE_PRESETS = {{ mode_presets | tojson }};</script>
-<script src="/static/js/chat.js?v=88"></script>
+<script src="/static/js/chat.js?v=89"></script>
 {% endblock %}
