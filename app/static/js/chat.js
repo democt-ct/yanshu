@@ -170,7 +170,22 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     })();
 
-    // 聊天页把顶部“三根横线”用于对话历史开关（全局侧栏在聊天页是隐藏的）
+    // 顶部“三根横线”= 整体导航侧栏（聊天页以抽屉浮层打开）
+    var chatNavOverlay = null;
+    function closeChatNav() {
+        document.body.classList.remove('chat-nav-open');
+        if (chatNavOverlay) chatNavOverlay.remove();
+        chatNavOverlay = null;
+    }
+    function openChatNav() {
+        if (!chatNavOverlay) {
+            chatNavOverlay = document.createElement('div');
+            chatNavOverlay.className = 'chat-nav-overlay';
+            chatNavOverlay.addEventListener('click', closeChatNav);
+            document.body.appendChild(chatNavOverlay);
+        }
+        document.body.classList.add('chat-nav-open');
+    }
     var sidebarToggleBtn = document.getElementById('sidebar-toggle');
     if (sidebarToggleBtn) {
         sidebarToggleBtn.addEventListener(
@@ -178,14 +193,27 @@ document.addEventListener('DOMContentLoaded', function () {
             function (e) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
-                if (chatConvPanel && chatConvPanel.classList.contains('collapsed')) {
-                    expandConvPanel();
+                if (document.body.classList.contains('chat-nav-open')) {
+                    closeChatNav();
                 } else {
-                    collapseConvPanel();
+                    openChatNav();
                 }
             },
             true
         );
+    }
+
+    // 左上角“研枢”logo = 对话历史收起/展开（聊天页内，不跳首页）
+    var brandLink = document.querySelector('.top-navbar .navbar-brand');
+    if (brandLink) {
+        brandLink.addEventListener('click', function (e) {
+            e.preventDefault();
+            if (chatConvPanel && chatConvPanel.classList.contains('collapsed')) {
+                expandConvPanel();
+            } else {
+                collapseConvPanel();
+            }
+        });
     }
 
     function collapseConvPanel() {

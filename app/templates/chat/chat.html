@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=33">
+    <link rel="stylesheet" href="/static/css/chat.css?v=34">
 
 {% endblock %}
 
@@ -34,9 +34,6 @@
             <div class="conv-content">
                 <div class="conv-header">
                     <span class="conv-title">对话历史</span>
-                    <button type="button" class="conv-collapse-btn" id="conv-collapse-btn" title="收起对话历史">
-                        <i class="bi bi-chevron-left"></i>
-                    </button>
                     <button type="button" class="new-chat-btn"
                             hx-post="/chat/conversations"
                             hx-target="body"
@@ -215,5 +212,5 @@
 
 {% block extra_js %}
 <script>window.__MODE_PRESETS = {{ mode_presets | tojson }};</script>
-<script src="/static/js/chat.js?v=90"></script>
+<script src="/static/js/chat.js?v=91"></script>
 {% endblock %}

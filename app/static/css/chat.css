@@ -1636,3 +1636,26 @@ body:has(.chat-page) footer { display: none; }
     border-top: 1px solid #f4efe7;
 }
 
+
+/* ===== 聊天页整体导航抽屉（三根横线打开） ===== */
+body:has(.chat-page).chat-nav-open .sidebar {
+    display: block;
+    top: 56px;
+    bottom: 0;
+    left: 0;
+    z-index: 1030;
+    box-shadow: 2px 0 30px rgba(0, 0, 0, 0.18);
+}
+.chat-nav-overlay {
+    display: none;
+}
+body:has(.chat-page).chat-nav-open .chat-nav-overlay {
+    display: block;
+    position: fixed;
+    top: 56px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.18);
+    z-index: 1029;
+}
