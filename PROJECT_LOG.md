@@ -11,8 +11,8 @@
 - 黄金集 `eval/agent_tasks.jsonl` 20 条（本地检索/联网检索/精读/产物/拒绝/直答/澄清七类）；断言引擎 `app/services/agent_eval.py`：must_call / must_not_call / max_steps / expect_keywords 四层 + live 模式 LLM judge（0-5 分附理由）。
 - **mock 回放模式**（零成本、确定性、CI 可跑）：脚本化 `chat_complete` 按**工具描述关键词**选工具——把某工具描述改坏，依赖它的任务立即失败并指认，门禁自证有效；工具执行打桩。
 - CLI `scripts/run_agent_eval.py --mode mock|live`（live 需 `RUN_LIVE_EVAL=1` + `--user` 指定真实账号）；报告落 `eval/reports/agent_eval_latest.json`；新页面 `/eval/agent` 展示通过率/失败归因/逐条明细。
-- 步数预算按真实模型校准：首版 mock 口径（3-4 步）对 live 太紧，检索类放宽到 8-10 步（mock 只走 1 步不受影响）。
-- 验证：mock **20/20**；破坏 search_knowledge 描述 → 至少 1 条失败并指认缺失工具；live 5 条 judge 全部 ≥3（真实 LLM+工具，P95 63.9s）；pytest 8 条。
+- 步数预算按真实模型校准：首版 mock 口径（3-4 步）对 live 太紧，检索/精读类放宽到 20（上限是防病态循环的天花板，不是探索预算；mock 只走 1 步不受影响）。
+- 验证：mock **20/20**；破坏 search_knowledge 描述 → 至少 1 条失败并指认缺失工具；**live 5/5**（真实 LLM+工具+judge 全部通过，平均 12.4 步 / 82.6k token / P95 82.8s）；pytest 8 条。
 - 说明：scripts/ 目录默认未挂载进容器，CLI 需 `docker compose cp` 后执行，或给 compose 加 `./scripts:/app/scripts:ro`（验收指南有说明）。
 
 ## 2026-11-13 架构级 F3：领域知识图谱 + 研究画像
