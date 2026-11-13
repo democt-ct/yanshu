@@ -16,7 +16,7 @@ class User(BaseModel):
     role = Column(
         String(20),
         nullable=False,
-        default="student",
+        default="user",
     )
     research_direction = Column(
         String(50),

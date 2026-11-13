@@ -68,6 +68,16 @@ QUICK_QUESTIONS: dict[str, list[tuple[str, str, str]]] = {
         ("如何评估具身智能体在操作任务中的表现？", "性能评估", "成功率 / 泛化性 / 任务复杂度"),
         ("具身智能的 Foundation Model 路线与模块化路线对比", "技术路线对比", "端到端 vs 模块化设计取舍"),
     ],
+    "general": [
+        ("帮我精读一篇文献并生成要点卡", "精读卡", "问题/方法/数据/结论/局限六块拆解"),
+        ("对比这几篇文献的方法与结论", "文献对比", "多篇横向对比，产出对比表"),
+        ("把这篇文献做成组会汇报 PPT", "组会 PPT", "自动生成可下载的演示文稿"),
+        ("这个主题最近有什么新进展？", "主题综述", "多源检索并带引用总结"),
+        ("核验我列出的参考文献是否真实", "引用核验", "逐条核对 DOI 与标题一致性"),
+        ("根据这份数据生成图表", "数据图表", "沙箱执行代码出图并给结论"),
+        ("把这些要点整理成结构化笔记", "笔记沉淀", "归档进个人知识库"),
+        ("我的研究可以从哪里切入？", "选题建议", "基于你的文献库给方向建议"),
+    ],
 }
 
 # 学术搜索热门词池（每个方向 8 个，前端随机抽 6 个展示）
@@ -123,6 +133,14 @@ HOT_SEARCHES: dict[str, list[tuple[str, str]]] = {
         ("reinforcement learning robotics", "机器人强化学习"),
         ("world model embodied agent", "世界模型"),
     ],
+    "general": [
+        ("deep learning survey", "最新综述"),
+        ("transformer applications", "Transformer 应用"),
+        ("benchmark and evaluation", "基准与评测"),
+        ("dataset and annotation", "数据集与标注"),
+        ("open source implementation", "开源实现"),
+        ("research trends", "研究趋势"),
+    ],
 }
 
 
@@ -138,7 +156,7 @@ def get_random_quick_questions(direction: str, count: int = 4) -> list[dict[str,
     """
     import random
 
-    pool = QUICK_QUESTIONS.get(direction, QUICK_QUESTIONS["object_detection"])
+    pool = QUICK_QUESTIONS.get(direction, QUICK_QUESTIONS["general"])
     selected = random.sample(pool, min(count, len(pool)))
     return [
         {"question": q, "title": title, "desc": desc}
@@ -158,6 +176,6 @@ def get_random_hot_searches(direction: str, count: int = 6) -> list[dict[str, st
     """
     import random
 
-    pool = HOT_SEARCHES.get(direction, HOT_SEARCHES["object_detection"])
+    pool = HOT_SEARCHES.get(direction, HOT_SEARCHES["general"])
     selected = random.sample(pool, min(count, len(pool)))
     return [{"query": q, "label": label} for q, label in selected]

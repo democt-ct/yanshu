@@ -3114,3 +3114,15 @@ pytest
 - **产物卡**：收集逻辑从"仅 run_code"扩展为 run_code + run_shell。
 - **验证**：新增 6 项工具测试（shell 端点/内网拒绝/正文提取/看图/产物去重）；全量 **949 passed / 1 skipped**，ruff 全过；GUI E2E：生成 report.docx（36KB 产物卡）+ run_shell 执行 `echo/ls`（files.txt 产物卡），无 JS 报错。
 - 说明：长任务上限仍为 300s（`AGENT_TOTAL_BUDGET_S` 可调）；真正的"小时级后台任务"需异步任务化，列入后续。
+
+---
+
+## 2026-11-13 A期：角色统一 + 方向可选 + 每日额度（产品定位收敛第一步）
+
+用户拍板：砍角色体系、方向不写死、邀请码暂不做改为额度限制；先本地提交便于恢复。
+
+- **角色统一**（学生/教师 → 统一 user + 隐藏 admin）：注册页去掉角色选择、方向改为可选（"暂不选择"）；`require_student/require_teacher` 删除（原本就零使用）；越权判断全部收敛为"所有者或管理员"（documents/resources/document_service）；教师仪表盘改为管理员专用；用户数统计按非 admin 计。迁移 `f0a1b2c3d4e5` 把存量 student/teacher 统一为 user（本地 11 个用户已迁移）。
+- **方向可选**：documents/wiki_pages 的 `research_direction` 改可空默认 None；上传/网页导入不再回退 object_detection；未填方向的用户不再被强制跳资料页；快捷问题后端回退池从 object_detection 换成新增的 general 通用池（精读卡/文献对比/组会PPT/综述/引用核验等）。共享池行为：无方向用户可见全部已过审共享文献。
+- **每日额度**（代替邀请码防烧 key）：`USER_DAILY_CHAT_LIMIT`（默认 200，0=不限，管理员豁免），滑动 24h 窗口，两个流式端点生效，超限 429 带明确文案。
+- **验证**：全量 **951 passed / 1 skipped**（新增额度 2 测；wiki 方向断言更新），ruff 全过；GUI 实测：注册页无角色/方向可选、无方向新用户注册后直达工作台、无 JS 报错。
+- 遗留：聊天页欢迎屏的快捷问题卡片在早期 UI 改版时已移除（general 池后端就绪、暂无前端入口）；`/auth/profile?setup=1` 强制完善流程已随角色判断移除。

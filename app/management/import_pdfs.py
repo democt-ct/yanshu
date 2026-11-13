@@ -110,7 +110,7 @@ async def _run(directory: Path, owner_email: str, limit: int | None) -> dict[str
                     file_name=pdf.name,
                     file_size=dest.stat().st_size,
                     file_type="pdf",
-                    research_direction=user.research_direction or "object_detection",
+                    research_direction=user.research_direction,
                     visibility="shared",
                 )
                 await db.commit()

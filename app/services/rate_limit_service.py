@@ -135,6 +135,8 @@ _stop_limiter = RedisRateLimiter(window_seconds=60)
 # 登录/注册爆破防护：按 IP+邮箱组合，5 分钟窗口
 _login_limiter = RedisRateLimiter(window_seconds=300)
 _register_limiter = RedisRateLimiter(window_seconds=3600)
+# 每用户每日问答额度：滑动 24 小时窗口
+_daily_chat_limiter = RedisRateLimiter(window_seconds=86400)
 
 
 def _get_client_key(request: Request, user_id: str) -> str:
@@ -156,6 +158,29 @@ async def check_stream_rate_limit(request: Request, user_id: str | None = None) 
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="请求过于频繁，请稍后再试",
         )
+
+
+async def check_daily_chat_quota(
+    request: Request, user_id: str, *, is_admin: bool = False
+) -> None:
+    """每用户每日问答额度（滑动 24h 窗口）。
+
+    额度用 USER_DAILY_CHAT_LIMIT 配置，0 表示不限制；管理员豁免。
+    """
+    from app.config import get_settings
+
+    limit = int(get_settings().user_daily_chat_limit)
+    if limit <= 0 or is_admin:
+        return
+    if await _daily_chat_limiter.is_allowed(
+        f"chat-daily:{user_id}", max_requests=limit
+    ):
+        return
+    logger.warning("每日问答额度触发: user=%s limit=%s", user_id, limit)
+    raise HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=f"今日问答额度已用完（{limit} 条/天），明天再来或联系管理员",
+    )
 
 
 async def check_login_rate_limit(request: Request, email: str = "") -> None:

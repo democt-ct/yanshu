@@ -23,6 +23,8 @@ def _bypass_rate_limits():
     限流器自身行为由 tests/test_rate_limit_service.py 单独验证。
     """
     with patch("app.routers.chat.check_stream_rate_limit"), patch(
+        "app.routers.chat.check_daily_chat_quota"
+    ), patch(
         "app.routers.chat.check_stop_rate_limit"
     ), patch("app.routers.library.check_stream_rate_limit", create=True):
         yield

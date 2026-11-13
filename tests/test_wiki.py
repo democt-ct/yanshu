@@ -17,8 +17,9 @@ class TestWikiModel:
         """WikiPage 应包含研究方向字段。"""
         page = WikiPage()
         assert hasattr(page, "research_direction")
-        # 数据库默认值由迁移/列定义保证，未 flush 前实例属性为 None 是预期行为
-        assert WikiPage.research_direction.default.arg == "object_detection"
+        # 方向已改为可选（A期）：默认 None，未选择方向也能使用
+        assert WikiPage.research_direction.default is None
+        assert WikiPage.research_direction.nullable is True
 
 
 class TestWikiMarkdown:

@@ -32,8 +32,8 @@ class Document(BaseModel):
     chunk_count = Column(Integer, nullable=False, default=0)
     research_direction = Column(
         String(50),
-        nullable=False,
-        default="object_detection",
+        nullable=True,
+        default=None,
     )
     processing_step = Column(
         String(50),

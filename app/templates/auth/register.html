@@ -53,22 +53,15 @@
                             <span class="text-muted">密码至少6位字符</span>
                         </div>
                     </div>
-                    <div class="mb-3">
-                        <label for="role" class="form-label">角色</label>
-                        <select class="form-select" id="role" name="role">
-                            <option value="student" selected>学生</option>
-                            <option value="teacher">教师</option>
-                        </select>
-                    </div>
                     <div class="mb-4">
-                        <label for="research_direction" class="form-label">研究方向（学生必选）</label>
-                        <select class="form-select" id="research_direction" name="research_direction" required>
-                            <option value="" selected disabled>请选择研究方向</option>
+                        <label for="research_direction" class="form-label">研究方向（可选）</label>
+                        <select class="form-select" id="research_direction" name="research_direction">
+                            <option value="" selected>暂不选择</option>
                             {% for value, label in direction_labels.items() %}
                             <option value="{{ value }}">{{ label }}</option>
                             {% endfor %}
                         </select>
-                        <div class="form-text">选择后，智能问答将基于该方向的文献进行回答。</div>
+                        <div class="form-text">选择后共享文献池与推荐会偏向该方向；不选也能正常使用。</div>
                     </div>
 
                     <div class="mb-3">

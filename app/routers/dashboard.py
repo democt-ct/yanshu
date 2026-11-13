@@ -19,13 +19,8 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 @router.get("/")
 async def index(current_user: User = Depends(get_current_user)) -> RedirectResponse:
-    """根据角色重定向到对应仪表盘。
-
-    学生未填写研究方向时，优先引导至个人资料页完善信息。
-    """
-    if current_user.role == "student" and not current_user.research_direction:
-        return RedirectResponse(url="/auth/profile?setup=1", status_code=302)
-    if current_user.role == "teacher":
+    """统一入口：管理员进管理台，其他用户进工作台。"""
+    if current_user.role == "admin":
         return RedirectResponse(url="/dashboard/teacher", status_code=302)
     return RedirectResponse(url="/dashboard/student", status_code=302)
 
@@ -96,7 +91,7 @@ async def student_dashboard(
 async def teacher_dashboard(
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
+    current_user: User = Depends(require_role("admin")),
 ) -> HTMLResponse:
     """教师仪表盘，展示实际数据概览。"""
     # 资料数量
@@ -106,7 +101,7 @@ async def teacher_dashboard(
     resource_count = len(resources)
 
     # 学生数量
-    student_stmt = select(User).where(User.role == "student", User.is_active.is_(True))
+    student_stmt = select(User).where(User.role != "admin", User.is_active.is_(True))
     student_result = await db.execute(student_stmt)
     students = list(student_result.scalars().all())
     student_count = len(students)

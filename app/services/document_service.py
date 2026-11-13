@@ -72,7 +72,7 @@ async def get_document_by_id(
 ) -> Document | None:
     """通过 ID 查询文献。
 
-    当提供 user_id 和 role 时，仅允许文档所有者或教师/管理员访问；
+    当提供 user_id 和 role 时，仅允许文档所有者或管理员访问；
     另外，若提供 viewer_research_direction 且与文档方向一致，则允许同方向共享读取
     （仅限已过方向审核的共享文档；写操作仍由调用方另行校验所有权）。
     """
@@ -84,7 +84,7 @@ async def get_document_by_id(
         user_id is not None
         and role is not None
         and document.user_id != user_id
-        and role not in {"teacher", "admin"}
+        and role != "admin"
     ):
         # 同方向共享读取：非临时、已过审的共享文档才放开
         if (

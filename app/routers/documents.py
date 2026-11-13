@@ -112,7 +112,7 @@ async def list_documents_page(
     学生未指定 direction 时，自动使用其自身的研究方向作为默认过滤条件。
     """
     # 学生未指定方向时，默认展示自身研究方向的文献
-    if current_user.role == "student" and direction is None:
+    if direction is None:
         direction = current_user.research_direction
 
     # 同方向内文献共享：方向共享池（已过审）+ 本人全部文档（含个人库）
@@ -242,8 +242,7 @@ async def upload_document(
         file_size=stored_upload.size,
         file_type=file_type,
         research_direction=research_direction
-        or current_user.research_direction
-        or "object_detection",
+        or current_user.research_direction,
         visibility=visibility,
     )
 
@@ -411,8 +410,7 @@ async def import_web_url(
         file_size=size,
         file_type="html",
         research_direction=research_direction
-        or current_user.research_direction
-        or "object_detection",
+        or current_user.research_direction,
         visibility="personal",
     )
     process_document.delay(str(document.id))
@@ -544,7 +542,7 @@ async def delete_document(
         )
 
     # 权限校验：仅所有者、教师或管理员可删除
-    if document.user_id != current_user.id and current_user.role not in {"teacher", "admin"}:
+    if document.user_id != current_user.id and current_user.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="无权删除该文献",

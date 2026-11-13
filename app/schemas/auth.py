@@ -16,7 +16,7 @@ class UserRegister(UserBase):
     """用户注册请求。"""
 
     password: str = Field(..., min_length=6, max_length=128)
-    role: str = Field(default="student", pattern="^(student|teacher)$")
+    role: str = Field(default="user", pattern="^(user|student|teacher|admin)$")
 
 
 class UserLogin(BaseModel):

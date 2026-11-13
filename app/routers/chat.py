@@ -106,6 +106,7 @@ from app.services.rag_service import (
     stream_answer,
 )
 from app.services.rate_limit_service import (
+    check_daily_chat_quota,
     check_stop_rate_limit,
     check_stream_rate_limit,
 )
@@ -295,7 +296,7 @@ async def chat_page(
             "messages": messages,
             "mode_presets": presets_context(),
             "quick_questions": get_random_quick_questions(
-                current_user.research_direction or "object_detection", count=4
+                current_user.research_direction or "general", count=4
             ),
         },
     )
@@ -877,6 +878,9 @@ async def chat_stream_with_history(
 
     # 限流检查：按用户 ID
     await check_stream_rate_limit(request, str(current_user.id))
+    await check_daily_chat_quota(
+        request, str(current_user.id), is_admin=current_user.role == "admin"
+    )
 
     # 注册停止信号（响应建立前），随后进入统一流水线
     async with AsyncSessionLocal() as db:
@@ -2923,6 +2927,9 @@ async def chat_stream(
 
     # 限流检查：按用户 ID
     await check_stream_rate_limit(request, str(current_user.id))
+    await check_daily_chat_quota(
+        request, str(current_user.id), is_admin=current_user.role == "admin"
+    )
 
     # 注册停止信号（响应建立前），随后进入统一流水线
     async with AsyncSessionLocal() as db:

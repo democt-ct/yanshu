@@ -77,7 +77,7 @@ async def resource_detail(
     if (
         resource.target_students
         and current_user.id not in resource.target_students
-        and current_user.role not in ("teacher", "admin")
+        and current_user.role != "admin"
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -119,7 +119,7 @@ async def download_resource(
     if (
         resource.target_students
         and current_user.id not in resource.target_students
-        and current_user.role not in ("teacher", "admin")
+        and current_user.role != "admin"
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

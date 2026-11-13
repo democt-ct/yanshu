@@ -136,7 +136,5 @@ def require_role(*roles: str) -> Callable:
     return _require_role
 
 
-# 便捷依赖
-require_student = require_role("student")
-require_teacher = require_role("teacher", "admin")
+# 便捷依赖：统一用户身份（不再区分学生/教师），管理员用于内容与账号管理
 require_admin = require_role("admin")

@@ -310,6 +310,8 @@ class Settings(BaseSettings):
     agent_confirm_timeout_s: float = Field(default=120.0, alias="AGENT_CONFIRM_TIMEOUT_S")
     # ask_user 等待用户选择的超时秒数：超时回喂"用户未响应"，模型自行继续（回路批次4）
     agent_ask_timeout_s: float = Field(default=180.0, alias="AGENT_ASK_TIMEOUT_S")
+    # 每用户每日问答额度（滑动 24h 窗口）；0 = 不限制；管理员豁免
+    user_daily_chat_limit: int = Field(default=200, alias="USER_DAILY_CHAT_LIMIT")
 
     @property
     def max_upload_size_bytes(self) -> int:

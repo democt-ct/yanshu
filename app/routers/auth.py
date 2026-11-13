@@ -36,7 +36,7 @@ async def register(
     email: str = Form(...),
     username: str = Form(...),
     password: str = Form(...),
-    role: str = Form(default="student"),
+    role: str = Form(default="user"),  # 兼容旧表单字段；实际一律注册为统一用户
     research_direction: str = Form(default=""),
     captcha_id: str = Form(default=""),
     captcha_text: str = Form(default=""),
@@ -61,12 +61,9 @@ async def register(
     if not verify_captcha(captcha_id, captcha_text):
         errors.append("验证码错误或已过期")
 
-    if role not in ("student", "teacher"):
-        errors.append("无效的用户角色")
-
-    # 学生必须选择研究方向
-    if role == "student" and research_direction not in VALID_DIRECTIONS:
-        errors.append("学生必须选择一个研究方向")
+    # 研究方向可选：填了且合法才写入
+    if research_direction and research_direction not in VALID_DIRECTIONS:
+        errors.append("研究方向无效")
 
     if len(password) < 6:
         errors.append("密码长度不能少于 6 位")
@@ -85,11 +82,11 @@ async def register(
         )
         return HTMLResponse(content=error_html, status_code=status.HTTP_200_OK)
 
-    data = UserRegister(email=email, username=username, password=password, role=role)
+    data = UserRegister(email=email, username=username, password=password, role="user")
     user = await auth_service.create_user(db, data)
 
-    # 设置研究方向
-    if role == "student" and research_direction in VALID_DIRECTIONS:
+    # 设置研究方向（可选）
+    if research_direction in VALID_DIRECTIONS:
         user.research_direction = research_direction
         await db.commit()
 

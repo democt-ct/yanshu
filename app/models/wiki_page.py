@@ -34,8 +34,8 @@ class WikiPage(BaseModel):
     )
     research_direction = Column(
         String(50),
-        nullable=False,
-        default="object_detection",
+        nullable=True,
+        default=None,
     )
     error_message = Column(Text, nullable=True)
 
