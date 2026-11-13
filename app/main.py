@@ -15,12 +15,14 @@ from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.routers import (
     agent,
+    agents,
     auth,
     bookmarks,
     chat,
     dashboard,
     documents,
     eval,
+    knowledge_graph,
     library,
     notes,
     qa_runs,
@@ -28,6 +30,7 @@ from app.routers import (
     search,
     teacher,
     wiki,
+    workflows,
 )
 from app.services.auth_service import get_user_by_id
 from app.services.cache_service import get_search_cache
@@ -228,9 +231,11 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 # 注册路由
 app.include_router(auth.router)
 app.include_router(agent.router)
+app.include_router(agents.router)
 app.include_router(dashboard.router)
 app.include_router(documents.router)
 app.include_router(eval.router)
+app.include_router(knowledge_graph.router)
 app.include_router(library.router)
 app.include_router(chat.router)
 app.include_router(qa_runs.router)
@@ -240,3 +245,4 @@ app.include_router(bookmarks.router)
 app.include_router(notes.router)
 app.include_router(teacher.router)
 app.include_router(resources.router)
+app.include_router(workflows.router)

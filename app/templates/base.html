@@ -100,6 +100,18 @@
                 <span class="sidebar-icon"><i class="bi bi-lightbulb"></i></span>
                 <span class="sidebar-text">文献库洞察</span>
             </a>
+            <a href="/workflows" class="sidebar-link {% if request.url.path.startswith('/workflows') %}active{% endif %}" data-title="工作流">
+                <span class="sidebar-icon"><i class="bi bi-diagram-3"></i></span>
+                <span class="sidebar-text">工作流</span>
+            </a>
+            <a href="/agents" class="sidebar-link {% if request.url.path.startswith('/agents') %}active{% endif %}" data-title="多智能体">
+                <span class="sidebar-icon"><i class="bi bi-people"></i></span>
+                <span class="sidebar-text">多智能体</span>
+            </a>
+            <a href="/knowledge-graph" class="sidebar-link {% if request.url.path.startswith('/knowledge-graph') %}active{% endif %}" data-title="知识图谱">
+                <span class="sidebar-icon"><i class="bi bi-share"></i></span>
+                <span class="sidebar-text">知识图谱</span>
+            </a>
         </div>
 
         <!-- 文献管理 -->

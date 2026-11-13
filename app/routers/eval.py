@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.user import User
-from app.services import eval_service
+from app.services import agent_eval, eval_service
 from app.tasks.eval_tasks import run_evaluation_task
 from app.templating import templates
 from eval import datasets
@@ -164,3 +164,16 @@ async def eval_run_detail_json(
     if run.metrics is None:
         return {"run_id": str(run.id), "status": run.status, "metrics": None}
     return {"run_id": str(run.id), "status": run.status, "metrics": run.metrics}
+
+
+@router.get("/agent", response_class=HTMLResponse)
+async def agent_eval_page(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> HTMLResponse:
+    """Agent 轨迹评测页：展示最近一次报告（mock/live）。"""
+    return templates.TemplateResponse(
+        request,
+        "eval/agent.html",
+        {"user": current_user, "report": agent_eval.load_latest_report()},
+    )
