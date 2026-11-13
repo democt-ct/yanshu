@@ -1599,3 +1599,71 @@ body:has(.chat-page) footer { display: none; }
 
 /* AI 角色标签隐藏 */
 .chat-theme .msg-role { display: none !important; }
+
+/* ===== 空会话：欢迎文案 + 输入框垂直居中（ChatGPT 式） ===== */
+.chat-theme .chat-main.chat-empty { justify-content: center; }
+.chat-theme .chat-main.chat-empty .chat-messages-area { flex: 0 0 auto; overflow: visible; }
+.chat-theme .chat-main.chat-empty #chat-welcome { min-height: 0; padding: 0 1rem 1.5rem; }
+.chat-theme .chat-main.chat-empty .chat-input-area {
+    border-top: none;
+    background: transparent;
+    padding-top: 0;
+}
+
+/* ===== 对话历史边缘收起按钮（与右侧栏一致的边缘悬浮样式） ===== */
+.chat-theme .chat-conversations { position: relative; }
+.chat-theme .conv-edge-btn {
+    position: absolute;
+    right: -11px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 22px;
+    height: 44px;
+    background: #fff;
+    border: 1px solid var(--chat-border);
+    border-left: none;
+    border-radius: 0 0.375rem 0.375rem 0;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--chat-text-secondary);
+    font-size: 0.6rem;
+    z-index: 10;
+    transition: background 0.15s ease;
+}
+.chat-theme .conv-edge-btn:hover { background: #f3f4f6; color: var(--chat-text); }
+.chat-theme .chat-conversations.collapsed .conv-edge-btn { display: none; }
+
+/* ===== 直播轨迹：一行摘要 + 展开明细（ZCode 式） ===== */
+.chat-theme .chat-live-traj { max-width: var(--chat-max-width); margin: 0 auto 0.6rem; }
+.chat-theme .live-traj-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.78rem;
+    color: var(--chat-text-secondary);
+    cursor: pointer;
+}
+.chat-theme .live-traj-summary::before { content: '▶'; font-size: 0.6rem; }
+.chat-theme .chat-live-traj.open .live-traj-summary::before { content: '▼'; }
+.chat-theme .live-traj-summary:hover { color: var(--chat-text); }
+.chat-theme .live-traj-body {
+    margin-top: 0.4rem;
+    border: 1px solid var(--chat-border);
+    background: #fffdfa;
+    border-radius: 10px;
+    padding: 0.2rem 0.85rem;
+}
+.chat-theme .live-traj-body .chat-research-step.agent-step-msg {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0.32rem 0;
+    margin: 0;
+    max-width: none;
+    box-shadow: none;
+}
+.chat-theme .live-traj-body .chat-research-step.agent-step-msg + .chat-research-step {
+    border-top: 1px solid #f4efe7;
+}

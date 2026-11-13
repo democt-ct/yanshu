@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=30">
+    <link rel="stylesheet" href="/static/css/chat.css?v=31">
 
 {% endblock %}
 
@@ -32,6 +32,9 @@
             <!-- 收起后显示的窄条展开按钮 -->
             <button type="button" class="conv-expand-btn" id="conv-expand-btn" title="展开对话历史">
                 <i class="bi bi-chevron-right"></i>
+            </button>
+            <button type="button" class="conv-edge-btn" id="conv-edge-btn" title="收起对话历史">
+                <i class="bi bi-chevron-left"></i>
             </button>
             <!-- 面板正常内容 -->
             <div class="conv-content">
@@ -83,14 +86,6 @@
                         <br><span style="color:var(--chat-text-secondary);">研究方向：{{ direction_label(user.research_direction) }}</span>
                         {% endif %}
                     </p>
-                    <div class="quick-questions">
-                        {% for q in quick_questions %}
-                        <button type="button" class="quick-question-card" data-question="{{ q.question }}">
-                            <span class="card-title">{{ q.title }}</span>
-                            <span class="card-desc">{{ q.desc }}</span>
-                        </button>
-                        {% endfor %}
-                    </div>
                 </div>
 
                 <!-- 聊天区域 -->

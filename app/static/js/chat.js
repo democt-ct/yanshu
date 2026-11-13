@@ -105,6 +105,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // 对话历史面板收起/展开
     const chatConvPanel = document.getElementById('chat-conversations');
     const convCollapseBtn = document.getElementById('conv-collapse-btn');
+    const convEdgeBtn = document.getElementById('conv-edge-btn');
     const convExpandBtn = document.getElementById('conv-expand-btn');
     // chatTheme 已在上方声明
 
@@ -177,7 +178,16 @@ document.addEventListener('DOMContentLoaded', function () {
         try { localStorage.setItem('convCollapsed', '0'); } catch (e) { /* 隐私模式 */ }
     }
     if (convCollapseBtn) convCollapseBtn.addEventListener('click', collapseConvPanel);
+    if (convEdgeBtn) convEdgeBtn.addEventListener('click', collapseConvPanel);
     if (convExpandBtn) convExpandBtn.addEventListener('click', expandConvPanel);
+
+    // 空会话居中态：没有消息时输入框垂直居中（ChatGPT 式），有消息恢复底部
+    function syncChatEmptyState() {
+        var main = document.querySelector('.chat-main');
+        if (!main || !messages) return;
+        var hasMsgs = messages.querySelectorAll('.chat-message').length > 0;
+        main.classList.toggle('chat-empty', !hasMsgs);
+    }
 
     // 右侧参考资料栏收起：收起后若仍有引用，边缘展开按钮要回来（否则关了就开不了）
     if (rightbar && rightbarToggle) {
@@ -983,6 +993,57 @@ document.addEventListener('DOMContentLoaded', function () {
         return (info.phase || '') + '|' + (info.step || info.phase || '');
     }
 
+    // 直播轨迹容器：一行摘要 + 默认收起的明细（ZCode 式，避免一墙工具卡片）
+    function ensureLiveTraj(runId) {
+        var box = messages.querySelector('.chat-live-traj[data-run="' + runId + '"]');
+        if (!box) {
+            box = document.createElement('div');
+            box.className = 'chat-live-traj';
+            box.dataset.run = runId;
+            var summary = document.createElement('div');
+            summary.className = 'live-traj-summary';
+            summary.textContent = '轨迹 · 0 步';
+            summary.addEventListener('click', function () {
+                var body = box.querySelector('.live-traj-body');
+                if (!body) return;
+                body.hidden = !body.hidden;
+                box.classList.toggle('open', !body.hidden);
+            });
+            var body = document.createElement('div');
+            body.className = 'live-traj-body';
+            body.hidden = true;
+            box.appendChild(summary);
+            box.appendChild(body);
+            messages.appendChild(box);
+        }
+        return box.querySelector('.live-traj-body');
+    }
+
+    function updateLiveTrajSummary(row, info) {
+        var box = row.closest('.chat-live-traj');
+        if (!box) return;
+        var summary = box.querySelector('.live-traj-summary');
+        var count = box.querySelectorAll('.chat-research-step').length;
+        var stepKey = String(info.step || '');
+        var needsAction =
+            stepKey.indexOf('confirm:') === 0 || stepKey.indexOf('ask:') === 0;
+        var label = (info.meta && info.meta.tool)
+            ? info.meta.tool
+            : (info.detail || '');
+        if (info.status === 'running') {
+            summary.textContent = '轨迹 · ' + count + ' 步 · 正在执行 ' + label;
+            if (needsAction) {
+                var body = box.querySelector('.live-traj-body');
+                if (body) {
+                    body.hidden = false;
+                    box.classList.add('open');
+                }
+            }
+        } else {
+            summary.textContent = '轨迹 · ' + count + ' 步';
+        }
+    }
+
     function renderTraceStep(info) {
         // 智能体轨迹（PLAN 反馈）：每一步 = 一条独立消息，按时间顺序排在回答上方；
         // 同一步骤（同键）原地更新 running→done，不折叠不合并
@@ -990,7 +1051,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var container;
         var runId = window.activeRequestId || 'cur';
         if (isAgent) {
-            container = document.getElementById('messages');
+            container = ensureLiveTraj(runId);
         } else {
             if (!assistant) assistant = appendAssistantMessage();
             var bubble = assistant.msgDiv.querySelector('.msg-bubble');
@@ -1057,6 +1118,9 @@ document.addEventListener('DOMContentLoaded', function () {
         if (rowBody) rowBody.textContent = buildResearchStepBody(info);
         // 确认交互行（PLAN-PPT 批次2）：run_code 执行前渲染 [允许执行][拒绝]；
         // 后续同键状态帧（ok/failed）到达时移除按钮
+        if (isAgent) {
+            updateLiveTrajSummary(row, info);
+        }
         var stepKey = String(info.step || '');
         if (stepKey.indexOf('ask:') === 0) {
             if (info.status === 'running' && info.meta && info.meta.options) {
@@ -1079,7 +1143,7 @@ document.addEventListener('DOMContentLoaded', function () {
         // 新一步开始 = 之前的进行中行收尾（仅收尾 running 行，失败行保持原样）
         // 新一步开始 = 之前的进行中行收尾（快速/深度模式收尾气泡内行；agent 模式收尾本 run 的行）
         var closeScope = isAgent
-            ? document.querySelectorAll('#messages > .chat-research-step.active')
+            ? document.querySelectorAll('#messages .chat-live-traj .chat-research-step.active')
             : statusBox.querySelectorAll('.chat-research-step.active');
         closeScope.forEach(function (el) {
             if (el !== row) {
@@ -1236,11 +1300,16 @@ document.addEventListener('DOMContentLoaded', function () {
     // 默认收起（ZCode 式），点开看每步；历史消息由模板自带折叠。
     function collapseAgentTrace(msgDiv, runInfo) {
         var rows = Array.prototype.slice.call(
-            document.querySelectorAll('#messages > .chat-research-step')
+            document.querySelectorAll('#messages .chat-live-traj .chat-research-step')
         );
+        if (!rows.length) {
+            rows = Array.prototype.slice.call(
+                document.querySelectorAll('#messages > .chat-research-step')
+            );
+        }
         if (!rows.length) return;
         var panel = document.createElement('details');
-        panel.className = 'pipeline-steps-panel';
+        panel.className = 'msg-traj';
         var summary = document.createElement('summary');
         var totalMs = (runInfo && runInfo.total_ms != null) ? runInfo.total_ms : null;
         var text = '轨迹 · ' + rows.length + ' 步';
@@ -1251,8 +1320,11 @@ document.addEventListener('DOMContentLoaded', function () {
         panel.appendChild(summary);
         rows.forEach(function (row) {
             row.removeAttribute('open');
+            row.classList.remove('agent-step-msg');
             panel.appendChild(row);
         });
+        var liveBox = document.querySelector('#messages .chat-live-traj');
+        if (liveBox) liveBox.remove();
         if (msgDiv && msgDiv.parentNode) {
             msgDiv.parentNode.insertBefore(panel, msgDiv);
         } else {
@@ -1453,6 +1525,8 @@ document.addEventListener('DOMContentLoaded', function () {
     function updateWelcomeState() {
         if (messages.children.length > 0) {
             chatTheme.classList.add('has-messages');
+        syncChatEmptyState();
+            syncChatEmptyState();
         }
     }
 
@@ -2031,6 +2105,7 @@ document.addEventListener('DOMContentLoaded', function () {
         closeActiveEventSource();
 
         chatTheme.classList.add('has-messages');
+        syncChatEmptyState();
         var submitAttachments = window.attachedDocumentId
             ? [{ document_id: window.attachedDocumentId, file_name: window.attachedDocumentName || '文献' }]
             : null;
@@ -2469,6 +2544,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // 初始化渲染服务端下发的历史消息
     renderHistory();
+    syncChatEmptyState();
 
     // 删除会话按钮（事件委托，兼容 HTMX 动态刷新）
     if (convList) {
