@@ -45,27 +45,6 @@
                 </button>
             </div>
 
-            <!-- 方向选择器 -->
-            <div class="d-flex align-items-center gap-3 mb-3">
-                <label for="direction-select" class="text-muted small mb-0">研究方向：</label>
-                <select
-                    name="direction"
-                    id="direction-select"
-                    class="form-select form-select-sm"
-                    style="max-width: 280px;"
-                >
-                    {% for value, label in directions %}
-                    <option value="{{ value }}" {% if value == default_direction %}selected{% endif %}>
-                        {{ label }}
-                    </option>
-                    {% endfor %}
-                </select>
-                <span class="text-muted small">
-                    <i class="bi bi-info-circle me-1"></i>
-                    将按该方向的顶刊顶会白名单过滤
-                </span>
-            </div>
-            
             <!-- 搜索历史 -->
             <div id="search-history" class="mt-2 d-none">
                 <small class="text-muted">最近搜索：</small>
@@ -114,16 +93,6 @@
 (function() {
     const searchInput = document.getElementById('search-input');
     const searchForm = document.getElementById('search-form');
-    const directionSelect = document.getElementById('direction-select');
-    
-    // 方向切换时更新白名单展示
-    directionSelect.addEventListener('change', function() {
-        const selected = this.value;
-        document.querySelectorAll('.venue-group').forEach(function(group) {
-            group.classList.toggle('d-none', group.dataset.direction !== selected);
-        });
-    });
-    
     // 搜索历史管理
     const HISTORY_KEY = 'top_search_history';
     const MAX_HISTORY = 5;

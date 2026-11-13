@@ -14,9 +14,6 @@
 <div class="mb-3">
     {{ doc_status_badge(document.status) }}
     <span class="badge bg-info text-dark">{{ document.chunk_count }} 分块</span>
-    {% if document.research_direction %}
-    {{ direction_badge(document.research_direction, show_icon=True) }}
-    {% endif %}
 </div>
 
 <div class="card border-0 shadow-sm mb-4">

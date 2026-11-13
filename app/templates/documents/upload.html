@@ -28,32 +28,7 @@
                         <textarea class="form-control" id="description" name="description" rows="3" maxlength="2000" placeholder="简要描述文献内容..."></textarea>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">存放位置</label>
-                        <div class="form-check">
-                            <input class="form-check-input" type="radio" name="visibility" id="vis-shared" value="shared" checked>
-                            <label class="form-check-label" for="vis-shared">
-                                共享文献库 <span class="text-muted small">（仅 PDF 论文，同方向成员可见，需通过方向自动审核）</span>
-                            </label>
-                        </div>
-                        <div class="form-check">
-                            <input class="form-check-input" type="radio" name="visibility" id="vis-personal" value="personal">
-                            <label class="form-check-label" for="vis-personal">
-                                个人知识库 <span class="text-muted small">（仅自己可见可用，支持 PDF/DOCX/TXT）</span>
-                            </label>
-                        </div>
-                    </div>
-                    <div class="mb-3">
-                        <label for="research_direction" class="form-label">研究方向</label>
-                        <select class="form-select" id="research_direction" name="research_direction" required>
-                            {% for value, label in directions %}
-                            <option value="{{ value }}"{% if value == default_direction %} selected{% endif %}>{{ label }}</option>
-                            {% endfor %}
-                        </select>
-                        {% if user.role == "student" %}
-                        <div class="form-text">已默认选中您的研究方向；共享文献将通过标题+摘要的自动审核后加入方向共享池。</div>
-                        {% else %}
-                        <div class="form-text">请选择该文献所属的研究方向，将共享给该方向的学生。</div>
-                        {% endif %}
+                        <div class="form-text">文献存入个人知识库（仅自己可见可用），支持 PDF/DOCX/TXT/图片。</div>
                     </div>
                     <div class="mb-4">
                         <label for="file" class="form-label">文献文件</label>

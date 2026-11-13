@@ -11,7 +11,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.constants import RESEARCH_DIRECTIONS
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.document_chunk import DocumentChunk
@@ -104,20 +103,11 @@ async def list_documents_page(
     request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    direction: str | None = None,
+    direction: str | None = None,  # 兼容旧链接，已忽略
 ) -> HTMLResponse:
-    """文献列表页，支持按研究方向筛选。
-
-    学生只显示自己的文献，教师/管理员可查看全部或按方向筛选。
-    学生未指定 direction 时，自动使用其自身的研究方向作为默认过滤条件。
-    """
-    # 学生未指定方向时，默认展示自身研究方向的文献
-    if direction is None:
-        direction = current_user.research_direction
-
-    # 同方向内文献共享：方向共享池（已过审）+ 本人全部文档（含个人库）
+    """文献列表页：纯个人知识库（只显示本人文献）。"""
     documents = await document_service.list_documents(
-        db, research_direction=direction, viewer_user_id=current_user.id
+        db, viewer_user_id=current_user.id
     )
     return templates.TemplateResponse(
         request,
@@ -125,8 +115,6 @@ async def list_documents_page(
         {
             "documents": documents,
             "user": current_user,
-            "current_direction": direction,
-            "directions": RESEARCH_DIRECTIONS,
         },
     )
 
@@ -136,15 +124,11 @@ async def upload_page(
     request: Request,
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """上传页。学生默认选中自己的研究方向，教师可自由选择。"""
+    """上传页：文献存入个人知识库。"""
     return templates.TemplateResponse(
         request,
         "documents/upload.html",
-        {
-            "user": current_user,
-            "default_direction": current_user.research_direction,
-            "directions": RESEARCH_DIRECTIONS,
-        },
+        {"user": current_user},
     )
 
 
@@ -154,8 +138,6 @@ async def upload_document(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     description: str | None = Form(default=None),
-    research_direction: str | None = Form(default=None),
-    visibility: str = Form(default="shared"),
     file: UploadFile = File(...),
 ) -> RedirectResponse:
     """处理文献上传。
@@ -173,16 +155,8 @@ async def upload_document(
             detail=f"不支持的文件类型，仅允许: {', '.join(ALLOWED_EXTENSIONS)}",
         )
 
-    if visibility not in ("shared", "personal"):
-        visibility = "shared"
-    if visibility == "shared" and file_type != "pdf":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="共享文献库仅支持 PDF 论文，其他类型请以「个人库」上传",
-        )
-    # 非 PDF 一律强制个人库，防止绕过表单
-    if file_type in PERSONAL_ONLY_EXTENSIONS:
-        visibility = "personal"
+    # 纯个人知识库：共享池停用，一律个人可见
+    visibility = "personal"
 
     # 读取内容并校验大小
     # 保存文件
@@ -241,8 +215,6 @@ async def upload_document(
         file_name=display_file_name,
         file_size=stored_upload.size,
         file_type=file_type,
-        research_direction=research_direction
-        or current_user.research_direction,
         visibility=visibility,
     )
 
@@ -409,8 +381,6 @@ async def import_web_url(
         file_name=url.strip()[:150],
         file_size=size,
         file_type="html",
-        research_direction=research_direction
-        or current_user.research_direction,
         visibility="personal",
     )
     process_document.delay(str(document.id))

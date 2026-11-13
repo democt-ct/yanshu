@@ -58,12 +58,6 @@
                     {% from "macros/badges.html" import role_badge %}
                     {{ role_badge(user.role) }}
                     <span class="d-none d-sm-inline">{{ user.username }}</span>
-                    {% if user.research_direction %}
-                    {% from "macros/badges.html" import direction_badge %}
-                    <span class="d-none d-md-inline">
-                        {{ direction_badge(user.research_direction) }}
-                    </span>
-                    {% endif %}
                 </a>
                 <ul class="dropdown-menu dropdown-menu-end">
                     <li><a class="dropdown-item" href="/dashboard"><i class="bi bi-speedometer2 me-2"></i>仪表盘</a></li>

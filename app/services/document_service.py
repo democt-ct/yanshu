@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.sql.elements import ColumnElement
@@ -112,18 +112,11 @@ def visibility_gate_clause(
     research_direction: str | None,
     viewer_user_id: UUID,
 ) -> ColumnElement[bool]:
-    """检索/列表可见性闸门：方向共享池（已过审）+ 本人全部文档。
+    """检索/列表可见性闸门：纯个人知识库——只显示本人文档。
 
-    本人的个人文档、待审/被拒文档始终对自己可见可用；
-    他人的个人文档与未过审共享文档不可见。
+    共享池已停用（领域改为自动画像后不再有方向共享语义）。
     """
-    shared = [
-        Document.visibility == "shared",
-        Document.review_status.in_(["auto_approved", "confirmed"]),
-    ]
-    if research_direction:
-        shared.append(Document.research_direction == research_direction)
-    return or_(and_(*shared), Document.user_id == viewer_user_id)
+    return Document.user_id == viewer_user_id
 
 
 async def list_documents(

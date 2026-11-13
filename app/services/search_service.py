@@ -1882,8 +1882,8 @@ async def search_academic(
     selected_sources = set(NAVIGATION_ACADEMIC_SOURCES if sources is None else sources)
     selected_sources.intersection_update(NAVIGATION_ACADEMIC_SOURCES)
     selected_sources.discard("arxiv")
-    if direction != "medical_segmentation":
-        selected_sources.discard("pubmed")
+    # PubMed 默认关闭（领域无关后无医学方向判断；需要时按来源显式开启）
+    selected_sources.discard("pubmed")
     # OpenAlex is the stable metadata baseline. Source filters only control
     # navigation-derived downstream sources, never the baseline itself.
     # 顶刊筛选需要比普通列表更大的候选池。否则顶刊记录即使已被来源返回，

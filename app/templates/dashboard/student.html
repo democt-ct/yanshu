@@ -11,13 +11,6 @@
         <h1>你好，{{ user.username }}</h1>
         <p>在这里查看与你的研究方向相关的材料、笔记和下一步工作。</p>
     </div>
-    <div class="content-context">
-        {% if user.research_direction %}
-        <span>研究方向</span>{{ direction_badge(user.research_direction, show_icon=True) }}
-        {% else %}
-        <a href="/auth/profile">设置研究方向</a>
-        {% endif %}
-    </div>
 </section>
 
 <section class="metric-strip mb-5" aria-label="学习数据概览">

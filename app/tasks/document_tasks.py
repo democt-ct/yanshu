@@ -117,10 +117,13 @@ async def _process_document_async(document_id: str) -> dict:
                 # 正式文档：完整流水线（分块+embedding+审核+Wiki）
                 await document_service.process_and_store_document(db, document)
 
-                # 共享文档：方向自动审核（个人文档跳过，review_status 保持 NULL）
-                from app.services.document_audit_service import audit_document_direction
+                # 纯个人知识库：共享池停用，跳过方向审核
+                if document.visibility == "shared":
+                    from app.services.document_audit_service import (
+                        audit_document_direction,
+                    )
 
-                await audit_document_direction(db, document)
+                    await audit_document_direction(db, document)
                 # 内容安全不过关的文档不得进入方向共享池（即使方向审核通过）
                 if document.visibility == "shared" and document.content_safety in (
                     "unsafe_image",

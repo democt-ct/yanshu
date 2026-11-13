@@ -24,14 +24,7 @@
 <div class="settings-sheet">
     <section class="account-identity">
         <div class="profile-avatar"><i class="bi bi-person"></i></div>
-        <div><h2>{{ user.username }}</h2><p>{{ user.email }}</p><div class="d-flex gap-2 flex-wrap">{{ role_badge(user.role) }}{% if user.research_direction %}{{ direction_badge(user.research_direction, show_icon=True) }}{% endif %}</div></div>
-    </section>
-    <section class="settings-form">
-        <div class="settings-heading"><div><p class="section-label">研究偏好</p><h2>研究方向</h2><p>它决定系统默认展示的文献范围与知识上下文。</p></div></div>
-        <form action="/auth/profile" method="post" class="row g-3 align-items-end">
-            <div class="col-md-8"><label for="research_direction" class="form-label">选择方向</label><select class="form-select form-select-lg" id="research_direction" name="research_direction" required>{% for value, label in directions %}<option value="{{ value }}" {% if user.research_direction == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-            <div class="col-md-4 d-grid"><button type="submit" class="btn btn-primary btn-lg">保存设置</button></div>
-        </form>
+        <div><h2>{{ user.username }}</h2><p>{{ user.email }}</p><div class="d-flex gap-2 flex-wrap">{{ role_badge(user.role) }}</div></div>
     </section>
     <section class="settings-form external-auth-section">
         <div class="settings-heading"><div><p class="section-label">外部来源</p><h2>X-MOL 账号绑定</h2><p>绑定你自己的 X-MOL 账号后，文献检索会复用该登录态，结果更完整。账号密码不会保存在本系统。</p></div></div>

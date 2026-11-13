@@ -18,7 +18,7 @@
 <div class="chat-page">
 <div class="chat-theme {% if messages %}has-messages{% endif %}" id="chat-theme"
      data-conversation-id="{{ current_conversation.id if current_conversation else '' }}"
-     data-research-direction="{{ user.research_direction or 'object_detection' }}">
+     >
 
     <!-- 右侧展开按钮（有引用时显示） -->
     <button type="button" class="rightbar-expand-btn" id="rightbar-expand-btn"
@@ -73,9 +73,6 @@
                     <div class="welcome-brand">AI 学术助手</div>
                     <p class="welcome-sub">
                         基于文献检索与联网搜索，为你提供专业学术回答
-                        {% if user.research_direction %}
-                        <br><span style="color:var(--chat-text-secondary);">研究方向：{{ direction_label(user.research_direction) }}</span>
-                        {% endif %}
                     </p>
                 </div>
 

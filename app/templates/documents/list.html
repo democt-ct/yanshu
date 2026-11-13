@@ -8,26 +8,8 @@
 {% endblock %}
 
 {% block content %}
-{% from "macros/badges.html" import direction_badge, doc_status_badge %}
+{% from "macros/badges.html" import doc_status_badge %}
 {% from "macros/ui.html" import empty_state, icon %}
-
-<div class="mb-4 d-flex flex-wrap gap-2 align-items-center">
-    <div class="btn-group" role="group" aria-label="研究方向筛选">
-        <a href="/documents" class="btn btn-outline-primary {% if not current_direction %}active{% endif %}">全部</a>
-        {% for value, label in directions %}
-        <a href="/documents?direction={{ value }}" class="btn btn-outline-primary {% if current_direction == value %}active{% endif %}">{{ label }}</a>
-        {% endfor %}
-    </div>
-    {% if user.research_direction %}
-    <span class="text-muted small">
-        {% if user.role == "student" and current_direction == user.research_direction %}
-        <span class="badge bg-info">当前显示您方向的文献</span>
-        {% elif current_direction %}
-        <span class="badge bg-secondary">筛选: {{ direction_label(current_direction) }}</span>
-        {% endif %}
-    </span>
-    {% endif %}
-</div>
 
 {% if documents %}
 <div class="row" id="documents-grid">

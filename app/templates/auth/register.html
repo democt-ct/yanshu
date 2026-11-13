@@ -53,16 +53,6 @@
                             <span class="text-muted">密码至少6位字符</span>
                         </div>
                     </div>
-                    <div class="mb-4">
-                        <label for="research_direction" class="form-label">研究方向（可选）</label>
-                        <select class="form-select" id="research_direction" name="research_direction">
-                            <option value="" selected>暂不选择</option>
-                            {% for value, label in direction_labels.items() %}
-                            <option value="{{ value }}">{{ label }}</option>
-                            {% endfor %}
-                        </select>
-                        <div class="form-text">选择后共享文献池与推荐会偏向该方向；不选也能正常使用。</div>
-                    </div>
 
                     <div class="mb-3">
                         <label for="captcha_text" class="form-label">验证码</label>

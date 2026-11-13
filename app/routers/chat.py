@@ -2290,7 +2290,6 @@ async def _qa_event_stream_inner(
         query_analysis, plan = await analyze_query(
             query,
             include_web=include_web,
-            research_direction=current_user.research_direction,
             document_ids=document_ids,
             previous_messages=previous_messages,
         )

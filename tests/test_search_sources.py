@@ -190,7 +190,7 @@ class TestWeakSourceMarking:
 
 class TestPubmedWiring:
     @pytest.mark.asyncio
-    async def test_medical_direction_queries_pubmed_structured_api(self):
+    async def test_pubmed_disabled_by_default(self):
         pubmed_paper = {
             "source": "pubmed",
             "paper_id": "34567890",
@@ -215,10 +215,11 @@ class TestPubmedWiring:
                 only_top_venues=False,
             )
 
-        mock_pubmed.assert_awaited_once()
-        assert [p["paper_id"] for p in result["papers"]] == ["34567890"]
+        # 领域无关后 PubMed 默认关闭：即使 sources 显式包含也不调用
+        mock_pubmed.assert_not_awaited()
+        assert result["papers"] == []
         statuses = {item["id"]: item["status"] for item in result["source_statuses"]}
-        assert statuses["pubmed"] == "searched"
+        assert "pubmed" not in statuses
 
     @pytest.mark.asyncio
     async def test_non_medical_direction_skips_pubmed(self):

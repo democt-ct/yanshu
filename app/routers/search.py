@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.constants import RESEARCH_DIRECTIONS, TOP_VENUES
+from app.constants import TOP_VENUES
 from app.constants_questions import get_random_hot_searches
 from app.database import get_db
 from app.dependencies import get_current_user
@@ -22,7 +22,6 @@ from app.templating import templates
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/search", tags=["search"])
-VALID_DIRECTIONS = {value for value, _ in RESEARCH_DIRECTIONS}
 
 
 async def _bookmarked_ids(db: AsyncSession, user_id: object) -> set[str]:
@@ -33,28 +32,18 @@ async def _bookmarked_ids(db: AsyncSession, user_id: object) -> set[str]:
 @router.get("", response_class=HTMLResponse)
 async def search_page(
     request: Request,
-    direction: str | None = Query(default=None),
+    direction: str | None = Query(default=None),  # 兼容旧链接，已忽略
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """统一学术搜索页面。"""
-    selected_direction = (
-        direction
-        if direction in VALID_DIRECTIONS
-        else (current_user.research_direction or "")
-    )
+    """统一学术搜索页面（领域无关）。"""
     return templates.TemplateResponse(
         request,
         "search/index.html",
         {
             "user": current_user,
-            "directions": RESEARCH_DIRECTIONS,
-            "default_direction": current_user.research_direction or "",
-            "selected_direction": selected_direction,
             "top_venues": TOP_VENUES,
             "source_registry": search_service.get_navigation_source_registry(),
-            "hot_searches": get_random_hot_searches(
-                current_user.research_direction or "object_detection", count=6
-            ),
+            "hot_searches": get_random_hot_searches("general", count=6),
         },
     )
 
@@ -84,7 +73,7 @@ async def _academic_results(
     result = await search_service.search_academic(
         q,
         limit,
-        direction=direction if direction in VALID_DIRECTIONS else None,
+        direction=None,  # 领域无关：不再按方向筛选来源
         only_top_venues=only_top_venues,
         sources=sources,
         search_mode=search_mode,
@@ -180,9 +169,7 @@ async def top_search_page(
     current_user: User = Depends(get_current_user),
 ) -> RedirectResponse:
     """跳转至统一搜索并预置顶刊筛选。"""
-    direction = current_user.research_direction or ""
-    suffix = f"&direction={direction}" if direction else ""
-    return RedirectResponse(url=f"/search?only_top_venues=true{suffix}", status_code=307)
+    return RedirectResponse(url="/search?only_top_venues=true", status_code=307)
 
 
 @router.get("/top/api")
