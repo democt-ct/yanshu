@@ -1493,7 +1493,8 @@ document.addEventListener('DOMContentLoaded', function () {
             var role = contentEl.getAttribute('data-role');
             var rawText = contentEl.textContent;
             if (role === 'assistant') {
-                contentEl.innerHTML = renderMarkdown(rawText);
+                // 末尾补空行：否则最后一个块会被当作流式预览块，不解析 Markdown（链接会露原文）
+                contentEl.innerHTML = renderMarkdown(rawText + '\n\n');
                 highlightCode(msg);
                 renderMathIn(contentEl);
                 markLeadParagraph(contentEl);

@@ -1,4 +1,4 @@
-// 实验室管理系统 - 全局前端脚本
+// 研枢 - 全局前端脚本
 
 document.addEventListener("DOMContentLoaded", function () {
     // 侧边栏切换

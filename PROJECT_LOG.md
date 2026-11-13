@@ -3050,3 +3050,16 @@ pytest
 - **只动应用服务**：`--no-deps` 重建 app/celery-worker/celery-beat，再确保 sandbox 运行；不触碰 caddy/postgres/redis/searxng；
 - **幂等 + 日志**：LOCAL==REMOTE 直接退出；日志超 5MB 截断。
 - **验证**：推送文档提交后等待 cron 触发——22:55 自动完成 `51200f3 → b3b30cd` 部署（日志含 deploy/done 两行），Caddyfile 本地改动保留（`M Caddyfile`），app/celery 重建后 healthy，sandbox 保持运行，域名登录页 200。
+
+---
+
+## 2026-11-13 GitHub 门面（第一步）：产品定名"研枢" + README 重写 + 真实截图 + 品牌替换
+
+用户拍板产品名"研枢"（界面左上角/标题/README）。本轮完成仓库门面第一版：
+
+- **品牌替换**（仅展示层）：`APP_NAME` 默认与 .env/.env.example 改为"研枢"；首页文案、前端注释同步；容器/数据库/包名不动。
+- **README 重写**：定位改为"课题组 AI 科研助手"；新增徽章、5 张真实截图（问答/工作模式/仪表盘/观测/文献库）、Mermaid 架构图、核心能力（两类模式、检索与知识沉淀、会话记忆、工程化安全）、技术栈、快速开始、测试（927 passed）、目录结构、文档导航、部署与许可证。
+- **截图**：用研枢品牌与全新会话实拍（问答含来源块；工作模式含轨迹/结论/产物卡；观测页 65 条运行记录）。
+- **顺带修复**：历史消息最后一段被当"流式预览块"导致 Markdown 不解析（链接露原文）——`renderHistory` 渲染前补空行；修复后同消息 2 个链接正常渲染。
+- **LICENSE**：新增 MIT（README 此前已声明 MIT）。
+- **验证**：全量 **927 passed / 1 skipped**，ruff 全过；页面无 JS 错误。

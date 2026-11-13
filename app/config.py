@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     )
 
     # 应用
-    app_name: str = Field(default="LabManagement", alias="APP_NAME")
+    app_name: str = Field(default="研枢", alias="APP_NAME")
     app_environment: str = Field(default="development", alias="APP_ENV")
     secret_key: str = Field(default="change-me", alias="SECRET_KEY")
     debug: bool = Field(default=False, alias="DEBUG")
