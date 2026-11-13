@@ -25,7 +25,10 @@ MAX_CODE_CHARS = 20000
 MAX_OUTPUT_CHARS = 32768
 MAX_ARTIFACTS = 5
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
-ARTIFACT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".csv", ".json", ".txt", ".md", ".pptx"}
+ARTIFACT_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".csv", ".json", ".txt", ".md",
+    ".pptx", ".docx", ".xlsx", ".pdf",
+}
 DEFAULT_TIMEOUT_S = 20
 MAX_TIMEOUT_S = 30
 # RLIMIT_AS 限的是虚拟地址空间：numpy/matplotlib 导入时 VSZ 即可超过 400MB
@@ -42,6 +45,11 @@ EXPECTED_TOKEN = os.environ.get("SANDBOX_TOKEN", "")
 
 class ExecuteRequest(BaseModel):
     code: str = Field(min_length=1, max_length=MAX_CODE_CHARS)
+    timeout_s: int = Field(default=DEFAULT_TIMEOUT_S, ge=1, le=MAX_TIMEOUT_S)
+
+
+class ShellRequest(BaseModel):
+    command: str = Field(min_length=1, max_length=MAX_CODE_CHARS)
     timeout_s: int = Field(default=DEFAULT_TIMEOUT_S, ge=1, le=MAX_TIMEOUT_S)
 
 
@@ -85,10 +93,13 @@ def _clip(text: str) -> str:
     return text[:MAX_OUTPUT_CHARS] + "\n...[output truncated]"
 
 
-def _collect_artifacts(workdir: Path) -> list[ArtifactOut]:
+def _collect_artifacts(
+    workdir: Path, skip_names: set[str] | None = None
+) -> list[ArtifactOut]:
+    skip = skip_names or {"script.py"}
     artifacts: list[ArtifactOut] = []
     for path in sorted(workdir.iterdir()):
-        if path.name == "script.py" or not path.is_file():
+        if path.name in skip or not path.is_file():
             continue
         if path.suffix.lower() not in ARTIFACT_EXTENSIONS:
             continue
@@ -107,18 +118,19 @@ def _collect_artifacts(workdir: Path) -> list[ArtifactOut]:
     return artifacts
 
 
-def execute_code(code: str, timeout_s: int) -> ExecuteResponse:
-    """执行一段 Python 代码并收集输出与产物（核心逻辑，便于独立测试）。"""
+def _execute_command(
+    argv: list[str], timeout_s: int, *, skip_names: set[str] | None = None
+) -> ExecuteResponse:
+    """在临时工作目录执行命令并收集输出与产物（python / shell 共用）。"""
     import time
 
-    WORK_ROOT.mkdir(parents=True, exist_ok=True)  # tmpfs 挂载点幂等创建
+    WORK_ROOT.mkdir(parents=True, exist_ok=True)
     workdir = Path(tempfile.mkdtemp(prefix="run-", dir=str(WORK_ROOT)))
-    script = workdir / "script.py"
-    script.write_text(code, encoding="utf-8")
+    skip_names = skip_names or set()
 
     started = time.perf_counter()
     process = subprocess.Popen(
-        ["python", "-I", str(script)],
+        argv,
         cwd=str(workdir),
         env=_child_env(),
         stdout=subprocess.PIPE,
@@ -133,7 +145,6 @@ def execute_code(code: str, timeout_s: int) -> ExecuteResponse:
         exit_code: int | None = process.returncode
     except subprocess.TimeoutExpired:
         timed_out = True
-        # 杀整个进程组：用户代码 fork 的子进程一并回收
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
@@ -143,9 +154,11 @@ def execute_code(code: str, timeout_s: int) -> ExecuteResponse:
 
     duration_ms = int((time.perf_counter() - started) * 1000)
     try:
-        artifacts = _collect_artifacts(workdir)
+        artifacts = _collect_artifacts(
+            workdir, skip_names=skip_names
+        )
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)  # 即弃
+        shutil.rmtree(workdir, ignore_errors=True)
 
     return ExecuteResponse(
         exit_code=exit_code,
@@ -155,6 +168,21 @@ def execute_code(code: str, timeout_s: int) -> ExecuteResponse:
         duration_ms=duration_ms,
         artifacts=artifacts,
     )
+
+
+def execute_code(code: str, timeout_s: int) -> ExecuteResponse:
+    """执行一段 Python 代码并收集输出与产物（核心逻辑，便于独立测试）。"""
+    WORK_ROOT.mkdir(parents=True, exist_ok=True)  # tmpfs 挂载点幂等创建
+    workdir = Path(tempfile.mkdtemp(prefix="run-", dir=str(WORK_ROOT)))
+    script = workdir / "script.py"
+    script.write_text(code, encoding="utf-8")
+    try:
+        return _execute_command(
+            ["python", "-I", str(script)], timeout_s, skip_names={"script.py"}
+        )
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
 
 
 @app.get("/health")
@@ -170,3 +198,16 @@ async def execute(
     if not EXPECTED_TOKEN or x_sandbox_token != EXPECTED_TOKEN:
         raise HTTPException(status_code=401, detail="unauthorized")
     return execute_code(request.code, request.timeout_s)
+
+
+@app.post("/shell", response_model=ExecuteResponse)
+def shell(
+    payload: ShellRequest,
+    x_sandbox_token: str = Header(default=""),
+) -> ExecuteResponse:
+    """在受限沙箱内执行 shell 命令（bash -lc），产物与输出规则同 /execute。"""
+    if not EXPECTED_TOKEN or x_sandbox_token != EXPECTED_TOKEN:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    return _execute_command(
+        ["bash", "-lc", payload.command], payload.timeout_s
+    )

@@ -1746,7 +1746,7 @@ def test_agent_stream_emits_confirm_frames_and_pause(monkeypatch):
         # 模拟循环内确认流程：拒绝 → 工具失败步
         assert await kwargs["before_tool"]("run_code", {"code": "x"}, steps_running) is False
         assert kwargs.get("pause_tracker") is not None
-        assert kwargs.get("confirm_tools") == {"run_code"}
+        assert kwargs.get("confirm_tools") == {"run_code", "run_shell"}
         done_step = {**steps_running, "status": "failed", "ok": False, "elapsed_ms": 0}
         if kwargs.get("on_step"):
             await kwargs["on_step"]([done_step])

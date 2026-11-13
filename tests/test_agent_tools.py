@@ -64,6 +64,9 @@ def test_to_openai_tools_schema_shape():
         "list_documents",
         "read_document",
         "run_code",
+        "run_shell",
+        "fetch_web_page",
+        "analyze_image",
         "export_citation",
         "read_artifact",
         "save_to_library",
@@ -736,3 +739,144 @@ async def test_ask_user_requires_options():
     # 缺必填参数走 execute_tool 层校验：wrapper 直接 False
     assert outcome["ok"] is False
     assert "options" in outcome["error"]
+
+
+# 新增工具：run_shell / fetch_web_page / analyze_image
+def _llm_settings(upload_dir=None, **overrides):
+    settings = MagicMock()
+    settings.llm_api_key = "test-" + "key"
+    settings.llm_base_url = "http://llm.test/v1"
+    settings.llm_model = "test-model"
+    settings.vision_base_url = None
+    settings.vision_api_key = None
+    settings.vision_model = "vision-test"
+    settings.upload_dir = upload_dir or "/tmp/uploads"
+    settings.sandbox_url = "http://sandbox.test:8001"
+    settings.sandbox_token = "tok-" + "test"
+    for key, value in overrides.items():
+        setattr(settings, key, value)
+    return settings
+
+
+@pytest.mark.asyncio
+async def test_run_shell_calls_sandbox_endpoint(tmp_path, monkeypatch):
+    from app.services import agent_tools
+
+    ctx = _ctx()
+    settings = _llm_settings(upload_dir=str(tmp_path))
+    monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(return_value=_sandbox_response(stdout="hi"))
+
+    with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
+        out = await execute_tool(
+            "run_shell", {"command": "echo hi", "timeout_s": 10}, ctx
+        )
+
+    assert out["ok"] is True
+    assert out["result"]["stdout"] == "hi"
+    assert client.post.call_args.args[0].endswith("/shell")
+    assert client.post.call_args.kwargs["json"]["command"] == "echo hi"
+
+
+@pytest.mark.asyncio
+async def test_fetch_web_page_rejects_private_hosts():
+    out = await execute_tool(
+        "fetch_web_page", {"url": "http://127.0.0.1:8000/secret"}, _ctx()
+    )
+    assert out["ok"] is True
+    assert out["result"]["ok"] is False
+    assert "内网" in out["result"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_web_page_extracts_text(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))
+        ],
+    )
+    html = "<html><head><title>示例页</title></head><body><p>正文内容在这里。</p></body></html>"
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.text = html
+    resp.headers = {}
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.get = AsyncMock(return_value=resp)
+
+    with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
+        out = await execute_tool(
+            "fetch_web_page", {"url": "https://example.com/a", "max_chars": 2000}, _ctx()
+        )
+
+    result = out["result"]
+    assert result["ok"] is True
+    assert "正文内容" in result["content"]
+    assert result["title"] == "示例页"
+
+
+@pytest.mark.asyncio
+async def test_analyze_image_requires_source():
+    out = await execute_tool("analyze_image", {}, _ctx())
+    assert out["ok"] is True
+    assert out["result"]["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_analyze_image_artifact_uses_chat_model(tmp_path, monkeypatch):
+    import base64 as b64
+    from pathlib import Path
+
+    from app.services import agent_tools
+
+    ctx = _ctx()
+    run_dir = Path(tmp_path) / "sandbox" / str(ctx.user_id) / "run1"
+    run_dir.mkdir(parents=True)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    (run_dir / "chart.png").write_bytes(png)
+
+    settings = _llm_settings(upload_dir=str(tmp_path))
+    monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
+
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {"choices": [{"message": {"content": "红色"}}]}
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(return_value=resp)
+
+    url = f"/agent/artifacts/{ctx.user_id}/run1/chart.png"
+    with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
+        out = await execute_tool(
+            "analyze_image", {"artifact_url": url, "question": "什么颜色"}, ctx
+        )
+
+    result = out["result"]
+    assert result["ok"] is True
+    assert result["description"] == "红色"
+    assert result["model"] == "test-model"
+    assert b64.b64encode(png).decode() in client.post.call_args.kwargs["json"]["messages"][0]["content"][1]["image_url"]["url"]
+
+
+def test_agent_artifacts_collects_shell_outputs():
+    from app.routers.chat import _agent_artifacts_from_tool_results
+
+    art = {"filename": "files.txt", "size_bytes": 6, "url": "/agent/artifacts/u/r/files.txt"}
+    collected = _agent_artifacts_from_tool_results(
+        [
+            {"tool": "run_shell", "result": {"artifacts": [art]}},
+            {"tool": "run_code", "result": {"artifacts": [art]}},  # 去重
+            {"tool": "search_knowledge", "result": {"artifacts": [art]}},
+        ]
+    )
+    assert len(collected) == 1
+    assert collected[0]["filename"] == "files.txt"

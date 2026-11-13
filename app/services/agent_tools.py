@@ -114,6 +114,9 @@ CHAT_AGENT_TOOLS = [
     "read_document",
     "save_note",
     "run_code",
+    "run_shell",
+    "fetch_web_page",
+    "analyze_image",
     "export_citation",
     "read_artifact",
     "save_to_library",
@@ -625,6 +628,248 @@ async def _run_code(ctx: ToolContext, code: str, timeout_s: int = 20) -> dict[st
     return result
 
 
+async def _run_shell(
+    ctx: ToolContext, command: str, timeout_s: int = 20
+) -> dict[str, Any]:
+    """在隔离沙箱执行 shell 命令（bash -lc），限额与产物回收同 run_code。"""
+    settings = get_settings()
+    if not settings.sandbox_token:
+        raise RuntimeError("代码沙箱未配置（SANDBOX_TOKEN 为空），无法执行命令")
+    timeout_s = max(1, min(int(timeout_s), 25))
+    try:
+        async with httpx.AsyncClient(timeout=float(timeout_s) + 10) as client:
+            resp = await client.post(
+                f"{settings.sandbox_url}/shell",
+                headers={"X-Sandbox-Token": settings.sandbox_token},
+                json={"command": command, "timeout_s": timeout_s},
+            )
+    except httpx.HTTPError as exc:
+        raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
+    if resp.status_code != 200:
+        raise RuntimeError(f"沙箱服务返回 HTTP {resp.status_code}")
+    data = resp.json()
+    artifacts = _save_artifacts(ctx.user_id, data.get("artifacts") or [])
+    result: dict[str, Any] = {
+        "exit_code": data.get("exit_code"),
+        "timed_out": data.get("timed_out", False),
+        "stdout": _clip(data.get("stdout"), 4000),
+        "duration_ms": data.get("duration_ms"),
+        "artifacts": artifacts,
+    }
+    if data.get("stderr"):
+        result["stderr"] = _clip(data.get("stderr"), 2000)
+    if result["timed_out"]:
+        result["error"] = f"命令执行超过 {timeout_s}s 被终止"
+    elif data.get("exit_code") not in (0, None):
+        result["error"] = "命令执行失败（非零退出码），stderr 见上"
+    return result
+
+
+async def _fetch_web_page(
+    ctx: ToolContext, url: str, max_chars: int = 6000
+) -> dict[str, Any]:
+    """抓取公网网页并提取正文（禁内网/本机地址，正文长度受限）。"""
+    import asyncio
+    import ipaddress
+    import re as _re
+    import socket
+    from urllib.parse import urljoin, urlparse
+
+    max_chars = max(1000, min(int(max_chars), 12000))
+
+    def _host_is_public(host: str) -> bool:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError:
+            return False
+        for info in infos:
+            try:
+                ip = ipaddress.ip_address(info[4][0])
+            except ValueError:
+                return False
+            if not ip.is_global:
+                return False
+        return True
+
+    def _url_ok(target: str) -> bool:
+        parsed = urlparse(target)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        return _host_is_public(parsed.hostname)
+
+    if not await asyncio.to_thread(_url_ok, url):
+        return {"ok": False, "error": "只允许抓取公网 http(s) 页面（禁止内网/本机地址）"}
+
+    current = url
+    status_code = None
+    html = ""
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+            for _ in range(4):
+                resp = await client.get(
+                    current, headers={"User-Agent": "YanShu/1.0 (+research assistant)"}
+                )
+                status_code = resp.status_code
+                if status_code in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("location") or ""
+                    if not location:
+                        break
+                    current = urljoin(current, location)
+                    if not await asyncio.to_thread(_url_ok, current):
+                        return {"ok": False, "error": "重定向到非公网地址，已拒绝"}
+                    continue
+                html = resp.text
+                break
+    except httpx.HTTPError as exc:
+        return {"ok": False, "error": f"网页抓取失败：{type(exc).__name__}"}
+
+    if not html:
+        return {"ok": False, "error": f"页面无内容（HTTP {status_code}）"}
+
+    text = ""
+    try:
+        import trafilatura
+
+        text = trafilatura.extract(html, include_comments=False, include_tables=True) or ""
+    except Exception:
+        text = ""
+    if not text:
+        text = _re.sub(
+            r"<script[\s\S]*?</script>|<style[\s\S]*?</style>", " ", html
+        )
+        text = _re.sub(r"<[^>]+>", " ", text)
+        text = _re.sub(r"\s+", " ", text).strip()
+
+    title = ""
+    match = _re.search(r"<title[^>]*>([\s\S]*?)</title>", html, _re.I)
+    if match:
+        title = _re.sub(r"\s+", " ", match.group(1)).strip()[:200]
+
+    truncated = len(text) > max_chars
+    return {
+        "ok": True,
+        "url": url,
+        "final_url": current,
+        "status": status_code,
+        "title": title,
+        "content": text[:max_chars],
+        "truncated": truncated,
+    }
+
+
+async def _analyze_image(
+    ctx: ToolContext,
+    document_id: str | None = None,
+    artifact_url: str | None = None,
+    question: str = "",
+) -> dict[str, Any]:
+    """多模态看图：优先用对话模型（图片直传），失败回退视觉模型。"""
+    import asyncio
+    import base64 as _b64
+    from pathlib import Path as _Path
+
+    settings = get_settings()
+    path: _Path | None = None
+    source = ""
+    if document_id:
+        try:
+            doc_uuid = UUID(str(document_id))
+        except (ValueError, TypeError):
+            return {"ok": False, "error": "document_id 不合法"}
+        from sqlalchemy import select as _select
+
+        from app.models.document import Document
+
+        row = await ctx.db.execute(_select(Document).where(Document.id == doc_uuid))
+        doc = row.scalar_one_or_none()
+        if doc is None or str(doc.user_id) != str(ctx.user_id):
+            return {"ok": False, "error": "只能分析自己上传的图片"}
+        path = _Path(settings.upload_dir) / doc.file_path
+        source = f"document:{document_id}"
+    elif artifact_url:
+        parts = artifact_url.strip("/").split("/")
+        if len(parts) != 5 or parts[0] != "agent" or parts[1] != "artifacts":
+            return {"ok": False, "error": "artifact_url 格式不正确"}
+        if str(parts[2]) != str(ctx.user_id):
+            return {"ok": False, "error": "只能分析本人的产物"}
+        if not (SAFE_ARTIFACT_NAME.match(parts[3]) and SAFE_ARTIFACT_NAME.match(parts[4])):
+            return {"ok": False, "error": "路径不合法"}
+        path = (
+            _Path(settings.upload_dir)
+            / "sandbox"
+            / parts[2]
+            / parts[3]
+            / parts[4]
+        )
+        source = "artifact"
+    else:
+        return {"ok": False, "error": "需要提供 document_id 或 artifact_url"}
+
+    if not path.is_file():
+        return {"ok": False, "error": "图片文件不存在（可能尚未解析或已被清理）"}
+    suffix = path.suffix.lower()
+    mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+    if suffix not in mime_map:
+        return {"ok": False, "error": "仅支持 png/jpg/jpeg 图片"}
+    raw = path.read_bytes()
+    if len(raw) > 6 * 1024 * 1024:
+        return {"ok": False, "error": "图片超过 6MB，请压缩后再试"}
+
+    prompt = (question or "描述这张图片的内容；如果是科研图表，说明图表类型、坐标轴/图例与主要结论。").strip()[:1000]
+    b64 = _b64.b64encode(raw).decode("ascii")
+    payload = {
+        "model": settings.llm_model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime_map[suffix]};base64,{b64}"},
+                    },
+                ],
+            }
+        ],
+        "max_tokens": 1600,
+        "temperature": 0.2,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=90) as client:
+            resp = await client.post(
+                f"{settings.llm_base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+                json=payload,
+            )
+        if resp.status_code == 200:
+            content = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+            if content:
+                return {
+                    "ok": True,
+                    "description": content[:4000],
+                    "model": settings.llm_model,
+                    "source": source,
+                }
+    except Exception:
+        logger.warning("chat-model vision failed", exc_info=True)
+
+    # 回退：专用视觉模型（VISION_*，解析管线在用的那个）
+    if settings.vision_base_url and settings.vision_api_key:
+        from app.services.document_parser import _call_vision_model
+
+        text = await asyncio.to_thread(
+            _call_vision_model, raw, mime_map[suffix], prompt, max_tokens=1200
+        )
+        if text:
+            return {
+                "ok": True,
+                "description": text[:4000],
+                "model": settings.vision_model,
+                "source": source,
+            }
+    return {"ok": False, "error": "看图失败：对话模型与视觉模型均未返回内容"}
+
+
 # ---------------------------------------------------------------------------
 # 注册表与执行入口
 # ---------------------------------------------------------------------------
@@ -790,6 +1035,67 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         timeout=RUN_CODE_TOOL_TIMEOUT,
         required=["code"],
         idempotent=False,
+    ),
+    "run_shell": ToolSpec(
+        name="run_shell",
+        description=(
+            "在隔离沙箱中执行 shell 命令（bash -lc；断网、只读文件系统、512MB 内存、单次≤25s）。"
+            "适合列目录/处理已有文件/运行简单命令；生成的文件写到当前目录即可被回收为产物。"
+            "无网络，不能安装软件；执行前需要用户确认。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "完整 shell 命令"},
+                "timeout_s": {
+                    "type": "integer",
+                    "description": "执行超时秒数，默认 20，最大 25",
+                },
+            },
+        },
+        handler=_run_shell,
+        timeout=60.0,
+        required=["command"],
+        idempotent=False,
+    ),
+    "fetch_web_page": ToolSpec(
+        name="fetch_web_page",
+        description=(
+            "抓取一个公网网页并提取正文（仅 http/https，禁内网/本机地址，正文≤6000字）。"
+            "用于阅读论文页面、项目主页、文档等；付费墙/登录页通常拿不到正文。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "网页地址"},
+                "max_chars": {
+                    "type": "integer",
+                    "description": "正文最大字符数，默认 6000，最大 12000",
+                },
+            },
+        },
+        handler=_fetch_web_page,
+        timeout=30.0,
+        required=["url"],
+        idempotent=True,
+    ),
+    "analyze_image": ToolSpec(
+        name="analyze_image",
+        description=(
+            "让多模态模型看图并回答：传入自己上传的图片 document_id 或图片产物 artifact_url，"
+            "可指定 question（如“这张图的趋势是什么”“表格第三行是什么”）。"
+            "适合实验图、截图、图表；PDF 正文请用 read_document。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "document_id": {"type": "string", "description": "图片型文献的 ID"},
+                "artifact_url": {"type": "string", "description": "图片产物的下载地址"},
+                "question": {"type": "string", "description": "想从图里了解什么"},
+            },
+        },
+        handler=_analyze_image,
+        timeout=90.0,
     ),
     "export_citation": ToolSpec(
         name="export_citation",

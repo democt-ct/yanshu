@@ -3099,3 +3099,18 @@ pytest
 - **工具名英文**：历史轨迹（messages.html）与观测页工具阶段改为显示英文原名（search_knowledge / run_code …），业务阶段（规划/检索/生成等）仍中文；移除 chat.py 的 tool_labels 上下文与导入。
 - **测试稳定性根治**：`DB_NULL_POOL`（默认 false）——测试环境禁用连接池（NullPool），消除 asyncpg 连接跨事件循环导致的偶发 `test_qa_runs::test_detail_page` 失败；conftest 打开该开关并清理过时的 AGENT_RUNTIME 设置。
 - **验证**：全量连续两轮 **943 passed / 1 skipped**，ruff 全过。
+
+---
+
+## 2026-11-13 能力补齐（第四点清单）：Word/Excel、shell、网页抓取、看图
+
+用户要求把"做不到清单"补齐。核实结论：**对话模型 MiniMax-M3.1-Flash 本身多模态**（实测发红色图片回答"红色"），因此看图直接用对话模型，无需另配视觉模型（视觉模型仅作回退）。
+
+- **沙箱扩展**（`sandbox/`）：依赖加 python-docx + openpyxl；产物白名单加 .docx/.xlsx/.pdf；新增 `/shell` 端点（bash -lc，与 Python 执行共享限额：断网、只读、RLIMIT、25s 上限、产物回收）。本地镜像已重建，实测 `echo` 与 docx/xlsx 产物均通过。
+- **新工具 3 个**（`agent_tools`，工作模式白名单 12→15）：
+  - `run_shell`：沙箱 shell 命令，**执行前确认**（与 run_code 同机制，按工具分别记忆决定）；
+  - `fetch_web_page`：公网网页抓取 + 正文提取（trafilatura），禁内网/本机地址，正文≤6000 字；
+  - `analyze_image`：传 document_id 或 artifact_url，对话模型直读图片（失败回退 VISION_*）。
+- **产物卡**：收集逻辑从"仅 run_code"扩展为 run_code + run_shell。
+- **验证**：新增 6 项工具测试（shell 端点/内网拒绝/正文提取/看图/产物去重）；全量 **949 passed / 1 skipped**，ruff 全过；GUI E2E：生成 report.docx（36KB 产物卡）+ run_shell 执行 `echo/ls`（files.txt 产物卡），无 JS 报错。
+- 说明：长任务上限仍为 300s（`AGENT_TOTAL_BUDGET_S` 可调）；真正的"小时级后台任务"需异步任务化，列入后续。

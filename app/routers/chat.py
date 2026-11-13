@@ -1446,11 +1446,11 @@ def _agent_tool_trace_payload(step: dict[str, Any]) -> dict[str, Any]:
 def _agent_artifacts_from_tool_results(
     tool_results: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """收集 run_code 产物（沙箱落盘后带本人鉴权下载 URL），供聊天流渲染下载卡。"""
+    """收集代码/命令产物（沙箱落盘后带本人鉴权下载 URL），供聊天流渲染下载卡。"""
     artifacts: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in tool_results:
-        if str(item.get("tool") or "") != "run_code":
+        if str(item.get("tool") or "") not in ("run_code", "run_shell"):
             continue
         payload = item.get("result")
         if not isinstance(payload, dict):
@@ -1768,13 +1768,15 @@ async def _agent_event_stream(
             return {"ok": True, "result": {"user_reply": answer}}
 
         async def before_tool(name: str, arguments: dict[str, Any], step: dict[str, Any]) -> bool:
-            if name != "run_code":
+            if name not in ("run_code", "run_shell"):
                 return True
+            kind = "代码" if name == "run_code" else "命令"
+            decision_key = f"{effective_request_id}:{name}"
             idx = step.get("idx") or 0
             confirm_key = f"{effective_request_id}:{idx}"
             # 请求级决定记忆：首次询问后，同请求内不再重复打扰
             gate = get_tool_gate()
-            decision = gate.get_run_code_decision(effective_request_id)
+            decision = gate.get_run_code_decision(decision_key)
             if decision == "allowed":
                 frame = _trace_event(
                     trace,
@@ -1782,7 +1784,7 @@ async def _agent_event_stream(
                         "phase": "agent",
                         "step": f"confirm:{idx}",
                         "status": "ok",
-                        "detail": "本次请求已允许过代码执行，自动放行",
+                        "detail": f"本次请求已允许过{kind}执行，自动放行",
                         "meta": {"idx": idx},
                     },
                     trace_enabled,
@@ -1797,7 +1799,7 @@ async def _agent_event_stream(
                         "phase": "agent",
                         "step": f"confirm:{idx}",
                         "status": "failed",
-                        "detail": "此前代码执行未获确认，已自动跳过",
+                        "detail": f"此前{kind}执行未获确认，已自动跳过",
                         "meta": {"idx": idx},
                     },
                     trace_enabled,
@@ -1811,7 +1813,7 @@ async def _agent_event_stream(
                     "phase": "agent",
                     "step": f"confirm:{idx}",
                     "status": "running",
-                    "detail": "请求执行代码（生成产物），等待你的确认",
+                    "detail": f"请求执行{kind}，等待你的确认",
                     "meta": {
                         "tool": name,
                         "args_summary": str(step.get("args_summary") or "")[:140],
@@ -1827,7 +1829,7 @@ async def _agent_event_stream(
                 confirm_key, timeout_s=settings.agent_confirm_timeout_s
             )
             gate.set_run_code_decision(
-                effective_request_id, "allowed" if allowed else "denied"
+                decision_key, "allowed" if allowed else "denied"
             )
             paused = time.perf_counter() - t0
             pause_tracker["total"] += paused
@@ -1868,7 +1870,7 @@ async def _agent_event_stream(
                     total_budget_s=preset_budget_s,
                     on_step=on_step,
                     before_tool=before_tool,
-                    confirm_tools={"run_code"},
+                    confirm_tools={"run_code", "run_shell"},
                     pause_tracker=pause_tracker,
                     artifact_verifier=_verify_agent_artifacts,
                     interactive_tools={"ask_user": ask_user_hook},
