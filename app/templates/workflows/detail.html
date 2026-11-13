@@ -1,0 +1,214 @@
+{% extends "base.html" %}
+
+{% block title %}{{ definition.name if definition else run.workflow_key }} · 运行详情 - {{ app_name }}{% endblock %}
+
+{% block extra_head %}
+<script src="/static/vendor/marked/marked.min.js"></script>
+<script src="/static/vendor/dompurify/purify.min.js"></script>
+<style>
+    .wf-node { border-left: 4px solid #dee2e6; }
+    .wf-node.status-running { border-left-color: #0d6efd; }
+    .wf-node.status-ok { border-left-color: #198754; }
+    .wf-node.status-failed { border-left-color: #dc3545; }
+    .wf-node pre { max-height: 280px; overflow: auto; white-space: pre-wrap; }
+    .wf-md table { width: 100%; }
+</style>
+{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('工作流运行', [('工作流', '/workflows'), (run.workflow_key, '/workflows')]) }}
+{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start mb-3 gap-2">
+    <div>
+        <h4 class="mb-1">{{ definition.name if definition else run.workflow_key }}</h4>
+        <div class="text-muted small">
+            运行 ID：<span class="font-monospace">{{ run.id }}</span>
+            {% if run.started_at %} · 开始 {{ run.started_at.strftime('%m-%d %H:%M:%S') }}{% endif %}
+            {% if run.finished_at %} · 结束 {{ run.finished_at.strftime('%m-%d %H:%M:%S') }}{% endif %}
+        </div>
+    </div>
+    <div class="d-flex align-items-center gap-2">
+        <span id="run-status" class="badge fs-6
+            {% if run.status == 'succeeded' %}text-bg-success{% elif run.status == 'failed' %}text-bg-danger{% elif run.status == 'running' %}text-bg-primary{% elif run.status == 'canceled' %}text-bg-secondary{% else %}text-bg-light{% endif %}">
+            {{ status_labels.get(run.status, run.status) }}
+        </span>
+        <button id="btn-cancel" class="btn btn-sm btn-outline-danger
+            {% if run.status not in ('pending', 'running') %}d-none{% endif %}">取消</button>
+        <button id="btn-resume" class="btn btn-sm btn-outline-primary
+            {% if run.status not in ('failed', 'canceled') %}d-none{% endif %}">断点续跑</button>
+    </div>
+</div>
+
+<div id="run-error" class="alert alert-danger {% if not run.error %}d-none{% endif %}">{{ run.error or '' }}</div>
+
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-header bg-white border-0 py-3">
+        <h6 class="mb-0"><i class="bi bi-list-check me-2"></i>节点</h6>
+    </div>
+    <div class="card-body pt-0">
+        {% for step in steps %}
+        {% set node_type = node_types.get(step.node_id, '') %}
+        <div class="wf-node status-{{ step.status }} bg-white border rounded-3 p-3 mb-3" id="node-{{ step.node_id }}">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div>
+                    <span class="fw-semibold">{{ loop.index }}. {{ node_labels.get(step.node_id, step.node_id) }}</span>
+                    <span class="text-muted small ms-2">{{ step.node_id }} · {{ node_type }}</span>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <span class="small text-muted" id="attempts-{{ step.node_id }}">
+                        {% if step.attempts %}尝试 {{ step.attempts }} 次{% endif %}
+                    </span>
+                    <span class="badge node-status
+                        {% if step.status == 'ok' %}text-bg-success{% elif step.status == 'failed' %}text-bg-danger{% elif step.status == 'running' %}text-bg-primary{% elif step.status == 'skipped' %}text-bg-secondary{% else %}text-bg-light{% endif %}"
+                        id="status-{{ step.node_id }}">
+                        {{ node_status_labels.get(step.status, step.status) }}
+                    </span>
+                </div>
+            </div>
+            <div class="text-danger small mt-2 {% if not step.error %}d-none{% endif %}"
+                 id="error-{{ step.node_id }}">{{ step.error or '' }}</div>
+            {% if node_type == 'confirm' %}
+            <div class="mt-2 confirm-actions {% if step.status != 'running' %}d-none{% endif %}"
+                 id="confirm-{{ step.node_id }}">
+                <button class="btn btn-sm btn-success wf-confirm" data-node="{{ step.node_id }}" data-allow="true">
+                    <i class="bi bi-check2 me-1"></i>允许继续
+                </button>
+                <button class="btn btn-sm btn-outline-danger wf-confirm" data-node="{{ step.node_id }}" data-allow="false">
+                    拒绝
+                </button>
+            </div>
+            {% endif %}
+            <pre class="bg-light rounded p-2 mt-2 mb-0 small {% if not step.output %}d-none{% endif %}"
+                 id="output-{{ step.node_id }}">{% if step.output %}{{ step.output | tojson(indent=2) }}{% endif %}</pre>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<div class="card border-0 shadow-sm" id="final-card" {% if not (run.context or {}).get('nodes', {}).get('write') %}style="display:none"{% endif %}>
+    <div class="card-header bg-white border-0 py-3">
+        <h6 class="mb-0"><i class="bi bi-file-earmark-text me-2"></i>最终结果</h6>
+    </div>
+    <div class="card-body">
+        <div class="wf-md" id="final-output"></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+const runId = "{{ run.id }}";
+const terminal = new Set(["succeeded", "failed", "canceled"]);
+const statusClasses = {
+    pending: "text-bg-light", running: "text-bg-primary", succeeded: "text-bg-success",
+    failed: "text-bg-danger", canceled: "text-bg-secondary",
+};
+const nodeStatusClasses = {
+    pending: "text-bg-light", running: "text-bg-primary", ok: "text-bg-success",
+    failed: "text-bg-danger", skipped: "text-bg-secondary",
+};
+
+function setBadge(el, text, cls) {
+    el.textContent = text;
+    el.className = "badge " + cls;
+}
+
+function updateRun(run) {
+    const badge = document.getElementById("run-status");
+    badge.textContent = run.status_label;
+    badge.className = "badge fs-6 " + (statusClasses[run.status] || "text-bg-light");
+
+    const errorEl = document.getElementById("run-error");
+    if (run.error) {
+        errorEl.textContent = run.error;
+        errorEl.classList.remove("d-none");
+    } else {
+        errorEl.classList.add("d-none");
+    }
+    document.getElementById("btn-cancel").classList.toggle("d-none", terminal.has(run.status));
+    document.getElementById("btn-resume").classList.toggle(
+        "d-none", !(run.status === "failed" || run.status === "canceled")
+    );
+    const writeNode = (run.context || {}).nodes || {};
+    if (writeNode.write && writeNode.write.text) {
+        document.getElementById("final-card").style.display = "";
+        document.getElementById("final-output").innerHTML =
+            DOMPurify.sanitize(marked.parse(writeNode.write.text));
+    }
+}
+
+function updateStep(step) {
+    const node = document.getElementById("node-" + step.node_id);
+    if (!node) return;
+    node.className = node.className.replace(/status-\w+/g, "status-" + step.status);
+    const badge = document.getElementById("status-" + step.node_id);
+    setBadge(badge, step.status_label, nodeStatusClasses[step.status] || "text-bg-light");
+
+    const attempts = document.getElementById("attempts-" + step.node_id);
+    attempts.textContent = step.attempts ? "尝试 " + step.attempts + " 次" : "";
+
+    const errorEl = document.getElementById("error-" + step.node_id);
+    if (step.error) {
+        errorEl.textContent = step.error;
+        errorEl.classList.remove("d-none");
+    } else {
+        errorEl.classList.add("d-none");
+    }
+
+    const outputEl = document.getElementById("output-" + step.node_id);
+    if (step.output) {
+        outputEl.textContent = JSON.stringify(step.output, null, 2);
+        outputEl.classList.remove("d-none");
+    } else {
+        outputEl.classList.add("d-none");
+    }
+
+    const confirmEl = document.getElementById("confirm-" + step.node_id);
+    if (confirmEl) {
+        confirmEl.classList.toggle("d-none", step.status !== "running");
+    }
+}
+
+function connect() {
+    const source = new EventSource("/workflows/runs/" + runId + "/stream");
+    source.onmessage = function (event) {
+        if (event.data === "[DONE]") {
+            source.close();
+            return;
+        }
+        if (event.data.startsWith("[ERROR]")) {
+            source.close();
+            return;
+        }
+        const data = JSON.parse(event.data);
+        updateRun(data.run);
+        data.steps.forEach(updateStep);
+    };
+    source.onerror = function () {
+        source.close();
+        setTimeout(connect, 2000);
+    };
+}
+
+document.getElementById("btn-cancel").addEventListener("click", async function () {
+    await fetch("/workflows/runs/" + runId + "/cancel", {method: "POST"});
+});
+document.getElementById("btn-resume").addEventListener("click", async function () {
+    await fetch("/workflows/runs/" + runId + "/resume", {method: "POST"});
+});
+document.querySelectorAll(".wf-confirm").forEach(function (btn) {
+    btn.addEventListener("click", async function () {
+        await fetch("/workflows/runs/" + runId + "/confirm", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({node_id: btn.dataset.node, allow: btn.dataset.allow === "true"}),
+        });
+    });
+});
+
+connect();
+</script>
+{% endblock %}

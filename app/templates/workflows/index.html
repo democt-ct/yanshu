@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+
+{% block title %}工作流 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('工作流', [('工作流', '/workflows')]) }}
+{% endblock %}
+
+{% block content %}
+<div class="row g-4">
+    <div class="col-lg-5">
+        <div class="card border-0 shadow-sm mb-4">
+            <div class="card-header bg-white border-0 py-3">
+                <h5 class="mb-0"><i class="bi bi-diagram-3 me-2 text-primary"></i>可用工作流</h5>
+            </div>
+            <div class="card-body pt-0">
+                {% if definitions %}
+                {% for definition in definitions %}
+                <div class="border rounded-3 p-3 mb-3">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <div class="fw-semibold">{{ definition.name }}</div>
+                            <div class="text-muted small">{{ definition.description }}</div>
+                        </div>
+                        <span class="badge text-bg-light">{{ definition.nodes|length }} 节点</span>
+                    </div>
+                    <div class="mt-2 small text-muted">
+                        触发词：{{ definition.triggers|join('、') if definition.triggers else '—' }}
+                    </div>
+                    <label class="form-label small mt-3 mb-1">运行入参（JSON）</label>
+                    <textarea class="form-control form-control-sm font-monospace"
+                              id="input-{{ definition.key }}" rows="2">{"query": "对比库里的文献"}</textarea>
+                    <button class="btn btn-sm btn-primary mt-2 wf-run-btn"
+                            data-key="{{ definition.key }}">
+                        <i class="bi bi-play-fill me-1"></i>运行
+                    </button>
+                    <span class="small text-danger ms-2 wf-error" id="error-{{ definition.key }}"></span>
+                </div>
+                {% endfor %}
+                {% else %}
+                <p class="text-muted mb-0">没有加载到工作流定义（检查 app/workflows/*.yaml）。</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-7">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-white border-0 py-3 d-flex justify-content-between align-items-center">
+                <h5 class="mb-0"><i class="bi bi-clock-history me-2 text-primary"></i>最近运行</h5>
+                <button class="btn btn-sm btn-outline-secondary" onclick="location.reload()">
+                    <i class="bi bi-arrow-clockwise"></i>
+                </button>
+            </div>
+            <div class="card-body pt-0">
+                {% if runs %}
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>工作流</th>
+                                <th>状态</th>
+                                <th>开始</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for run in runs %}
+                            <tr>
+                                <td class="font-monospace small">{{ run.workflow_key }}</td>
+                                <td>
+                                    <span class="badge {% if run.status == 'succeeded' %}text-bg-success{% elif run.status == 'failed' %}text-bg-danger{% elif run.status == 'running' %}text-bg-primary{% elif run.status == 'canceled' %}text-bg-secondary{% else %}text-bg-light{% endif %}">
+                                        {{ status_labels.get(run.status, run.status) }}
+                                    </span>
+                                </td>
+                                <td class="small text-muted">{{ run.created_at.strftime('%m-%d %H:%M') if run.created_at else '—' }}</td>
+                                <td class="text-end">
+                                    <a class="btn btn-sm btn-outline-primary" href="/workflows/runs/{{ run.id }}">详情</a>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}
+                <p class="text-muted mb-0">还没有运行记录。</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.querySelectorAll('.wf-run-btn').forEach(function (btn) {
+    btn.addEventListener('click', async function () {
+        const key = btn.dataset.key;
+        const errorEl = document.getElementById('error-' + key);
+        errorEl.textContent = '';
+        let payload;
+        try {
+            payload = JSON.parse(document.getElementById('input-' + key).value || '{}');
+        } catch (err) {
+            errorEl.textContent = '入参不是合法 JSON';
+            return;
+        }
+        btn.disabled = true;
+        try {
+            const resp = await fetch('/workflows/' + encodeURIComponent(key) + '/run', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({input: payload}),
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                errorEl.textContent = data.detail || '启动失败';
+                btn.disabled = false;
+                return;
+            }
+            location.href = '/workflows/runs/' + data.run_id;
+        } catch (err) {
+            errorEl.textContent = '网络错误，请重试';
+            btn.disabled = false;
+        }
+    });
+});
+</script>
+{% endblock %}

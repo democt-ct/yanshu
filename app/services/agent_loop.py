@@ -143,8 +143,21 @@ async def chat_complete(
             if resp.status_code == 200:
                 data = resp.json()
                 _accumulate_usage(usage_sink, data)
-                return _parse_llm_message(data)
-            last_error = f"HTTP {resp.status_code}"
+                try:
+                    return _parse_llm_message(data)
+                except AgentLLMError as exc:
+                    # 推理型模型的 reasoning token 也占输出预算：finish_reason=length
+                    # 且没有可用内容时，加倍 max_tokens 重试一次。
+                    if (
+                        "finish_reason=length" in str(exc)
+                        and max_tokens < 32768
+                        and attempt == 1
+                    ):
+                        max_tokens = min(max_tokens * 2, 32768)
+                        payload["max_tokens"] = max_tokens
+                        continue
+                    raise
+            last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
             if resp.status_code in RETRYABLE_STATUS and attempt == 1:
                 await asyncio.sleep(LLM_RETRY_BACKOFF_S)
                 continue
@@ -181,6 +194,7 @@ async def run_agent_loop(
     tool_names: list[str],
     max_rounds: int | None = None,
     total_budget_s: float | None = None,
+    total_token_budget: int | None = None,
     max_tokens: int = 8192,
     on_step: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
     before_tool: Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[bool]] | None = None,
@@ -214,6 +228,10 @@ async def run_agent_loop(
     # None = 跟随配置（安全天花板 / 墙钟预算）；显式传参用于评测对照
     safety_rounds = int(max_rounds) if max_rounds else int(settings.agent_max_rounds)
     budget_s = float(total_budget_s) if total_budget_s else float(settings.agent_total_budget_s)
+    # 单次循环的 token 上限：多智能体按角色分配预算时由调用方传入
+    token_cap = int(total_token_budget) if total_token_budget else int(
+        settings.agent_total_token_budget
+    )
     result = AgentLoopResult(final_text="")
     usage_sink = {"prompt_tokens": 0, "completion_tokens": 0}
     tools = _tool_payload(tool_names)
@@ -343,14 +361,18 @@ async def run_agent_loop(
             )
             return result
         messages.append(message)
+        # 需要插在本轮工具结果之后的系统提示。绝不能插在 assistant(tool_calls)
+        # 与 tool 结果之间：OpenAI 兼容接口（实测 MiniMax）会报
+        # "tool call result does not follow tool call"。
+        post_tool_notices: list[dict[str, Any]] = []
 
         # Token 总量止损（批次5）：prompt+completion 合计到量即收工具只许作答，
         # 防单次任务烧穿；不影响已经在途的这一轮工具结果回喂。
         total_tokens = usage_sink["prompt_tokens"] + usage_sink["completion_tokens"]
-        if not budget_forced and total_tokens >= int(settings.agent_total_token_budget):
+        if not budget_forced and total_tokens >= token_cap:
             budget_forced = True
             budget_reason = "token"
-            messages.append(
+            post_tool_notices.append(
                 {
                     "role": "system",
                     "content": "Token 预算已耗尽，请立即基于已有信息输出最终结果，不要再调用工具。",
@@ -370,6 +392,18 @@ async def run_agent_loop(
                 len(calls),
                 budget_reason,
             )
+            # 每个 tool_call 都必须有一条 tool 结果，否则下一轮消息序列非法
+            for call in calls:
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.get("id"),
+                        "content": json.dumps(
+                            {"ok": False, "error": "预算已耗尽，本次工具调用被拒绝"},
+                            ensure_ascii=False,
+                        ),
+                    }
+                )
             messages.append(
                 {
                     "role": "system",
@@ -431,7 +465,7 @@ async def run_agent_loop(
         }:
             if repeat_name not in loop_notified:
                 loop_notified.add(repeat_name)
-                messages.append(
+                post_tool_notices.append(
                     {
                         "role": "system",
                         "content": (
@@ -544,6 +578,10 @@ async def run_agent_loop(
             )
             if outcome["ok"]:
                 round_ok = True
+
+        # 工具结果全部回喂之后，再补本轮的系统提示（保证 tool 结果紧跟 tool_call）
+        if post_tool_notices:
+            messages.extend(post_tool_notices)
 
         all_tools_failed_streak = 0 if round_ok else all_tools_failed_streak + 1
         if all_tools_failed_streak >= 2:

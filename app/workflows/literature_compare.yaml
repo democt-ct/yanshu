@@ -1,0 +1,80 @@
+# 声明式 DAG 工作流：文献对比（F1 首条 demo）
+#
+# 节点类型：llm（生成）/ tool（单工具调用）/ agent（带工具白名单的子 agent）/ confirm（人工确认）。
+# 模板变量：{{ input.xxx }} 读运行入参，{{ nodes.<id>.<field> }} 读上游节点输出。
+# 断点续跑：resume 时跳过已 ok 的节点，失败/未执行的节点重新执行。
+key: literature_compare
+name: 文献对比
+description: 规划对比维度 → 定位库内文献 → 逐篇精读抽证据 → 人工确认 → 输出带来源的对比表
+triggers:
+  - 文献对比
+  - 对比这几篇
+  - 帮我对比文献
+budget_s: 900
+nodes:
+  - id: plan
+    type: llm
+    label: 规划对比维度
+    timeout_s: 90
+    prompt: |
+      用户任务：{{ input.query }}
+
+      请把这次文献对比拆成 3-5 个可检验的对比维度（例如任务/方法/数据集/指标/局限），
+      每个维度用一句话说明"比什么"。只输出维度清单，不要写正文，不要复述任务。
+
+  - id: locate
+    type: tool
+    label: 定位库内文献
+    tool: list_documents
+    params:
+      limit: 20
+    depends_on: [plan]
+    timeout_s: 60
+
+  - id: read_each
+    type: agent
+    label: 逐篇精读抽证据
+    depends_on: [locate]
+    timeout_s: 300
+    retry:
+      max: 1
+    tools:
+      - list_documents
+      - read_document
+      - search_knowledge
+    prompt: |
+      对比维度：
+      {{ nodes.plan.text }}
+
+      库内候选文献：
+      {{ nodes.locate.result }}
+
+      用户任务：{{ input.query }}
+
+      请从候选文献里选出最相关的 2 篇（若用户指定了文献就只用指定的），
+      每篇最多 read_document 一次，总工具调用不超过 8 次；
+      拿到能覆盖上面维度的证据就立刻输出，不要反复检索同一篇。
+      逐篇按维度抽取证据，每一条证据必须标注文献标题。
+      原文没写的维度写"原文未提及"，不要编造。
+
+  - id: approve
+    type: confirm
+    label: 人工确认精读结果
+    depends_on: [read_each]
+    timeout_s: 900
+
+  - id: write
+    type: llm
+    label: 生成对比表
+    depends_on: [approve]
+    timeout_s: 120
+    prompt: |
+      对比维度：
+      {{ nodes.plan.text }}
+
+      逐篇证据：
+      {{ nodes.read_each.text }}
+
+      请输出一张 Markdown 对比表：行是文献，列是维度，每个单元格尽量短；
+      表格下方用 3-5 条要点总结共识与差异。每篇文献必须能追溯到来源标题，
+      证据不足的单元格写"原文未提及"。

@@ -1,0 +1,127 @@
+# 多智能体科研流水线（F2）：五角色协作 + 黑板共享 + 按角色预算仲裁
+#
+# 角色 = 一次独立 agent 循环（独立 system prompt、工具白名单与上下文），
+# 输出写入黑板（workflow_steps.output 落库 + blackboard_entries 追加）。
+# token_share 是该角色可用的 run 级 token 预算占比；超限即被收工具、
+# 降级输出（run 标 degraded，但结果仍可用）。
+key: multi_agent_review
+name: 多智能体综述
+description: Planner→Retriever→Reader→Writer→Critic 五角色协作，Critic 自检后修订一次
+triggers:
+  - 多智能体综述
+  - 写个综述
+  - 组会材料
+budget_s: 1500
+token_budget: 400000
+nodes:
+  - id: plan
+    type: agent
+    role: planner
+    writes: plan
+    label: 规划
+    token_share: 0.1
+    timeout_s: 120
+    tools: []
+    prompt: |
+      任务：{{ input.task }}
+
+      你是 Planner。把任务拆成：研究问题、3-5 个综述小节、每节需要的证据类型
+      与文献数量上限。只输出计划，不要检索、不要写正文。
+
+  - id: retrieve
+    type: agent
+    role: retriever
+    writes: evidence_list
+    label: 检索候选
+    depends_on: [plan]
+    token_share: 0.2
+    timeout_s: 240
+    tools: [list_documents, search_knowledge, search_web_papers]
+    prompt: |
+      计划：
+      {{ nodes.plan.text }}
+
+      任务：{{ input.task }}
+
+      你是 Retriever。按计划检索候选文献（库内优先），输出候选清单：
+      标题 / 年份 / 与任务的相关性一句话。最多 12 次工具调用，不要逐篇精读。
+
+  - id: read
+    type: agent
+    role: reader
+    writes: evidence
+    label: 逐篇精读
+    depends_on: [retrieve]
+    token_share: 0.4
+    timeout_s: 420
+    retry:
+      max: 1
+    tools: [read_document, search_knowledge, list_documents]
+    prompt: |
+      计划：
+      {{ nodes.plan.text }}
+
+      候选文献：
+      {{ nodes.retrieve.text }}
+
+      你是 Reader。挑 2-3 篇最相关的逐篇读取，按小节抽取证据：
+      问题 / 方法 / 数据 / 结论 / 局限，每条标注来源标题。
+      每篇最多读一次，总工具调用不超过 10 次；证据够了就立刻输出。
+
+  - id: write
+    type: agent
+    role: writer
+    writes: draft
+    label: 写草稿
+    depends_on: [read]
+    token_share: 0.2
+    timeout_s: 180
+    tools: []
+    prompt: |
+      计划：
+      {{ nodes.plan.text }}
+
+      证据：
+      {{ nodes.read.text }}
+
+      你是 Writer。基于证据写一份 Markdown 综述草稿，每个断言后标注来源标题；
+      证据不足的地方明确写"证据不足"，不要编造。
+
+  - id: critic
+    type: agent
+    role: critic
+    writes: critique
+    label: 自检
+    depends_on: [write]
+    token_share: 0.1
+    timeout_s: 300
+    max_tokens: 16384
+    tools: []
+    prompt: |
+      草稿：
+      {{ nodes.write.text }}
+
+      证据（节选）：
+      {{ nodes.read.text | truncate(4000) }}
+
+      你是 Critic。检查三类问题：无依据断言、来源缺失、结构与计划不符。
+      输出编号问题清单（原文片段 + 问题 + 修改建议）；没有问题时只输出"未发现问题"。
+
+  - id: revise
+    type: agent
+    role: writer
+    writes: final
+    label: 修订一次
+    depends_on: [critic]
+    timeout_s: 300
+    max_tokens: 16384
+    tools: []
+    prompt: |
+      草稿：
+      {{ nodes.write.text }}
+
+      批评意见：
+      {{ nodes.critic.text }}
+
+      你是 Writer。只按批评意见修订一次：修掉无依据断言、补来源或降级措辞。
+      输出完整修订稿（Markdown）。若批评意见是"未发现问题"，原样输出草稿。

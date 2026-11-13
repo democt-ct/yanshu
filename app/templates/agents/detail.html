@@ -1,0 +1,215 @@
+{% extends "base.html" %}
+
+{% block title %}多智能体运行 - {{ app_name }}{% endblock %}
+
+{% block extra_head %}
+<script src="/static/vendor/marked/marked.min.js"></script>
+<script src="/static/vendor/dompurify/purify.min.js"></script>
+<style>
+    .role-card { border-left: 4px solid #dee2e6; }
+    .role-card.status-running { border-left-color: #0d6efd; }
+    .role-card.status-ok { border-left-color: #198754; }
+    .role-card.status-failed { border-left-color: #dc3545; }
+    .bb-text { max-height: 220px; overflow: auto; white-space: pre-wrap; }
+    .wf-md table { width: 100%; }
+</style>
+{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('多智能体运行', [('多智能体', '/agents'), ('运行详情', '/agents')]) }}
+{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start mb-3 gap-2">
+    <div>
+        <h5 class="mb-1">{{ (run.input_data or {}).get('task', '') }}</h5>
+        <div class="text-muted small">
+            运行 ID：<span class="font-monospace">{{ run.id }}</span>
+            {% if run.started_at %} · 开始 {{ run.started_at.strftime('%m-%d %H:%M:%S') }}{% endif %}
+        </div>
+    </div>
+    <div class="d-flex align-items-center gap-2">
+        <span id="degraded-badge" class="badge text-bg-warning {% if not run.degraded %}d-none{% endif %}">降级</span>
+        <span id="run-status" class="badge fs-6
+            {% if run.status == 'succeeded' %}text-bg-success{% elif run.status == 'failed' %}text-bg-danger{% elif run.status == 'running' %}text-bg-primary{% elif run.status == 'canceled' %}text-bg-secondary{% else %}text-bg-light{% endif %}">
+            {{ status_labels.get(run.status, run.status) }}
+        </span>
+        <button id="btn-cancel" class="btn btn-sm btn-outline-danger
+            {% if run.status not in ('pending', 'running') %}d-none{% endif %}">取消</button>
+        <button id="btn-resume" class="btn btn-sm btn-outline-primary
+            {% if run.status not in ('failed', 'canceled') %}d-none{% endif %}">断点续跑</button>
+    </div>
+</div>
+
+<div id="run-error" class="alert alert-danger {% if not run.error %}d-none{% endif %}">{{ run.error or '' }}</div>
+
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-header bg-white border-0 py-3">
+        <h6 class="mb-0"><i class="bi bi-people me-2"></i>角色时间线</h6>
+    </div>
+    <div class="card-body pt-0">
+        {% for item in timeline %}
+        <div class="role-card status-{{ item.status }} bg-white border rounded-3 p-3 mb-3" id="role-{{ item.node_id }}">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div>
+                    <span class="fw-semibold">{{ loop.index }}. {{ item.role_label }}</span>
+                    <span class="text-muted small ms-2">{{ item.label }} · {{ item.kind_label or '—' }}</span>
+                </div>
+                <div class="d-flex align-items-center gap-2 small text-muted">
+                    <span id="meta-{{ item.node_id }}">
+                        {% if item.seconds %}耗时 {{ item.seconds }}s{% endif %}
+                        {% if item.tokens %} · {{ item.tokens }} token{% endif %}
+                        {% if item.attempts > 1 %} · 尝试 {{ item.attempts }} 次{% endif %}
+                    </span>
+                    <span class="badge role-status
+                        {% if item.status == 'ok' %}text-bg-success{% elif item.status == 'failed' %}text-bg-danger{% elif item.status == 'running' %}text-bg-primary{% elif item.status == 'skipped' %}text-bg-secondary{% else %}text-bg-light{% endif %}"
+                        id="status-{{ item.node_id }}">
+                        {% if item.status == 'ok' %}完成{% elif item.status == 'running' %}执行中{% elif item.status == 'failed' %}失败{% elif item.status == 'skipped' %}跳过{% else %}等待{% endif %}
+                    </span>
+                </div>
+            </div>
+            <div class="small text-danger mt-2 {% if not item.error %}d-none{% endif %}"
+                 id="error-{{ item.node_id }}">{{ item.error or '' }}</div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-header bg-white border-0 py-3">
+        <h6 class="mb-0"><i class="bi bi-journal-text me-2"></i>黑板快照</h6>
+    </div>
+    <div class="card-body pt-0" id="blackboard">
+        {% if entries %}
+        {% for entry in entries %}
+        <details class="border rounded-3 p-2 mb-2">
+            <summary class="small">
+                <span class="badge text-bg-light me-1">{{ kind_labels.get(entry.kind, entry.kind) }}</span>
+                {{ entry.agent }}{% if entry.round %} · 第 {{ entry.round }} 轮{% endif %}
+            </summary>
+            <pre class="bb-text bg-light rounded p-2 mt-2 mb-0 small">{{ (entry.content or {}).get('text', '') }}</pre>
+        </details>
+        {% endfor %}
+        {% else %}
+        <p class="text-muted mb-0">角色产出会逐步出现在这里。</p>
+        {% endif %}
+    </div>
+</div>
+
+<div class="card border-0 shadow-sm" id="final-card" {% if not final_text %}style="display:none"{% endif %}>
+    <div class="card-header bg-white border-0 py-3">
+        <h6 class="mb-0"><i class="bi bi-file-earmark-text me-2"></i>最终稿</h6>
+    </div>
+    <div class="card-body">
+        <div class="wf-md" id="final-output"></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+const runId = "{{ run.id }}";
+const terminal = new Set(["succeeded", "failed", "canceled"]);
+const statusClasses = {
+    pending: "text-bg-light", running: "text-bg-primary", succeeded: "text-bg-success",
+    failed: "text-bg-danger", canceled: "text-bg-secondary",
+};
+const roleStatusClasses = {
+    pending: "text-bg-light", running: "text-bg-primary", ok: "text-bg-success",
+    failed: "text-bg-danger", skipped: "text-bg-secondary",
+};
+const roleStatusText = {
+    pending: "等待", running: "执行中", ok: "完成", failed: "失败", skipped: "跳过",
+};
+let timer = null;
+
+function renderFinal(text) {
+    if (!text) return;
+    document.getElementById("final-card").style.display = "";
+    document.getElementById("final-output").innerHTML =
+        DOMPurify.sanitize(marked.parse(text));
+}
+
+function updateTimeline(items) {
+    items.forEach(function (item) {
+        const card = document.getElementById("role-" + item.node_id);
+        if (!card) return;
+        card.className = card.className.replace(/status-\w+/g, "status-" + item.status);
+        const badge = document.getElementById("status-" + item.node_id);
+        badge.textContent = roleStatusText[item.status] || item.status;
+        badge.className = "badge " + (roleStatusClasses[item.status] || "text-bg-light");
+        let meta = "";
+        if (item.seconds) meta += "耗时 " + item.seconds + "s";
+        if (item.tokens) meta += (meta ? " · " : "") + item.tokens + " token";
+        if (item.attempts > 1) meta += (meta ? " · " : "") + "尝试 " + item.attempts + " 次";
+        document.getElementById("meta-" + item.node_id).textContent = meta;
+        const errorEl = document.getElementById("error-" + item.node_id);
+        if (item.error) {
+            errorEl.textContent = item.error;
+            errorEl.classList.remove("d-none");
+        } else {
+            errorEl.classList.add("d-none");
+        }
+    });
+}
+
+function updateBlackboard(entries) {
+    const box = document.getElementById("blackboard");
+    if (!entries.length) return;
+    box.innerHTML = entries.map(function (entry) {
+        const round = entry.round ? " · 第 " + entry.round + " 轮" : "";
+        return '<details class="border rounded-3 p-2 mb-2"><summary class="small">' +
+            '<span class="badge text-bg-light me-1">' + entry.kind_label + '</span>' +
+            entry.agent + round + '</summary>' +
+            '<pre class="bb-text bg-light rounded p-2 mt-2 mb-0 small">' +
+            entry.text.replace(/[&<>]/g, function (c) {
+                return {'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c];
+            }) + '</pre></details>';
+    }).join("");
+}
+
+async function poll() {
+    try {
+        const resp = await fetch("/agents/runs/" + runId + "/state");
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const badge = document.getElementById("run-status");
+        badge.textContent = data.run.status_label;
+        badge.className = "badge fs-6 " + (statusClasses[data.run.status] || "text-bg-light");
+        document.getElementById("degraded-badge").classList.toggle("d-none", !data.run.degraded);
+        const errorEl = document.getElementById("run-error");
+        if (data.run.error) {
+            errorEl.textContent = data.run.error;
+            errorEl.classList.remove("d-none");
+        } else {
+            errorEl.classList.add("d-none");
+        }
+        document.getElementById("btn-cancel").classList.toggle("d-none", terminal.has(data.run.status));
+        document.getElementById("btn-resume").classList.toggle(
+            "d-none", !(data.run.status === "failed" || data.run.status === "canceled")
+        );
+        updateTimeline(data.timeline || []);
+        updateBlackboard(data.entries || []);
+        renderFinal(data.final_text);
+        if (terminal.has(data.run.status) && !data.active) {
+            clearInterval(timer);
+            timer = null;
+        }
+    } catch (err) {
+        /* 网络抖动下一轮再试 */
+    }
+}
+
+document.getElementById("btn-cancel").addEventListener("click", async function () {
+    await fetch("/agents/runs/" + runId + "/cancel", {method: "POST"});
+});
+document.getElementById("btn-resume").addEventListener("click", async function () {
+    await fetch("/agents/runs/" + runId + "/resume", {method: "POST"});
+});
+
+renderFinal({{ final_text | tojson }});
+poll();
+timer = setInterval(poll, 2000);
+</script>
+{% endblock %}
