@@ -1,5 +1,48 @@
 # 项目修改日志
 
+## 2026-11-13 修复：登录后仪表盘 403（角色统一遗留）
+
+- Playwright 全站巡检抓到：任何人登录后跳 `/dashboard/student` 直接 403——A 期把角色统一为 `user` 后，该路由仍在 `require_role("student")`。
+- 修复：改为 `get_current_user`（工作台对全部登录用户开放）；复测登录后无 403。
+- 遗留待拍板：未填研究方向时工作台仍强制跳资料页引导，与"方向可选"语义冲突，涉及工作台内容逻辑，未动。
+
+## 2026-11-13 架构级 F4：Agent 轨迹评测门禁
+
+- 黄金集 `eval/agent_tasks.jsonl` 20 条（本地检索/联网检索/精读/产物/拒绝/直答/澄清七类）；断言引擎 `app/services/agent_eval.py`：must_call / must_not_call / max_steps / expect_keywords 四层 + live 模式 LLM judge（0-5 分附理由）。
+- **mock 回放模式**（零成本、确定性、CI 可跑）：脚本化 `chat_complete` 按**工具描述关键词**选工具——把某工具描述改坏，依赖它的任务立即失败并指认，门禁自证有效；工具执行打桩。
+- CLI `scripts/run_agent_eval.py --mode mock|live`（live 需 `RUN_LIVE_EVAL=1` + `--user` 指定真实账号）；报告落 `eval/reports/agent_eval_latest.json`；新页面 `/eval/agent` 展示通过率/失败归因/逐条明细。
+- 步数预算按真实模型校准：首版 mock 口径（3-4 步）对 live 太紧，检索类放宽到 8-10 步（mock 只走 1 步不受影响）。
+- 验证：mock **20/20**；破坏 search_knowledge 描述 → 至少 1 条失败并指认缺失工具；live 5 条 judge 全部 ≥3（真实 LLM+工具，P95 63.9s）；pytest 8 条。
+- 说明：scripts/ 目录默认未挂载进容器，CLI 需 `docker compose cp` 后执行，或给 compose 加 `./scripts:/app/scripts:ro`（验收指南有说明）。
+
+## 2026-11-13 架构级 F3：领域知识图谱 + 研究画像
+
+- 新表 `kg_nodes` / `kg_edges` / `user_profiles`（迁移 `e4f5a6b7c8d0`）：节点按 (user, type, normalized) 去重、`doc_ids` 幂等计数；边按 (src,dst,relation,doc) 去重。
+- 抽取管线：文档解析完成后自动入队 Celery（`kg_tasks.extract_kg`，失败重试 1 次后跳过并记日志，不影响文档主流程）；批量重建 `python -m app.management.rebuild_kg --user <email>`；LLM 结构化抽取（JSON 容错解析）+ 归一化（小写/去分隔符/去结尾版本号：YOLOv8→yolo）。
+- 研究画像：按 doc_count 聚合 TopN + 摘要；注入工作模式系统提示（≤200 字）；个人资料页新增"研究画像"卡。
+- 检索加权（`search_knowledge`）：命中画像实体的结果做**有限上浮**（最多前移 3 位，不过滤不改检索词）。**设计变更**：计划中的"查询扩展"实测把 2/3 黄金查询的期望片段挤出前六，故不启用（`expand_query` 保留备用）；画像查询 fail-open，失败不影响检索。
+- 新页面 `/knowledge-graph`：五类节点徽章、关系计数、一键重建；侧边栏入口。
+- 验证（真实抽取）：3 篇文献 → 53 节点 / 23 条关系；抽样核对方法（FasterNet、DySample、OrthoC3…）、数据集（导光板 9384 张、PCB、钢带、玻璃纤维）、结论（97.9% mAP / 60 FPS、消融）与原文一致；3 条黄金查询加权前后排名 2/2/3 全部保住；pytest 9 条；Playwright 图谱页/画像卡实测。
+- 遗留：图谱可视化是徽章列表（计划首版口径）；画像摘要为规则拼接（未用 LLM 生成，省成本）。
+
+## 2026-11-13 架构级 F2：多智能体科研流水线
+
+- 新表 `blackboard_entries`（迁移 `d3e4f5a6b7c9`）+ `workflow_runs.degraded` 降级标记。
+- `multi_agent_review` 定义：Planner → Retriever → Reader → Writer → Critic → 修订一次；每角色独立 system prompt / 工具白名单 / 上下文，输出追加黑板（黑板上还能看出修订轮次）。
+- **按角色预算仲裁**：节点 `token_share` 换算成该角色 token 上限（`run_agent_loop` 新增 `total_token_budget` 参数）；超限被收工具、降级作答，run 标 degraded 但照常完成。
+- 新页面 `/agents`：发起任务、角色时间线（耗时/token/尝试次数）、黑板快照、最终稿渲染、轮询刷新；断点续跑/取消。
+- 验证（真实 LLM）：五角色 + 修订全绿（run `3652ec9f`，6 节点 ok，token 分布 plan 5.5k / retrieve 39k / read 132k / write 39k / critic 17k / revise 21k，修订稿 12,876 字，黑板 6 条）；**降级探针**：把精读角色预算压到 4 token → `token_budget_forced`、run 完成且 degraded=true；critic 超时后 resume 只补 critic+revise；pytest 7 条；Playwright 时间线/黑板实测。
+- 成本参考：一次完整综述约 26 万 token（MiniMax-M3.1-Flash），预算上限 40 万。
+
+## 2026-11-13 架构级 F1：DAG 工作流引擎
+
+- 新表 `workflow_runs` / `workflow_steps`（迁移 `c1d2e3f4a5b7`）：执行状态层（可恢复、可重试），与 `pipeline_*` 观测层分离；节点预建 pending、逐节点推进。
+- 引擎 `app/services/workflow_engine.py`：YAML 定义加载与校验（类型/依赖存在性/环检测/拓扑序）；llm / tool / agent / confirm 四类节点；节点级超时与重试；run 级时间+token 预算（超限 failed 但保留已完成节点）；断点续跑（跳过 ok 节点，running 视为待重跑）；进程内任务登记（取消/防重复启动）；`on_node_output` 回调（F2 黑板用）。
+- API+页面 `/workflows`：触发（JSON 入参）、运行详情（节点状态/输出/错误）、SSE 实时推送、人工确认按钮、断点续跑、取消；侧边栏入口。
+- demo 工作流 `literature_compare`：规划维度 → 定位库内文献 → 逐篇精读抽证据 → **人工确认** → 生成带来源对比表。
+- 顺手修 agent_loop 两个真 bug（细节见 LEARNING）：①系统提示插在 tool_call 与 tool 结果之间导致 MiniMax 400；②`finish_reason=length` 时自动加倍 max_tokens 重试。
+- 验证（真实 LLM+文献）：完整跑通（run `7f348e9b`，5 节点全绿，对比表 1709 字）；断点续跑只补失败节点（其余节点时间戳不变）；pytest 16 条（含 mock 集成测试）；Playwright 页面/SSE/确认按钮实测。
+
 ## 2026-11-07 DSH P2：写工具 + 执行审批 + 产物闭环
 
 - 内部工具桥从 5 个只读扩展到 8 个：新增 `save_note`、`save_to_library`、`run_code`。

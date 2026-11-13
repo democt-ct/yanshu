@@ -1,5 +1,47 @@
 # 项目学习笔记
 
+## 2026-11-13 MiniMax 工具消息顺序：系统提示绝不能插在 tool_call 与 tool 结果之间
+
+DAG 工作流的子 agent 长任务必现 HTTP 400 `tool call result does not follow tool call (2013)`，
+短任务复现不了，一度非常难查：
+
+1. **根因**：`agent_loop` 有三处会把 system 消息 append 到 assistant(tool_calls) 与
+   tool 结果**之间**（token/时间预算耗尽提示、循环检测提示）。OpenAI 兼容实现
+   （MiniMax 实测）要求 tool 结果紧跟 tool_call，中间插任何消息都拒收。
+2. **修复**：本轮要补的系统提示先攒进 `post_tool_notices`，工具结果全部回喂完再
+   `extend`；`budget_forced` 拒绝执行的分支必须为**每个** tool_call 补一条 tool 结果
+   （否则下一轮消息序列同样非法）。
+3. **教训**：多轮 tool 协议的消息顺序是硬约束。任何"往对话里插一条提示"的改动，
+   都要检查它会不会落在 tool_call 与 tool 结果中间；新增同类逻辑一律走
+   `post_tool_notices`。错误信息里的 request_id 拿去后端日志能对上，把
+   `last_error` 带上响应体片段（前 300 字）排障效率高很多。
+
+## 2026-11-13 推理模型的 finish_reason=length：加倍 max_tokens 重试一次
+
+MiniMax-M3.1-Flash 的 reasoning token 计入输出预算：长上下文 + 工具 schema 时
+4096 个输出 token 可能全被思考吃掉，返回"既无 content 也无 tool_calls"。
+`chat_complete` 现在对该形态自动加倍 max_tokens 重试一次（上限 32768，实测可接受）。
+评测/工作流这类"必须产出"的场合要给足输出预算（节点 max_tokens 8192 起）。
+
+## 2026-11-13 画像检索加权：查询扩展会挤掉黄金片段，"有限上浮"才安全
+
+计划里的"查询扩展"（把画像术语拼进检索词）实测是负优化：3 条黄金查询里 2 条的
+期望片段跌出前六——wiki 页面因富含方法名被拉到最前，把真正的原文片段挤掉。
+改法与教训：
+
+1. **不改检索词，只调顺序**：命中画像实体的结果"有限上浮"（最多前移 3 位，
+   稳定排序，位移显式设界）。3 条黄金查询排名 2/2/3 全部保住。
+2. 任何排序改动的验收口径是**黄金集前后对照里正确结果的排名**，不是"新结果
+   看起来更相关"。
+3. 画像查询 fail-open：`get_profile` 失败只记日志，检索照常（工具不该被附属
+   功能拖死）。
+
+## 2026-11-13 Alembic revision id 先查重再写文件
+
+起的新 revision id（a1b2c3d4e5f6）与既有迁移撞车，`alembic upgrade` 报
+`Cycle is detected`，看起来像环检测 bug 实际是 ID 重复。新增迁移前先
+`grep -h "^revision" alembic/versions/*.py` 查重；报"环"先怀疑撞 ID。
+
 ## 2026-10-26 两个"沉默杀手"：未 await 的协程 + 文件后部的重复定义
 
 GUI 黑盒测试（内置浏览器）挖出验证码全站失效，排查链路里两个教训都值得记住：
