@@ -23,6 +23,7 @@ celery_app = Celery(
     backend=settings.redis_url,
     include=[
         "app.tasks.document_tasks",
+        "app.tasks.kg_tasks",
         "app.tasks.recommendation_tasks",
         "app.tasks.eval_tasks",
         "app.tasks.pipeline_tasks",

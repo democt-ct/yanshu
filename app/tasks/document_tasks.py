@@ -135,6 +135,15 @@ async def _process_document_async(document_id: str) -> dict:
                     )
                 await db.commit()
 
+                # 知识图谱抽取（F3）：解析完成后异步入队，失败不影响文档主流程
+                if not document.is_temporary:
+                    try:
+                        from app.tasks.kg_tasks import extract_kg
+
+                        extract_kg.delay(document_id)
+                    except Exception:
+                        logger.warning("知识图谱抽取入队失败: %s", document_id, exc_info=True)
+
                 # Wiki 是方向共享资产：只有已过审的共享文档才生成 wiki
                 if document.visibility == "shared" and document.review_status in (
                     "auto_approved",

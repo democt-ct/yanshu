@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block title %}知识图谱 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('知识图谱', [('知识图谱', '/knowledge-graph')]) }}
+{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start mb-3 gap-2">
+    <div>
+        <p class="text-muted mb-0 small">
+            从你的文献自动抽取方法/数据集/指标/任务/结论，构成个人知识图谱；画像会用于检索加权与问答提示。
+        </p>
+    </div>
+    <div class="d-flex align-items-center gap-2">
+        <span class="badge text-bg-light">{{ node_count }} 个节点</span>
+        <span class="badge text-bg-light">{{ edge_count }} 条关系</span>
+        <button id="btn-rebuild" class="btn btn-sm btn-outline-primary">
+            <i class="bi bi-arrow-repeat me-1"></i>重建图谱
+        </button>
+    </div>
+</div>
+
+<div id="rebuild-msg" class="alert alert-info d-none"></div>
+
+{% if profile and profile.summary %}
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-header bg-white border-0 py-3">
+        <h6 class="mb-0"><i class="bi bi-person-badge me-2"></i>研究画像</h6>
+    </div>
+    <div class="card-body">
+        <p class="mb-2">{{ profile.summary }}</p>
+        <div class="small text-muted">覆盖文献 {{ profile.doc_count }} 篇</div>
+    </div>
+</div>
+{% endif %}
+
+<div class="row g-4">
+    {% for node_type in ['method', 'dataset', 'metric', 'task', 'conclusion'] %}
+    <div class="col-lg-6">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-header bg-white border-0 py-3">
+                <h6 class="mb-0">{{ type_labels.get(node_type, node_type) }}
+                    <span class="text-muted small ms-1">({{ grouped.get(node_type, [])|length }})</span>
+                </h6>
+            </div>
+            <div class="card-body pt-0">
+                {% if grouped.get(node_type) %}
+                <div class="d-flex flex-wrap gap-2">
+                    {% for node in grouped[node_type][:40] %}
+                    <span class="badge text-bg-light border">
+                        {{ node.name }}
+                        {% if node.doc_count > 1 %}<span class="text-muted">×{{ node.doc_count }}</span>{% endif %}
+                    </span>
+                    {% endfor %}
+                </div>
+                {% else %}
+                <p class="text-muted small mb-0">还没有抽取到{{ type_labels.get(node_type, node_type) }}。</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.getElementById('btn-rebuild').addEventListener('click', async function () {
+    const button = this;
+    const msg = document.getElementById('rebuild-msg');
+    button.disabled = true;
+    try {
+        const resp = await fetch('/knowledge-graph/rebuild', {method: 'POST'});
+        const data = await resp.json();
+        msg.textContent = '已入队 ' + data.queued + ' / ' + data.total + ' 篇文献，抽取完成后刷新本页查看。';
+        msg.classList.remove('d-none');
+    } catch (err) {
+        msg.textContent = '入队失败，请稍后重试。';
+        msg.className = 'alert alert-danger';
+    } finally {
+        button.disabled = false;
+    }
+});
+</script>
+{% endblock %}

@@ -1,5 +1,6 @@
 """模型包。"""
 
+from app.models.blackboard import BlackboardEntry
 from app.models.bookmark import PaperBookmark
 from app.models.conversation import Conversation
 from app.models.document import Document
@@ -7,6 +8,7 @@ from app.models.document_chunk import DocumentChunk
 from app.models.eval_run import EvalRun
 from app.models.external_auth import UserExternalAuth
 from app.models.journal import JournalProfile
+from app.models.knowledge_graph import KgEdge, KgNode, UserProfile
 from app.models.message import Message
 from app.models.note import Note
 from app.models.pipeline import PipelineRun, PipelineStep
@@ -16,14 +18,18 @@ from app.models.resource import Resource
 from app.models.user import User
 from app.models.wiki_link import WikiLink
 from app.models.wiki_page import WikiPage
+from app.models.workflow import WorkflowRun, WorkflowStep
 
 __all__ = [
+    "BlackboardEntry",
     "Conversation",
     "DirectionProfile",
     "Document",
     "DocumentChunk",
     "EvalRun",
     "JournalProfile",
+    "KgEdge",
+    "KgNode",
     "Message",
     "Note",
     "PaperBookmark",
@@ -34,7 +40,10 @@ __all__ = [
     "Resource",
     "User",
     "UserExternalAuth",
+    "UserProfile",
     "VenueAlias",
     "WikiLink",
     "WikiPage",
+    "WorkflowRun",
+    "WorkflowStep",
 ]

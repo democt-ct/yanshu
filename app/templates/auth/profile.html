@@ -43,6 +43,19 @@
         </div>
         <p class="external-auth-note"><i class="bi bi-info-circle"></i> 仅用于你本人的科研检索，频率受来源限制；可随时解除绑定。</p>
     </section>
+    <section class="settings-form">
+        <div class="settings-heading"><div><p class="section-label">研究画像</p><h2>自动聚合的研究方向</h2><p>由文献知识图谱聚合而来，用于检索加权与问答提示，不再需要手动选择方向。</p></div></div>
+        {% if research_profile and research_profile.summary %}
+        <p class="mb-2">{{ research_profile.summary }}</p>
+        <div class="d-flex flex-wrap gap-2 mb-2">
+            {% for item in (research_profile.methods or [])[:8] %}<span class="badge text-bg-light border">{{ item.name }}</span>{% endfor %}
+            {% for item in (research_profile.datasets or [])[:6] %}<span class="badge text-bg-light border">{{ item.name }}</span>{% endfor %}
+        </div>
+        <p class="small text-muted mb-0">覆盖文献 {{ research_profile.doc_count }} 篇 · <a href="/knowledge-graph">查看知识图谱</a></p>
+        {% else %}
+        <p class="text-muted small mb-0">还没有画像数据。上传并解析文献后会自动生成，也可以到 <a href="/knowledge-graph">知识图谱</a> 页手动重建。</p>
+        {% endif %}
+    </section>
     <section class="settings-links">
         <span>设置完成后可继续：</span><a href="/chat">智能问答</a><a href="/wiki">知识库 Wiki</a><a href="/documents">文献资料</a>
     </section>

@@ -78,6 +78,7 @@ from app.services.intent_service import (
     is_recommendation_request,
     retrieval_plan_to_intent_decision,
 )
+from app.services.kg_service import profile_prompt
 from app.services.mode_presets import (
     KIND_AGENT,
     KIND_PIPELINE,
@@ -1644,6 +1645,14 @@ async def _agent_event_stream(
             conversation_id, current_user.id, query
         )
         local_system_prompt = mode_preset.system_prompt
+        # F3：把自动聚合的研究画像注入系统提示（≤200 字），失败不影响问答
+        try:
+            async with AsyncSessionLocal() as kg_db:
+                kg_text = await profile_prompt(kg_db, current_user.id)
+            if kg_text:
+                local_system_prompt = f"{local_system_prompt}\n\n{kg_text}"
+        except Exception:
+            logger.warning("研究画像注入失败", exc_info=True)
         if agent_memory:
             local_system_prompt = f"{local_system_prompt}\n\n{agent_memory}"
         workflow_max_tokens = 8192

@@ -13,12 +13,14 @@ from app.database import Base
 
 # 导入所有模型，确保 Alembic 能检测到表结构变更
 from app.models.base import BaseModel  # noqa: F401
+from app.models.blackboard import BlackboardEntry  # noqa: F401
 from app.models.bookmark import PaperBookmark  # noqa: F401
 from app.models.conversation import Conversation  # noqa: F401
 from app.models.document import Document  # noqa: F401
 from app.models.document_chunk import DocumentChunk  # noqa: F401
 from app.models.external_auth import UserExternalAuth  # noqa: F401
 from app.models.journal import JournalProfile  # noqa: F401
+from app.models.knowledge_graph import KgEdge, KgNode, UserProfile  # noqa: F401
 from app.models.message import Message  # noqa: F401
 from app.models.note import Note  # noqa: F401
 from app.models.recommendation import RecommendedPaper  # noqa: F401
@@ -26,6 +28,7 @@ from app.models.resource import Resource  # noqa: F401
 from app.models.user import User  # noqa: F401
 from app.models.wiki_link import WikiLink  # noqa: F401
 from app.models.wiki_page import WikiPage  # noqa: F401
+from app.models.workflow import WorkflowRun, WorkflowStep  # noqa: F401
 
 settings = get_settings()
 

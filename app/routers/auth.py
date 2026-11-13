@@ -8,7 +8,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.schemas.auth import UserRegister
-from app.services import auth_service
+from app.services import auth_service, kg_service
 from app.services.captcha_service import generate_captcha, verify_captcha
 from app.services.external_auth_service import SOURCE_XMOL, get_binding_status
 from app.services.rate_limit_service import (
@@ -202,6 +202,7 @@ async def profile_page(
             "user": current_user,
             "setup": setup == 1,
             "external_auth": external_auth,
+            "research_profile": await kg_service.get_profile(db, current_user.id),
         },
     )
 

@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.models.note import Note
+from app.services import kg_service
 from app.services.document_service import list_documents
 from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
 from app.services.rag_service import retrieve_context, retrieve_full_document
@@ -222,9 +223,20 @@ async def _search_knowledge(
     top_k: int = 8,
     research_direction: str | None = None,
 ) -> dict[str, Any]:
-    """检索实验室知识库（本地文献分块 + Wiki 页面）。"""
+    """检索实验室知识库（本地文献分块 + Wiki 页面）。
+
+    F3：命中研究画像实体的结果做软加权（最多前移 3 位，不过滤）。
+    不自动扩写检索词：实测扩写会把黄金片段挤出前六，加权只调顺序。
+    """
     query = _clip(query, 500)
     top_k = max(1, min(int(top_k), 20))
+    # 画像查询失败不影响检索本身（fail-open）
+    try:
+        profile = await kg_service.get_profile(ctx.db, ctx.user_id)
+        terms = kg_service.profile_terms(profile)
+    except Exception:
+        logger.warning("kg profile lookup failed; skip weighting", exc_info=True)
+        terms = []
     items, web_papers = await retrieve_context(
         ctx.db,
         query,
@@ -234,6 +246,7 @@ async def _search_knowledge(
         include_web=False,
         include_wiki=True,
     )
+    items = kg_service.boost_items(items, terms)
     return {
         "query": query,
         "matches": [summarize_item(item) for item in items],
