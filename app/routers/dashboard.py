@@ -29,7 +29,8 @@ async def index(current_user: User = Depends(get_current_user)) -> RedirectRespo
 async def student_dashboard(
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("student")),
+    # A期角色统一后不再有 student 角色；工作台对全部登录用户开放
+    current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
     """学生仪表盘，展示实际数据概览。"""
     # 方向未填写时兜底跳转（直接访问 /dashboard/student 的场景）
