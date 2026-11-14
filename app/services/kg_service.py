@@ -164,6 +164,13 @@ async def extract_document(db: AsyncSession, document: Document) -> dict[str, An
 
     stats = await upsert_graph(db, document.user_id, document.id, payload)
     profile = await rebuild_profile(db, document.user_id)
+    # 自动分域提议（用户确认制）：失败不影响抽取主流程
+    try:
+        from app.services import domain_service
+
+        await domain_service.propose_domain(db, document)
+    except Exception:  # noqa: BLE001
+        logger.warning("domain propose failed document=%s", document.id, exc_info=True)
     return {"ok": True, "profile_doc_count": profile.doc_count, **stats}
 
 

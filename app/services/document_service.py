@@ -190,7 +190,32 @@ async def delete_document(
     db: AsyncSession,
     document: Document,
 ) -> None:
-    """删除文献记录、关联分块及本地文件。"""
+    """删除文献记录、关联分块及本地文件；同步清理知识图谱节点归属并重建画像。"""
+    # 图谱清理先行：把该文档从节点的 doc_ids 里摘除（边会随 FK 级联删除）
+    try:
+        from app.models.knowledge_graph import KgNode
+        from app.services.kg_service import rebuild_profile
+
+        nodes = list(
+            (
+                await db.execute(
+                    select(KgNode).where(
+                        KgNode.user_id == document.user_id,
+                        KgNode.doc_ids.contains([str(document.id)]),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for node in nodes:
+            node.doc_ids = [key for key in (node.doc_ids or []) if key != str(document.id)]
+            node.doc_count = len(node.doc_ids)
+        await db.commit()
+        await rebuild_profile(db, document.user_id)
+    except Exception:
+        logger.warning("删除文献的图谱清理失败 %s", document.id, exc_info=True)
+
     await delete_document_chunks(db, document.id)
     await db.delete(document)
     await db.commit()

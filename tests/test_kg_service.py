@@ -111,3 +111,31 @@ def test_expand_query_only_for_generic_questions():
     assert kg_service.expand_query("LGP-DETR 的 mAP 是多少", terms) == "LGP-DETR 的 mAP 是多少"
     # 已包含的术语不重复追加
     assert kg_service.expand_query("FasterNet 方法进展", terms) == "FasterNet 方法进展 VisDrone"
+
+
+# ---------------------------------------------------------------------------
+# 自动分域（用户确认制）：归类规则
+# ---------------------------------------------------------------------------
+
+
+def test_classify_domain_matches_by_entity_overlap():
+    from app.services.domain_service import classify_domain
+
+    domain_entities = {
+        "缺陷检测": {"FasterNet", "VisDrone", "mAP", "缺陷检测"},
+        "LLM智能体": {"ReAct", "工具调用", "智能体循环"},
+    }
+    score_domain, score = classify_domain(
+        {"FasterNet", "VisDrone", "PCB数据集"}, domain_entities
+    )
+    assert score_domain == "缺陷检测" and score > 0.25
+    # 两个域都不沾边 → 提议新域
+    new_domain, new_score = classify_domain({"Transformer", "注意力"}, domain_entities)
+    assert new_domain is None
+
+
+def test_fallback_domain_name():
+    from app.services.domain_service import fallback_domain_name
+
+    assert fallback_domain_name(["FasterNet", "mAP"]) == "FasterNet"
+    assert fallback_domain_name([]) == "未命名领域"

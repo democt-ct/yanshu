@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,7 @@ from app.dependencies import get_current_user
 from app.models.document import Document
 from app.models.knowledge_graph import KgEdge, KgNode
 from app.models.user import User
-from app.services import kg_service
+from app.services import domain_service, kg_service
 from app.tasks.kg_tasks import extract_kg
 from app.templating import templates
 
@@ -24,6 +25,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/knowledge-graph", tags=["knowledge-graph"])
 
 _TYPE_ORDER = ("method", "dataset", "metric", "task", "conclusion")
+
+
+class DomainNameRequest(BaseModel):
+    name: str = ""
+
+
+class DomainMergeRequest(BaseModel):
+    source: str
+    target: str
 
 
 @router.get("", response_class=HTMLResponse)
@@ -115,6 +125,68 @@ async def graph_data(
             ],
             "edges": edges,
         }
+    )
+
+
+@router.get("/domains")
+async def list_domains(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """研究域清单（自动提议 + 用户确认制）。"""
+    return JSONResponse({"domains": await domain_service.list_domains(db, current_user.id)})
+
+
+@router.post("/domains/confirm")
+async def confirm_domain(
+    payload: DomainNameRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """确认一个域：其下全部文献的领域标注生效。"""
+    confirmed = await domain_service.confirm_domain(db, current_user.id, payload.name)
+    return JSONResponse({"confirmed": confirmed})
+
+
+@router.post("/domains/merge")
+async def merge_domain(
+    payload: DomainMergeRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """合并两个域（用户手动归并，视为确认）。"""
+    moved = await domain_service.merge_domain(
+        db, current_user.id, payload.source, payload.target
+    )
+    return JSONResponse({"moved": moved})
+
+
+@router.post("/domains/remove")
+async def remove_domain(
+    payload: DomainNameRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """移除一个域：其下文献的领域标注清空（后续可重新提议）。"""
+    affected = await domain_service.remove_domain(db, current_user.id, payload.name)
+    return JSONResponse({"affected": affected})
+
+
+@router.post("/documents/{document_id}/domain")
+async def reassign_document_domain(
+    document_id: UUID,
+    payload: DomainNameRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """手动指定单篇文献的领域（手动指定即视为确认；name 为空清除）。"""
+    document = await domain_service.reassign_document(
+        db, current_user.id, document_id, payload.name or None
+    )
+    if document is None:
+        raise HTTPException(status_code=404, detail="文献不存在")
+    return JSONResponse(
+        {"domain": document.research_direction, "confirmed": document.domain_confirmed}
     )
 
 

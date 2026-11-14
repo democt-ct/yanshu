@@ -91,6 +91,17 @@
     </div>
 </div>
 
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-header bg-white border-0 py-3">
+        <h6 class="mb-0"><i class="bi bi-collection me-2"></i>研究域
+            <span class="text-muted small ms-1">自动提议 · 你确认后才生效</span>
+        </h6>
+    </div>
+    <div class="card-body pt-0" id="domains-body">
+        <p class="text-muted small mb-0">加载中…</p>
+    </div>
+</div>
+
 {% if profile and profile.summary %}
 <div class="card border-0 shadow-sm mb-4">
     <div class="card-header bg-white border-0 py-3">
@@ -329,10 +340,98 @@ function closeNodeDrawer() {
     document.getElementById('kg-drawer-backdrop').classList.remove('open');
 }
 
+/* ---------------- 研究域（自动提议 + 用户确认） ---------------- */
+
+async function renderDomains() {
+    const body = document.getElementById('domains-body');
+    let domains;
+    try {
+        const resp = await fetch('/knowledge-graph/domains');
+        if (!resp.ok) throw new Error('bad status');
+        domains = (await resp.json()).domains;
+    } catch (err) {
+        body.innerHTML = '<p class="text-muted small mb-0">领域清单加载失败。</p>';
+        return;
+    }
+    if (!domains.length) {
+        body.innerHTML = '<p class="text-muted small mb-0">还没有领域提议——上传文献消化后会按内容自动归类，到这里确认。</p>';
+        return;
+    }
+    const otherNames = domains.map(function (d) { return d.name; });
+    body.innerHTML = domains.map(function (domain) {
+        const badge = domain.confirmed === domain.total
+            ? '<span class="badge text-bg-success">已确认</span>'
+            : '<span class="badge text-bg-warning">待确认</span>';
+        const docs = domain.docs.map(function (doc) {
+            return '<div class="small text-muted ms-3">' +
+                (doc.confirmed ? '✓ ' : '· ') + kgEscape(doc.title) +
+                ' <button class="btn btn-sm btn-link text-danger p-0 ms-1 kg-domain-remove-doc" data-id="' + doc.id + '">移出</button></div>';
+        }).join('');
+        const others = otherNames.filter(function (n) { return n !== domain.name; });
+        const mergeSelect = others.length
+            ? '<select class="form-select form-select-sm d-inline-block w-auto me-1 kg-domain-merge-target" data-source="' + kgEscape(domain.name) + '">' +
+              others.map(function (n) { return '<option>' + kgEscape(n) + '</option>'; }).join('') +
+              '</select><button class="btn btn-sm btn-outline-secondary kg-domain-merge" data-source="' + kgEscape(domain.name) + '">并入</button>'
+            : '';
+        return '<div class="border rounded-3 p-2 mb-2">' +
+            '<div class="d-flex justify-content-between align-items-center">' +
+            '<div><b>' + kgEscape(domain.name) + '</b> ' + badge +
+            ' <span class="text-muted small ms-1">' + domain.total + ' 篇</span></div>' +
+            '<div>' +
+            (domain.confirmed === domain.total
+                ? '<button class="btn btn-sm btn-outline-danger kg-domain-remove" data-name="' + kgEscape(domain.name) + '">移除该域</button>'
+                : '<button class="btn btn-sm btn-success kg-domain-confirm" data-name="' + kgEscape(domain.name) + '">确认</button>' +
+                  ' <button class="btn btn-sm btn-outline-danger kg-domain-remove" data-name="' + kgEscape(domain.name) + '">丢弃</button>') +
+            '</div></div>' + docs +
+            (others.length ? '<div class="small text-muted mt-1">与其他域合并：' + mergeSelect + '</div>' : '') +
+            '</div>';
+    }).join('');
+
+    body.querySelectorAll('.kg-domain-confirm').forEach(function (btn) {
+        btn.addEventListener('click', async function () {
+            await fetch('/knowledge-graph/domains/confirm', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({name: btn.dataset.name}),
+            });
+            renderDomains();
+        });
+    });
+    body.querySelectorAll('.kg-domain-remove').forEach(function (btn) {
+        btn.addEventListener('click', async function () {
+            await fetch('/knowledge-graph/domains/remove', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({name: btn.dataset.name}),
+            });
+            renderDomains();
+        });
+    });
+    body.querySelectorAll('.kg-domain-merge').forEach(function (btn) {
+        btn.addEventListener('click', async function () {
+            const row = btn.closest('div.d-flex') ? btn.closest('.border') : body;
+            const select = row.querySelector('.kg-domain-merge-target[data-source="' + btn.dataset.source + '"]');
+            await fetch('/knowledge-graph/domains/merge', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({source: btn.dataset.source, target: select ? select.value : ''}),
+            });
+            renderDomains();
+        });
+    });
+    body.querySelectorAll('.kg-domain-remove-doc').forEach(function (btn) {
+        btn.addEventListener('click', async function () {
+            await fetch('/knowledge-graph/documents/' + btn.dataset.id + '/domain', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({name: ''}),
+            });
+            renderDomains();
+        });
+    });
+}
+
 /* 暴露给测试：window.kgOpenNode(id) */
 window.kgOpenNode = openNodeDrawer;
 
 renderKgGraph();
+renderDomains();
 
 document.getElementById('kg-drawer-close').addEventListener('click', closeNodeDrawer);
 document.getElementById('kg-drawer-backdrop').addEventListener('click', closeNodeDrawer);

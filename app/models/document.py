@@ -75,6 +75,13 @@ class Document(BaseModel):
     # Crossref 元数据回填：发表年份与 DOI（DOI 也用于去重/溯源/引用链接）
     year = Column(Integer, nullable=True)
     doi = Column(String(255), nullable=True)
+    # 自动分域（用户确认制）：research_direction 复用为自动学习出的领域名，
+    # domain_confirmed=True 表示用户已确认；未确认的域不参与检索加权
+    domain_confirmed = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
 
     user = relationship("User", backref="documents")
 
