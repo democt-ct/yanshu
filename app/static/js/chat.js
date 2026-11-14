@@ -1553,6 +1553,16 @@ document.addEventListener('DOMContentLoaded', function () {
                new URLSearchParams(window.location.search).get('conversation_id');
     }
 
+    // 知识图谱等入口的预填问题（?q=）：只填入输入框不自动发送，避免意外消耗额度
+    var prefillQuery = new URLSearchParams(window.location.search).get('q');
+    if (prefillQuery) {
+        var queryBox = document.getElementById('query');
+        if (queryBox) {
+            queryBox.value = prefillQuery.slice(0, 2000);
+            queryBox.focus();
+        }
+    }
+
     function setConversationId(id) {
         if (!id) return;
         chatTheme.setAttribute('data-conversation-id', id);

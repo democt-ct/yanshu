@@ -4,6 +4,34 @@
 
 {% block extra_head %}
 <script src="/static/vendor/echarts/echarts.min.js"></script>
+<style>
+    /* 战绩条 */
+    .kg-stat-card { border: none; border-radius: 14px; }
+    .kg-stat-card .stat-value { font-size: 1.9rem; font-weight: 700; line-height: 1.1; }
+    .kg-stat-card .stat-label { font-size: 0.8rem; color: #6c757d; }
+    /* 暗色关系图面板：与全站浅色反差，演示主视觉 */
+    .kg-dark-card {
+        background: linear-gradient(155deg, #0c1a2c 0%, #10263f 55%, #0e2c46 100%);
+        border-radius: 14px; color: #dfe9f5; overflow: hidden;
+    }
+    .kg-dark-card .card-header { background: transparent; color: #dfe9f5; border-bottom: 1px solid rgba(255,255,255,.08); }
+    .kg-dark-card .form-control { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.15); color: #eaf2fb; }
+    .kg-dark-card .form-control::placeholder { color: rgba(223,233,245,.45); }
+    .kg-hint { color: rgba(223,233,245,.55); }
+    /* 证据抽屉 */
+    .kg-drawer {
+        position: fixed; top: 0; right: -400px; width: 380px; height: 100vh;
+        background: #fff; box-shadow: -8px 0 30px rgba(0,0,0,.18);
+        transition: right .25s ease; z-index: 1080; display: flex; flex-direction: column;
+    }
+    .kg-drawer.open { right: 0; }
+    .kg-drawer-backdrop {
+        position: fixed; inset: 0; background: rgba(0,0,0,.25);
+        opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 1070;
+    }
+    .kg-drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+    .kg-rel-group { border-left: 3px solid #dee2e6; padding-left: .6rem; margin-bottom: .8rem; }
+</style>
 {% endblock %}
 
 {% block page_header %}
@@ -12,30 +40,54 @@
 {% endblock %}
 
 {% block content %}
-<div class="d-flex flex-wrap justify-content-between align-items-start mb-3 gap-2">
-    <div>
-        <p class="text-muted mb-0 small">
-            从你的文献自动抽取方法/数据集/指标/任务/结论，构成个人知识图谱；画像会用于检索加权与问答提示。
-        </p>
+{% set top_methods = (grouped.get('method', [])[:3] | map(attribute='name') | list) %}
+<div class="row g-3 mb-4">
+    <div class="col-6 col-lg-3">
+        <div class="card kg-stat-card shadow-sm h-100"><div class="card-body py-3">
+            <div class="stat-value text-primary">{{ profile.doc_count if profile else 0 }}</div>
+            <div class="stat-label">消化文献（篇）</div>
+        </div></div>
     </div>
-    <div class="d-flex align-items-center gap-2">
-        <span class="badge text-bg-light">{{ node_count }} 个节点</span>
-        <span class="badge text-bg-light">{{ edge_count }} 条关系</span>
-        <button id="btn-rebuild" class="btn btn-sm btn-outline-primary">
-            <i class="bi bi-arrow-repeat me-1"></i>重建图谱
-        </button>
+    <div class="col-6 col-lg-3">
+        <div class="card kg-stat-card shadow-sm h-100"><div class="card-body py-3">
+            <div class="stat-value text-success">{{ node_count }}</div>
+            <div class="stat-label">抽取实体（个）</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card kg-stat-card shadow-sm h-100"><div class="card-body py-3">
+            <div class="stat-value text-danger">{{ edge_count }}</div>
+            <div class="stat-label">实体关系（条）</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card kg-stat-card shadow-sm h-100"><div class="card-body py-3">
+            <div class="stat-value" style="font-size:1.05rem;line-height:1.9;">
+                {% if top_methods %}{{ top_methods | join('<br>') | safe }}{% else %}—{% endif %}
+            </div>
+            <div class="stat-label">高频方法 Top{{ top_methods | length }}</div>
+        </div></div>
     </div>
 </div>
 
+<div class="d-flex justify-content-end mb-3">
+    <button id="btn-rebuild" class="btn btn-sm btn-outline-primary">
+        <i class="bi bi-arrow-repeat me-1"></i>重建图谱
+    </button>
+</div>
 <div id="rebuild-msg" class="alert alert-info d-none"></div>
 
-<div class="card border-0 shadow-sm mb-4" id="graph-card" style="display:none">
-    <div class="card-header bg-white border-0 py-3 d-flex justify-content-between align-items-center">
-        <h6 class="mb-0"><i class="bi bi-diagram-2 me-2"></i>关系图</h6>
-        <span class="text-muted small">圆圈大小 = 覆盖文献数 · 颜色 = 类型 · 箭头 = 关系方向（可拖拽、滚轮缩放）</span>
+<div class="card kg-dark-card mb-4" id="graph-card" style="display:none">
+    <div class="card-header py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="d-flex align-items-center gap-2 flex-grow-1">
+            <i class="bi bi-diagram-2"></i>
+            <input id="kg-search" class="form-control form-control-sm" style="max-width:240px;"
+                   placeholder="搜实体，回车看证据链…">
+        </div>
+        <span class="kg-hint small">点击实体看跨文献证据 · 圆圈大小=覆盖文献数 · 可拖拽缩放</span>
     </div>
     <div class="card-body">
-        <div id="kg-graph" style="width:100%;height:480px;"></div>
+        <div id="kg-graph" style="width:100%;height:520px;"></div>
     </div>
 </div>
 
@@ -46,7 +98,7 @@
     </div>
     <div class="card-body">
         <p class="mb-2">{{ profile.summary }}</p>
-        <div class="small text-muted">覆盖文献 {{ profile.doc_count }} 篇</div>
+        <div class="small text-muted">覆盖文献 {{ profile.doc_count }} 篇 · 检索加权与问答提示已自动启用</div>
     </div>
 </div>
 {% endif %}
@@ -64,7 +116,7 @@
                 {% if grouped.get(node_type) %}
                 <div class="d-flex flex-wrap gap-2">
                     {% for node in grouped[node_type][:40] %}
-                    <span class="badge text-bg-light border">
+                    <span class="badge text-bg-light border kg-badge" data-id="{{ node.id }}" role="button">
                         {{ node.name }}
                         {% if node.doc_count > 1 %}<span class="text-muted">×{{ node.doc_count }}</span>{% endif %}
                     </span>
@@ -78,13 +130,23 @@
     </div>
     {% endfor %}
 </div>
+
+<!-- 证据抽屉 -->
+<div class="kg-drawer-backdrop" id="kg-drawer-backdrop"></div>
+<aside class="kg-drawer" id="kg-drawer" aria-label="实体证据抽屉">
+    <div class="d-flex justify-content-between align-items-start p-3 border-bottom">
+        <div id="kg-drawer-title"></div>
+        <button class="btn-close" id="kg-drawer-close" aria-label="关闭"></button>
+    </div>
+    <div class="p-3 overflow-auto" id="kg-drawer-body"></div>
+</aside>
 {% endblock %}
 
 {% block extra_js %}
 <script>
 const KG_TYPE_COLORS = {
-    method: '#0d6efd', dataset: '#198754', metric: '#d63384',
-    task: '#fd7e14', conclusion: '#6f42c1',
+    method: '#5b9bff', dataset: '#3ecf8e', metric: '#ff7ab0',
+    task: '#ffb056', conclusion: '#a98bff',
 };
 const KG_TYPE_LABELS = {method: '方法', dataset: '数据集', metric: '指标', task: '任务', conclusion: '结论'};
 const KG_RELATION_LABELS = {
@@ -92,83 +154,208 @@ const KG_RELATION_LABELS = {
     compared_with: '对比', supports: '支撑',
 };
 
+function kgEscape(value) {
+    const div = document.createElement('div');
+    div.textContent = String(value == null ? '' : value);
+    return div.innerHTML;
+}
+
+let kgChart = null;
+let kgData = {nodes: [], edges: []};
+
 async function renderKgGraph() {
-    let data;
     try {
         const resp = await fetch('/knowledge-graph/data');
         if (!resp.ok) return;
-        data = await resp.json();
+        kgData = await resp.json();
     } catch (err) {
         return;
     }
-    if (!data.nodes || !data.nodes.length || typeof echarts === 'undefined') return;
+    if (!kgData.nodes.length || typeof echarts === 'undefined') return;
     document.getElementById('graph-card').style.display = '';
 
     const categories = Object.keys(KG_TYPE_LABELS).map(function (key) {
         return {name: KG_TYPE_LABELS[key], itemStyle: {color: KG_TYPE_COLORS[key]}};
     });
-    const maxCount = Math.max.apply(null, data.nodes.map(function (n) { return n.doc_count || 1; }));
-    // 有连线的节点才是故事主角：正常大小+显示名字；
-    // 孤立节点（暂时没连到任何关系）缩小、淡化、不显示名字，避免散点糊屏
+    const maxCount = Math.max.apply(null, kgData.nodes.map(function (n) { return n.doc_count || 1; }));
+    // 有连线的节点是主角：发光+名字；孤立节点缩小淡化，避免散点糊屏
     const degree = {};
-    data.edges.forEach(function (edge) {
+    kgData.edges.forEach(function (edge) {
         degree[edge.source] = (degree[edge.source] || 0) + 1;
         degree[edge.target] = (degree[edge.target] || 0) + 1;
     });
-    const nodes = data.nodes.map(function (node) {
+    const nodes = kgData.nodes.map(function (node) {
         const deg = degree[node.id] || 0;
-        const size = deg > 0 ? 20 + 20 * Math.sqrt((node.doc_count || 1) / maxCount) : 12;
+        const color = KG_TYPE_COLORS[node.type] || '#9db4c8';
         const display = node.name.length > 26 ? node.name.slice(0, 26) + '…' : node.name;
         return {
             id: node.id, name: display,
             category: ['method', 'dataset', 'metric', 'task', 'conclusion'].indexOf(node.type),
-            symbolSize: size,
+            symbolSize: deg > 0 ? 20 + 20 * Math.sqrt((node.doc_count || 1) / maxCount) : 12,
             label: {show: deg > 0},
-            itemStyle: deg > 0 ? {} : {opacity: 0.25},
+            itemStyle: deg > 0
+                ? {color: color, shadowBlur: 14, shadowColor: color}
+                : {color: color, opacity: 0.22},
         };
     });
-    const edges = data.edges.map(function (edge) {
+    const edges = kgData.edges.map(function (edge) {
         return {
             source: edge.source, target: edge.target,
             label: {show: false, formatter: KG_RELATION_LABELS[edge.relation] || edge.relation},
-            lineStyle: {width: 1.2, color: 'source', opacity: 0.45, curveness: 0.15},
+            lineStyle: {width: 1.4, color: 'source', opacity: 0.5, curveness: 0.15},
         };
     });
 
-    const chart = echarts.init(document.getElementById('kg-graph'));
-    chart.setOption({
+    kgChart = echarts.init(document.getElementById('kg-graph'));
+    kgChart.setOption({
         tooltip: {
             formatter: function (params) {
-                if (params.dataType === 'edge') {
-                    return params.data.label.formatter;
-                }
-                const type = data.nodes.find(function (n) { return n.id === params.data.id; });
-                return '<b>' + params.data.name + '</b><br>' +
-                    (type ? KG_TYPE_LABELS[type.type] + ' · 覆盖 ' + type.doc_count + ' 篇文献' : '');
+                if (params.dataType === 'edge') return params.data.label.formatter;
+                const type = kgData.nodes.find(function (n) { return n.id === params.data.id; });
+                return '<b>' + kgEscape(params.data.name) + '</b><br>' +
+                    (type ? KG_TYPE_LABELS[type.type] + ' · 覆盖 ' + type.doc_count + ' 篇文献 · 点击看证据链' : '');
             },
         },
         legend: [{
+            textStyle: {color: '#cfe0f3'},
             data: categories.map(function (c) { return c.name; }),
-            // 结论多是长句子且很少连线，默认收起（点图例可展开），画面立刻清爽
+            // 结论多是长句子且很少连线，默认收起（点图例展开）
             selected: {方法: true, 数据集: true, 指标: true, 任务: true, 结论: false},
         }],
         series: [{
             type: 'graph', layout: 'force', roam: true, draggable: true,
             categories: categories,
             force: {repulsion: 380, edgeLength: [80, 180], gravity: 0.05},
-            label: {position: 'right', fontSize: 11},
+            edgeSymbol: ['none', 'arrow'], edgeSymbolSize: 7,
+            label: {position: 'right', fontSize: 11, color: '#e8f0fa'},
             emphasis: {
                 focus: 'adjacency',
                 label: {show: true},
-                edgeLabel: {show: true, fontSize: 10, color: '#555'},
+                edgeLabel: {show: true, fontSize: 10, color: '#cfe0f3'},
             },
             data: nodes, links: edges,
         }],
     });
-    window.addEventListener('resize', function () { chart.resize(); });
+    kgChart.on('click', function (params) {
+        if (params.dataType === 'node') openNodeDrawer(params.data.id);
+    });
+    window.addEventListener('resize', function () { if (kgChart) kgChart.resize(); });
 }
 
+/* ---------------- 证据抽屉 ---------------- */
+
+async function openNodeDrawer(nodeId) {
+    const drawer = document.getElementById('kg-drawer');
+    const backdrop = document.getElementById('kg-drawer-backdrop');
+    const body = document.getElementById('kg-drawer-body');
+    const title = document.getElementById('kg-drawer-title');
+    title.innerHTML = '<span class="text-muted small">加载中…</span>';
+    body.innerHTML = '';
+    drawer.classList.add('open');
+    backdrop.classList.add('open');
+
+    let payload;
+    try {
+        const resp = await fetch('/knowledge-graph/node/' + nodeId);
+        if (!resp.ok) throw new Error('not found');
+        payload = await resp.json();
+    } catch (err) {
+        title.innerHTML = '<span class="text-danger small">加载失败</span>';
+        return;
+    }
+    const node = payload.node;
+    const color = KG_TYPE_COLORS[node.type] || '#6c757d';
+    title.innerHTML =
+        '<span class="badge me-1" style="background:' + color + '">' +
+        (KG_TYPE_LABELS[node.type] || node.type) + '</span>' +
+        '<span class="fw-semibold">' + kgEscape(node.name) + '</span>' +
+        '<div class="text-muted small mt-1">覆盖 ' + node.doc_count + ' 篇文献</div>';
+
+    // 关系分组：方向决定读法（它使用X / X支撑它）
+    const groups = {};
+    (payload.neighbors || []).forEach(function (nb) {
+        const key = KG_RELATION_LABELS[nb.relation] || nb.relation;
+        (groups[key] = groups[key] || []).push(nb);
+    });
+    let html = '';
+    const groupKeys = Object.keys(groups);
+    if (groupKeys.length) {
+        html += '<div class="text-muted small mb-2 fw-semibold">证据链</div>';
+        groupKeys.forEach(function (key) {
+            html += '<div class="kg-rel-group"><div class="small text-muted mb-1">' +
+                kgEscape(key) + '</div>';
+            groups[key].forEach(function (nb) {
+                const arrow = nb.direction === 'out' ? '→' : '←';
+                html += '<div class="small mb-1"><span class="text-muted">' + arrow + '</span> ' +
+                    '<a href="#" class="kg-jump" data-id="' + nb.id + '">' +
+                    kgEscape(nb.name) + '</a> ' +
+                    '<span class="badge text-bg-light">' + (KG_TYPE_LABELS[nb.type] || nb.type) + '</span></div>';
+            });
+            html += '</div>';
+        });
+    } else {
+        html += '<p class="text-muted small">这个实体暂时还没有连上关系（抽取保守或来源文献没写）。</p>';
+    }
+
+    html += '<div class="text-muted small mb-1 mt-3 fw-semibold">来源文献</div>';
+    if ((payload.docs || []).length) {
+        payload.docs.forEach(function (doc) {
+            html += '<div class="small mb-1"><i class="bi bi-file-earmark-text text-muted me-1"></i>' +
+                '<a href="/documents/' + doc.id + '" target="_blank">' + kgEscape(doc.title) + '</a></div>';
+        });
+    } else {
+        html += '<p class="text-muted small mb-0">来源文献已删除或不可见。</p>';
+    }
+
+    html += '<a class="btn btn-sm btn-primary w-100 mt-3" target="_blank" href="/chat?q=' +
+        encodeURIComponent('围绕「' + node.name + '」，结合我文献库里的内容讲讲它的作用和相关证据') + '">' +
+        '<i class="bi bi-chat-dots me-1"></i>带着这个实体去问答</a>';
+    body.innerHTML = html;
+
+    body.querySelectorAll('.kg-jump').forEach(function (link) {
+        link.addEventListener('click', function (event) {
+            event.preventDefault();
+            openNodeDrawer(link.dataset.id);
+            if (kgChart) {
+                const target = kgData.nodes.find(function (n) { return n.id === link.dataset.id; });
+                if (target) kgChart.dispatchAction({type: 'highlight', name: target.name.length > 26 ? target.name.slice(0, 26) + '…' : target.name});
+            }
+        });
+    });
+}
+
+function closeNodeDrawer() {
+    document.getElementById('kg-drawer').classList.remove('open');
+    document.getElementById('kg-drawer-backdrop').classList.remove('open');
+}
+
+/* 暴露给测试：window.kgOpenNode(id) */
+window.kgOpenNode = openNodeDrawer;
+
 renderKgGraph();
+
+document.getElementById('kg-drawer-close').addEventListener('click', closeNodeDrawer);
+document.getElementById('kg-drawer-backdrop').addEventListener('click', closeNodeDrawer);
+document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') closeNodeDrawer();
+});
+
+/* 徽章也点得开：列表与图共用一个抽屉 */
+document.querySelectorAll('.kg-badge').forEach(function (badge) {
+    badge.addEventListener('click', function () { openNodeDrawer(badge.dataset.id); });
+});
+
+/* 搜索：回车打开第一个命中实体的证据抽屉并高亮邻域 */
+document.getElementById('kg-search').addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter') return;
+    const keyword = event.target.value.trim().toLowerCase();
+    if (!keyword) return;
+    const hit = kgData.nodes.find(function (n) { return n.name.toLowerCase().includes(keyword); });
+    if (!hit) return;
+    openNodeDrawer(hit.id);
+    const display = hit.name.length > 26 ? hit.name.slice(0, 26) + '…' : hit.name;
+    if (kgChart) kgChart.dispatchAction({type: 'highlight', name: display});
+});
 
 document.getElementById('btn-rebuild').addEventListener('click', async function () {
     const button = this;

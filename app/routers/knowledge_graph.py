@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -113,6 +114,89 @@ async def graph_data(
                 for node in nodes
             ],
             "edges": edges,
+        }
+    )
+
+
+@router.get("/node/{node_id}")
+async def node_detail(
+    node_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """实体详情：关系分组 + 来源文献——点击实体弹证据抽屉的数据源。"""
+    node = (
+        await db.execute(
+            select(KgNode).where(
+                KgNode.id == node_id, KgNode.user_id == current_user.id
+            )
+        )
+    ).scalar_one_or_none()
+    if node is None:
+        raise HTTPException(status_code=404, detail="实体不存在")
+
+    edges = list(
+        (
+            await db.execute(
+                select(KgEdge).where(
+                    KgEdge.user_id == current_user.id,
+                    or_(KgEdge.src_id == node_id, KgEdge.dst_id == node_id),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    neighbor_ids = {
+        edge.dst_id if edge.src_id == node_id else edge.src_id for edge in edges
+    }
+    neighbors_map: dict = {}
+    if neighbor_ids:
+        rows = (
+            await db.execute(select(KgNode).where(KgNode.id.in_(neighbor_ids)))
+        ).scalars().all()
+        neighbors_map = {row.id: row for row in rows}
+
+    neighbors = []
+    for edge in edges:
+        direction = "out" if edge.src_id == node_id else "in"
+        other_id = edge.dst_id if direction == "out" else edge.src_id
+        other = neighbors_map.get(other_id)
+        if other is None:
+            continue
+        neighbors.append(
+            {
+                "id": str(other.id),
+                "name": other.name,
+                "type": other.type,
+                "relation": edge.relation,
+                "direction": direction,
+            }
+        )
+
+    doc_ids = [UUID(value) for value in (node.doc_ids or [])]
+    docs: list[dict[str, str]] = []
+    if doc_ids:
+        rows = (
+            await db.execute(
+                select(Document.id, Document.title).where(Document.id.in_(doc_ids))
+            )
+        ).all()
+        docs = [
+            {"id": str(row.id), "title": row.title or "(未命名文献)"}
+            for row in rows
+        ]
+
+    return JSONResponse(
+        {
+            "node": {
+                "id": str(node.id),
+                "name": node.name,
+                "type": node.type,
+                "doc_count": node.doc_count,
+            },
+            "neighbors": neighbors,
+            "docs": docs,
         }
     )
 
