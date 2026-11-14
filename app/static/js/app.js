@@ -16,6 +16,11 @@ document.addEventListener("DOMContentLoaded", function () {
         }
 
         sidebarToggle.addEventListener("click", function () {
+            // 聊天页的抽屉由 chat.js 独占接管（body.chat-nav-open）。
+            // 本监听与 chat.js 的监听都在 DOMContentLoaded 注册，同一次点击
+            // 两套逻辑会各切各的（collapsed 与抽屉开合状态错位），表现为
+            // "三根横线经常弹不出来"——聊天页直接让路。
+            if (document.getElementById("chat-theme")) return;
             if (window.innerWidth < 992) {
                 // 移动端：显示/隐藏
                 sidebar.classList.toggle("show");
