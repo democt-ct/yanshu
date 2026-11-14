@@ -27,6 +27,16 @@ class ParsedDocument:
     header_footer_text: str = ""
 
 
+# PostgreSQL 拒绝 \x00 等控制字符入库（某些 PDF 字体嵌入异常会产生）；
+# 解析后统一剥离，保留换行/回车/制表符。
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def sanitize_control_chars(value: str) -> str:
+    """剥离文本中的控制字符，防止入库时 CharacterNotInRepertoireError。"""
+    return _CONTROL_CHARS_RE.sub("", value or "")
+
+
 def parse_document(
     file_path: Path,
     file_type: str,

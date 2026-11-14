@@ -314,3 +314,15 @@ async def test_literature_compare_end_to_end_with_mocked_llm(monkeypatch, dummy_
     assert any("生成的文本" in content for content in llm_calls[1:])
     context = store.run_updates[-1]["context"]
     assert context["nodes"]["write"]["text"] == "生成的文本"
+
+
+def test_sanitize_control_chars_strips_nul_for_postgres():
+    """\x00 会让 PostgreSQL 拒绝入库（实测两篇 PDF 因此失败）——解析后必须剥掉。"""
+    from app.services.document_parser import sanitize_control_chars
+
+    dirty = "方法A\x00方法B\x07标题\x1f\n正常\x7f行"
+    cleaned = sanitize_control_chars(dirty)
+    assert "\x00" not in cleaned and "\x07" not in cleaned and "\x1f" not in cleaned
+    assert "\x7f" not in cleaned
+    assert "方法A方法B标题" in cleaned and "正常" in cleaned and "\n" in cleaned
+    assert sanitize_control_chars(None) == ""

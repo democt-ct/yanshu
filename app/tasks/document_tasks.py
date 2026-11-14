@@ -17,7 +17,7 @@ from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
 from app.services import document_service, wiki_service
-from app.services.document_parser import parse_document
+from app.services.document_parser import parse_document, sanitize_control_chars
 from app.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -151,7 +151,9 @@ async def _process_document_async(document_id: str) -> dict:
                 ):
                     try:
                         parsed = parse_document(Path(document.file_path), document.file_type)
-                        await wiki_service.ingest_document(db, document, parsed.text)
+                        await wiki_service.ingest_document(
+                            db, document, sanitize_control_chars(parsed.text)
+                        )
                     except Exception:
                         logger.exception("Wiki 消化失败: %s", document_id)
                         # wiki 失败不影响主流程

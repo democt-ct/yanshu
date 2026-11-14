@@ -12,7 +12,11 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.config import get_settings
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
-from app.services.document_parser import DocumentParseError, parse_document
+from app.services.document_parser import (
+    DocumentParseError,
+    parse_document,
+    sanitize_control_chars,
+)
 from app.services.embedding_service import embed_texts
 
 logger = logging.getLogger(__name__)
@@ -241,6 +245,20 @@ async def process_and_store_document(
     parsed = parse_document(file_path, document.file_type, describe_figures=True)
     if not parsed.text.strip():
         raise DocumentParseError("文档内容为空")
+
+    # 控制字符清洗：某些 PDF（字体嵌入异常）文本层带 \x00，PostgreSQL 拒绝存储，
+    # 会让整篇文献在分块入库时失败（实测两篇）；统一剥掉再入库。
+    parsed.text = sanitize_control_chars(parsed.text)
+    parsed.header_footer_text = sanitize_control_chars(parsed.header_footer_text)
+    parsed.sections = [
+        {
+            key: sanitize_control_chars(value) if isinstance(value, str) else value
+            for key, value in section.items()
+        }
+        if isinstance(section, dict)
+        else section
+        for section in parsed.sections
+    ]
 
     # 更新文献元数据（从 PDF 提取的标题/作者/期刊）
     if parsed.metadata.get("title") and not document.title:
