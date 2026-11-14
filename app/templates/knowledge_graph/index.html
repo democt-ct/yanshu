@@ -108,13 +108,23 @@ async function renderKgGraph() {
         return {name: KG_TYPE_LABELS[key], itemStyle: {color: KG_TYPE_COLORS[key]}};
     });
     const maxCount = Math.max.apply(null, data.nodes.map(function (n) { return n.doc_count || 1; }));
+    // 有连线的节点才是故事主角：正常大小+显示名字；
+    // 孤立节点（暂时没连到任何关系）缩小、淡化、不显示名字，避免散点糊屏
+    const degree = {};
+    data.edges.forEach(function (edge) {
+        degree[edge.source] = (degree[edge.source] || 0) + 1;
+        degree[edge.target] = (degree[edge.target] || 0) + 1;
+    });
     const nodes = data.nodes.map(function (node) {
-        const size = 18 + 22 * Math.sqrt((node.doc_count || 1) / maxCount);
+        const deg = degree[node.id] || 0;
+        const size = deg > 0 ? 20 + 20 * Math.sqrt((node.doc_count || 1) / maxCount) : 12;
         const display = node.name.length > 26 ? node.name.slice(0, 26) + '…' : node.name;
         return {
-            id: node.id, name: display, category: ['method', 'dataset', 'metric', 'task', 'conclusion'].indexOf(node.type),
+            id: node.id, name: display,
+            category: ['method', 'dataset', 'metric', 'task', 'conclusion'].indexOf(node.type),
             symbolSize: size,
-            label: {show: size >= 26},
+            label: {show: deg > 0},
+            itemStyle: deg > 0 ? {} : {opacity: 0.25},
         };
     });
     const edges = data.edges.map(function (edge) {
@@ -137,11 +147,15 @@ async function renderKgGraph() {
                     (type ? KG_TYPE_LABELS[type.type] + ' · 覆盖 ' + type.doc_count + ' 篇文献' : '');
             },
         },
-        legend: [{data: categories.map(function (c) { return c.name; })}],
+        legend: [{
+            data: categories.map(function (c) { return c.name; }),
+            // 结论多是长句子且很少连线，默认收起（点图例可展开），画面立刻清爽
+            selected: {方法: true, 数据集: true, 指标: true, 任务: true, 结论: false},
+        }],
         series: [{
             type: 'graph', layout: 'force', roam: true, draggable: true,
             categories: categories,
-            force: {repulsion: 220, edgeLength: [60, 140], gravity: 0.08},
+            force: {repulsion: 380, edgeLength: [80, 180], gravity: 0.05},
             label: {position: 'right', fontSize: 11},
             emphasis: {
                 focus: 'adjacency',
