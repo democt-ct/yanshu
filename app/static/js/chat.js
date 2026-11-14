@@ -982,6 +982,20 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             return text;
         }
+        if (info.phase === 'recommendation' && info.meta) {
+            // 推荐筛选漏斗：每一步流失多少篇，展开即可看到为什么没推荐出来
+            var rf = info.meta.funnel || {};
+            var rparts = [
+                '候选 ' + (rf.search_results || 0) + ' 篇',
+                '期刊/会议过滤后 ' + (rf.after_venue_filter || 0) + ' 篇',
+                '相关性过滤后 ' + (rf.after_relevance || 0) + ' 篇',
+                '最终入选 ' + (info.meta.selected || 0) + ' 篇',
+            ];
+            if (info.meta.empty_reason) {
+                rparts.push('空结果原因：' + info.meta.empty_reason);
+            }
+            return rparts.join(' · ');
+        }
         if (info.phase === 'generation') {
             var gm = info.meta || {};
             return '模型：' + (gm.model || '—') + '；模式：' + (gm.answer_mode || '—');
@@ -1103,7 +1117,7 @@ document.addEventListener('DOMContentLoaded', function () {
             // 快速问答轨迹也装正文（2026-11-14 用户反馈"意图/检索行点开没内容"）：
             // meta 早已随事件下发，此前只给深度研究/智能体渲染，展开自然是空的
             if (
-                ['planning', 'planned', 'retrieving', 'retrieved', 'writing', 'intent', 'retrieval'].indexOf(info.phase || '') !== -1 ||
+                ['planning', 'planned', 'retrieving', 'retrieved', 'writing', 'intent', 'retrieval', 'recommendation'].indexOf(info.phase || '') !== -1 ||
                 isAgent
             ) {
                 var body = document.createElement('div');

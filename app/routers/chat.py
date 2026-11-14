@@ -217,11 +217,22 @@ def _is_htmx(request: Request) -> bool:
     return request.headers.get("HX-Request") == "true"
 
 
-def _compact_trace_steps(meta: dict | None) -> list[dict]:
-    """从消息 meta.trace 提取工具步骤（历史消息"轨迹"块用）。
+_QA_TRACE_STEP_LABELS = {
+    "intent": "意图",
+    "retrieval": "检索",
+    "generation": "生成",
+    "recommend": "推荐筛选",
+}
 
-    只取 tool:N 帧的最终状态（ok/failed），每步含工具名/参数摘要/耗时/
-    结果条数；running 中间帧与 confirm 帧不重复计入。
+
+def _compact_trace_steps(meta: dict | None) -> list[dict]:
+    """从消息 meta.trace 提取步骤（历史消息"轨迹"块用）。
+
+    两段来源：
+    - 智能体：只取 tool:N 帧的最终状态（ok/failed），含工具名/参数摘要/耗时/
+      结果条数；running 中间帧与 confirm 帧不重复计入。
+    - 快速问答（2026-11-14 起）：意图/检索/生成/推荐筛选帧，标题用中文标签，
+      摘要取 detail——刷新历史后与实时视图看到的轨迹保持一致。
     """
     trace = (meta or {}).get("trace") or []
     steps: list[dict] = []
@@ -230,21 +241,39 @@ def _compact_trace_steps(meta: dict | None) -> list[dict]:
         if not isinstance(frame, dict):
             continue
         step_key = str(frame.get("step") or "")
-        if not step_key.startswith("tool:") or step_key in seen:
+        is_tool = step_key.startswith("tool:")
+        is_qa_phase = step_key in _QA_TRACE_STEP_LABELS
+        if not (is_tool or is_qa_phase) or step_key in seen:
             continue
-        if frame.get("status") not in ("ok", "failed"):
+        if frame.get("status") not in ("ok", "failed", "degraded"):
             continue
         info = frame.get("meta") or {}
         seen.add(step_key)
-        steps.append(
-            {
-                "tool": str(info.get("tool") or ""),
-                "args_summary": str(info.get("args_summary") or "")[:120],
-                "ms": info.get("ms"),
-                "result_count": info.get("result_count"),
-                "ok": frame.get("status") != "failed",
-            }
-        )
+        if is_tool:
+            steps.append(
+                {
+                    "tool": str(info.get("tool") or ""),
+                    "args_summary": str(info.get("args_summary") or "")[:120],
+                    "ms": info.get("ms"),
+                    "result_count": info.get("result_count"),
+                    "ok": frame.get("status") != "failed",
+                }
+            )
+        else:
+            label = _QA_TRACE_STEP_LABELS[step_key]
+            detail = str(frame.get("detail") or "")
+            # 去掉与标签重复的前缀（"意图：…"→"…"；"推荐筛选完成：…"→"完成：…"）
+            if detail.startswith(label):
+                detail = detail[len(label):].lstrip("：: ")
+            steps.append(
+                {
+                    "tool": label,
+                    "args_summary": detail[:120],
+                    "ms": info.get("retrieve_ms"),
+                    "result_count": None,
+                    "ok": frame.get("status") != "failed",
+                }
+            )
     return steps
 
 
@@ -713,11 +742,13 @@ async def _stream_recommendations_for_conversation(
     *,
     prefer_recent: bool = False,
     empty_reason: str | None = None,
+    trace: list[dict[str, Any]] | None = None,
 ) -> AsyncGenerator[str, None]:
     """为推荐请求流式返回顶刊顶会论文列表。
 
     注意：推荐结果由调用方在数据库会话内预先算好传入，本生成器只负责流式输出，
     并在内部新建数据库会话来保存助手消息，避免依赖调用方已关闭的会话。
+    trace 随消息 meta 落库，刷新历史后仍能看到推荐阶段的执行轨迹。
     """
     if not recommendations:
         text = _recommendation_empty_message(empty_reason)
@@ -725,7 +756,13 @@ async def _stream_recommendations_for_conversation(
         yield "data: [DONE]\n\n"
         try:
             async with AsyncSessionLocal() as db:
-                await add_message(db, conversation_id, "assistant", text)
+                await add_message(
+                    db,
+                    conversation_id,
+                    "assistant",
+                    text,
+                    meta={"mode": "chat", "trace": trace or []},
+                )
         except Exception:
             logger.exception("保存推荐空结果消息失败")
         return
@@ -811,7 +848,14 @@ async def _stream_recommendations_for_conversation(
     full_markdown = summary_text + paper_list_markdown
     try:
         async with AsyncSessionLocal() as db:
-            await add_message(db, conversation_id, "assistant", full_markdown, citations=citations)
+            await add_message(
+                db,
+                conversation_id,
+                "assistant",
+                full_markdown,
+                citations=citations,
+                meta={"mode": "chat", "trace": trace or []},
+            )
     except Exception:
         logger.exception("保存推荐助手消息失败")
 
@@ -2437,6 +2481,21 @@ async def _qa_event_stream_inner(
                 intent_result = await classify_recommendation_intent(query)
                 prefer_recent = intent_result["intent"] == "recommend_recent"
             yield "data: [STATUS] 正在挑选推荐论文...\n\n"
+            # 实时轨迹（2026-11-14 用户反馈）：推荐检索最长实测 20s+，此前
+            # 全程只有一行 [STATUS]，界面停在意图行像卡死——补一条 running
+            # 轨迹行，筛选完成后原地更新为 ok 并带上漏斗数据
+            rec_trace_running = _trace_event(
+                trace,
+                {
+                    "phase": "recommendation",
+                    "step": "recommend",
+                    "status": "running",
+                    "detail": "正在检索并筛选推荐论文…",
+                },
+                trace_enabled,
+            )
+            if rec_trace_running:
+                yield rec_trace_running
             # 追问式推荐（"还是这句话，很难推荐文章"）：优先用原子分析结合历史
             # 解析出的主题作 hint，否则关键词提取只能拿到"推荐/文章"这类废词。
             recommendation_hint = (
@@ -2458,6 +2517,28 @@ async def _qa_event_stream_inner(
                 refresh=bool(explicit_topic or has_context),
                 stats=recommendation_stats,
             )
+            # 推荐筛选完成：轨迹行原地收尾，展开可见各漏斗阶段流失数
+            rec_funnel = recommendation_stats.get("funnel") or {}
+            rec_trace_ok = _trace_event(
+                trace,
+                {
+                    "phase": "recommendation",
+                    "step": "recommend",
+                    "status": "ok",
+                    "detail": (
+                        f"推荐筛选完成：候选 {rec_funnel.get('search_results', 0)} 篇"
+                        f" → 入选 {len(recommendations)} 篇"
+                    ),
+                    "meta": {
+                        "funnel": rec_funnel,
+                        "selected": len(recommendations),
+                        "empty_reason": recommendation_stats.get("empty_reason"),
+                    },
+                },
+                trace_enabled,
+            )
+            if rec_trace_ok:
+                yield rec_trace_ok
             run_payload = await _complete_despite_cancellation(
                 _finalize_qa_run(run_info, STATUS_COMPLETED)
             )
@@ -2469,6 +2550,7 @@ async def _qa_event_stream_inner(
                 recommendations,
                 prefer_recent=prefer_recent,
                 empty_reason=recommendation_stats.get("empty_reason"),
+                trace=trace,
             ):
                 yield chunk
             await stop_signal_service.unregister(effective_request_id)
