@@ -14,10 +14,10 @@
     <!-- Alpine.js -->
     <script defer src="/static/vendor/alpinejs/cdn.min.js"></script>
 
-    <link rel="stylesheet" href="/static/css/style.css?v=9">
+    <link rel="stylesheet" href="/static/css/style.css?v=10">
     {% block extra_head %}{% endblock %}
 </head>
-<body>
+<body class="{% if request.url.path.startswith('/chat') %}page-chat{% endif %}">
     <!-- Toast 容器 -->
     <div class="toast-container" id="toast-container"></div>
     <!-- 全局加载遮罩 -->
@@ -202,7 +202,7 @@
 
     <!-- Bootstrap 5 JS -->
     <script src="/static/vendor/bootstrap/bootstrap.bundle.min.js"></script>
-    <script src="/static/js/app.js?v=4"></script>
+    <script src="/static/js/app.js?v=5"></script>
     {% block extra_js %}{% endblock %}
 </body>
 </html>

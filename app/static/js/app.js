@@ -8,40 +8,26 @@ document.addEventListener("DOMContentLoaded", function () {
     const mainWrapper = document.getElementById("main-wrapper");
 
     if (sidebarToggle && sidebar) {
-        // 从 localStorage 读取折叠状态
-        const isCollapsed = localStorage.getItem("sidebar-collapsed") === "true";
-        if (isCollapsed && window.innerWidth >= 992) {
-            sidebar.classList.add("collapsed");
-            if (mainWrapper) mainWrapper.classList.add("sidebar-collapsed");
+        // 全站统一导航抽屉：三根横线弹出/收起，所有页面、所有宽度行为一致。
+        // 不再有"桌面折叠 + 移动端抽屉"两套状态机（collapsed/localStorage 与
+        // 抽屉开合互相打架，是"三根横线经常弹不出来"的历史根因）。
+        function setNav(open) {
+            document.body.classList.toggle("nav-open", open);
+            if (sidebarOverlay) sidebarOverlay.classList.toggle("show", open);
         }
 
         sidebarToggle.addEventListener("click", function () {
-            // 聊天页的抽屉由 chat.js 独占接管（body.chat-nav-open）。
-            // 本监听与 chat.js 的监听都在 DOMContentLoaded 注册，同一次点击
-            // 两套逻辑会各切各的（collapsed 与抽屉开合状态错位），表现为
-            // "三根横线经常弹不出来"——聊天页直接让路。
-            if (document.getElementById("chat-theme")) return;
-            if (window.innerWidth < 992) {
-                // 移动端：显示/隐藏
-                sidebar.classList.toggle("show");
-                if (sidebarOverlay) sidebarOverlay.classList.toggle("show");
-            } else {
-                // 桌面端：折叠/展开
-                sidebar.classList.toggle("collapsed");
-                if (mainWrapper) mainWrapper.classList.toggle("sidebar-collapsed");
-                localStorage.setItem("sidebar-collapsed", sidebar.classList.contains("collapsed"));
-            }
+            setNav(!document.body.classList.contains("nav-open"));
         });
 
-        // 移动端点击遮罩关闭
+        // 点击遮罩关闭（所有宽度）
         if (sidebarOverlay) {
             sidebarOverlay.addEventListener("click", function () {
-                sidebar.classList.remove("show");
-                sidebarOverlay.classList.remove("show");
+                setNav(false);
             });
         }
 
-        // 移动端滑动手势关闭侧边栏
+        // 移动端滑动手势关闭抽屉
         let touchStartX = 0;
         sidebar.addEventListener('touchstart', function(e) {
             touchStartX = e.touches[0].clientX;
@@ -49,11 +35,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
         sidebar.addEventListener('touchmove', function(e) {
             const touchX = e.touches[0].clientX;
-            const diff = touchStartX - touchX;
-            if (diff > 50 && window.innerWidth < 992) {
-                sidebar.classList.remove("show");
-                if (sidebarOverlay) sidebarOverlay.classList.remove("show");
-            }
+            if (touchStartX - touchX > 50) setNav(false);
         }, { passive: true });
     }
 
@@ -93,8 +75,8 @@ document.addEventListener("DOMContentLoaded", function () {
                 shortcutsPanel.classList.remove('show');
                 return;
             }
-            if (sidebar && sidebar.classList.contains('show')) {
-                sidebar.classList.remove('show');
+            if (document.body.classList.contains('nav-open')) {
+                document.body.classList.remove('nav-open');
                 if (sidebarOverlay) sidebarOverlay.classList.remove('show');
             }
         }

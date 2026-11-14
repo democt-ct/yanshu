@@ -193,7 +193,8 @@ body {
     color: white;
 }
 
-/* 侧边栏 */
+/* 侧边栏：全站统一为"导航抽屉"——默认隐藏，三根横线弹出/收起，
+   所有页面、所有宽度行为一致（三根横线=全局导航抽屉的设计口径） */
 .sidebar {
     position: fixed;
     top: 56px;
@@ -203,9 +204,31 @@ body {
     background: white;
     box-shadow: 2px 0 10px rgba(0, 0, 0, 0.05);
     z-index: 1030;
-    transition: width var(--transition-speed) ease, transform var(--transition-speed) ease;
+    transition: transform var(--transition-speed) ease;
     overflow-y: auto;
     overflow-x: hidden;
+    transform: translateX(-105%);
+}
+
+body.nav-open .sidebar {
+    transform: translateX(0);
+    box-shadow: 2px 0 30px rgba(0, 0, 0, 0.18);
+}
+
+/* 全局抽屉遮罩：桌面端与移动端一致 */
+.sidebar-overlay {
+    display: none;
+    position: fixed;
+    top: 56px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.4);
+    z-index: 1029;
+}
+
+body.nav-open .sidebar-overlay {
+    display: block;
 }
 
 .sidebar.collapsed {
@@ -333,18 +356,13 @@ body {
     font-size: 1.05rem;
 }
 
-/* 主内容区域 */
+/* 主内容区域：侧栏为抽屉，内容恒定全宽 */
 .main-wrapper {
-    margin-left: var(--sidebar-width);
+    margin-left: 0;
     margin-top: 56px;
     min-height: calc(100vh - 56px);
-    transition: margin-left var(--transition-speed) ease;
     display: flex;
     flex-direction: column;
-}
-
-.main-wrapper.sidebar-collapsed {
-    margin-left: var(--sidebar-collapsed);
 }
 
 .main-wrapper.home-no-sidebar {

@@ -170,40 +170,10 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     })();
 
-    // 顶部“三根横线”= 整体导航侧栏（聊天页以抽屉浮层打开）
-    var chatNavOverlay = null;
-    function closeChatNav() {
-        document.body.classList.remove('chat-nav-open');
-        if (chatNavOverlay) chatNavOverlay.remove();
-        chatNavOverlay = null;
-    }
-    function openChatNav() {
-        if (!chatNavOverlay) {
-            chatNavOverlay = document.createElement('div');
-            chatNavOverlay.className = 'chat-nav-overlay';
-            chatNavOverlay.addEventListener('click', closeChatNav);
-            document.body.appendChild(chatNavOverlay);
-        }
-        document.body.classList.add('chat-nav-open');
-    }
-    var sidebarToggleBtn = document.getElementById('sidebar-toggle');
-    if (sidebarToggleBtn) {
-        sidebarToggleBtn.addEventListener(
-            'click',
-            function (e) {
-                e.preventDefault();
-                e.stopImmediatePropagation();
-                if (document.body.classList.contains('chat-nav-open')) {
-                    closeChatNav();
-                } else {
-                    openChatNav();
-                }
-            },
-            true
-        );
-    }
+    // 顶部"三根横线"= 全局导航抽屉：已并入 app.js 的全站统一实现
+    // （body.nav-open），聊天页不再单独绑定，避免两套开关打架。
 
-    // 左上角“研枢”logo = 对话历史收起/展开（聊天页内，不跳首页）
+    // 左上角"研枢"logo = 对话历史收起/展开（聊天页内，不跳首页）
     var brandLink = document.querySelector('.top-navbar .navbar-brand');
     if (brandLink) {
         brandLink.addEventListener('click', function (e) {

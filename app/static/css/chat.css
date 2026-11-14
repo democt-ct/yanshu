@@ -1586,12 +1586,11 @@
     border-color: #e9b48f; box-shadow: 0 6px 18px rgba(224, 123, 60, 0.10);
 }
 
-/* 聊天页去掉全局侧栏：只保留"对话历史"，主区全宽（DSH 式单栏焦点） */
-body:has(.chat-page) .sidebar { display: none; }
-/* 聊天页保留顶部三根横线：用于开关对话历史侧栏 */
-body:has(.chat-page) .sidebar-toggle { display: inline-flex; }
-body:has(.chat-page) .main-wrapper { margin-left: 0 !important; }
-body:has(.chat-page) footer { display: none; }
+/* 聊天页导航走全站统一抽屉（body.nav-open，由 app.js 接管）；
+   这里只保留聊天页特有布局：内容全宽、隐藏页脚。
+   用 body.page-chat（服务端渲染的 body 类）替代 :has()，老浏览器也能用 */
+body.page-chat .sidebar-toggle { display: inline-flex; }
+body.page-chat footer { display: none; }
 
 /* 助手正文不再套边框卡片 */
 .chat-theme .chat-message-row.assistant .msg-bubble {
@@ -1637,25 +1636,4 @@ body:has(.chat-page) footer { display: none; }
 }
 
 
-/* ===== 聊天页整体导航抽屉（三根横线打开） ===== */
-body:has(.chat-page).chat-nav-open .sidebar {
-    display: block;
-    top: 56px;
-    bottom: 0;
-    left: 0;
-    z-index: 1030;
-    box-shadow: 2px 0 30px rgba(0, 0, 0, 0.18);
-}
-.chat-nav-overlay {
-    display: none;
-}
-body:has(.chat-page).chat-nav-open .chat-nav-overlay {
-    display: block;
-    position: fixed;
-    top: 56px;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.18);
-    z-index: 1029;
-}
+/* 聊天页整体导航抽屉已并入全站统一实现（style.css 的 body.nav-open 规则） */
