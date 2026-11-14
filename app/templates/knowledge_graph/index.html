@@ -2,6 +2,10 @@
 
 {% block title %}知识图谱 - {{ app_name }}{% endblock %}
 
+{% block extra_head %}
+<script src="/static/vendor/echarts/echarts.min.js"></script>
+{% endblock %}
+
 {% block page_header %}
 {% from "macros/ui.html" import page_header %}
 {{ page_header('知识图谱', [('知识图谱', '/knowledge-graph')]) }}
@@ -24,6 +28,16 @@
 </div>
 
 <div id="rebuild-msg" class="alert alert-info d-none"></div>
+
+<div class="card border-0 shadow-sm mb-4" id="graph-card" style="display:none">
+    <div class="card-header bg-white border-0 py-3 d-flex justify-content-between align-items-center">
+        <h6 class="mb-0"><i class="bi bi-diagram-2 me-2"></i>关系图</h6>
+        <span class="text-muted small">圆圈大小 = 覆盖文献数 · 颜色 = 类型 · 箭头 = 关系方向（可拖拽、滚轮缩放）</span>
+    </div>
+    <div class="card-body">
+        <div id="kg-graph" style="width:100%;height:480px;"></div>
+    </div>
+</div>
 
 {% if profile and profile.summary %}
 <div class="card border-0 shadow-sm mb-4">
@@ -68,6 +82,80 @@
 
 {% block extra_js %}
 <script>
+const KG_TYPE_COLORS = {
+    method: '#0d6efd', dataset: '#198754', metric: '#d63384',
+    task: '#fd7e14', conclusion: '#6f42c1',
+};
+const KG_TYPE_LABELS = {method: '方法', dataset: '数据集', metric: '指标', task: '任务', conclusion: '结论'};
+const KG_RELATION_LABELS = {
+    uses: '使用', evaluated_on: '评测于', improves: '改进',
+    compared_with: '对比', supports: '支撑',
+};
+
+async function renderKgGraph() {
+    let data;
+    try {
+        const resp = await fetch('/knowledge-graph/data');
+        if (!resp.ok) return;
+        data = await resp.json();
+    } catch (err) {
+        return;
+    }
+    if (!data.nodes || !data.nodes.length || typeof echarts === 'undefined') return;
+    document.getElementById('graph-card').style.display = '';
+
+    const categories = Object.keys(KG_TYPE_LABELS).map(function (key) {
+        return {name: KG_TYPE_LABELS[key], itemStyle: {color: KG_TYPE_COLORS[key]}};
+    });
+    const maxCount = Math.max.apply(null, data.nodes.map(function (n) { return n.doc_count || 1; }));
+    const nodes = data.nodes.map(function (node) {
+        const size = 18 + 22 * Math.sqrt((node.doc_count || 1) / maxCount);
+        const display = node.name.length > 26 ? node.name.slice(0, 26) + '…' : node.name;
+        return {
+            id: node.id, name: display, category: ['method', 'dataset', 'metric', 'task', 'conclusion'].indexOf(node.type),
+            symbolSize: size,
+            label: {show: size >= 26},
+        };
+    });
+    const edges = data.edges.map(function (edge) {
+        return {
+            source: edge.source, target: edge.target,
+            label: {show: false, formatter: KG_RELATION_LABELS[edge.relation] || edge.relation},
+            lineStyle: {width: 1.2, color: 'source', opacity: 0.45, curveness: 0.15},
+        };
+    });
+
+    const chart = echarts.init(document.getElementById('kg-graph'));
+    chart.setOption({
+        tooltip: {
+            formatter: function (params) {
+                if (params.dataType === 'edge') {
+                    return params.data.label.formatter;
+                }
+                const type = data.nodes.find(function (n) { return n.id === params.data.id; });
+                return '<b>' + params.data.name + '</b><br>' +
+                    (type ? KG_TYPE_LABELS[type.type] + ' · 覆盖 ' + type.doc_count + ' 篇文献' : '');
+            },
+        },
+        legend: [{data: categories.map(function (c) { return c.name; })}],
+        series: [{
+            type: 'graph', layout: 'force', roam: true, draggable: true,
+            categories: categories,
+            force: {repulsion: 220, edgeLength: [60, 140], gravity: 0.08},
+            label: {position: 'right', fontSize: 11},
+            emphasis: {
+                focus: 'adjacency',
+                label: {show: true},
+                edgeLabel: {show: true, fontSize: 10, color: '#555'},
+            },
+            data: nodes, links: edges,
+        }],
+    });
+    window.addEventListener('resize', function () { chart.resize(); });
+}
+
+renderKgGraph();
+
 document.getElementById('btn-rebuild').addEventListener('click', async function () {
     const button = this;
     const msg = document.getElementById('rebuild-msg');

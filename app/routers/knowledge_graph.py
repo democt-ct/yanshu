@@ -68,6 +68,55 @@ async def graph_index(
     )
 
 
+@router.get("/data")
+async def graph_data(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """关系图数据：按覆盖文献数取前 80 个节点 + 它们之间的关系边。"""
+    nodes = list(
+        (
+            await db.execute(
+                select(KgNode)
+                .where(KgNode.user_id == current_user.id)
+                .order_by(KgNode.doc_count.desc(), KgNode.name.asc())
+                .limit(80)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    node_ids = {node.id for node in nodes}
+    edges: list[dict[str, str]] = []
+    if node_ids:
+        rows = (
+            await db.execute(select(KgEdge).where(KgEdge.user_id == current_user.id))
+        ).scalars().all()
+        edges = [
+            {
+                "source": str(edge.src_id),
+                "target": str(edge.dst_id),
+                "relation": edge.relation,
+            }
+            for edge in rows
+            if edge.src_id in node_ids and edge.dst_id in node_ids
+        ][:200]
+    return JSONResponse(
+        {
+            "nodes": [
+                {
+                    "id": str(node.id),
+                    "name": node.name,
+                    "type": node.type,
+                    "doc_count": node.doc_count,
+                }
+                for node in nodes
+            ],
+            "edges": edges,
+        }
+    )
+
+
 @router.post("/rebuild")
 async def rebuild_graph(
     db: AsyncSession = Depends(get_db),
