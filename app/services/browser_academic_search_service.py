@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 _BROWSER_SEARCH_SEMAPHORE = asyncio.Semaphore(1)
-_X_MOL_SEARCH_URL = "https://www.x-mol.com/paper/search?q={query}"
+_X_MOL_SEARCH_URL = "https://www.x-mol.com/paper/search/q?option={query}"
 _BAIDU_XUESHU_SEARCH_URL = "https://xueshu.baidu.com/s?wd={query}"
 _OPTIONAL_MODAL_CLOSE_SELECTORS = (
     ".modal button[aria-label='Close']",
@@ -211,6 +211,18 @@ async def _run_browser_fetch(
                 with contextlib.suppress(PlaywrightTimeoutError):
                     await page.wait_for_load_state("networkidle", timeout=4_000)
                 await _close_optional_modal(page)
+                # 人机验证页（X-MOL 等）标题命中但 URL 不变：只靠 URL 检测
+                # 会漏判成"搜索成功 0 条"（2026-11-14 实测），必须先拦下
+                try:
+                    page_title = (await page.title()) or ""
+                except Exception:
+                    page_title = ""
+                if any(
+                    mark in page_title
+                    for mark in ("人机验证", "验证码", "Security Check", "Just a moment")
+                ):
+                    logger.info("browser_academic_captcha source=%s title=%s", source_id, page_title[:40])
+                    return BrowserSourceOutcome(source_id, "blocked", [])
                 wall = _detect_access_wall(page.url)
                 if wall:
                     return BrowserSourceOutcome(source_id, wall, [])
@@ -302,8 +314,35 @@ def _normalize_cards(
 
 
 async def _extract_x_mol_papers(page: Any, *, limit: int) -> list[dict[str, Any]]:
-    """Extract article-link cards into the common academic-paper shape."""
-    raw_cards = await page.locator(
+    """X-MOL 搜索结果卡片。
+
+    2026-11 改版后：结果卡片是 CSS Module 类（resultCard/cardTitle），卡片本身
+    没有 <a> 链接（点击由 JS 跳转），旧版按 a[href*=/paper/] 抓会抓到广告和导航。
+    现按卡片结构取标题，用卡片里的 DOI 拼原文链接；旧版带链接的卡片保留兜底。
+    """
+    raw_cards = await page.locator("[class*='resultCard']").evaluate_all(
+        """
+        (cards, maxResults) => cards.map((card) => {
+            const titleNode = card.querySelector("[class*='cardTitle']");
+            const title = (titleNode?.innerText || '').replace(/\\s+/g, ' ').trim();
+            const text = (card.innerText || '').replace(/\\s+/g, ' ').trim();
+            const doiMatch = text.match(/DOI:\\s*([^\\s,;]+)/i);
+            const yearMatch = text.match(/Pub Date\\s*:\\s*((?:19|20)\\d{2})/);
+            return {
+                title,
+                url: doiMatch ? 'https://doi.org/' + doiMatch[1] : '',
+                text,
+                published_date: yearMatch ? yearMatch[1] : ''
+            };
+        }).filter((card) => card.title.length >= 6).slice(0, maxResults)
+        """,
+        limit,
+    )
+    papers = _normalize_cards(raw_cards, source_id="x_mol", limit=limit)
+    if papers:
+        return papers
+    # 兜底：旧版带 <a href="/paper/..."> 的结果卡片（页面结构回退时不至于全空）
+    legacy_cards = await page.locator(
         "a[href*='/paper/']:not([href*='/paper/search'])"
     ).evaluate_all(
         """
@@ -323,7 +362,7 @@ async def _extract_x_mol_papers(page: Any, *, limit: int) -> list[dict[str, Any]
         """,
         limit,
     )
-    return _normalize_cards(raw_cards, source_id="x_mol", limit=limit)
+    return _normalize_cards(legacy_cards, source_id="x_mol", limit=limit)
 
 
 async def _extract_baidu_xueshu_papers(page: Any, *, limit: int) -> list[dict[str, Any]]:

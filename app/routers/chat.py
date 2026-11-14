@@ -3111,18 +3111,20 @@ async def confirm_tool_execution(
     return Response(status_code=204)
 
 
-XLOM_HOME_URL = "https://www.x-mol.com/"
+# 绑定窗口直接打开登录页（2026-11-14 实测：/login 是可用的登录表单页；
+# 打开首页要用户自己找入口，远程弹窗里操作步骤多容易失败）
+XLOM_LOGIN_URL = "https://www.x-mol.com/login"
 
 
 @router.post("/webauth/session")
 async def create_webauth_session(
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    """创建远程登录会话（X-MOL 绑定，批次 6a-1）：打开登录入口页，返回会话 ID。"""
+    """创建远程登录会话（X-MOL 绑定，批次 6a-1）：打开登录页，返回会话 ID。"""
     manager = get_remote_login_manager()
-    if not manager.allowed(XLOM_HOME_URL):
+    if not manager.allowed(XLOM_LOGIN_URL):
         raise HTTPException(status_code=400, detail="目标站点不在允许列表")
-    session = await manager.create(current_user.id, XLOM_HOME_URL)
+    session = await manager.create(current_user.id, XLOM_LOGIN_URL)
     return {"session_id": session.id, "ttl_s": 300}
 
 

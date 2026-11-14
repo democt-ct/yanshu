@@ -120,6 +120,10 @@ class RemoteLoginSession:
         self._baseline_cookies: dict[str, str] = {}
         self._saw_login_page = False
         self._last_password_check = 0.0
+        # 站点接口登录确认缓存（时间戳, 结果），限频避免每帧都打接口
+        self._last_confirm_check: tuple[float, bool | None] | None = None
+        # 诊断日志限频（绑定失败时能从日志看出卡在哪个判定）
+        self._last_poll_log = 0.0
 
     async def start(self) -> None:
         self._pw = await async_playwright().start()
@@ -165,6 +169,44 @@ class RemoteLoginSession:
         except Exception:
             return ""
 
+    async def _site_login_confirmed(self) -> bool | None:
+        """站点自身接口确认登录（X-MOL：getLoginUser）。
+
+        匿名访问也会拿到普通会话 cookie（x-sessionId-u 名称含 "session"），
+        仅靠 cookie 名启发式会把匿名态误判成登录成功——2026-11-14 实测：
+        绑定提示成功，但 X-MOL 接口返回"用户未登录"、检索结果恒为 0。
+        命中允许域名时用站点接口做权威确认；其他站点或请求异常返回 None
+        （回退到原有启发式判定）。
+        """
+        page = self.page
+        if page is None:
+            return None
+        now = time.monotonic()
+        if self._last_confirm_check and now - self._last_confirm_check[0] < 2.0:
+            return self._last_confirm_check[1]
+        result: bool | None = None
+        try:
+            from urllib.parse import urlparse
+
+            host = (urlparse(page.url).hostname or "").lower()
+            if host.endswith("x-mol.com"):
+                value = await page.evaluate(
+                    """async () => {
+                        try {
+                            const r = await fetch('/spaceApi/next/user/getLoginUser',
+                                                  {credentials: 'include'});
+                            const data = await r.json();
+                            return !!(data && data.success === true);
+                        } catch (e) { return null; }
+                    }"""
+                )
+                if value is not None:
+                    result = bool(value)
+        except Exception:
+            result = None
+        self._last_confirm_check = (now, result)
+        return result
+
     async def login_state(self) -> dict[str, Any]:
         """检测当前页面是否已完成登录（URL/cookie/密码框三路信号）。"""
         if self.expired() or self.page is None:
@@ -195,8 +237,27 @@ class RemoteLoginSession:
             on_login_page=on_login_page,
         )
         self._saw_login_page = bool(outcome["saw_login_page"])
+        logged_in = bool(outcome["logged_in"])
+        confirmed: bool | None = None
+        if logged_in:
+            # 权威确认：cookie 启发式只当触发器，站点接口说没登录就不算成功
+            confirmed = await self._site_login_confirmed()
+            if confirmed is False:
+                logged_in = False
+        # 诊断日志（限频 3s）：绑定失败时能看出卡在 URL/cookie 还是站点确认
+        now = time.monotonic()
+        if now - self._last_poll_log >= 3.0:
+            self._last_poll_log = now
+            logger.info(
+                "remote login poll id=%s url=%s heur=%s confirmed=%s logged_in=%s",
+                self.id,
+                url[:90],
+                outcome["logged_in"],
+                confirmed,
+                logged_in,
+            )
         return {
-            "logged_in": bool(outcome["logged_in"]),
+            "logged_in": logged_in,
             "reason": str(outcome["reason"]),
             "url": url,
         }
