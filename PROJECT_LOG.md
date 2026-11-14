@@ -1,5 +1,13 @@
 # 项目修改日志
 
+## 2026-11-14 fix：快速问答轨迹"展开假显示" + 找文献路径诊断
+
+- **用户反馈**：意图判别/检索完成的轨迹行能点开箭头但里面没内容，看不到 AI 实际干了什么。
+- **根因**：前端正文渲染函数（`buildResearchStepBody`）早就支持 intent/retrieval 两阶段的 meta 渲染，但入口 `renderTraceStep` 只给深度研究/智能体建正文容器，快速问答行只渲染单行摘要——meta 早已随 SSE 下发，纯粹是渲染缺口；另外检索完成事件的 meta 没带命中标题。
+- **修复**：`chat.js` 入口条件补 `intent`/`retrieval` 两阶段；检索正文追加"命中：标题列表"渲染；`chat.py` 检索完成事件 meta 补 `titles`（在 web_trigger 补检之后计算，联网补充论文也进列表）；`chat.html` 引用版本 `?v=93→94`。
+- **验证**：Playwright 实测（`gui-test/_verify_trace_body.py`）：意图行展开显示"问题类型：document_qa；回答模式：default；启用检索：本地文献 · Wiki · 学术搜索"，检索行展开显示"本地 0 块 · Wiki 5 页 · 联网论文 3 篇 · 检索耗时 12685ms；命中：知识库《…》"，PASS 无 JS 报错；`test_chat.py` + `test_live_progress_and_qa_run_fix.py` 62 passed。
+- **附带诊断（用户问"找文献这条路断了吗"）**：没断，11:24 那次 `web_papers=0` 是外部源全体瞬时故障——Semantic Scholar 匿名池 429 重试后超时（key 疑似占位符，长期按匿名限流）、OpenAlex 超时、DBLP 返回非 JSON；复测 OpenAlex 60 结果/Crossref 正常，真跑检索联网论文 3 篇正常回来。观测记录（qa_runs.web_papers_count）可直接判断"是不是真的联网过"。
+
 ## 2026-11-14 首批真实文献入库（11 篇）+ 两个运维级修复
 
 - **文献导入**：从桌面 `02-学习科研`（工业文献/唐荣中文文章/投稿/审稿）复制 12 篇 PDF 导入主账号，11 篇全部消化完成（1 篇 `Texture Aware Module.pdf` 为扫描件自动跳过）。知识图谱从 38 节点/12 边增至 **224 节点/99 边**（方法 84/结论 57/指标 34/任务 30/数据集 19），Wiki 6 篇。导入用 `import_pdfs`（标题判重+扫描件跳过），复制而非移动，桌面原件未动。

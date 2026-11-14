@@ -2738,7 +2738,10 @@ async def _qa_event_stream_inner(
             use_knowledge_base=use_knowledge_base,
             deep_reading_context=deep_reading_context,
         )
-        # 统一链路事件：检索结果概览（含各通道命中数与降级状态）
+        # 统一链路事件：检索结果概览（含各通道命中数与降级状态）。
+        # 命中标题随 meta 下发，供前端轨迹展开查看（2026-11-14 用户反馈）；
+        # 在 web_trigger 补检之后计算，联网补充的论文也能进标题列表
+        retrieval_title_preview = build_context_titles(local_items, web_papers, [])[:5]
         retrieval_trace = _trace_event(
             trace,
             {
@@ -2758,6 +2761,7 @@ async def _qa_event_stream_inner(
                     "general_web_count": run_info.get("general_web_count", 0),
                     "retrieve_ms": run_info.get("retrieve_ms"),
                     "embedding_degraded": bool(run_info.get("retrieval_degraded")),
+                    "titles": retrieval_title_preview,
                 },
             },
             trace_enabled,

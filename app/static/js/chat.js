@@ -976,7 +976,11 @@ document.addEventListener('DOMContentLoaded', function () {
             ];
             if (meta.retrieve_ms != null) stats.push('检索耗时 ' + meta.retrieve_ms + 'ms');
             if (meta.embedding_degraded) stats.push('语义检索已降级为关键词');
-            return stats.join(' · ');
+            var text = stats.join(' · ');
+            if (meta.titles && meta.titles.length) {
+                text += '；命中：' + meta.titles.slice(0, 5).join(' · ');
+            }
+            return text;
         }
         if (info.phase === 'generation') {
             var gm = info.meta || {};
@@ -1096,10 +1100,10 @@ document.addEventListener('DOMContentLoaded', function () {
             row.dataset.run = runId;
             var summary = document.createElement('summary');
             row.appendChild(summary);
-            // 深度研究阶段保留正文（来源/证据构成，原有行为）；快速问答保持
-            // 原始单行——不做前端二次加工，逐步详情在观测页看
+            // 快速问答轨迹也装正文（2026-11-14 用户反馈"意图/检索行点开没内容"）：
+            // meta 早已随事件下发，此前只给深度研究/智能体渲染，展开自然是空的
             if (
-                ['planning', 'planned', 'retrieving', 'retrieved', 'writing'].indexOf(info.phase || '') !== -1 ||
+                ['planning', 'planned', 'retrieving', 'retrieved', 'writing', 'intent', 'retrieval'].indexOf(info.phase || '') !== -1 ||
                 isAgent
             ) {
                 var body = document.createElement('div');
