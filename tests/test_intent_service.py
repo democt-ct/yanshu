@@ -794,3 +794,155 @@ async def test_rule_recommendation_llm_failure_falls_back_to_raw():
 
     assert plan.question_type == "recommendation"
     assert plan.retrieval_query == "还是这句话，很难推荐文章"
+
+
+# ---------------------------------------------------------------------------
+# 引号点名对象 → 不澄清（规则兜底，实测"围绕「OrthoC3」讲讲它的作用"被误判 clarify）
+# ---------------------------------------------------------------------------
+
+
+def _analysis(**overrides):
+    """构造 QueryAnalysis，默认全关，便于按用例覆写。"""
+    from app.services.intent_service import QueryAnalysis
+
+    data = {
+        "resolved_query": "讲讲它的作用",
+        "question_type": "concept",
+        "needs_local_docs": False,
+        "needs_wiki": False,
+        "needs_academic_search": False,
+        "needs_general_web": False,
+        "needs_full_document": False,
+        "needs_citations": False,
+        "needs_clarification": False,
+        "answer_depth": "normal",
+        "confidence": 0.6,
+        "clarification_question": None,
+        "reasons": ("测试",),
+        "dialogue_act": "domain",
+    }
+    data.update(overrides)
+    return QueryAnalysis(**data)
+
+
+class TestQuotedEntityNoClarify:
+    def test_clarify_with_quoted_entity_is_overridden(self):
+        """LLM 判 clarify，但问题用「」点名了实体 → 直接检索，不澄清。"""
+        from app.services.intent_service import _build_retrieval_plan
+
+        analysis = _analysis(
+            resolved_query="围绕「OrthoC3」，结合我文献库里的内容讲讲它的作用和相关证据",
+            question_type="document_qa",
+            needs_local_docs=True,
+            needs_wiki=True,
+            needs_clarification=True,
+            clarification_question="请说明具体文献",
+            dialogue_act="clarify",
+        )
+        plan = _build_retrieval_plan(analysis, include_web=True)
+        assert plan.needs_clarification is False
+        assert plan.use_local_docs is True
+        assert plan.use_wiki is True
+
+    def test_clarify_with_quoted_entity_and_no_channels_falls_back_to_local(self):
+        """LLM 把通道全关还判 clarify → 规则兜底至少开本地+wiki，且 unclear 修成 concept。"""
+        from app.services.intent_service import _build_retrieval_plan
+
+        analysis = _analysis(
+            resolved_query='介绍"OrthoC3"的作用',
+            question_type="unclear",
+            needs_clarification=True,
+            dialogue_act="clarify",
+            confidence=0.4,
+        )
+        plan = _build_retrieval_plan(analysis, include_web=True)
+        assert plan.needs_clarification is False
+        assert plan.use_local_docs is True
+        assert plan.use_wiki is True
+        assert plan.question_type == "concept"
+
+    def test_real_ambiguous_question_without_quotes_still_clarifies(self):
+        """没有引号点名的真模糊问题仍走澄清——规则不能放太宽。"""
+        from app.services.intent_service import _build_retrieval_plan
+
+        analysis = _analysis(
+            resolved_query="讲讲它的作用",
+            needs_clarification=True,
+            dialogue_act="clarify",
+        )
+        plan = _build_retrieval_plan(analysis, include_web=True)
+        assert plan.needs_clarification is True
+
+    def test_quotes_in_other_acts_do_not_force_retrieval(self):
+        """system_meta 等行为不因引号误开检索（引号兜底只作用于 clarify）。"""
+        from app.services.intent_service import _build_retrieval_plan
+
+        analysis = _analysis(
+            resolved_query='你能分析「某论文」吗',
+            question_type="capability",
+            dialogue_act="system_meta",
+        )
+        plan = _build_retrieval_plan(analysis, include_web=True)
+        assert plan.needs_clarification is False
+        assert plan.use_local_docs is False
+        assert plan.use_academic_search is False
+
+
+def test_quoted_entity_full_document_degrades_to_local_retrieval():
+    """点名实体但没绑文献：全文阅读降级为库内检索，而不是反问"哪篇文献"。"""
+    from app.services.intent_service import _build_retrieval_plan
+
+    analysis = _analysis(
+        resolved_query="围绕「OrthoC3」，结合我文献库里的内容讲讲它的作用和相关证据",
+        question_type="document_qa",
+        needs_local_docs=True,
+        needs_wiki=False,
+        needs_full_document=True,
+        needs_clarification=False,
+        dialogue_act="domain",
+        confidence=0.8,
+    )
+    plan = _build_retrieval_plan(analysis, include_web=True, document_ids=None)
+    assert plan.needs_clarification is False
+    assert plan.use_full_document is False
+    assert plan.use_local_docs is True
+    assert any("降级为库内检索" in r for r in plan.reason.split("；"))
+
+
+def test_full_document_without_quotes_still_asks_which_paper():
+    """没点名实体的精读请求（"帮我精读这篇"）仍应反问绑定哪篇。"""
+    from app.services.intent_service import _build_retrieval_plan
+
+    analysis = _analysis(
+        resolved_query="帮我精读这篇论文",
+        question_type="document_qa",
+        needs_full_document=True,
+        dialogue_act="domain",
+        confidence=0.7,
+    )
+    plan = _build_retrieval_plan(analysis, include_web=True, document_ids=None)
+    assert plan.needs_clarification is True
+
+
+def test_quoted_entity_checked_against_original_query_too():
+    """LLM 改写会丢引号：原问题里的「」也要参与点名判定。"""
+    from app.services.intent_service import _build_retrieval_plan
+
+    analysis = _analysis(
+        # resolved_query 已被 LLM 改写得没有引号
+        resolved_query="OrthoC3 的作用是什么？文献库中哪些数据支持？",
+        question_type="document_qa",
+        needs_local_docs=True,
+        needs_full_document=True,
+        dialogue_act="domain",
+        confidence=0.8,
+    )
+    plan = _build_retrieval_plan(
+        analysis,
+        include_web=True,
+        document_ids=None,
+        query_text="围绕「OrthoC3」，结合我文献库里的内容讲讲它的作用和相关证据",
+    )
+    assert plan.needs_clarification is False
+    assert plan.use_full_document is False
+    assert plan.use_local_docs is True

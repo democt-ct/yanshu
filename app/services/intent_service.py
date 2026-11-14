@@ -498,12 +498,17 @@ def retrieval_plan_to_intent_decision(plan: RetrievalPlan) -> IntentDecision:
     )
 
 
+# 用户用「」/引号明确点名实体 → 即使句中出现代词也算指代明确（规则兜底，见 _build_retrieval_plan）
+_QUOTED_ENTITY_RE = re.compile(r"[「\"“]([^」\"”]{1,60})[」\"”]")
+
+
 def _build_retrieval_plan(
     analysis: QueryAnalysis,
     *,
     include_web: bool,
     document_ids: list[Any] | None = None,
     route: str = "llm",
+    query_text: str | None = None,
 ) -> RetrievalPlan:
     """策略层校验原子分析，生成最终执行计划。"""
     local = analysis.needs_local_docs
@@ -514,15 +519,45 @@ def _build_retrieval_plan(
     clarification = analysis.needs_clarification
     reasons = list(analysis.reasons)
 
-    # 规则层高置信精读（confidence=1.0）无挂载文献时仍保留全文意图，
-    # 由生成层给出"未找到可分析论文"引导；只有 LLM 不确定的建议才转澄清。
-    if full_document and not document_ids and analysis.confidence < 1.0:
-        full_document = False
-        clarification = True
-        reasons.append("需要全文但未绑定文献")
     dialogue_act = analysis.dialogue_act
     if dialogue_act not in {"domain", "system_meta", "greeting", "clarify", "other"}:
         dialogue_act = "domain"
+
+    # 规则兜底：问题里用「」/引号明确点名了对象（如「OrthoC3」），即使句中出现
+    # "它/这个"也算指代明确。实测"围绕「X」讲讲它的作用"会被 LLM 判 clarify，
+    # 出现该答不答——代词的指代对象就在当前问题里时不需要历史。
+    # 用户用「」/引号明确点名了对象 → 即使句中出现代词也算指代明确。
+    # 同时检查原问题与改写后的查询：LLM 改写会把引号丢掉（实测），只看
+    # resolved_query 会漏。
+    quoted_entity = bool(
+        _QUOTED_ENTITY_RE.search(
+            (analysis.resolved_query or "") + " " + (query_text or "")
+        )
+    )
+    if dialogue_act == "clarify" and quoted_entity:
+        dialogue_act = "domain"
+        clarification = False
+        if analysis.question_type == "unclear":
+            analysis = dataclass_replace(analysis, question_type="concept")
+        if not any((local, wiki, academic, general, full_document)):
+            local = wiki = True
+            reasons.append("引号点名对象启用本地知识兜底")
+        reasons.append("问题已用引号点名对象，不澄清")
+
+    # 规则层高置信精读（confidence=1.0）无挂载文献时仍保留全文意图，
+    # 由生成层给出"未找到可分析论文"引导；只有 LLM 不确定的建议才转澄清。
+    # 但引号点名的是"实体"而非单篇文献时（如"结合文献库讲讲「OrthoC3」的证据"），
+    # 反问"哪篇文献"是答非所问——降级为库内检索取证。
+    if full_document and not document_ids and analysis.confidence < 1.0:
+        full_document = False
+        if quoted_entity:
+            clarification = False
+            if not any((local, wiki)):
+                local = wiki = True
+            reasons.append("引号点名实体：全文阅读降级为库内检索")
+        else:
+            clarification = True
+            reasons.append("需要全文但未绑定文献")
 
     if dialogue_act == "system_meta" or analysis.question_type == "capability":
         # 能力询问只介绍系统功能：任何检索建议都不执行（防止误走推荐/学术检索）
@@ -606,7 +641,8 @@ _ATOMIC_QUERY_PROMPT = """你是科研问答路由分析器。不要做三分类
 先判断 dialogue_act：正常领域问题=domain；问助手/系统能做什么/身份/功能=system_meta；寒暄=greeting；
 缺少对象、范围或指代不明=clarify；确实无法归类但仍需回应用户=other（不要硬套 recommendation）。
 system_meta/greeting/other 的所有 needs 必须为 false；capability 的 needs 也全部为 false。
-挂载文献时由后端强制全文；问题含“它/这篇/上面”等但历史无法确定对象时 dialogue_act=clarify。
+挂载文献时由后端强制全文；问题含“它/这篇/上面”等且【历史与当前问题都无法确定对象】时 dialogue_act=clarify；
+但若当前问题本身已用「」或引号明确点名了实体/文献名（代词指的就是它），视为指代明确，dialogue_act=domain，不要 clarify。
 用户研究方向：{direction_label}
 用户联网开关：{include_web}
 最近用户消息：{history}
@@ -795,6 +831,7 @@ async def analyze_query(
         include_web=include_web,
         document_ids=document_ids,
         route="rule" if rule_decision is not None else "llm",
+        query_text=query,
     )
 
 
