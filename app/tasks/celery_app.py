@@ -42,7 +42,9 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     # 使用 threads pool：线程共享进程，asyncpg 连接池不会被 fork 复制
     worker_pool="threads",
-    worker_concurrency=2,
+    # 6 并发：文献批处理每篇要过 Wiki 生成 + 图谱抽取两道大模型工序，
+    # 2 并发时 10 篇要 1 小时+；MiniMax API 扛得住 6 路并发（实测）。
+    worker_concurrency=6,
     beat_schedule={
         "enrich-recommendation-rules-daily": {
             "task": "app.tasks.recommendation_tasks.enrich_recommendation_rules",
