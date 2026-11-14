@@ -1,5 +1,13 @@
 # 项目修改日志
 
+## 2026-11-14 fix：文献管理页 500——direction_badge 未导入（d7759e8 回归）
+
+- **现象**：库里有文献时打开文献管理页整页 500，报 `UndefinedError: 'direction_badge' is undefined`；空库不触发（`{% if documents %}` 短路），所以 11-13 晚改完没炸，11-14 首批 11 篇入库后第一次带数据渲染才炸。
+- **根因**：d7759e8（P1 去方向配置）把 `documents/list.html` 顶部 import 中的 `direction_badge` 删掉，但文献卡片里的 `{{ direction_badge(doc.research_direction, ...) }}` 调用保留未删——import 与调用失配，Jinja2 渲染即抛 UndefinedError。
+- **修复**：import 行补回 `direction_badge`（main 提交 5ceef76，cherry-pick 自 wt/dev-division-doc 9f46167；保留卡片方向徽章，与 Wiki/资料页/仪表盘口径一致）。全模板扫描确认「用了没 import」全项目仅此一处（覆盖 direction/doc_status/resource_visibility/role/bookmark_read 五个徽章宏与 page_header/empty_state/icon）。
+- **验证**：app 容器内用真实 Jinja2 环境渲染挂载的 list.html（带 1 条含研究方向的文献 stub），**RENDER-OK**（11,460 字节，direction-badge=True、文献卡片=True）；本地 `DEBUG=true` 模板自动重载，**无需重启容器**（也避免加载另一窗口未提交的 chat.py 半成品）。纯模板改动，无 ruff/pytest 面。
+- **部署**：推送后随服务器自动部署生效。
+
 ## 2026-11-14 fix：快速问答轨迹"展开假显示" + 找文献路径诊断
 
 - **用户反馈**：意图判别/检索完成的轨迹行能点开箭头但里面没内容，看不到 AI 实际干了什么。
