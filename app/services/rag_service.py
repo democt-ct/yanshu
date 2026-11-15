@@ -950,6 +950,7 @@ async def retrieve_web_papers(
     *,
     storage_state: dict[str, Any] | None = None,
     user_id: UUID | None = None,
+    browser_source: str | None = "x_mol",
 ) -> list[dict[str, Any]]:
     """为 AI 问答检索最多三篇可核验的学术论文。"""
     try:
@@ -960,6 +961,7 @@ async def retrieve_web_papers(
                 research_direction,
                 storage_state=storage_state,
                 user_id=user_id,
+                browser_source=browser_source,
             )
         except Exception as exc:
             logger.warning("学术搜索异常: %s", exc)
@@ -1109,14 +1111,23 @@ async def _retrieve_academic(
     *,
     storage_state: dict[str, Any] | None = None,
     user_id: UUID | None = None,
+    browser_source: str | None = "x_mol",
 ) -> list[dict[str, Any]]:
-    """从统一学术搜索中取最相关的少量论文作为问答证据。"""
+    """从统一学术搜索中取最相关的少量论文作为问答证据。
+
+    2026-11-15 用户拍板：默认不再走"仅顶刊顶会"（only_top_venues=False），
+    普通期刊也会进入候选——否则文献类提问常被顶刊过滤筛成 0 篇。
+    browser_source 由调用方控制：同一问题的多个改写变体只允许主查询使用
+    浏览器源（X-MOL），避免一次提问多次访问用户账号。
+    """
     results = await search_service.search_academic(
         query,
         limit=limit,
         direction=research_direction,
+        only_top_venues=False,
         storage_state=storage_state,
         user_id=user_id,
+        browser_source=browser_source,
     )
     return results.get("papers", [])
 
@@ -1268,12 +1279,14 @@ async def _retrieve_context_internal(
     )
 
     async def _retrieve_for_query(
-        q: str, qv: list[float]
+        q: str, qv: list[float], *, allow_browser: bool = True
     ) -> tuple[list[Any], list[Any], list[Any], list[dict[str, Any]]]:
         """对单个查询检索本地文献、wiki 和联网论文。
 
         本地文献与 wiki 检索共享同一个 AsyncSession，必须在 _db_lock 内串行执行
         （asyncpg 不支持并发操作同一连接）；联网检索是纯 HTTP，与数据库检索并发。
+        allow_browser 只有主查询变体为 True：浏览器源（X-MOL）会访问用户本人
+        账号，多个改写变体各打一次既慢又容易触发风控（2026-11-15 用户要求）。
         """
         if stop_signal and stop_signal.is_set():
             return [], [], []
@@ -1286,6 +1299,7 @@ async def _retrieve_context_internal(
                         research_direction=research_direction,
                         storage_state=xmol_storage_state,
                         user_id=user_id,
+                        browser_source="x_mol" if allow_browser else None,
                     )
                 )
                 if include_web
@@ -1353,9 +1367,13 @@ async def _retrieve_context_internal(
                     logger.warning("联网论文检索失败，降级为仅本地结果: query=%s", q)
             return chunks, wiki_pages, keyword_chunks, papers
 
-    # 并行执行所有查询变体的检索，降低多查询改写时的总延迟
+    # 并行执行所有查询变体的检索，降低多查询改写时的总延迟；
+    # 浏览器源只给主查询变体（第一个），其余变体只用结构化 API
     results = await asyncio.gather(
-        *(_retrieve_for_query(q, qv) for q, qv in zip(queries, query_vectors, strict=False))
+        *(
+            _retrieve_for_query(q, qv, allow_browser=(index == 0))
+            for index, (q, qv) in enumerate(zip(queries, query_vectors, strict=False))
+        )
     )
 
     if stop_signal and stop_signal.is_set():

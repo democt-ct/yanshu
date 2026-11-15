@@ -162,7 +162,7 @@ async def recommendations_page(
         current_user.id,
         research_direction=current_user.research_direction,
         limit=5,
-        strict=True,
+        strict=False,
         prefer_recent=prefer_recent,
     )
     return templates.TemplateResponse(
@@ -189,7 +189,7 @@ async def recommendations_htmx_fragment(
         current_user.id,
         research_direction=current_user.research_direction,
         limit=5,
-        strict=True,
+        strict=False,
         refresh=True,
         prefer_recent=prefer_recent,
     )

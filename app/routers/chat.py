@@ -2512,7 +2512,9 @@ async def _qa_event_stream_inner(
                 research_direction=current_user.research_direction,
                 user_hint=recommendation_hint,
                 limit=5,
-                strict=True,
+                # 2026-11-15 用户拍板：不再默认只推顶刊顶会（39 篇候选被硬
+                # 过滤成 0 篇）；改为按相关性与质量评分排序，非顶刊也可见
+                strict=False,
                 prefer_recent=prefer_recent,
                 refresh=bool(explicit_topic or has_context),
                 stats=recommendation_stats,
@@ -2763,6 +2765,8 @@ async def _qa_event_stream_inner(
                         research_direction=current_user.research_direction,
                         storage_state=trigger_storage_state,
                         user_id=current_user.id,
+                        # 自动补检只是兜底，不访问用户本人的 X-MOL 浏览器账号
+                        browser_source=None,
                     )
                     record(
                         recorder.steps,
