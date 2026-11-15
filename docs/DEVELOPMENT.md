@@ -289,6 +289,28 @@ pytest tests/test_documents.py
 pytest --cov=app --cov-report=html
 ```
 
+### 7.4.1 浏览器级冒烟测试（gui-test/smoke.py）
+
+单测覆盖不到"用户看得见的行为"（轨迹答完是否还在、是否真流式、侧栏收起、
+菜单键盘导航……），这些此前靠人眼回归。冒烟套件把这些固化成一条命令：
+
+```bash
+docker compose exec -T app python /app/gui-test/smoke.py
+```
+
+- **何时跑**：改了前端（chat.js/模板/CSS）或聊天/Agent 主链路后，提交前跑一次；
+  也可以随时手动跑当"全站体检"。
+- **覆盖**（8 个场景，约 20 秒）：页面加载无 JS 错误、全站侧栏 260↔64 图标栏、
+  对话历史独立收起/展开、斜杠菜单键盘导航与滚动跟随、快速问答轨迹在回答下方、
+  Agent 真流式（token 帧计数）+ 轨迹答完仍在、搜索页默认口径、外部结构化源探活。
+- **成本**：两个场景走真实 LLM（一次快速问答 + 一次 Agent 一句话），其余零成本。
+- **失败处理**：退出码非 0，输出 `[FAIL]` 行指明场景；截图在容器 `/tmp/gui-shots/smoke-*.png`
+  （`docker compose cp app:/tmp/gui-shots/...` 拷出）。单场景失败不中断整轮。
+- **注意**：`gui-test/` 目录以只读挂载进容器（compose 已配置）；新增场景直接在
+  `smoke.py` 的 `SCENARIOS` 里加函数。X-MOL 不在冒烟里（避免消耗用户账号），其
+  可用性看 s8 的来源状态与日常使用。
+
+
 ### 7.5 系统评测（eval）
 
 评测集与评测界面（`/eval`）用于量化 RAG 问答质量，特别是 Wiki 知识库的贡献对比：

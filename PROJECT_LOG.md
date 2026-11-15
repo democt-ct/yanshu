@@ -1,5 +1,19 @@
 # 项目修改日志
 
+## 2026-11-15 浏览器级冒烟测试上线（把"人眼回归"自动化）
+
+- **背景**：用户反馈自己长期充当人肉测试（轨迹消失/假流式/布局类 bug 都是人眼发现），要求把自动化评测做起来。后端 mock 评测门禁（20 条黄金任务）已在 pytest；缺口在浏览器层。
+- **交付**：① `gui-test/smoke.py`——8 场景一条命令：加载无 JS 错误、全站侧栏 260↔64 图标栏、对话历史独立收起、斜杠菜单键盘导航+滚动跟随、快速问答轨迹在回答下方、Agent 真流式（SSE token 帧计数）+轨迹答完仍在、搜索页默认口径、外部结构化源探活（OpenAlex/Crossref 至少一个 searched）；单场景失败不中断，截图留证，退出码可判。② compose 将 `./gui-test` 只读挂载进容器，命令即 `docker compose exec -T app python /app/gui-test/smoke.py`。③ `docs/DEVELOPMENT.md` 7.4.1 新增使用说明（何时跑/覆盖/成本/失败处理）。
+- **验证**：容器内实跑 **8/8 通过、18 秒**（含 2 次真实 LLM 调用）；首跑抓到 1 处断言口径错误（换源按钮只在结果页出现）已修正。
+- **成本边界**：X-MOL 不进冒烟（避免消耗用户账号）；审美类偏好（字号/布局观感）仍需人判断，冒烟只保功能与结构。
+
+## 2026-11-15 chore：清理"共享文献库"残留（统一为个人库）
+
+- **背景**：共享池早已停用（`visibility_gate_clause` 只返回本人文档、上传强制 personal），但文档模型、默认值、界面文案与确认路由仍是旧共享库语义，用户看到"确认属于本方向，继续共享"等误导入口。
+- **改动**：① `create_document_record` 默认 `visibility` 由 `shared` 改为 `personal`（避免 chat 临时文档、管理脚本等漏传时产生 shared 标记）；② 上传页文案改为"支持 PDF、DOCX、TXT、PNG、JPG（仅自己可见）"；③ 文献列表删除"方向待确认/审核未通过 + 确认共享"整块（该按钮在共享池停用后已是空操作）与"个人库"徽章；④ 删除 `POST /documents/{id}/confirm-direction` 路由；⑤ `import_pdfs` 显式写 personal；⑥ 数据迁移：13 篇历史 `visibility='shared'` 统一改 `personal`（不动 review_status / content_safety，保留审计痕迹）。
+- **保留**：`review_status` 字段、方向审核服务、`rebuild_wiki_all` 的 shared 过滤仍保留（历史能力，当前无数据触发），避免连带破坏 Wiki 重建链路。
+- **验证**：迁移后 `visibility` 分布 = personal 15 / shared 0；`test_visibility_gate` + `test_document_audit` + `test_rebuild_wiki_management` 共 30 passed；页面实测——列表页"确认属于本方向"= 不出现、"个人库"徽章 = 不出现、13 张文献卡片正常；上传页旧文案消失、新文案生效。ruff 全量仅剩 `tests/test_search.py` 一处 SIM117（另一窗口刚改的文件，未触碰）。
+
 ## 2026-11-15 自动化回归补强 + 修本地检索上限计数 bug（C 项，用户拍板）
 
 - **新增回归**：① Agent 单任务本地库检索"最多 5 次"用例（超出不执行、结构化拒绝）；② S2 无有效 key 时"只请求一次、不为 429 白等退避"用例。

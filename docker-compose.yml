@@ -33,6 +33,9 @@ services:
       # tests/test_sandbox_server.py 会直接 FileNotFoundError。
       - ./sandbox:/app/sandbox:ro
       - ./eval:/app/eval
+      # 浏览器级冒烟测试（gui-test/smoke.py）常驻挂载：
+      # docker compose exec app python /app/gui-test/smoke.py
+      - ./gui-test:/app/gui-test:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
