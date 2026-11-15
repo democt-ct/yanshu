@@ -1445,6 +1445,8 @@ document.addEventListener('DOMContentLoaded', function () {
             slashMenu.appendChild(item);
         });
         slashMenu.hidden = false;
+        // 过滤结果变化后回到顶部，保证第一项可见（配合上下键滚动跟随）
+        slashMenu.scrollTop = 0;
     }
 
     function slashPick(i) {
@@ -1474,9 +1476,16 @@ document.addEventListener('DOMContentLoaded', function () {
             e.preventDefault();
             var delta = e.key === 'ArrowDown' ? 1 : -1;
             slashState.active = (slashState.active + delta + slashState.items.length) % slashState.items.length;
-            slashMenu.querySelectorAll('.slash-item').forEach(function (el, i) {
+            var rows = slashMenu.querySelectorAll('.slash-item');
+            rows.forEach(function (el, i) {
                 el.classList.toggle('active', i === slashState.active);
             });
+            // 选中项跟随滚动：列表超过 max-height 时，高亮项要滚进可视区
+            // （2026-11-15 用户反馈：上下键切换了但列表不动，看不到选中项）
+            var activeEl = rows[slashState.active];
+            if (activeEl && activeEl.scrollIntoView) {
+                activeEl.scrollIntoView({ block: 'nearest' });
+            }
             return true;
         }
         if (e.key === 'Enter' || e.key === 'Tab') {
