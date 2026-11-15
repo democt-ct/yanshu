@@ -8,6 +8,7 @@ from app.models.document_chunk import DocumentChunk
 from app.models.eval_run import EvalRun
 from app.models.external_auth import UserExternalAuth
 from app.models.journal import JournalProfile
+from app.models.journal_ranking import JournalRanking
 from app.models.knowledge_graph import KgEdge, KgNode, UserProfile
 from app.models.message import Message
 from app.models.note import Note
@@ -28,6 +29,7 @@ __all__ = [
     "DocumentChunk",
     "EvalRun",
     "JournalProfile",
+    "JournalRanking",
     "KgEdge",
     "KgNode",
     "Message",

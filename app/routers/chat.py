@@ -293,7 +293,9 @@ async def chat_page(
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
     """问答页面，返回当前用户及会话列表。"""
-    conversations = await list_conversations(db, current_user.id)
+    conversations = await list_conversations(
+        db, current_user.id, exclude_modes=["insight"]
+    )
     current_conversation = None
     messages: list[dict] = []
     if conversation_id:
@@ -361,7 +363,9 @@ async def conversations_sidebar_fragment(
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
     """侧边栏最近对话片段（最多5条）。"""
-    conversations = await list_conversations(db, current_user.id)
+    conversations = await list_conversations(
+        db, current_user.id, exclude_modes=["insight"]
+    )
     return templates.TemplateResponse(
         request,
         "chat/sidebar_conversations.html",
@@ -690,6 +694,23 @@ async def _stream_recommendation_summary(
         logger.warning("推荐总结 LLM 调用失败: %s", exc)
 
 
+_Q1Q2_RELAX_KEYWORDS = (
+    "放宽",
+    "不限期刊",
+    "不限分区",
+    "不用一二区",
+    "不要求一二区",
+    "其他期刊",
+    "都可以",
+)
+
+
+def _is_q1q2_relax_request(query: str) -> bool:
+    """用户明确表示可以放开一二区限制（"放宽"/"其他期刊"等）。"""
+    text = (query or "").strip()
+    return any(keyword in text for keyword in _Q1Q2_RELAX_KEYWORDS)
+
+
 def _recommendation_empty_message(reason: str | None) -> str:
     """按推荐链路失败的具体阶段给出可执行提示，避免一律说"没有论文"。"""
     if reason == "sources_unavailable":
@@ -711,6 +732,12 @@ def _recommendation_empty_message(reason: str | None) -> str:
         return (
             "检索到了论文，但按顶刊顶会筛选后没有符合的。"
             "可以换成更具体的中英文关键词，或放宽到近 5 年/全部再试。"
+        )
+    if reason == "no_q1q2":
+        return (
+            "这次没有找到**中科院一二区期刊（或领域顶级会议）**的相关论文"
+            "（按你的要求只看一二区）。可以换更具体的关键词再试；"
+            "如果愿意看其他期刊，回复**“放宽”**，我按相关性和质量重新推荐。"
         )
     if reason == "relevance_filter":
         return (
@@ -2506,21 +2533,25 @@ async def _qa_event_stream_inner(
             # 显式主题才强制刷新外部检索；泛化请求优先服务方向缓存，
             # 避免外部源抖动时把方向默认推荐也打空。
             recommendation_stats: dict[str, Any] = {}
+            # 2026-11-15 用户拍板：推荐默认只看中科院一二区；用户说"放宽"
+            # 等关键词时本次放开，避免严格后直接空手而归。
+            q1q2_only = not _is_q1q2_relax_request(query)
             recommendations = await get_recommended_papers(
                 db,
                 current_user.id,
                 research_direction=current_user.research_direction,
                 user_hint=recommendation_hint,
                 limit=5,
-                # 2026-11-15 用户拍板：不再默认只推顶刊顶会（39 篇候选被硬
-                # 过滤成 0 篇）；改为按相关性与质量评分排序，非顶刊也可见
                 strict=False,
                 prefer_recent=prefer_recent,
+                q1q2_only=q1q2_only,
                 refresh=bool(explicit_topic or has_context),
                 stats=recommendation_stats,
             )
             # 推荐筛选完成：轨迹行原地收尾，展开可见各漏斗阶段流失数
-            rec_funnel = recommendation_stats.get("funnel") or {}
+            # 注意：服务把漏斗字段直接写进 stats（stats 即 funnel），
+            # 早期误读 stats["funnel"] 导致轨迹数字恒为 0（2026-11-15 修）
+            rec_funnel = recommendation_stats
             rec_trace_ok = _trace_event(
                 trace,
                 {

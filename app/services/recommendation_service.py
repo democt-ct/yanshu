@@ -11,11 +11,18 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.constants import STRICT_TOP_VENUES
+from app.constants import STRICT_TOP_VENUES, TOP_VENUES
 from app.models.bookmark import PaperBookmark
 from app.models.document import Document
 from app.models.recommendation import RecommendedPaper
 from app.services import search_service
+from app.services.journal_ranking_service import (
+    get_venue_ranking,
+    is_q1_q2,
+    ranking_data_available,
+    score_zone_quality,
+    zone_tier_label,
+)
 from app.services.journal_service import get_journal_tier, score_venue_quality
 from app.services.stop_words import get_common_stop_words
 
@@ -848,7 +855,13 @@ async def score_paper_quality(
     """
     venue = paper.get("venue", "")
     tier = await get_journal_tier(db, venue)
-    venue_score = score_venue_quality(tier)
+    # 中科院分区优先生效（2026-11-15）：有分区时用"中科院X区"做等级标签，
+    # 质量分取两者较高值，保证一二区论文排得靠前、卡片能直接显示分区。
+    ranking = await get_venue_ranking(db, venue)
+    zone = (ranking or {}).get("zone")
+    if zone:
+        tier = zone_tier_label(zone) or tier
+    venue_score = max(score_venue_quality(tier), score_zone_quality(zone))
 
     cited_by_count = paper.get("cited_by_count") or 0
     impact_score = _score_impact(cited_by_count)
@@ -885,6 +898,7 @@ async def get_recommended_papers(
     refresh: bool = False,
     strict: bool = True,
     prefer_recent: bool = False,
+    q1q2_only: bool | None = None,
     stats: dict[str, Any] | None = None,
 ) -> list[RecommendedPaper]:
     """获取用户的论文推荐。
@@ -1098,6 +1112,28 @@ async def get_recommended_papers(
             )
     funnel["after_relevance"] = len(unique_papers)
 
+    # 一二区过滤（2026-11-15 用户拍板）：推荐默认只保留中科院大类 1-2 区
+    # 期刊论文；顶会（CVPR/ICCV/ECCV 等）不在期刊分区表里，按领域白名单
+    # 一并放行，避免误杀。拿不到分区且不在白名单的视为不够格。
+    # 分区表未导入（空表）时跳过过滤，避免把推荐打空；命中为空时 funnel
+    # 记 no_q1q2，上层给出放宽提示。
+    if q1q2_only is None:
+        q1q2_only = settings.recommendation_q1q2_only
+    if q1q2_only and await ranking_data_available(db):
+        accepted_venues = list(STRICT_TOP_VENUES.get(research_direction or "", [])) or list(
+            TOP_VENUES.get(research_direction or "", [])
+        )
+        qualified: list[dict[str, Any]] = []
+        for paper in unique_papers:
+            if is_q1_q2(await get_venue_ranking(db, paper.get("venue"))):
+                qualified.append(paper)
+                continue
+            venue = paper.get("venue") or ""
+            if accepted_venues and search_service._match_venue(venue, accepted_venues):
+                qualified.append(paper)
+        unique_papers = qualified
+    funnel["after_zone_filter"] = len(unique_papers)
+
     # 时间过滤：
     #   prefer_recent=True（默认）→ strict 模式，严格锁近 2 年，不自动放宽
     #   prefer_recent=False（用户明确要经典/综述/更早文献）→ 允许逐步放宽
@@ -1197,6 +1233,12 @@ async def get_recommended_papers(
             funnel["empty_reason"] = "no_candidates"
         elif funnel.get("after_venue_filter") == 0:
             funnel["empty_reason"] = "venue_filter"
+        elif (
+            q1q2_only
+            and funnel.get("after_relevance")
+            and funnel.get("after_zone_filter") == 0
+        ):
+            funnel["empty_reason"] = "no_q1q2"
         elif funnel.get("after_relevance") == 0:
             funnel["empty_reason"] = "relevance_filter"
         elif funnel.get("after_time") == 0:

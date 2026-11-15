@@ -1,5 +1,12 @@
 # 项目修改日志
 
+## 2026-11-15 推荐按真实期刊分区过滤：中科院一二区（导入 21,771 刊）
+
+- **用户需求**：推荐质量不行（如 Scientific Reports 被推出来），最好只要一二区；并明确"一二区期刊很多，不能靠白名单"。
+- **数据**：导入公开的**中科院分区表 2025 升级版**（21,771 刊：1区 1,451 / 2区 2,844 / 3区 4,583 / 4区 12,893）并合并 **JCR 2025**（19,182 刊带影响因子与 Q1-Q4）。来源为社区整理仓库 `hitfyd/ShowJCR`（GPL-3.0，数据文件），仅导入数据、未复用其代码。核对：Scientific Reports = 中科院 3 区 / JCR Q1（口径差异由此产生，产品采用中科院分区）；TPAMI / Pattern Recognition / ESWA / TIP = 1 区 Top。
+- **实现**：① 新表 `journal_rankings`（迁移 `b1c2d3e4f5a6`）+ 导入命令 `python -m app.management.import_journal_rankings --fqb ... --jcr ...`；② 新服务 `journal_ranking_service`：刊名规范化（大小写/标点/&→and/去 the）、内存索引（21k 刊，1h 过期）、分区查询与质量分；③ 推荐默认只保留中科院 **1-2 区**期刊论文，**领域顶级会议**（CVPR/ICCV/ECCV 等，不在期刊分区表）按白名单放行；未知分区视为不够格；④ 分区标签写入 `journal_tier`（如"中科院2区"）随推荐卡片展示；⑤ 空结果文案新增 `no_q1q2`（提示可回复"放宽"）；用户回复"放宽/不限期刊/其他期刊"等关键词时本次放开；⑥ 顺带修复推荐漏斗统计读取错误（服务直接写 stats，聊天轨迹误读 stats["funnel"]，导致轨迹数字恒为 0）；`RECOMMENDATION_Q1Q2_ONLY=true`（.env.example 已加）。
+- **验证**：真实检索端到端——20 篇候选 → 一二区过滤后 1 篇（《Neural Networks》中科院2区 2026）；期刊匹配抽检 8 本全部正确（含 3 区/4 区/未收录案例）；新增 `test_journal_rankings` 5 条；推荐/聊天/搜索回归 **165 passed**；ruff 通过。
+
 ## 2026-11-15 用户拍板：DBLP 来源整体移除
 
 - **决策**：DBLP 公共 API 持续返回非 JSON（被拦/改版），每次检索都在超时边界失败，用户拍板"失败就直接删除"。
@@ -19,6 +26,29 @@
 - **修复**：① `remote_login_service` 增加站点接口权威确认（X-MOL `getLoginUser` success=true 才算登录成功，启发式只当触发器）+ 3s 限频诊断日志；绑定窗口直接打开 `/login`（原来打开首页，用户找不到入口）；② 检索地址改为 `/paper/search/q?option=`；③ 结果卡片按新结构解析（标题取 cardTitle、原文链接用卡片内 DOI 拼 doi.org，旧版带链接卡片保留兜底）；④ 标题含"人机验证/验证码/Security Check/Just a moment"判为 blocked。
 - **验证（用户真账号）**：登录接口 `getLoginUser` success=true；检索"工业缺陷检测 深度学习"返回 3 篇真实论文——工业激光焊接缺陷检测（10.3390/sym13091731）、IDD-Net（10.1016/j.engappai.2023.10639）、工业产品缺陷检测综述（10.3390/a16020095），标题/DOI/年份齐全；绑定与检索相关测试 100 passed。
 - **账号安全**：验证只做了少量正常检索页访问，未做批量抓取；生产链路每问最多触发一次 X-MOL 检索，同查询走 Redis 缓存、被拦时 5 分钟冷却、浏览器请求全局串行。
+
+## 2026-11-15 fix：洞察会话形态与并发保护（会话隔离 / 刷新续接 / 限流 / 回滚 / 降级提示）
+
+- **会话隔离**：洞察会话此前是普通 `mode=chat`，会混进聊天页侧边栏。现在创建时标记 `mode="insight"`，`list_conversations` 增加 `exclude_modes` 参数，聊天页两个入口排除 insight；`/insights/stream` 也只复用 insight 会话，避免把洞察消息写进普通聊天。
+- **刷新续接**：`/insights` 支持 `conversation_id` 参数并加载历史；前端把会话 ID 写进 URL（`replaceState`）与 sessionStorage，刷新/返回后恢复问答列表（AI 正文由前端 Markdown 渲染）；新增"开始新对话"按钮，清空会话参数与消息区。
+- **限流**：洞察流式接口补 `check_stream_rate_limit` + `check_daily_chat_quota`，与聊天主链路共用配额，防止连点反复调用模型。
+- **失败回滚**：用户提问落库后，若检索/生成失败或客户端中止（没有保存助手回答），自动删除该提问，避免会话里出现"只有问没有答"的孤立记录。
+- **降级提示**：检索返回 `embedding_degraded` 时下发 `[NOTICE]` 帧，前端以浅色提示展示，不再静默降级。
+- **验证**：`tests/test_library_insights_stream.py` 扩到 9 条（帧顺序、检索失败脱敏、心跳、多轮历史、非洞察会话不复用、空库、降级提示、成功/失败回滚）+ Wiki 隔离 2 条，共 11 passed；`test_chat.py` 58 passed；ruff 通过。Playwright 实测：提问后 URL 带 `conversation_id`；刷新后恢复 2 条历史（AI 正文 2605 字，欢迎区隐藏）；聊天侧边栏洞察会话出现 0 次；"开始新对话"后 URL 参数与消息均清空、欢迎区恢复。`library_insights.js?v=9`。
+
+## 2026-11-15 fix：Wiki 检索跨用户内容泄漏
+
+- **现象**：0 篇文献的测试账号（`gui_tester`，方向 object_detection）在洞察问答里能答出具体论文（AM-DETR、SurfDETR、LGP-DETR 等），这些论文属于另一账号。
+- **根因**：`WikiPage` 没有 user_id 字段，`retrieve_wiki_pages` 只按 `research_direction` 过滤（注释写着"user_id 目前未参与过滤，预留"），而本地文献分块检索早已通过 `visibility_gate_clause`（共享池停用后=仅本人）隔离。同方向的任意用户都能读到别人文献生成的 source Wiki（含方法、结论等正文）。
+- **修复**：向量检索与关键词回退两条路径都在传入 `user_id` 时 join `documents` 并限定 `Document.user_id`；内部调用不传 user_id 时保持原行为。调用点补传 `user_id=user_id`。
+- **验证**：同一查询下测试账号由 5 条 WikiPage 变为 **0 条**，真实账号仍命中 6 条（含自己的 Wiki，功能未退化）；新增 `tests/test_wiki_isolation.py` 2 条断言 SQL 含/不含 owner 过滤；与洞察测试合计 7 passed，ruff 通过。
+
+## 2026-11-15 fix：洞察链路三项体验补齐（历史压缩 / 空库提示 / 断流提示）
+
+- **历史压缩**：原实现把 `get_messages` 的全量历史原样塞进 prompt（最多 100 条），长会话会越来越慢且可能超上下文；改为复用聊天主链路的 `assemble_previous_messages`（最近 8 条保真 + 记忆卡增量压缩，落库到 `conversations.memory_card`）。
+- **空库提示**：0 篇文献时原先照常走 LLM，模型会凭空编造"创新点"；现在直接返回"你的文献库还没有文献，请先上传 PDF"并落库，不调用意图分析与检索。
+- **断流提示**：已收到部分回答后连接中断，原先静默结束（用户会当成完整答案）；现在在气泡末尾追加"（连接中断，上面的回答可能不完整，请重试）"。
+- **验证**：洞察协议测试 5 条（新增空库用例）+ Wiki 隔离 2 条全过；实测空库账号响应头 0.13s、5 帧结束且无 LLM 调用；真实账号回归正常；`library_insights.js?v=7→8`。
 
 ## 2026-11-14 fix：文献库洞察"问一个就卡死/一直搜索中"
 

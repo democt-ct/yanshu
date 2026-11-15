@@ -989,8 +989,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 '候选 ' + (rf.search_results || 0) + ' 篇',
                 '期刊/会议过滤后 ' + (rf.after_venue_filter || 0) + ' 篇',
                 '相关性过滤后 ' + (rf.after_relevance || 0) + ' 篇',
-                '最终入选 ' + (info.meta.selected || 0) + ' 篇',
             ];
+            if (rf.after_zone_filter != null) {
+                rparts.push('一二区过滤后 ' + (rf.after_zone_filter || 0) + ' 篇');
+            }
+            rparts.push('最终入选 ' + (info.meta.selected || 0) + ' 篇');
             if (info.meta.empty_reason) {
                 rparts.push('空结果原因：' + info.meta.empty_reason);
             }

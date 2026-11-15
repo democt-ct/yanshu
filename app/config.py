@@ -256,6 +256,11 @@ class Settings(BaseSettings):
         default=5, alias="RECOMMENDATION_SEARCH_FROM_YEARS"
     )
     recommendation_pool_multiplier: int = Field(default=3, alias="RECOMMENDATION_POOL_MULTIPLIER")
+    # 推荐默认只推中科院大类分区 1-2 区（2026-11-15 用户拍板）：
+    # 关掉则恢复"只按相关性/质量评分排序"的宽口径。
+    recommendation_q1q2_only: bool = Field(
+        default=True, alias="RECOMMENDATION_Q1Q2_ONLY"
+    )
 
     # 推荐链路 LLM 功能开关：仅保留聊天入口的意图分类（可选 1 次 LLM 调用）
     recommendation_llm_intent_detection_enabled: bool = Field(
