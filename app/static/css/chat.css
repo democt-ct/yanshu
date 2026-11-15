@@ -28,6 +28,7 @@
     min-height: 0;
     background: var(--chat-bg);
     overflow: hidden;
+    position: relative;
 }
 
 /* 左侧对话面板 - 常驻布局 */
@@ -48,7 +49,30 @@
     border-right: none;
 }
 
-/* 收起时的展开按钮（始终在面板内，collapsed 时才显示） */
+/* 收起时的悬浮展开按钮（对话历史栏头部有独立收起按钮） */
+.chat-theme .conv-reopen-btn {
+    display: none;
+    position: absolute;
+    left: 6px;
+    top: 8px;
+    z-index: 5;
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--chat-border);
+    border-radius: 0.4rem;
+    background: var(--chat-surface, #fff);
+    color: var(--chat-text-secondary);
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 0.7rem;
+}
+.chat-theme .conv-reopen-btn:hover { background: #f3f1ee; }
+.chat-theme .chat-layout.sidebar-collapsed .conv-reopen-btn { display: inline-flex; }
+/* 窄屏不提供展开按钮：280px 面板会把聊天区挤没（面板本体在 ≤768px 强制收起） */
+@media (max-width: 768px) {
+    .chat-theme .conv-reopen-btn { display: none !important; }
+}
 .chat-theme .conv-expand-btn {
     display: none;
     width: 32px;
@@ -1594,11 +1618,6 @@
    用 body.page-chat（服务端渲染的 body 类）替代 :has()，老浏览器也能用 */
 body.page-chat .sidebar-toggle { display: inline-flex; }
 body.page-chat footer { display: none; }
-/* 聊天页是全宽布局：桌面端隐藏全站侧栏，三根横线只负责对话历史栏收起/展开 */
-@media (min-width: 992px) {
-    body.page-chat .sidebar { display: none; }
-    body.page-chat .main-wrapper { margin-left: 0; }
-}
 
 /* 助手正文不再套边框卡片 */
 .chat-theme .chat-message-row.assistant .msg-bubble {

@@ -16,44 +16,30 @@ document.addEventListener("DOMContentLoaded", function () {
             if (sidebarOverlay) sidebarOverlay.classList.toggle("show", open);
         }
 
-        const isChatPage = document.body.classList.contains("page-chat");
-        const chatConvPanel = document.getElementById("chat-conversations");
-        if (isChatPage && chatConvPanel) {
-            // 聊天页：三根横线 = 收起/展开左侧对话历史栏（图标按钮，无文字），
-            // 与 chat.js 共用 convCollapsed 状态；全站导航抽屉在聊天页不弹出。
-            sidebarToggle.addEventListener("click", function () {
-                const collapsed = chatConvPanel.classList.toggle("collapsed");
-                const layout = document.querySelector(".chat-layout");
-                if (layout) layout.classList.toggle("sidebar-collapsed", collapsed);
-                try {
-                    localStorage.setItem("convCollapsed", collapsed ? "1" : "0");
-                } catch (e) { /* 隐私模式 */ }
-            });
-        } else {
-            // 桌面端：侧栏常驻，三根横线在"展开 / 64px 图标栏"之间切换
-            // （2026-11-15 用户拍板：收起只留图标，不弹抽屉）；
-            // 移动端（<992px）空间不够，保持抽屉弹出。
-            const desktopMq = window.matchMedia("(min-width: 992px)");
-            function applyNavCollapsed(collapsed) {
-                sidebar.classList.toggle("collapsed", collapsed);
-                document.body.classList.toggle("nav-collapsed", collapsed);
-                try {
-                    localStorage.setItem("navCollapsed", collapsed ? "1" : "0");
-                } catch (e) { /* 隐私模式 */ }
-            }
+        // 桌面端：侧栏常驻，三根横线在"展开 / 64px 图标栏"之间切换
+        // （2026-11-15 用户拍板：收起只留图标，不弹抽屉）；
+        // 移动端（<992px）空间不够，保持抽屉弹出。
+        // 聊天页同样适用——全站导航在聊天页也常驻，对话历史栏另有独立收起按钮。
+        const desktopMq = window.matchMedia("(min-width: 992px)");
+        function applyNavCollapsed(collapsed) {
+            sidebar.classList.toggle("collapsed", collapsed);
+            document.body.classList.toggle("nav-collapsed", collapsed);
             try {
-                if (localStorage.getItem("navCollapsed") === "1") {
-                    applyNavCollapsed(true);
-                }
+                localStorage.setItem("navCollapsed", collapsed ? "1" : "0");
             } catch (e) { /* 隐私模式 */ }
-            sidebarToggle.addEventListener("click", function () {
-                if (desktopMq.matches) {
-                    applyNavCollapsed(!sidebar.classList.contains("collapsed"));
-                } else {
-                    setNav(!document.body.classList.contains("nav-open"));
-                }
-            });
         }
+        try {
+            if (localStorage.getItem("navCollapsed") === "1") {
+                applyNavCollapsed(true);
+            }
+        } catch (e) { /* 隐私模式 */ }
+        sidebarToggle.addEventListener("click", function () {
+            if (desktopMq.matches) {
+                applyNavCollapsed(!sidebar.classList.contains("collapsed"));
+            } else {
+                setNav(!document.body.classList.contains("nav-open"));
+            }
+        });
 
         // 点击遮罩关闭（所有宽度）
         if (sidebarOverlay) {

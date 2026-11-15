@@ -170,9 +170,8 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     })();
 
-    // 顶部"三根横线"在聊天页 = 对话历史收起/展开（app.js 统一绑定，
-    // 共用 convCollapsed 状态）；"研枢"logo 恢复为首页链接。
-    // 2026-11-15 用户反馈：三根横线应该是收起侧栏，不是弹出导航抽屉。
+    // 顶部"三根横线"= 全站导航收起/展开（app.js 统一绑定）；
+    // 对话历史栏用自己头部的收起按钮 + 左边缘悬浮展开按钮（2026-11-15 用户拍板）。
 
     function collapseConvPanel() {
         if (chatConvPanel) chatConvPanel.classList.add('collapsed');
@@ -185,6 +184,8 @@ document.addEventListener('DOMContentLoaded', function () {
         try { localStorage.setItem('convCollapsed', '0'); } catch (e) { /* 隐私模式 */ }
     }
     if (convCollapseBtn) convCollapseBtn.addEventListener('click', collapseConvPanel);
+    var convReopenBtn = document.getElementById('conv-reopen-btn');
+    if (convReopenBtn) convReopenBtn.addEventListener('click', expandConvPanel);
 
     // 空会话居中态：没有消息时输入框垂直居中（ChatGPT 式），有消息恢复底部
     function syncChatEmptyState() {
