@@ -170,21 +170,9 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     })();
 
-    // 顶部"三根横线"= 全局导航抽屉：已并入 app.js 的全站统一实现
-    // （body.nav-open），聊天页不再单独绑定，避免两套开关打架。
-
-    // 左上角"研枢"logo = 对话历史收起/展开（聊天页内，不跳首页）
-    var brandLink = document.querySelector('.top-navbar .navbar-brand');
-    if (brandLink) {
-        brandLink.addEventListener('click', function (e) {
-            e.preventDefault();
-            if (chatConvPanel && chatConvPanel.classList.contains('collapsed')) {
-                expandConvPanel();
-            } else {
-                collapseConvPanel();
-            }
-        });
-    }
+    // 顶部"三根横线"在聊天页 = 对话历史收起/展开（app.js 统一绑定，
+    // 共用 convCollapsed 状态）；"研枢"logo 恢复为首页链接。
+    // 2026-11-15 用户反馈：三根横线应该是收起侧栏，不是弹出导航抽屉。
 
     function collapseConvPanel() {
         if (chatConvPanel) chatConvPanel.classList.add('collapsed');

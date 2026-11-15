@@ -16,9 +16,24 @@ document.addEventListener("DOMContentLoaded", function () {
             if (sidebarOverlay) sidebarOverlay.classList.toggle("show", open);
         }
 
-        sidebarToggle.addEventListener("click", function () {
-            setNav(!document.body.classList.contains("nav-open"));
-        });
+        const isChatPage = document.body.classList.contains("page-chat");
+        const chatConvPanel = document.getElementById("chat-conversations");
+        if (isChatPage && chatConvPanel) {
+            // 聊天页：三根横线 = 收起/展开左侧对话历史栏（图标按钮，无文字），
+            // 与 chat.js 共用 convCollapsed 状态；全站导航抽屉在聊天页不弹出。
+            sidebarToggle.addEventListener("click", function () {
+                const collapsed = chatConvPanel.classList.toggle("collapsed");
+                const layout = document.querySelector(".chat-layout");
+                if (layout) layout.classList.toggle("sidebar-collapsed", collapsed);
+                try {
+                    localStorage.setItem("convCollapsed", collapsed ? "1" : "0");
+                } catch (e) { /* 隐私模式 */ }
+            });
+        } else {
+            sidebarToggle.addEventListener("click", function () {
+                setNav(!document.body.classList.contains("nav-open"));
+            });
+        }
 
         // 点击遮罩关闭（所有宽度）
         if (sidebarOverlay) {
