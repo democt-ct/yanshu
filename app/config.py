@@ -256,8 +256,9 @@ class Settings(BaseSettings):
         default=5, alias="RECOMMENDATION_SEARCH_FROM_YEARS"
     )
     recommendation_pool_multiplier: int = Field(default=3, alias="RECOMMENDATION_POOL_MULTIPLIER")
-    # 推荐默认只推中科院大类分区 1-2 区（2026-11-15 用户拍板）：
-    # 关掉则恢复"只按相关性/质量评分排序"的宽口径。
+    # 推荐的一二区策略（2026-11-15 用户拍板）：开启 = 中科院大类 1-2 区/
+    # 领域顶会优先展示，数量不足时用其余相关候选补位（每篇标注等级）；
+    # 关闭 = 完全按相关性与质量评分排序。历史上曾为"只推一二区"，现已放宽。
     recommendation_q1q2_only: bool = Field(
         default=True, alias="RECOMMENDATION_Q1Q2_ONLY"
     )

@@ -10,6 +10,7 @@ from app.services.journal_ranking_service import (
     score_zone_quality,
     zone_tier_label,
 )
+from app.services.recommendation_service import _tier_priority
 
 
 def test_normalize_journal_name_handles_common_variants():
@@ -122,3 +123,12 @@ def test_load_fqb_merges_jcr_metrics(tmp_path):
         ],
     )
     assert _load_jcr(jcr2)[normalize_journal_name("Pattern Recognition")]["jcr_quartile"] == "Q1"
+
+
+def test_tier_priority_q1q2_first():
+    """推荐排序：中科院1区 > 2区 > 3区 > 4区 > 未知；CCF-A 视同 2 区以上。"""
+    assert _tier_priority("中科院1区") > _tier_priority("中科院2区")
+    assert _tier_priority("中科院2区") > _tier_priority("中科院3区")
+    assert _tier_priority("中科院3区") > _tier_priority("中科院4区")
+    assert _tier_priority("中科院4区") > _tier_priority(None)
+    assert _tier_priority("CCF-A") >= _tier_priority("中科院2区")

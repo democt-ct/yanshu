@@ -592,6 +592,26 @@ def _parse_year(published_date: str | None) -> int | None:
     return None
 
 
+def _tier_priority(tier: str | None) -> int:
+    """期刊等级排序优先级：中科院1区最高，其余依次；未知最低（仅作补位）。"""
+    text = str(tier or "")
+    if "中科院1区" in text:
+        return 5
+    if "中科院2区" in text:
+        return 4
+    if text.upper().startswith("CCF-A"):
+        return 4
+    if "中科院3区" in text:
+        return 3
+    if text.upper().startswith("CCF-B"):
+        return 2
+    if "中科院4区" in text:
+        return 2
+    if text.upper().startswith("CCF-C"):
+        return 1
+    return 0
+
+
 def _score_novelty(published_date: str | None) -> float:
     """根据发表年份计算新颖度分数（0-1）。
 
@@ -1112,27 +1132,32 @@ async def get_recommended_papers(
             )
     funnel["after_relevance"] = len(unique_papers)
 
-    # 一二区过滤（2026-11-15 用户拍板）：推荐默认只保留中科院大类 1-2 区
-    # 期刊论文；顶会（CVPR/ICCV/ECCV 等）不在期刊分区表里，按领域白名单
-    # 一并放行，避免误杀。拿不到分区且不在白名单的视为不够格。
-    # 分区表未导入（空表）时跳过过滤，避免把推荐打空；命中为空时 funnel
-    # 记 no_q1q2，上层给出放宽提示。
+    # 一二区优先（2026-11-15 用户拍板）：合格的（中科院大类 1-2 区期刊、
+    # 领域顶会）排前面；不足 limit 时用其余相关候选**补位**，而不是直接空手
+    # （此前严格过滤实测 20 篇只剩 1 篇）。每篇的等级由 journal_tier 标注。
+    # 分区表未导入（空表）时跳过这套逻辑。
+    zone_preferred = 0
     if q1q2_only is None:
         q1q2_only = settings.recommendation_q1q2_only
     if q1q2_only and await ranking_data_available(db):
         accepted_venues = list(STRICT_TOP_VENUES.get(research_direction or "", [])) or list(
             TOP_VENUES.get(research_direction or "", [])
         )
-        qualified: list[dict[str, Any]] = []
+        preferred: list[dict[str, Any]] = []
+        fallback: list[dict[str, Any]] = []
         for paper in unique_papers:
-            if is_q1_q2(await get_venue_ranking(db, paper.get("venue"))):
-                qualified.append(paper)
-                continue
             venue = paper.get("venue") or ""
-            if accepted_venues and search_service._match_venue(venue, accepted_venues):
-                qualified.append(paper)
-        unique_papers = qualified
+            if is_q1_q2(await get_venue_ranking(db, venue)) or (
+                accepted_venues and search_service._match_venue(venue, accepted_venues)
+            ):
+                preferred.append(paper)
+            else:
+                fallback.append(paper)
+        zone_preferred = len(preferred)
+        unique_papers = preferred + fallback
     funnel["after_zone_filter"] = len(unique_papers)
+    funnel["q1q2_preferred"] = zone_preferred
+    funnel["q1q2_backfilled"] = len(unique_papers) - zone_preferred
 
     # 时间过滤：
     #   prefer_recent=True（默认）→ strict 模式，严格锁近 2 年，不自动放宽
@@ -1196,14 +1221,22 @@ async def get_recommended_papers(
         )
         recommended_records.append(record)
 
-    # 最新优先模式按年份倒序为主；普通模式按综合分数降序
+    # 最新优先模式按年份倒序为主；普通模式按"期刊等级优先 + 综合分数"降序
+    # （一二区优先、其余补位，同级再比综合分）
     if prefer_recent:
         recommended_records.sort(
-            key=lambda r: (_parse_year(r.published_date) or 0, r.overall_score),
+            key=lambda r: (
+                _parse_year(r.published_date) or 0,
+                _tier_priority(r.journal_tier),
+                r.overall_score,
+            ),
             reverse=True,
         )
     else:
-        recommended_records.sort(key=lambda r: r.overall_score, reverse=True)
+        recommended_records.sort(
+            key=lambda r: (_tier_priority(r.journal_tier), r.overall_score),
+            reverse=True,
+        )
 
     funnel["after_scoring"] = len(recommended_records)
 

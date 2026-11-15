@@ -809,10 +809,29 @@ async def _stream_recommendations_for_conversation(
             yield f"data: {json.dumps(separator, ensure_ascii=False)}\n\n"
 
     # ── 第二步：论文列表 Markdown ─────────────────────────────────────────────
+    # 一二区优先 + 补位说明（2026-11-15）：标注其中几篇为一二区，其余为补位候选
+    q12_count = sum(
+        1
+        for r in recommendations
+        if r.journal_tier and ("中科院1区" in r.journal_tier or "中科院2区" in r.journal_tier)
+    )
     if prefer_recent:
         lines = [f"## 近 {settings.recommendation_recent_years_strict} 年推荐论文\n\n"]
     else:
         lines = ["## 推荐论文\n\n"]
+    if recommendations:
+        if q12_count == len(recommendations):
+            lines.append("> 本次推荐均为一二区/领域顶会论文。\n\n")
+        elif q12_count == 0:
+            lines.append(
+                "> 说明：这次没有找到中科院一二区的相关论文，以下为按相关性补位的候选，"
+                "等级见各条「质量依据」。\n\n"
+            )
+        else:
+            lines.append(
+                f"> 说明：其中 {q12_count} 篇为中科院一二区/领域顶会，"
+                "其余为相关性补位候选（等级见各条「质量依据」）。\n\n"
+            )
     rec_papers: list[dict[str, Any]] = []
     for i, rec in enumerate(recommendations, start=1):
         if rec.relevance_score >= 0.85:
