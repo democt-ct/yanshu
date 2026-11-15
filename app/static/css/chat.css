@@ -543,7 +543,7 @@
 
 /* 消息内容 */
 .chat-theme .msg-content {
-    font-size: 0.9375rem;
+    font-size: 0.875rem;
     line-height: 1.7;
     color: var(--chat-text);
     word-wrap: break-word;
@@ -748,7 +748,7 @@
     box-shadow: none !important;
     background: transparent !important;
     padding: 0.5rem 0 !important;
-    font-size: 0.9375rem !important;
+    font-size: 0.9rem !important;
     color: var(--chat-text) !important;
     resize: none !important;
     max-height: 160px;
@@ -1517,7 +1517,7 @@
     font-size: 0.7rem; letter-spacing: 0.05em; color: var(--chat-text-muted);
     margin-bottom: 0.28rem; text-transform: none;
 }
-.chat-theme .msg-content { font-size: 0.95rem; line-height: 1.78; color: var(--chat-text); }
+.chat-theme .msg-content { font-size: 0.875rem; line-height: 1.72; color: var(--chat-text); }
 .chat-theme .msg-content h1, .chat-theme .msg-content h2, .chat-theme .msg-content h3 {
     margin: 1.1rem 0 0.5rem; font-weight: 650; line-height: 1.4;
 }
