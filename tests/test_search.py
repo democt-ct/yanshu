@@ -566,3 +566,42 @@ class TestSearchCitationButtons:
         assert "data-cite-bibtex=" in resp.text
         # 复制脚本只绑一次（htmx 多次换入不叠加监听器）
         assert resp.text.count("window.__citeCopyBound = true") == 1
+
+
+@pytest.mark.asyncio
+async def test_semantic_scholar_without_key_fails_fast_without_retry():
+    """无有效 key 的 S2 匿名池：只请求一次、不为 429 白等退避（2026-11-15）。"""
+    from app.services import academic_sources as ac
+
+    response = MagicMock()
+    response.status_code = 429
+    response.headers = {}
+    response.json.return_value = {}
+    response.request = MagicMock()
+    client = MagicMock()
+    client.get = AsyncMock(return_value=response)
+
+    class _Throttle:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *args):
+            return False
+
+    sleep_calls = []
+
+    async def fake_sleep(seconds):
+        sleep_calls.append(seconds)
+
+    with (
+        patch.object(ac, "get_async_client", return_value=client),
+        patch.object(ac, "effective_semantic_scholar_key", return_value=None),
+        patch.object(ac, "get_source_throttle", return_value=_Throttle()),
+        patch("asyncio.sleep", new=fake_sleep),
+    ):
+        with pytest.raises(ac.SearchApiError) as excinfo:
+            await ac.search_semantic_scholar("pcb", limit=1)
+
+    assert client.get.await_count == 1
+    assert sleep_calls == []
+    assert excinfo.value.is_rate_limit is True

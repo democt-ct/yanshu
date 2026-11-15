@@ -885,3 +885,38 @@ async def test_context_messages_prepended_as_prior_turns():
     assert captured["messages"][1]["content"] == "我的课题是无人机小目标检测"
     assert captured["messages"][-1]["content"] == "再改一下"
     assert result.final_text == "好的。"
+
+
+@pytest.mark.asyncio
+async def test_loop_caps_local_knowledge_searches_at_five():
+    """本地知识库检索单任务硬上限 5 次：超出的调用不执行、结构化拒绝。"""
+    ctx = _ctx()
+    executed = []
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        done = sum(1 for m in messages if m.get("role") == "tool")
+        if done >= 7:
+            return _llm_message("基于已有资料作答")
+        return _llm_message(
+            calls=[_tool_call(f"c{done}", "search_knowledge", {"query": f"q{done}"})]
+        )
+
+    async def fake_retrieve(*args, **kwargs):
+        executed.append(1)
+        return [], []
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch("app.services.agent_tools.retrieve_context", new=AsyncMock(side_effect=fake_retrieve)),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_knowledge"], max_rounds=12,
+        )
+
+    assert len(executed) == 5  # 只有前 5 次真正执行
+    assert any(
+        m.get("role") == "tool" and "上限 5" in str(m.get("content"))
+        for m in result.messages
+    )
+    assert result.stopped_reason == "final_answer"

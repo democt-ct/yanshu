@@ -399,6 +399,8 @@ async def run_agent_loop(
     recent_call_sigs: list[str] = []
     disabled_tools: set[str] = set()
     loop_notified: set[str] = set()
+    # 单工具总量计数（跨轮累计，2026-11-15）：本地库检索整个任务最多 5 次
+    run_tool_counts: dict[str, int] = {}
 
     def elapsed_s() -> float:
         paused = pause_tracker.get("total", 0.0) if pause_tracker else 0.0
@@ -575,7 +577,6 @@ async def run_agent_loop(
         parsed_calls: list[
             tuple[dict[str, Any], str, dict[str, Any], dict[str, Any], bool, str | None]
         ] = []
-        tool_call_counts: dict[str, int] = {}
         for call in calls:
             function = call.get("function", {}) or {}
             name = str(function.get("name") or "")
@@ -596,7 +597,7 @@ async def run_agent_loop(
             # 单工具总量上限（2026-11-15 用户反馈 agent 反复搜本地库）：
             # search_knowledge 整个任务最多执行 TOOL_TOTAL_LIMITS 次，超出后
             # 结构化失败回喂，逼模型转外部检索或直接用领域知识作答。
-            tool_call_counts[name] = tool_call_counts.get(name, 0) + 1
+            run_tool_counts[name] = run_tool_counts.get(name, 0) + 1
             blocked_reason: str | None = None
             if is_repeat:
                 blocked_reason = (
@@ -604,7 +605,7 @@ async def run_agent_loop(
                     "请更换参数/换工具，或直接基于已有资料作答。"
                 )
             limit = TOOL_TOTAL_LIMITS.get(name)
-            if limit is not None and tool_call_counts[name] > limit:
+            if limit is not None and run_tool_counts[name] > limit:
                 blocked_reason = (
                     f"本次任务已执行 {limit} 次 {name}（上限 {limit}），该工具已被收回。"
                     "请改用 search_web_papers 检索外部文献，或直接基于领域知识"
