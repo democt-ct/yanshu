@@ -1942,6 +1942,15 @@ async def _agent_event_stream(
                 user_id=current_user.id,
                 research_direction=current_user.research_direction,
             )
+            # 最终回答实时流式下发（2026-11-15 修复"不是流式 SSE"）：
+            # agent_loop 的流式 LLM 每收到一个 token 就推进队列，前端边收边渲染；
+            # 这里记录已发出的文本，收尾时只补发后处理新增的尾部（如产物链接）。
+            streamed_parts: list[str] = []
+
+            async def _on_token(token: str) -> None:
+                streamed_parts.append(token)
+                queue.put_nowait(f"data: {json.dumps(token, ensure_ascii=False)}\n\n")
+
             loop_task = asyncio.ensure_future(
                 run_agent_loop(
                     ctx,
@@ -1958,6 +1967,7 @@ async def _agent_event_stream(
                     pause_tracker=pause_tracker,
                     artifact_verifier=_verify_agent_artifacts,
                     interactive_tools={"ask_user": ask_user_hook},
+                    on_token=_on_token,
                 )
             )
             while True:
@@ -2024,12 +2034,16 @@ async def _agent_event_stream(
                 )
 
         final_text = (result.final_text if result else "") or ""
+        streamed_text = "".join(streamed_parts)
         if stopped:
             done_count = sum(1 for s in agent_steps if s.get("status") == "ok")
             final_text = (
                 f"已按停止键中断。本次共执行 {len(agent_steps)} 步工具调用"
                 f"（成功 {done_count} 步），已获取的资料未生成结论。"
             )
+            if streamed_text:
+                # 中断前已实时显示的部分保留，停止说明接在后面
+                final_text = streamed_text + "\n\n" + final_text
         elif not final_text.strip():
             final_text = (
                 "智能体本轮未能生成结论"
@@ -2123,9 +2137,17 @@ async def _agent_event_stream(
             citations=citations,
         )
         # 先落库再下发最终答案：用户中途离开页面时消息不会丢，重进历史可回看
-        # （此前先 yield 后落库，客户端断开会让整段结果消失——用户实测 PPT 场景）
-        for i in range(0, len(final_text), 24):
-            yield f"data: {json.dumps(final_text[i:i + 24], ensure_ascii=False)}\n\n"
+        # （此前先 yield 后落库，客户端断开会让整段结果消失——用户实测 PPT 场景）。
+        # 流式已在循环中实时下发；这里只补发后处理新增的尾部（如产物下载链接）。
+        # 非流式路径（未产生 token）保留原分片下发，兼容降级场景。
+        if streamed_text:
+            if final_text.startswith(streamed_text):
+                tail = final_text[len(streamed_text):]
+                if tail:
+                    yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
+        else:
+            for i in range(0, len(final_text), 24):
+                yield f"data: {json.dumps(final_text[i:i + 24], ensure_ascii=False)}\n\n"
         if citations:
             yield f"data: [CITATIONS] {json.dumps(citations, ensure_ascii=False)}\n\n"
         if artifacts:

@@ -48,6 +48,9 @@ TOOL_MESSAGE_MAX_CHARS = 12000
 # 次 → 本次调用直接拒绝执行、收走该工具并提示换策略（批次5 用户拍板方向）。
 LOOP_WINDOW = 6
 LOOP_THRESHOLD = 3
+# 单工具总量上限（2026-11-15 用户反馈）：本地知识库检索整个任务最多 5 次，
+# 超出后结构化拒绝——生成类任务（思维导图/PPT/综述）不该逐分支反复搜本地库。
+TOOL_TOTAL_LIMITS: dict[str, int] = {"search_knowledge": 5}
 
 
 class AgentLLMError(Exception):
@@ -170,6 +173,138 @@ async def chat_complete(
     raise AgentLLMError(last_error)
 
 
+async def chat_stream(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+    *,
+    max_tokens: int = 8192,
+    temperature: float = 0.3,
+    timeout_s: float = LLM_TIMEOUT_S,
+    usage_sink: dict[str, int] | None = None,
+    on_token: Callable[[str], Awaitable[None]] | None = None,
+) -> dict[str, Any]:
+    """流式 LLM 调用：内容 token 经 on_token 实时回调，返回与非流式同构的消息。
+
+    OpenAI 兼容协议：tool_calls 增量按 index 合并；一旦出现 tool_call 增量，
+    停止向 on_token 回传后续内容（工具轮的中间叙述不进最终回答）。
+    已向用户发出 token 后不再重试（避免重复文本），由调用方降级处理。
+    """
+    settings = get_settings()
+    if not settings.llm_api_key:
+        raise AgentLLMError("LLM API key is not configured")
+    if on_token is None:
+        # 无流式消费方（评测/多智能体/单测）退回非流式调用，行为与改造前一致
+        return await chat_complete(
+            messages,
+            tools=tools,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            timeout_s=timeout_s,
+            usage_sink=usage_sink,
+        )
+    payload: dict[str, Any] = {
+        "model": settings.llm_model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "stream": True,
+        # 流式响应默认不带 usage，显式要求最后一块带（成本观测）
+        "stream_options": {"include_usage": True},
+    }
+    if tools:
+        payload["tools"] = tools
+
+    last_error = "unknown"
+    for attempt in (1, 2):
+        content_parts: list[str] = []
+        tool_calls: dict[int, dict[str, Any]] = {}
+        has_tool_calls = False
+        finish_reason: str | None = None
+        try:
+            async with httpx.AsyncClient(
+                timeout=timeout_s
+            ) as client, client.stream(
+                "POST",
+                f"{settings.llm_base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+                json=payload,
+            ) as resp:
+                if resp.status_code != 200:
+                    body = (await resp.aread())[:300]
+                    last_error = f"HTTP {resp.status_code}: {body!r}"
+                    if resp.status_code in RETRYABLE_STATUS and attempt == 1:
+                        await asyncio.sleep(LLM_RETRY_BACKOFF_S)
+                        continue
+                    raise AgentLLMError(last_error)
+                async for line in resp.aiter_lines():
+                    line = line.strip()
+                    if not line.startswith("data: "):
+                        continue
+                    raw = line[6:]
+                    if raw == "[DONE]":
+                        break
+                    try:
+                        data = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if data.get("usage"):
+                        _accumulate_usage(usage_sink, data)
+                    choices = data.get("choices") or []
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    if choice.get("finish_reason"):
+                        finish_reason = str(choice["finish_reason"])
+                    delta = choice.get("delta") or {}
+                    for call_delta in delta.get("tool_calls") or []:
+                        index = int(call_delta.get("index") or 0)
+                        slot = tool_calls.setdefault(
+                            index,
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        has_tool_calls = True
+                        if call_delta.get("id"):
+                            slot["id"] = str(call_delta["id"])
+                        function = call_delta.get("function") or {}
+                        if function.get("name"):
+                            slot["function"]["name"] += str(function["name"])
+                        if function.get("arguments"):
+                            slot["function"]["arguments"] += str(function["arguments"])
+                    token = delta.get("content")
+                    if token:
+                        content_parts.append(token)
+                        # 重试只发生在尚未发出任何 token 时（见 except 分支），
+                        # 因此每次尝试都可以安全实时下发
+                        if on_token is not None and not has_tool_calls:
+                            await on_token(token)
+            content = "".join(content_parts)
+            if not content.strip() and not has_tool_calls:
+                # 推理型模型把预算烧在 reasoning 上：加倍 max_tokens 再试一次
+                if finish_reason == "length" and max_tokens < 32768 and attempt == 1:
+                    max_tokens = min(max_tokens * 2, 32768)
+                    payload["max_tokens"] = max_tokens
+                    continue
+                raise AgentLLMError(
+                    f"LLM returned neither content nor tool_calls "
+                    f"(finish_reason={finish_reason})"
+                )
+            message: dict[str, Any] = {"role": "assistant", "content": content}
+            if has_tool_calls:
+                message["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
+            return message
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.HTTPError) as exc:
+            last_error = f"{type(exc).__name__}"
+            if attempt == 1 and not content_parts and not has_tool_calls:
+                await asyncio.sleep(LLM_RETRY_BACKOFF_S)
+                continue
+            raise AgentLLMError(last_error) from exc
+    raise AgentLLMError(last_error)
+
+
 def _tool_payload(tool_names: list[str]) -> list[dict[str, Any]]:
     """按白名单导出工具 schema；白名单之外的注册表成员不可见。"""
     return [
@@ -203,6 +338,7 @@ async def run_agent_loop(
     artifact_verifier: Callable[[list[dict[str, Any]]], Awaitable[list[str]]] | None = None,
     interactive_tools: dict[str, Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]] | None = None,
     context_messages: list[dict[str, str]] | None = None,
+    on_token: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentLoopResult:
     """执行一次 agent 循环。
 
@@ -308,8 +444,14 @@ async def run_agent_loop(
             )
 
         try:
-            message = await chat_complete(
-                messages, tools=use_tools, max_tokens=max_tokens, usage_sink=usage_sink
+            # 流式调用（2026-11-15 用户反馈）：最终回答的 token 实时回传，
+            # 工具轮（有 tool_calls）不会把中间叙述混进回答
+            message = await chat_stream(
+                messages,
+                tools=use_tools,
+                max_tokens=max_tokens,
+                usage_sink=usage_sink,
+                on_token=on_token,
             )
         except AgentLLMError as exc:
             result.llm_error = str(exc)
@@ -426,10 +568,14 @@ async def run_agent_loop(
             break
 
         round_ok = False
-        # 并行执行本轮全部工具调用（PLAN 阶段 4.2）：结果必须按 tool_call_id
-        # 严格回喂——按原始 calls 顺序组装 tool 消息，保证每个结果只回给它
-        # 自己的调用，杜绝"题目与摘要混淆"式的错配。
-        parsed_calls: list[tuple[dict[str, Any], str, dict[str, Any], dict[str, Any], bool]] = []
+        # 工具执行不并行：工具共享同一个 AsyncSession（ctx.db），并发调用会触发
+        # "session is provisioning a new connection" 报错（2026-11-15 实测
+        # list_documents 首轮失败）。按本轮原始顺序串行执行，保证每个 tool_call
+        # 都拿到结果且不破坏消息序列。
+        parsed_calls: list[
+            tuple[dict[str, Any], str, dict[str, Any], dict[str, Any], bool, str | None]
+        ] = []
+        tool_call_counts: dict[str, int] = {}
         for call in calls:
             function = call.get("function", {}) or {}
             name = str(function.get("name") or "")
@@ -447,6 +593,23 @@ async def run_agent_loop(
             recent_call_sigs.append(signature)
             if is_repeat:
                 disabled_tools.add(name)
+            # 单工具总量上限（2026-11-15 用户反馈 agent 反复搜本地库）：
+            # search_knowledge 整个任务最多执行 TOOL_TOTAL_LIMITS 次，超出后
+            # 结构化失败回喂，逼模型转外部检索或直接用领域知识作答。
+            tool_call_counts[name] = tool_call_counts.get(name, 0) + 1
+            blocked_reason: str | None = None
+            if is_repeat:
+                blocked_reason = (
+                    f"重复调用已被拦截：{name} 用相同参数已是第 {LOOP_THRESHOLD} 次。"
+                    "请更换参数/换工具，或直接基于已有资料作答。"
+                )
+            limit = TOOL_TOTAL_LIMITS.get(name)
+            if limit is not None and tool_call_counts[name] > limit:
+                blocked_reason = (
+                    f"本次任务已执行 {limit} 次 {name}（上限 {limit}），该工具已被收回。"
+                    "请改用 search_web_papers 检索外部文献，或直接基于领域知识"
+                    "与已有资料作答。"
+                )
             step = {
                 "idx": len(result.steps) + 1,
                 "round": round_no,
@@ -456,12 +619,9 @@ async def run_agent_loop(
                 "args_summary": _args_summary(arguments),
             }
             result.steps.append(step)
-            parsed_calls.append((call, name, arguments, step, is_repeat))
-        if len(parsed_calls) > 1:
-            await emit()  # 一次播报整组并行调用
-
+            parsed_calls.append((call, name, arguments, step, is_repeat, blocked_reason))
         for repeat_name in {
-            name for (_c, name, _a, _s, is_repeat) in parsed_calls if is_repeat
+            name for (_c, name, _a, _s, is_repeat, _r) in parsed_calls if is_repeat
         }:
             if repeat_name not in loop_notified:
                 loop_notified.add(repeat_name)
@@ -485,20 +645,15 @@ async def run_agent_loop(
             arguments: dict[str, Any],
             step: dict[str, Any],
             is_repeat: bool,
+            blocked_reason: str | None = None,
             _solo: int = len(parsed_calls),
             _fallback: float = fallback_deadline_s,
         ) -> tuple[dict[str, Any], dict[str, Any]]:
             t0 = time.perf_counter()
-            if is_repeat:
-                # 循环检测命中的调用不执行、不烧预算，按结构化失败回喂
+            if blocked_reason:
+                # 循环检测/单工具超限：不执行、不烧预算，按结构化失败回喂
                 step.update({"status": "failed", "ok": False, "elapsed_ms": 0})
-                return call, {
-                    "ok": False,
-                    "error": (
-                        f"重复调用已被拦截：{name} 用相同参数已是第 {LOOP_THRESHOLD} 次。"
-                        "请更换参数/换工具，或直接基于已有资料作答。"
-                    ),
-                }
+                return call, {"ok": False, "error": blocked_reason}
             spec = TOOL_REGISTRY.get(name)
             deadline = (
                 float(spec.timeout) if spec is not None and spec.timeout else _fallback
@@ -553,14 +708,14 @@ async def run_agent_loop(
             )
             return call, outcome
 
-        outcomes = await asyncio.gather(
-            *(
-                _run_one(call, name, arguments, step, is_repeat)
-                for call, name, arguments, step, is_repeat in parsed_calls
+        # 串行执行（共享 AsyncSession 不能并发），按原调用顺序收集结果
+        outcomes: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for call, name, arguments, step, is_repeat, blocked_reason in parsed_calls:
+            outcomes.append(
+                await _run_one(call, name, arguments, step, is_repeat, blocked_reason)
             )
-        )
         await emit()
-        for (_call, name, _args, step, _is_repeat), (call_ref, outcome) in zip(
+        for (_call, name, _args, step, _is_repeat, _reason), (call_ref, outcome) in zip(
             parsed_calls, outcomes, strict=True
         ):
             if call_ref is not _call:  # 防御：错配立即暴露而不是静默喂错
