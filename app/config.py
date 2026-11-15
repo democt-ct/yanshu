@@ -59,10 +59,12 @@ class Settings(BaseSettings):
 
     # 搜索请求/重试参数
     search_timeout_seconds: float = Field(default=30.0, alias="SEARCH_TIMEOUT_SECONDS")
-    # 学术结构化检索的整页预算：4 个结构化来源并行的硬截止（PLAN 阶段 2.1，
-    # 原 10s 与聊天共用，现独立为 6s——慢源最坏吃满 6s，不再拖垮整页）。
+    # 学术结构化检索的整页预算：结构化来源并行的硬截止。
+    # 2026-11-15 由 6s 提到 10s：实测单源超时=预算-2=4s 对 OpenAlex 多策略
+    # 检索过紧，反复超时还会触发 120s 软冷却，造成"结构化源集体不可用"。
+    # asyncio.wait 在全部来源提前完成时立即返回，常规查询不会真的变慢。
     search_academic_budget_seconds: float = Field(
-        default=6.0, alias="SEARCH_ACADEMIC_BUDGET_SECONDS"
+        default=10.0, alias="SEARCH_ACADEMIC_BUDGET_SECONDS"
     )
     search_source_cooldown_seconds: int = Field(default=300, alias="SEARCH_SOURCE_COOLDOWN_SECONDS")
     # 非限流失败（超时 / 网络错误 / HTTP 5xx）的软冷却：一次瞬态失败不该把
@@ -97,7 +99,7 @@ class Settings(BaseSettings):
     # Semantic Scholar 无有效 API Key 时走匿名共享池，限流最凶：并发固定为 1，
     # 启动间隔单独放宽（毫秒）。
     semantic_scholar_throttle_interval_ms: int = Field(
-        default=3000, alias="SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS"
+        default=1000, alias="SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS"
     )
 
     # 浏览器学术检索：只用于公开页面的候选补充，不保存登录态或 Cookie。

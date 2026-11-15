@@ -726,6 +726,8 @@ async def search_openalex(
             OPENALEX_API_URL,
             params=params,
             source="OpenAlex",
+            # 单次 3.5s：卡死连接在源预算内失败并重试一次新连接
+            request_timeout=3.5,
         )
         data = response.json()
         return _parse_openalex_results(data)

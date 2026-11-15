@@ -78,15 +78,26 @@ async def _fetch_with_retry(
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     source: str,
+    max_retries: int | None = None,
+    request_timeout: float | None = None,
 ) -> httpx.Response:
     """来源级节流 + 429/网络错误重试的通用请求封装。
 
     节流作用于整个重试周期（含退避等待）：上游正在限流时，后续请求在
     信号量上排队，而不是继续叠加上游压力。
+    max_retries：显式覆盖本次调用的重试次数（None = 用 settings 默认）。
+    request_timeout：单次请求超时（None = 客户端默认）。结构化源传较短值，
+    让"连接卡死"能在预算内失败并重试一次，而不是一次吃满整个源预算。
     """
     async with get_source_throttle(source):
         return await _fetch_with_retries(
-            client, url, params=params, headers=headers, source=source
+            client,
+            url,
+            params=params,
+            headers=headers,
+            source=source,
+            max_retries=max_retries,
+            request_timeout=request_timeout,
         )
 
 async def _fetch_with_retries(
@@ -96,14 +107,19 @@ async def _fetch_with_retries(
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     source: str,
+    max_retries: int | None = None,
+    request_timeout: float | None = None,
 ) -> httpx.Response:
     """带 429/网络错误重试的请求执行（节流由 _fetch_with_retry 负责）。"""
     last_exc: Exception | None = None
     # 仅当真正命中过 429 时才视为限流；纯网络/超时错误不应被当成限流而长冷却。
     last_retry_after: float | None = None
-    for attempt in range(settings.search_max_retries + 1):
+    retries = settings.search_max_retries if max_retries is None else max_retries
+    for attempt in range(retries + 1):
         try:
-            response = await client.get(url, params=params, headers=headers)
+            response = await client.get(
+                url, params=params, headers=headers, timeout=request_timeout
+            )
             if response.status_code == 429:
                 # 固定短退避（PLAN 阶段 2.1）：服务端给了 Retry-After 就尊重它，
                 # 否则固定 base_wait，不再指数翻倍——一次 429 白等 6 秒不可接受。
@@ -125,12 +141,20 @@ async def _fetch_with_retries(
                         is_rate_limit=True,
                         retry_after=wait,
                     )
+                if attempt >= retries:
+                    # 没有剩余重试：直接失败，不再白等一次退避（2026-11-15）
+                    raise SearchApiError(
+                        source,
+                        "请求过于频繁或服务暂时不可用，请稍后再试",
+                        is_rate_limit=True,
+                        retry_after=wait,
+                    )
                 logger.warning(
                     "%s 返回 429，等待 %.1fs 后重试（attempt %d/%d）",
                     source,
                     wait,
                     attempt + 1,
-                    settings.search_max_retries,
+                    retries,
                 )
                 await asyncio.sleep(wait)
                 last_exc = httpx.HTTPStatusError(
@@ -140,7 +164,9 @@ async def _fetch_with_retries(
             response.raise_for_status()
             return response
         except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
-            wait = settings.search_retry_base_wait
+            # 网络类失败多为"连接卡死/断连"：短退避后重试一次新连接，
+            # 不再睡满 1.5s（2026-11-15：给卡死连接留出重试时间）
+            wait = min(0.6, settings.search_retry_base_wait)
             logger.warning("%s 网络错误，等待 %.1fs 后重试: %s", source, wait, exc)
             await asyncio.sleep(wait)
             last_exc = exc
@@ -296,6 +322,9 @@ async def search_semantic_scholar(keyword: str, limit: int = 10) -> list[dict[st
             params=params,
             headers=headers,
             source="Semantic Scholar",
+            # 无有效 key 时匿名池几乎必被 429：只试一次立即失败，
+            # 不再白等两次 1.5s（2026-11-15：实测每次检索多花约 3-4 秒）
+            max_retries=0 if not api_key else None,
         )
         data = response.json()
     except SearchApiError:
@@ -362,6 +391,7 @@ async def search_crossref(keyword: str, limit: int = 10) -> list[dict[str, Any]]
         # 书章等非期刊记录，避免非论文 DOI 混入候选池。
         params={"query": keyword, "rows": limit, "filter": "type:journal-article", "select": "DOI,title,author,abstract,published,container-title,is-referenced-by-count,URL"},
         source="Crossref",
+        request_timeout=3.5,
     )
     papers: list[dict[str, Any]] = []
     for item in (response.json().get("message", {}).get("items", []) or []):
