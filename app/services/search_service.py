@@ -19,18 +19,15 @@ from app.services.academic_sources import (  # noqa: F401 — 历史导入路径
 # noqa: F401 — 历史导入路径兼容
 ARXIV_API_URL,
 CROSSREF_API_URL,
-DBLP_API_URL,
 PUBMED_EFETCH_URL,
 PUBMED_ESEARCH_URL,
 SEMANTIC_SCHOLAR_API_URL,
 SearchApiError,
 _clean_crossref_text,
-_dblp_article_url,
 _doi_resolver_url,
 _extract_retry_after,
 _fetch_with_retry,
 _location_landing_url,
-_normalize_dblp_authors,
 _normalize_doi,
 _parse_arxiv_xml,
 _parse_pubmed_xml,
@@ -38,7 +35,6 @@ _preferred_semantic_scholar_url,
 effective_semantic_scholar_key,
 search_arxiv,
 search_crossref,
-search_dblp,
 search_pubmed,
 search_semantic_scholar,
 )
@@ -101,13 +97,12 @@ NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
     "yanweb": {"label": "科研导航", "domain": "www.yanweb.top", "search_url": "https://www.yanweb.top/", "mode": "navigation", "abstract": "no", "group": "navigation"},
     "openalex": {"label": "OpenAlex", "domain": "openalex.org", "search_url": "https://openalex.org/works?search={query}", "mode": "automatic", "abstract": "yes", "group": "global"},
     "pubmed": {"label": "PubMed", "domain": "pubmed.ncbi.nlm.nih.gov", "search_url": "https://pubmed.ncbi.nlm.nih.gov/?term={query}", "mode": "automatic", "abstract": "yes", "group": "biomedicine"},
-    "x_mol": {"label": "X-MOL", "domain": "www.x-mol.com", "search_url": "https://www.x-mol.com/paper/search?q={query}", "mode": "verification", "abstract": "yes", "group": "china"},
+    "x_mol": {"label": "X-MOL", "domain": "www.x-mol.com", "search_url": "https://www.x-mol.com/paper/search/q?option={query}", "mode": "verification", "abstract": "yes", "group": "china"},
     "google_scholar": {"label": "Google Scholar", "domain": "scholar.google.com", "search_url": "https://scholar.google.com/scholar?q={query}", "mode": "restricted", "abstract": "unknown", "group": "global"},
     "cnki": {"label": "中国知网", "domain": "kns.cnki.net", "search_url": "https://kns.cnki.net/kns8s/defaultresult/index?kw={query}", "mode": "restricted", "abstract": "unknown", "group": "china"},
     "wanfang": {"label": "万方数据", "domain": "www.wanfangdata.com.cn", "search_url": "https://www.wanfangdata.com.cn/search/searchList.do?searchType=all&searchWord={query}", "mode": "restricted", "abstract": "unknown", "group": "china"},
     "web_of_science": {"label": "Web of Science", "domain": "www.webofscience.com", "search_url": "https://www.webofscience.com/wos/woscc/basic-search?query={query}", "mode": "restricted", "abstract": "unknown", "group": "global"},
     "sciencedirect": {"label": "ScienceDirect", "domain": "www.sciencedirect.com", "search_url": "https://www.sciencedirect.com/search?qs={query}", "mode": "restricted", "abstract": "unknown", "group": "global"},
-    "dblp": {"label": "DBLP", "domain": "dblp.org", "search_url": "https://dblp.org/search?q={query}", "mode": "automatic", "abstract": "yes", "group": "computer_science"},
     "crossref": {"label": "Crossref", "domain": "search.crossref.org", "search_url": "https://search.crossref.org/?q={query}", "mode": "automatic", "abstract": "yes", "group": "global"},
 }
 
@@ -596,13 +591,12 @@ async def search_papers(
         )
     )
     crossref_task = asyncio.ensure_future(_run_source("crossref", search_crossref(keyword, limit=limit), fresh=fresh))
-    dblp_task = asyncio.ensure_future(_run_source("dblp", search_dblp(keyword, limit=limit), fresh=fresh))
 
     # 页面级硬截止：即使某来源的 wait_for 因故未及时返回，整页也不会超过预算。
     # 超时后取消未完成任务，取已完成来源的结果——慢源不再拖垮整页响应。
     page_budget = max(1.0, settings.search_academic_budget_seconds)
     done, pending = await asyncio.wait(
-        [openalex_task, ss_task, crossref_task, dblp_task],
+        [openalex_task, ss_task, crossref_task],
         timeout=page_budget,
     )
     for task in pending:
@@ -621,14 +615,13 @@ async def search_papers(
     openalex_results, openalex_status = _outcome(openalex_task, "openalex")
     ss_results, ss_status = _outcome(ss_task, "semantic_scholar")
     crossref_results, crossref_status = _outcome(crossref_task, "crossref")
-    dblp_results, dblp_status = _outcome(dblp_task, "dblp")
 
     # 过滤掉 arxiv 链接
     openalex_results = [p for p in openalex_results if "arxiv.org" not in (p.get("url") or "")]
 
     # 合并两路结果，Semantic Scholar 去掉 arXiv 预印本
     ss_results = [p for p in ss_results if "arxiv.org" not in (p.get("url") or "")]
-    all_raw = openalex_results + ss_results + crossref_results + dblp_results
+    all_raw = openalex_results + ss_results + crossref_results
 
     # 在排序和截断前跨来源合并。否则同一论文会反复占用候选池，顶刊筛选
     # 可能因候选被重复记录挤占而误报为空。
@@ -662,7 +655,7 @@ async def search_papers(
             allow_semantic_scholar=ss_status.get("status") == "searched",
         )
 
-    source_statuses = [openalex_status, ss_status, crossref_status, dblp_status]
+    source_statuses = [openalex_status, ss_status, crossref_status]
     # 降级判定：任一来源未正常返回（failed/cooldown）即视为降级。降级结果只缓存
     # 短 TTL，来源恢复后能尽快重取新结果，杜绝“冷却恢复但缓存继续吐旧降级结果”。
     degraded = any(s["status"] != "searched" for s in source_statuses)
@@ -673,7 +666,6 @@ async def search_papers(
         "semantic_count": len(ss_results),
         "openalex_count": len(openalex_results),
         "crossref_count": len(crossref_results),
-        "dblp_count": len(dblp_results),
         "source_statuses": source_statuses,
         "degraded": degraded,
     }

@@ -15,12 +15,11 @@ from app.services.search_service import (
 def test_external_academic_links_include_requested_sources():
     links = build_external_academic_links("metal surface defect detection")
     assert [link["id"] for link in links[:3]] == ["ruanmao", "yanweb", "openalex"]
-    assert [link["id"] for link in links[-2:]] == ["dblp", "crossref"]
+    assert links[-1]["id"] == "crossref"
     link_ids = {link["id"] for link in links}
-    assert {"dblp", "crossref", "ruanmao", "yanweb", "x_mol", "cnki", "wanfang"} <= link_ids
+    assert {"crossref", "ruanmao", "yanweb", "x_mol", "cnki", "wanfang"} <= link_ids
     assert "arxiv" not in link_ids
     links_by_id = {link["id"]: link for link in links}
-    assert "dblp.org/search?q=metal+surface+defect+detection" in links_by_id["dblp"]["url"]
     assert "search.crossref.org/?q=metal+surface+defect+detection" in links_by_id["crossref"]["url"]
     assert links_by_id["ruanmao"]["query_supported"] is False
 

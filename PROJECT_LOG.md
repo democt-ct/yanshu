@@ -1,5 +1,11 @@
 # 项目修改日志
 
+## 2026-11-15 用户拍板：DBLP 来源整体移除
+
+- **决策**：DBLP 公共 API 持续返回非 JSON（被拦/改版），每次检索都在超时边界失败，用户拍板"失败就直接删除"。
+- **改动**：① `academic_sources` 删除 `search_dblp`/`_normalize_dblp_authors`/`_dblp_article_url`/`DBLP_API_URL`；② `search_papers` 不再发起 DBLP 任务，来源状态去掉 dblp，响应去掉 `dblp_count`；③ 来源注册表移除 DBLP 条目（换源/外链不再出现）；④ 能力介绍与外跳说明文案去掉 DBLP；⑤ X-MOL 外跳链接同步改为新检索地址 `/paper/search/q?option=`；⑥ 单测同步清理（搜索/统一学术搜索）。
+- **验证**：`search_papers` 实测——papers 3 篇、来源状态只剩 openalex/semantic_scholar/crossref、无 `dblp_count`；`test_search` 等 3 个文件 96 passed，Agent/深度研究/搜索源 4 个文件 130 passed；ruff 通过。
+
 ## 2026-11-15 用户拍板：取消"仅顶刊顶会"默认 + 浏览器源每问最多一次
 
 - **决策**：不再默认走顶刊顶会过滤。原因：39 篇候选被硬过滤成 0 篇、文献类提问经常"联网论文 0 篇"，用户明确要求放宽。

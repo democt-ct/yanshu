@@ -1,7 +1,10 @@
-"""学术上游来源客户端：arXiv / Semantic Scholar / Crossref / DBLP / PubMed。
+"""学术上游来源客户端：arXiv / Semantic Scholar / Crossref / PubMed。
 
 自 search_service 抽离的来源级客户端与重试机制；search_service 顶部 re-export
 保持历史导入路径兼容。各客户端只负责抓取与解析，编排/融合/排序仍在 search_service。
+
+DBLP 已于 2026-11-15 移除：其公共 API 持续返回非 JSON（被拦/改版），每次检索
+都在超时边界上失败，用户拍板"失败就直接删除"。
 """
 
 import asyncio
@@ -159,8 +162,6 @@ ARXIV_API_URL = "https://export.arxiv.org/api/query"
 SEMANTIC_SCHOLAR_API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 
 CROSSREF_API_URL = "https://api.crossref.org/works"
-
-DBLP_API_URL = "https://dblp.org/search/publ/api"
 
 PUBMED_ESEARCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 
@@ -382,45 +383,6 @@ async def search_crossref(keyword: str, limit: int = 10) -> list[dict[str, Any]]
         })
     return papers
 
-def _normalize_dblp_authors(authors_field: Any) -> str:
-    """DBLP 作者字段标准化：单作者为 dict、多作者为 list，统一为逗号分隔字符串。"""
-    if not isinstance(authors_field, dict):
-        return ""
-    entries = authors_field.get("author", [])
-    if isinstance(entries, dict):
-        entries = [entries]
-    if not isinstance(entries, list):
-        return str(entries) if entries else ""
-    names = [
-        (entry.get("text") if isinstance(entry, dict) else str(entry)) or ""
-        for entry in entries
-    ]
-    return ", ".join(name for name in names if name)
-
-async def search_dblp(keyword: str, limit: int = 10) -> list[dict[str, Any]]:
-    """Search DBLP's public API for computer-science publication metadata."""
-    client = get_async_client()
-    response = await _fetch_with_retry(
-        client, DBLP_API_URL, params={"q": keyword, "h": limit, "format": "json"}, source="DBLP"
-    )
-    hits = response.json().get("result", {}).get("hits", {}).get("hit", []) or []
-    if isinstance(hits, dict):
-        hits = [hits]
-    papers: list[dict[str, Any]] = []
-    for hit in hits:
-        info = hit.get("info", {})
-        title = info.get("title", "")
-        key = info.get("key", "")
-        article_url, doi = _dblp_article_url(info)
-        papers.append({
-            "source": "dblp", "paper_id": key, "title": title,
-            "authors": _normalize_dblp_authors(info.get("authors")),
-            "abstract": "", "doi": doi,
-            "url": article_url or info.get("url") or (f"https://dblp.org/rec/{key}" if key else ""),
-            "published_date": str(info.get("year") or ""), "venue": info.get("venue") or info.get("booktitle") or "",
-            "cited_by_count": 0,
-        })
-    return papers
 
 async def search_pubmed(
     keyword: str, limit: int = 10, from_year: int | None = None
@@ -568,24 +530,6 @@ def _normalize_doi(doi: Any) -> str:
         flags=re.I,
     )
     return normalized if re.match(r"^10\.\d{4,9}/\S+$", normalized, flags=re.I) else ""
-
-def _dblp_article_url(info: dict[str, Any]) -> tuple[str, str]:
-    """Prefer DBLP's electronic-edition link over its metadata record page."""
-    electronic_editions = info.get("ee") or []
-    if isinstance(electronic_editions, str):
-        electronic_editions = [electronic_editions]
-    if not isinstance(electronic_editions, list):
-        return "", ""
-    safe_urls = [
-        value.strip()
-        for value in electronic_editions
-        if isinstance(value, str) and value.strip().startswith(("https://", "http://"))
-    ]
-    for url in safe_urls:
-        doi = _normalize_doi(url)
-        if doi:
-            return _doi_resolver_url(doi), doi
-    return (safe_urls[0], "") if safe_urls else ("", "")
 
 def _preferred_semantic_scholar_url(item: dict[str, Any], external_ids: dict[str, Any]) -> str:
     """Prefer a publisher or preprint landing page over Semantic Scholar's record."""

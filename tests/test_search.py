@@ -14,7 +14,6 @@ from app.services.search_service import (
     _timed,
     extract_search_keywords,
     search_crossref,
-    search_dblp,
     search_papers,
     search_searxng,
     translate_query_to_english,
@@ -86,9 +85,7 @@ async def test_search_papers_mock():
     ), patch(
         "app.services.search_service.search_semantic_scholar",
         new=AsyncMock(return_value=[semantic_duplicate]),
-    ), patch("app.services.search_service.search_crossref", new=AsyncMock(return_value=[])), patch(
-        "app.services.search_service.search_dblp", new=AsyncMock(return_value=[])
-    ):
+    ), patch("app.services.search_service.search_crossref", new=AsyncMock(return_value=[])):
         results = await search_papers("machine learning", limit=2)
 
     assert results["total"] == 1
@@ -122,8 +119,6 @@ async def test_search_papers_semantic_key_hit_and_dual_write():
         "app.services.search_service.search_semantic_scholar", new=AsyncMock(return_value=[])
     ), patch(
         "app.services.search_service.search_crossref", new=AsyncMock(return_value=[])
-    ), patch(
-        "app.services.search_service.search_dblp", new=AsyncMock(return_value=[])
     ):
         await search_papers("yolov8 improvements", limit=2, cache_terms=["yolov8", "yolov5"])
 
@@ -290,8 +285,6 @@ async def test_search_papers_backfills_missing_abstract_from_crossref():
         "app.services.search_service.search_semantic_scholar", new=AsyncMock(return_value=[])
     ), patch(
         "app.services.search_service.search_crossref", new=AsyncMock(return_value=[])
-    ), patch(
-        "app.services.search_service.search_dblp", new=AsyncMock(return_value=[])
     ):
         results = await search_papers("metal surface defect detection", limit=3)
 
@@ -351,8 +344,6 @@ async def test_search_papers_backfills_missing_abstract_from_openalex():
         "app.services.search_service.search_semantic_scholar", new=AsyncMock(return_value=[])
     ), patch(
         "app.services.search_service.search_crossref", new=AsyncMock(return_value=[])
-    ), patch(
-        "app.services.search_service.search_dblp", new=AsyncMock(return_value=[])
     ):
         results = await search_papers("metal surface defect detection", limit=3)
 
@@ -405,55 +396,8 @@ async def test_llm_helpers_tolerate_missing_content():
         assert await translate_query_to_english("金属表面缺陷检测翻译测试") is None
 
 
-@pytest.mark.asyncio
-async def test_search_dblp_normalizes_structured_record():
-    response = MagicMock()
-    response.status_code = 200
-    response.raise_for_status.return_value = None
-    response.json.return_value = {
-        "result": {"hits": {"hit": [{"info": {
-            "key": "conf/test/Example",
-            "title": "DBLP paper",
-            "year": "2024",
-            "venue": "TestConf",
-            "url": "https://dblp.org/rec/conf/test/Example",
-            "ee": "https://doi.org/10.1000/dblp-example",
-        }}]}}
-    }
-    client = MagicMock()
-    client.get = AsyncMock(return_value=response)
-    with patch("app.services.academic_sources.get_async_client", return_value=client):
-        papers = await search_dblp("dblp", limit=3)
-
-    assert papers[0]["source"] == "dblp"
-    assert papers[0]["title"] == "DBLP paper"
-    assert papers[0]["doi"] == "10.1000/dblp-example"
-    assert papers[0]["url"] == "https://doi.org/10.1000/dblp-example"
 
 
-@pytest.mark.asyncio
-async def test_search_dblp_multi_author_list_normalized():
-    """DBLP 多作者返回 list[dict]，应标准化为逗号分隔字符串。"""
-    response = MagicMock()
-    response.status_code = 200
-    response.raise_for_status.return_value = None
-    response.json.return_value = {
-        "result": {"hits": {"hit": [{"info": {
-            "key": "conf/test/Multi",
-            "title": "Multi author paper",
-            "year": "2024",
-            "authors": {"author": [
-                {"@pid": "1", "text": "Alice Zhang"},
-                {"@pid": "2", "text": "Bob Li"},
-            ]},
-        }}]}}
-    }
-    client = MagicMock()
-    client.get = AsyncMock(return_value=response)
-    with patch("app.services.academic_sources.get_async_client", return_value=client):
-        papers = await search_dblp("dblp", limit=3)
-
-    assert papers[0]["authors"] == "Alice Zhang, Bob Li"
 
 
 def test_merge_academic_papers_tolerates_list_authors():
