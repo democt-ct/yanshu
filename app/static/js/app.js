@@ -30,8 +30,28 @@ document.addEventListener("DOMContentLoaded", function () {
                 } catch (e) { /* 隐私模式 */ }
             });
         } else {
+            // 桌面端：侧栏常驻，三根横线在"展开 / 64px 图标栏"之间切换
+            // （2026-11-15 用户拍板：收起只留图标，不弹抽屉）；
+            // 移动端（<992px）空间不够，保持抽屉弹出。
+            const desktopMq = window.matchMedia("(min-width: 992px)");
+            function applyNavCollapsed(collapsed) {
+                sidebar.classList.toggle("collapsed", collapsed);
+                document.body.classList.toggle("nav-collapsed", collapsed);
+                try {
+                    localStorage.setItem("navCollapsed", collapsed ? "1" : "0");
+                } catch (e) { /* 隐私模式 */ }
+            }
+            try {
+                if (localStorage.getItem("navCollapsed") === "1") {
+                    applyNavCollapsed(true);
+                }
+            } catch (e) { /* 隐私模式 */ }
             sidebarToggle.addEventListener("click", function () {
-                setNav(!document.body.classList.contains("nav-open"));
+                if (desktopMq.matches) {
+                    applyNavCollapsed(!sidebar.classList.contains("collapsed"));
+                } else {
+                    setNav(!document.body.classList.contains("nav-open"));
+                }
             });
         }
 

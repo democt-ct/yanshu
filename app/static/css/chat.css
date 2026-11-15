@@ -1594,6 +1594,11 @@
    用 body.page-chat（服务端渲染的 body 类）替代 :has()，老浏览器也能用 */
 body.page-chat .sidebar-toggle { display: inline-flex; }
 body.page-chat footer { display: none; }
+/* 聊天页是全宽布局：桌面端隐藏全站侧栏，三根横线只负责对话历史栏收起/展开 */
+@media (min-width: 992px) {
+    body.page-chat .sidebar { display: none; }
+    body.page-chat .main-wrapper { margin-left: 0; }
+}
 
 /* 助手正文不再套边框卡片 */
 .chat-theme .chat-message-row.assistant .msg-bubble {
