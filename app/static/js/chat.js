@@ -1320,7 +1320,15 @@ document.addEventListener('DOMContentLoaded', function () {
                 row.removeAttribute('open');
             }
         });
-        statusBox.appendChild(panel);
+        // 放到气泡末尾（回答下方）：与历史消息的轨迹块位置一致，
+        // 长回答滚到底后仍能看到轨迹行（2026-11-15 用户反馈"回答完轨迹没了"）
+        bubble.appendChild(panel);
+        if (statusBox && !statusBox.childElementCount) {
+            statusBox.remove();
+        }
+        if (autoScrollEnabled) {
+            scrollToBottom();
+        }
     }
 
     // 工作模式收尾：把散在消息流顶层的实时步骤行折叠成一条「轨迹」，
@@ -1352,10 +1360,16 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         var liveBox = document.querySelector('#messages .chat-live-traj');
         if (liveBox) liveBox.remove();
+        // 放在回答下方（与历史消息渲染顺序一致）：执行时轨迹在消息流末尾，
+        // 收尾若插到回答上方，长回答一滚到底轨迹就"消失"了（2026-11-15 用户反馈）
         if (msgDiv && msgDiv.parentNode) {
-            msgDiv.parentNode.insertBefore(panel, msgDiv);
+            msgDiv.parentNode.insertBefore(panel, msgDiv.nextSibling);
         } else {
             messages.appendChild(panel);
+        }
+        // 面板插入后内容变高：原本贴底就保持贴底，确保轨迹行在可视区内
+        if (autoScrollEnabled) {
+            scrollToBottom();
         }
     }
 
