@@ -7,7 +7,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169e1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker%20Compose-full%20stack-2496ed?logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-927%20passed-3fa34d)
+![Tests](https://img.shields.io/badge/tests-1022%20passed-3fa34d)
 
 ![问答界面](docs/screenshots/chat-answer.png)
 
@@ -35,11 +35,19 @@
 - 文献解析入库：PDF/DOCX/TXT，表格 / 图注 / 公式分块，DOI 元数据回填；
 - 语义检索（pgvector）+ 关键词兜底，检索失败自动降级并在回答顶部说明；
 - 学术检索多源并发（OpenAlex / Crossref 等），来源状态与耗时全程可见；
+- **X-MOL 账号态检索**：用户绑定自己的 X-MOL 登录态（Playwright 远程登录，加密存储），
+  结构化源不可用时自动兜底，中文文献覆盖明显提升；
+- **期刊分区质量护栏**：导入中科院分区表 2025（21,771 刊）+ JCR 2025，论文标注
+  「中科院 X 区」，推荐默认一二区优先、不足时补位候选；
 - 实验室知识库（Wiki）、个人笔记、收藏、教师资料。
 
 **会话与记忆**
 
 - 记忆卡增量压缩：早期对话自动摘要并落库，跨轮复用，不再每轮重算；
+- **跨会话对话画像**：从记忆卡凝练主题 / 方法 / 数据集 / 未解决问题，跨会话累积并
+  注入工作模式系统提示，越用越懂你；
+- **上下文用量徽章**：输入区实时显示本次上下文规模（问答=历史估算及是否已压缩，
+  工作模式=上下文规模 + 轮数 / 累计 token），长会话不再"黑箱"；
 - 工作模式多轮上下文：追问能接住上文；会话自动生成短标题。
 
 **工程化与安全**
@@ -48,7 +56,10 @@
 - 代码执行在独立沙箱容器：断网、只读文件系统、512MB 内存上限、产物自动回收；
 - 多用户隔离：学生 / 教师 / 管理员角色，会话、文献、检索按用户与研究方向隔离；
 - 观测：每次任务的状态、各阶段耗时、检索命中、错误环节均可追溯；
-- 评测：意图分流与检索黄金集，qa_runs 指标（好评率 / 出错环节分布）。
+- 评测三层：**1022 个单元测试**；**20 条 Agent 黄金任务** mock 门禁（断言该调/禁调工具、
+  步数上限，零成本回归）；**浏览器冒烟 8 场景一条命令**（真实点击验证真流式、轨迹、
+  侧栏、命令菜单与外部源可用性）；
+- 意图分流与检索黄金集，qa_runs 指标（好评率 / 出错环节分布）。
 
 ## 架构
 
@@ -107,8 +118,9 @@ docker compose exec app alembic upgrade head
 ## 测试
 
 ```bash
-docker compose exec app python -m pytest -q        # 927 passed / 1 skipped
+docker compose exec app python -m pytest -q                 # 1022 passed / 1 skipped
 docker compose exec app python -m ruff check app tests
+docker compose exec -T app python /app/gui-test/smoke.py    # 浏览器冒烟（8 场景 / 约 30s）
 ```
 
 ## 目录结构
@@ -124,6 +136,8 @@ alembic/              # 数据库迁移
 sandbox/              # 代码执行沙箱服务（独立容器）
 deploy/               # 服务器部署脚本
 docs/                 # 架构、设计、开发与项目日志
+eval/                 # 评测集与 Agent 黄金任务
+gui-test/             # 浏览器冒烟测试（smoke.py）与 GUI 探测脚本
 tests/                # pytest 测试
 docker-compose.yml
 ```

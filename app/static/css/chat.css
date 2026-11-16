@@ -945,6 +945,16 @@
     margin-top: 0.5rem;
     min-height: 1.25rem;
 }
+/* 上下文用量徽章：显示"≈X.Xk token（历史·已压缩）"或 Agent 累计用量 */
+.chat-theme .ctx-badge {
+    font-size: 0.68rem;
+    color: var(--chat-text-muted);
+    padding: 0.05rem 0.45rem;
+    border: 1px solid var(--chat-border);
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.015);
+    white-space: nowrap;
+}
 
 .chat-theme .chat-stage-status .stage-dot {
     width: 6px;

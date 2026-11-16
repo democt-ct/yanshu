@@ -206,6 +206,10 @@ from app.services.chat_helpers import (  # noqa: F401,E402 —— 从 routers.ch
     _truncate_messages,
 )
 from app.services.chat_memory_service import assemble_previous_messages  # noqa: E402
+from app.services.chat_profile_service import (  # noqa: E402
+    get_profile_prompt,
+    maybe_merge_profile,
+)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 settings = get_settings()
@@ -1745,6 +1749,14 @@ async def _agent_event_stream(
             logger.warning("研究画像注入失败", exc_info=True)
         if agent_memory:
             local_system_prompt = f"{local_system_prompt}\n\n{agent_memory}"
+        # 跨会话对话画像（2026-11-16）：常问主题/关注方法注入系统提示，
+        # 让 Agent 跨会话"记得"用户的关注点；失败不影响主流程
+        try:
+            chat_profile_line = await get_profile_prompt(current_user.id)
+            if chat_profile_line:
+                local_system_prompt = f"{local_system_prompt}\n\n{chat_profile_line}"
+        except Exception:
+            logger.warning("对话画像注入失败", exc_info=True)
         workflow_max_tokens = 8192
         if workflow is not None:
             local_system_prompt = f"{local_system_prompt}\n\n{workflow.prompt}"
@@ -2102,6 +2114,25 @@ async def _agent_event_stream(
         usage = getattr(result, "usage", None) or {}
         if usage:
             run_info["tokens"] = dict(usage)
+        # 上下文徽章（Agent 口径）：按循环实际消息体估算上下文规模；
+        # 网关折算 usage 可用时再附本轮累计 token
+        _rounds = getattr(result, "rounds_used", None)
+        _msg_chars = 0
+        try:
+            _msg_chars = sum(
+                len(json.dumps(m, ensure_ascii=False)) for m in (result.messages or [])
+            )
+        except Exception:
+            _msg_chars = 0
+        _ctx_tokens = _msg_chars / 1.6
+        _ctx_disp = f"{_ctx_tokens / 1000:.1f}k" if _ctx_tokens >= 1000 else f"{int(_ctx_tokens)}"
+        if usage:
+            _used = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
+            run_info["context_note"] = (
+                f"上下文≈{_ctx_disp} token · 本轮累计 {_used / 1000:.1f}k"
+            )
+        elif _rounds is not None:
+            run_info["context_note"] = f"上下文≈{_ctx_disp} token · {_rounds} 轮"
 
         # 产物追加为正文链接段（随 token 流下发并落库，历史可回看下载）
         if artifacts:
@@ -2155,6 +2186,11 @@ async def _agent_event_stream(
             meta=meta,
             citations=citations,
         )
+        # 会话收尾：记忆卡有更新则合并进跨会话画像（幂等、失败静默）
+        try:
+            await maybe_merge_profile(current_user.id, conversation_id)
+        except Exception:
+            logger.warning("对话画像合并钩子失败", exc_info=True)
         # 先落库再下发最终答案：用户中途离开页面时消息不会丢，重进历史可回看
         # （此前先 yield 后落库，客户端断开会让整段结果消失——用户实测 PPT 场景）。
         # 流式已在循环中实时下发；这里只补发后处理新增的尾部（如产物下载链接）。
@@ -2262,6 +2298,13 @@ async def _qa_event_stream(
             recorder.mark_stopped()
         # 客户端断连会取消本生成器，落库要屏蔽取消，否则观测数据随连接一起丢
         await _complete_despite_cancellation(recorder.finish())
+        # 会话收尾：本次记忆卡有更新则合并进跨会话画像（幂等、失败静默）
+        try:
+            await _complete_despite_cancellation(
+                maybe_merge_profile(current_user.id, conversation_id)
+            )
+        except Exception:
+            logger.warning("对话画像合并钩子失败", exc_info=True)
 
 
 async def _qa_event_stream_inner(
@@ -2361,6 +2404,17 @@ async def _qa_event_stream_inner(
                 {"id": msg.id, "role": msg.role, "content": msg.content}
                 for msg in history[:-1]
             ],
+        )
+        # 上下文用量显示（2026-11-16 用户需求）：估算发给模型的历史 token。
+        # 中文约 1.6 字符/token；含 system 消息说明历史已被记忆卡压缩。
+        _hist_chars = sum(len(str(m.get("content") or "")) for m in previous_messages)
+        _has_card = any(str(m.get("role")) == "system" for m in previous_messages)
+        _hist_tokens = _hist_chars / 1.6
+        _hist_disp = (
+            f"{_hist_tokens / 1000:.1f}k" if _hist_tokens >= 1000 else f"{int(_hist_tokens)}"
+        )
+        run_info["context_note"] = (
+            f"≈{_hist_disp} token（历史{'·已压缩' if _has_card else '·原文'}，检索另计）"
         )
 
         # 工作流自然语言触发：命中则直接转工作模式执行（斜杠命令同路径）

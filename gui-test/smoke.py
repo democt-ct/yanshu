@@ -170,6 +170,15 @@ async def s_qa_trace(p):
         st["panel"] and st["below"] and st["answerLen"] > 0,
         str(st),
     )
+    badge = await p.evaluate("""() => {
+        const el = document.getElementById('ctx-badge');
+        return el ? {hidden: el.hidden, text: (el.textContent||'').trim()} : null;
+    }""")
+    check(
+        "s5b 上下文用量徽章可见",
+        bool(badge and not badge["hidden"] and "token" in badge["text"]),
+        str(badge),
+    )
     await p.screenshot(path=str(SHOTS / "smoke-s5-qa.png"))
 
 

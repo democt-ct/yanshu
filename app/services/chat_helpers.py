@@ -315,6 +315,8 @@ async def _finalize_qa_run(
         "cache_hit": bool(fields.get("cache_hit")),
         "retrieval_degraded": bool(fields.get("retrieval_degraded")),
         "validation_passed": fields["validation_passed"],
+        # 上下文用量徽章（前端输入区旁展示；Agent 路径为累计用量）
+        "context_note": fields.get("context_note"),
     }
 
 

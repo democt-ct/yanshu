@@ -2176,6 +2176,9 @@ document.addEventListener('DOMContentLoaded', function () {
 
         assistant = null;   // 复用外层共享变量（renderTraceStep 也要读）
         var answerText = '';
+        // 新问题开始：隐藏上一轮的上下文徽章，等 [RUN] 带新值
+        var _ctxBadge = document.getElementById('ctx-badge');
+        if (_ctxBadge) _ctxBadge.hidden = true;
         resetStreamRenderCache();
         var pendingCitations = [];
         var pendingRun = null;
@@ -2282,6 +2285,15 @@ document.addEventListener('DOMContentLoaded', function () {
             sendBtn.classList.remove('chat-stop-btn');
             hideTyping();
             setStageStatus('准备就绪', false);
+            // 上下文用量徽章（2026-11-16）：[RUN] 里带 context_note 时展示；
+            // 问答=历史估算（含是否已压缩），Agent=本轮累计 token/轮数
+            var ctxBadgeEl = document.getElementById('ctx-badge');
+            if (ctxBadgeEl) {
+                if (pendingRun && pendingRun.context_note) {
+                    ctxBadgeEl.textContent = pendingRun.context_note;
+                    ctxBadgeEl.hidden = false;
+                }
+            }
             window.activeEventSource = null;
             window.activeRequestId = null;
             window.stopRequested = false;

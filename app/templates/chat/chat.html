@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=40">
+    <link rel="stylesheet" href="/static/css/chat.css?v=41">
 
 {% endblock %}
 
@@ -158,6 +158,7 @@
                 </div>
                 <div class="chat-stage-status" id="chat-stage-status">
                     <span class="stage-dot"></span><span class="stage-text" id="stage-text">准备就绪</span>
+                    <span class="ctx-badge" id="ctx-badge" hidden title="本次发给模型的上下文/用量估算"></span>
                 </div>
                 <div class="chat-footer-hint">
                     回答基于本地文献、Semantic Scholar 及 OpenAlex 检索结果
@@ -218,5 +219,5 @@
 
 {% block extra_js %}
 <script>window.__MODE_PRESETS = {{ mode_presets | tojson }};</script>
-<script src="/static/js/chat.js?v=101"></script>
+<script src="/static/js/chat.js?v=102"></script>
 {% endblock %}

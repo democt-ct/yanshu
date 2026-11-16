@@ -2,6 +2,7 @@
 
 from app.models.blackboard import BlackboardEntry
 from app.models.bookmark import PaperBookmark
+from app.models.chat_profile import ChatProfile
 from app.models.conversation import Conversation
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
@@ -23,6 +24,7 @@ from app.models.workflow import WorkflowRun, WorkflowStep
 
 __all__ = [
     "BlackboardEntry",
+    "ChatProfile",
     "Conversation",
     "DirectionProfile",
     "Document",
