@@ -1038,7 +1038,9 @@ document.addEventListener('DOMContentLoaded', function () {
             });
             var body = document.createElement('div');
             body.className = 'live-traj-body';
-            body.hidden = true;
+            // 执行中默认展开：用户要实时看到"AI 在干什么"（2026-11-16 反馈）
+            body.hidden = false;
+            box.classList.add('open');
             box.appendChild(summary);
             box.appendChild(body);
             messages.appendChild(box);
@@ -1320,15 +1322,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 row.removeAttribute('open');
             }
         });
-        // 放到气泡末尾（回答下方）：与历史消息的轨迹块位置一致，
-        // 长回答滚到底后仍能看到轨迹行（2026-11-15 用户反馈"回答完轨迹没了"）
-        bubble.appendChild(panel);
-        if (statusBox && !statusBox.childElementCount) {
-            statusBox.remove();
-        }
-        if (autoScrollEnabled) {
-            scrollToBottom();
-        }
+        // 保持在回答上方（与执行中位置一致，2026-11-16 用户明确要求）：
+        // statusBox 本身 prepend 在气泡顶部，收尾原地收起为一行
+        statusBox.appendChild(panel);
     }
 
     // 工作模式收尾：把散在消息流顶层的实时步骤行折叠成一条「轨迹」，
@@ -1360,16 +1356,12 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         var liveBox = document.querySelector('#messages .chat-live-traj');
         if (liveBox) liveBox.remove();
-        // 放在回答下方（与历史消息渲染顺序一致）：执行时轨迹在消息流末尾，
-        // 收尾若插到回答上方，长回答一滚到底轨迹就"消失"了（2026-11-15 用户反馈）
+        // 收尾时保持在**答案上方**（与执行中位置一致，2026-11-16 用户明确要求）：
+        // 收起成一行后原地显示，不再跳到回答下方
         if (msgDiv && msgDiv.parentNode) {
-            msgDiv.parentNode.insertBefore(panel, msgDiv.nextSibling);
+            msgDiv.parentNode.insertBefore(panel, msgDiv);
         } else {
             messages.appendChild(panel);
-        }
-        // 面板插入后内容变高：原本贴底就保持贴底，确保轨迹行在可视区内
-        if (autoScrollEnabled) {
-            scrollToBottom();
         }
     }
 

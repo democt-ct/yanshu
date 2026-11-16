@@ -159,15 +159,16 @@ async def s_qa_trace(p):
         const panel = document.querySelector('#messages .pipeline-steps-panel');
         const rows = [...document.querySelectorAll('#messages .chat-message-row')];
         const last = rows[rows.length-1];
-        const ans = document.querySelector('#messages .msg-content');
+        const ansList = [...document.querySelectorAll('#messages .chat-message.assistant-msg .msg-content')];
+        const ans = ansList[ansList.length-1] || null;
         return {panel: !!panel,
                 text: panel ? (panel.querySelector('summary')||{}).textContent : null,
-                below: panel && last ? panel.getBoundingClientRect().top >= last.getBoundingClientRect().top : null,
+                above: panel && ans ? panel.getBoundingClientRect().top <= ans.getBoundingClientRect().top : null,
                 answerLen: ans ? (ans.textContent||'').trim().length : 0};
     }""")
     check(
-        "s5 快速问答：轨迹面板在回答下方",
-        st["panel"] and st["below"] and st["answerLen"] > 0,
+        "s5 快速问答：轨迹面板在回答上方",
+        st["panel"] and st["above"] and st["answerLen"] > 0,
         str(st),
     )
     badge = await p.evaluate("""() => {
@@ -209,15 +210,16 @@ async def s_agent_stream(p):
         const panel = document.querySelector('#messages .msg-traj');
         const rows = [...document.querySelectorAll('#messages .chat-message-row')];
         const last = rows[rows.length-1];
-        const ans = document.querySelector('#messages .msg-content');
+        const ansList = [...document.querySelectorAll('#messages .chat-message.assistant-msg .msg-content')];
+        const ans = ansList[ansList.length-1] || null;
         return {frames: tok.length, spread: tok.length ? (tok[tok.length-1]-tok[0])/1000 : 0,
                 traj: !!panel, trajText: panel ? (panel.querySelector('summary')||{}).textContent : null,
-                below: panel && last ? panel.getBoundingClientRect().top >= last.getBoundingClientRect().top : null,
+                above: panel && last ? panel.getBoundingClientRect().top <= last.getBoundingClientRect().top : null,
                 answerLen: ans ? (ans.textContent||'').trim().length : 0};
     }""")
     check(
-        "s6 Agent 真流式+轨迹在下方",
-        st["frames"] >= 3 and st["spread"] > 0.05 and st["traj"] and st["below"] and st["answerLen"] > 0,
+        "s6 Agent 真流式+轨迹在上方",
+        st["frames"] >= 3 and st["spread"] > 0.05 and st["traj"] and st["above"] and st["answerLen"] > 0,
         str(st),
     )
     await p.screenshot(path=str(SHOTS / "smoke-s6-agent.png"))

@@ -13,11 +13,8 @@
                 {% endfor %}
             </div>
             {% endif %}
-            <div class="msg-bubble">
-                {# 注意：内容前不能有换行/缩进，否则首行会被 Markdown 当成缩进代码块 #}
-                <div class="msg-content" data-role="{{ message.role }}">{{ message.content | e }}</div>
-            </div>
             {% if message.role == 'assistant' and message.trace_steps %}
+            {# 轨迹块放在回答上方：与执行中/实时视图位置一致（2026-11-16 用户要求） #}
             <details class="msg-traj">
                 <summary>
                     轨迹 · {{ message.trace_steps | length }} 步{% if message.trace_total_ms %} · {{ (message.trace_total_ms / 1000) | round(1) }} 秒{% endif %}
@@ -34,6 +31,10 @@
                 </div>
             </details>
             {% endif %}
+            <div class="msg-bubble">
+                {# 注意：内容前不能有换行/缩进，否则首行会被 Markdown 当成缩进代码块 #}
+                <div class="msg-content" data-role="{{ message.role }}">{{ message.content | e }}</div>
+            </div>
             {% if message.role == 'assistant' and message.meta and message.meta.get('mode') == 'deep_research' %}
             <details class="chat-research-details">
                 <summary>
