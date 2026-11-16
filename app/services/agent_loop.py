@@ -17,16 +17,18 @@
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
 
 from app.config import get_settings
+from app.database import AsyncSessionLocal
 from app.services.agent_tools import TOOL_REGISTRY, ToolContext, execute_tool
 
 logger = logging.getLogger(__name__)
@@ -678,12 +680,29 @@ async def run_agent_loop(
                         "ok": False,
                         "error": "用户未确认，本次工具调用已跳过",
                     }
+            # 并行轮（同一轮多个工具调用）：每个工具用独立 AsyncSession，
+            # 共享会话并发会报 "session is provisioning a new connection"
+            # （2026-11-15 实测）；单调用轮复用 ctx.db，避免多余连接开销。
+            tool_ctx = ctx
+            own_db = None
+            if _solo > 1:
+                try:
+                    own_db = AsyncSessionLocal()
+                    tool_ctx = replace(ctx, db=own_db)
+                except Exception:  # noqa: BLE001 —— 建会话失败退回共享会话
+                    own_db = None
+                    tool_ctx = ctx
             try:
-                outcome = await asyncio.wait_for(
-                    execute_tool(name, arguments, ctx), timeout=deadline
-                )
-            except TimeoutError:
-                outcome = {"ok": False, "error": f"工具执行超过 {deadline:.0f}s 被终止"}
+                try:
+                    outcome = await asyncio.wait_for(
+                        execute_tool(name, arguments, tool_ctx), timeout=deadline
+                    )
+                except TimeoutError:
+                    outcome = {"ok": False, "error": f"工具执行超过 {deadline:.0f}s 被终止"}
+            finally:
+                if own_db is not None:
+                    with contextlib.suppress(Exception):
+                        await own_db.close()
             if (
                 artifact_verifier is not None
                 and name == "run_code"
@@ -709,12 +728,16 @@ async def run_agent_loop(
             )
             return call, outcome
 
-        # 串行执行（共享 AsyncSession 不能并发），按原调用顺序收集结果
-        outcomes: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        for call, name, arguments, step, is_repeat, blocked_reason in parsed_calls:
-            outcomes.append(
-                await _run_one(call, name, arguments, step, is_repeat, blocked_reason)
+        # 本轮工具并行执行（PLAN 阶段 4.2）：多调用轮每个工具独立会话（见
+        # _run_one），结果按原调用顺序严格回喂——保证每个结果只回给它自己的调用。
+        if len(parsed_calls) > 1:
+            await emit()  # 一次播报整组并行调用
+        outcomes = await asyncio.gather(
+            *(
+                _run_one(call, name, arguments, step, is_repeat, blocked_reason)
+                for call, name, arguments, step, is_repeat, blocked_reason in parsed_calls
             )
+        )
         await emit()
         for (_call, name, _args, step, _is_repeat, _reason), (call_ref, outcome) in zip(
             parsed_calls, outcomes, strict=True
