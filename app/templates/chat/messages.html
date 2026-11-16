@@ -50,7 +50,7 @@
                 <div class="research-meta-row">
                     <strong>证据：</strong>
                     本地 {{ message.meta.get('stats', {}).get('local_documents', 0) }} 篇
-                    · Wiki {{ message.meta.get('stats', {}).get('wiki_pages', 0) }} 页
+                    · 知识卡片 {{ message.meta.get('stats', {}).get('wiki_pages', 0) }} 张
                     · 公开论文 {{ message.meta.get('stats', {}).get('public_abstracts', 0) }} 篇
                     · 网页 {{ message.meta.get('stats', {}).get('web_pages', 0) }} 条
                 </div>
@@ -85,7 +85,7 @@
                             {% else %}
                             <span class="src-title-plain">{{ citation.title }}</span>
                             {% endif %}
-                            {% set type_tag = {'local': '本地文献', 'web': '联网论文', 'wiki': 'Wiki'}.get(citation.type, '') %}
+                            {% set type_tag = {'local': '本地文献', 'web': '联网论文', 'wiki': '知识卡片'}.get(citation.type, '') %}
                             {% if type_tag %}
                             <span class="src-tag">{{ type_tag }}</span>
                             {% elif citation.memory_kind == 'personal' %}
@@ -108,7 +108,7 @@
                 <button type="button" class="copy-btn">复制</button>
                 {% if message.role == 'assistant' %}
                 <button type="button" class="qa-wiki-save-btn btn btn-link btn-sm p-0 text-muted ms-2"
-                        data-message-id="{{ message.id }}">存知识库</button>
+                        data-message-id="{{ message.id }}">存为知识卡片</button>
                 {% endif %}
                 {% if message.role == 'assistant' and message.meta and message.meta.get('mode') == 'deep_research' and current_conversation %}
                 <a class="report-export-btn btn btn-link btn-sm p-0 text-muted ms-2"

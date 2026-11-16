@@ -84,12 +84,24 @@ class TestPipelineRetention:
         cm.__aenter__ = AsyncMock(return_value=session)
         cm.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("app.tasks.pipeline_tasks.AsyncSessionLocal", return_value=cm):
+        engine = MagicMock()
+        engine.dispose = AsyncMock()
+        with (
+            patch(
+                "app.tasks.pipeline_tasks.create_fresh_engine",
+                return_value=engine,
+            ),
+            patch(
+                "app.tasks.pipeline_tasks.async_sessionmaker",
+                return_value=MagicMock(return_value=cm),
+            ),
+        ):
             stats = await _purge_async()
 
         assert stats == {"runs": 3}
         assert "created_at" in cutoff_holder["where"]
         session.commit.assert_awaited_once()
+        engine.dispose.assert_awaited_once()
 
     def test_beat_schedule_registered(self):
         from app.tasks.celery_app import celery_app

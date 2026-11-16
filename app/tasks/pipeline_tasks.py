@@ -8,9 +8,10 @@ import asyncio
 import logging
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import get_settings
-from app.database import AsyncSessionLocal
+from app.database import create_fresh_engine
 from app.models.pipeline import PipelineRun
 from app.tasks.celery_app import celery_app
 
@@ -24,17 +25,23 @@ async def _purge_async() -> dict[str, int]:
 
     retention_days = max(1, settings.pipeline_retention_days)
     cutoff = datetime.now(UTC) - timedelta(days=retention_days)
-    async with AsyncSessionLocal() as db:
-        # steps 对 run 有 ON DELETE CASCADE，删 run 即连带删除；
-        # 先 count 只为日志可读。
-        matched_runs = await db.scalar(
-            select(func.count()).select_from(PipelineRun).where(PipelineRun.created_at < cutoff)
-        )
-        result = await db.execute(
-            delete(PipelineRun).where(PipelineRun.created_at < cutoff)
-        )
-        await db.commit()
-        purged = result.rowcount or 0
+    # 每次任务独立 NullPool engine：避免全局连接池跨事件循环复用
+    engine = create_fresh_engine()
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with session_factory() as db:
+            # steps 对 run 有 ON DELETE CASCADE，删 run 即连带删除；
+            # 先 count 只为日志可读。
+            matched_runs = await db.scalar(
+                select(func.count()).select_from(PipelineRun).where(PipelineRun.created_at < cutoff)
+            )
+            result = await db.execute(
+                delete(PipelineRun).where(PipelineRun.created_at < cutoff)
+            )
+            await db.commit()
+            purged = result.rowcount or 0
+    finally:
+        await engine.dispose()
     logger.info(
         "pipeline retention: removed %s runs (cutoff=%s, matched=%s, retention_days=%s)",
         purged,

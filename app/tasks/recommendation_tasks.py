@@ -3,9 +3,11 @@
 import asyncio
 import logging
 
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
 from app.config import get_settings
 from app.constants import DIRECTION_LABELS, TOP_VENUES
-from app.database import AsyncSessionLocal
+from app.database import create_fresh_engine
 from app.services.recommendation_enrichment_service import (
     enrich_direction_profile,
     enrich_venue_aliases,
@@ -22,23 +24,29 @@ async def _enrich_all_async() -> dict[str, int]:
         logger.info("离线 LLM 富化未启用，跳过")
         return {"direction_profiles": 0, "venue_aliases": 0}
 
-    async with AsyncSessionLocal() as db:
-        direction_count = 0
-        for direction, label in DIRECTION_LABELS.items():
-            profile = await enrich_direction_profile(db, direction, label)
-            if profile is not None:
-                direction_count += 1
+    # 每次任务独立 NullPool engine：避免全局连接池跨事件循环复用
+    engine = create_fresh_engine()
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with session_factory() as db:
+            direction_count = 0
+            for direction, label in DIRECTION_LABELS.items():
+                profile = await enrich_direction_profile(db, direction, label)
+                if profile is not None:
+                    direction_count += 1
 
-        # 收集所有方向的顶刊顶会名称，用于生成别名
-        all_top_venues: list[str] = []
-        seen_venues: set[str] = set()
-        for venues in TOP_VENUES.values():
-            for venue in venues:
-                if venue not in seen_venues:
-                    seen_venues.add(venue)
-                    all_top_venues.append(venue)
+            # 收集所有方向的顶刊顶会名称，用于生成别名
+            all_top_venues: list[str] = []
+            seen_venues: set[str] = set()
+            for venues in TOP_VENUES.values():
+                for venue in venues:
+                    if venue not in seen_venues:
+                        seen_venues.add(venue)
+                        all_top_venues.append(venue)
 
-        alias_count = await enrich_venue_aliases(db, all_top_venues)
+            alias_count = await enrich_venue_aliases(db, all_top_venues)
+    finally:
+        await engine.dispose()
 
     return {
         "direction_profiles": direction_count,
@@ -69,13 +77,20 @@ async def _refresh_all_feeds_async() -> dict[str, int]:
     from app.services.journal_feed_service import refresh_direction_feed
 
     counts: dict[str, int] = {}
-    for direction in RESEARCH_DIRECTIONS:
-        key = direction[0]
-        try:
-            counts[key] = await refresh_direction_feed(key)
-        except Exception as exc:
-            logger.exception("方向 %s 期刊 Feed 刷新失败: %s", key, exc)
-            counts[key] = 0
+    # 每个方向一个短会话（NullPool）：避免线程池里的全局连接跨 loop 复用
+    engine = create_fresh_engine()
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        for direction in RESEARCH_DIRECTIONS:
+            key = direction[0]
+            try:
+                async with session_factory() as db:
+                    counts[key] = await refresh_direction_feed(key, db=db)
+            except Exception as exc:
+                logger.exception("方向 %s 期刊 Feed 刷新失败: %s", key, exc)
+                counts[key] = 0
+    finally:
+        await engine.dispose()
     return counts
 
 

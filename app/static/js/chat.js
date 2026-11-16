@@ -263,7 +263,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         var ul = document.createElement('ul');
         ul.className = 'citation-list src-list';
-        var TYPE_TAGS = { local: '本地文献', web: '联网论文', wiki: 'Wiki' };
+        var TYPE_TAGS = { local: '本地文献', web: '联网论文', wiki: '知识卡片' };
         var MEMORY_KIND_LABELS = { personal: '个人文献', shared_reviewed: '已审知识库', retrieved_public: '公开抓取' };
         citations.forEach(function (c) {
             if (!c) return;
@@ -556,7 +556,7 @@ document.addEventListener('DOMContentLoaded', function () {
         perfSec.appendChild(qaRunFieldRow('首 token 耗时', run.first_token_ms != null ? run.first_token_ms + ' ms' : null));
         perfSec.appendChild(qaRunFieldRow('总耗时', run.total_ms != null ? run.total_ms + ' ms' : null));
         perfSec.appendChild(qaRunFieldRow('分块命中', run.chunks_count || 0));
-        perfSec.appendChild(qaRunFieldRow('Wiki 命中', run.wiki_count || 0));
+        perfSec.appendChild(qaRunFieldRow('知识卡片命中', run.wiki_count || 0));
         perfSec.appendChild(qaRunFieldRow('论文命中', run.web_papers_count || 0));
         perfSec.appendChild(qaRunFieldRow('网页命中', run.general_web_count || 0));
         if (run.prompt_tokens != null || run.completion_tokens != null) {
@@ -678,7 +678,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!r.ok) return r.json().then(function (d) { throw new Error(d.detail || r.status); });
             return r.json();
         }).then(function (d) {
-            btn.textContent = '已存 Wiki';
+            btn.textContent = '已存卡片';
             var link = document.createElement('a');
             link.href = d.url || ('/wiki/pages/' + d.slug);
             link.className = 'btn btn-link btn-sm p-0 ms-1';
@@ -687,7 +687,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }).catch(function (err) {
             btn.disabled = false;
             btn.textContent = '保存失败，重试';
-            console.error('存入知识库失败:', err);
+            console.error('存入知识卡片失败:', err);
         });
     });
 
@@ -743,7 +743,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn btn-sm btn-outline-success';
-        btn.innerHTML = '<i class="bi bi-journal-plus me-1"></i>保存到 Wiki';
+        btn.innerHTML = '<i class="bi bi-journal-plus me-1"></i>保存为知识卡片';
         btn.onclick = async function () {
             btn.disabled = true;
             btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>保存中…';
@@ -844,7 +844,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
             var metaDiv = document.createElement('div');
             metaDiv.className = 'rightbar-item-meta';
-            var meta = c.type === 'local' ? '本地文献' : (c.type === 'wiki' ? '知识库' : '联网论文');
+            var meta = c.type === 'local' ? '本地文献' : (c.type === 'wiki' ? '知识卡片' : '联网论文');
             metaDiv.textContent = meta + (url && isSafeUrl(url) ? ' · 点击查看原文' : '');
 
             if (url && isSafeUrl(url)) {
@@ -893,8 +893,8 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         if (info.phase === 'retrieved' && info.stats) {
             var s = info.stats;
-            var text = '证据构成：本地 ' + (s.local_documents || 0) + ' 篇 · Wiki ' +
-                (s.wiki_pages || 0) + ' 页 · 公开论文 ' + (s.public_abstracts || 0) +
+            var text = '证据构成：本地 ' + (s.local_documents || 0) + ' 篇 · 知识卡片 ' +
+                (s.wiki_pages || 0) + ' 张 · 公开论文 ' + (s.public_abstracts || 0) +
                 ' 篇 · 题录 ' + (s.public_metadata_only || 0) + ' 篇 · 网页 ' +
                 (s.web_pages || 0) + ' 条 · 证据 ' + (s.chars || 0) + ' 字符';
             if (info.sources && info.sources.length) {
@@ -948,7 +948,7 @@ document.addEventListener('DOMContentLoaded', function () {
             ];
             var channels = [];
             if (m.use_local_docs) channels.push('本地文献');
-            if (m.use_wiki) channels.push('Wiki');
+            if (m.use_wiki) channels.push('知识卡片');
             if (m.use_academic_search) channels.push('学术搜索');
             if (m.use_general_web) channels.push('网页');
             if (m.use_full_document) channels.push('全文精读');
@@ -959,7 +959,7 @@ document.addEventListener('DOMContentLoaded', function () {
             var meta = info.meta;
             var stats = [
                 '本地 ' + (meta.chunks_count || 0) + ' 块',
-                'Wiki ' + (meta.wiki_count || 0) + ' 页',
+                '知识卡片 ' + (meta.wiki_count || 0) + ' 张',
                 '联网论文 ' + (meta.web_papers_count || 0) + ' 篇',
                 '网页 ' + (meta.general_web_count || 0) + ' 条',
             ];

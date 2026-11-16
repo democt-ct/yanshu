@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 
-{% block title %}Wiki 页面 - {{ app_name }}{% endblock %}
+{% block title %}知识卡片 - {{ app_name }}{% endblock %}
 
 {% block page_header %}
 {% from "macros/ui.html" import page_header %}
-{{ page_header('Wiki 页面', [('知识库 Wiki', '/wiki')]) }}
+{{ page_header('知识卡片', [('知识卡片', '/wiki')]) }}
 {% endblock %}
 
 {% block content %}
@@ -13,31 +13,12 @@
 <div class="card border-0 shadow-sm mb-4">
     <div class="card-body p-3 p-md-4">
         <form method="get" class="row g-3 align-items-end">
-            <div class="col-md-3">
-                <label for="list-direction" class="form-label">研究方向</label>
-                <select id="list-direction" name="direction" class="form-select">
-                    {% for value, label in directions.items() %}
-                    <option value="{{ value }}" {% if direction == value %}selected{% endif %}>{{ label }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-            <div class="col-md-3">
-                <label for="page-type" class="form-label">页面类型</label>
-                <select id="page-type" name="page_type" class="form-select">
-                    <option value="">全部类型</option>
-                    <option value="source" {% if page_type == 'source' %}selected{% endif %}>素材摘要</option>
-                    <option value="entity" {% if page_type == 'entity' %}selected{% endif %}>实体</option>
-                    <option value="topic" {% if page_type == 'topic' %}selected{% endif %}>主题</option>
-                    <option value="analysis" {% if page_type == 'analysis' %}selected{% endif %}>精读分析</option>
-                    <option value="index" {% if page_type == 'index' %}selected{% endif %}>索引</option>
-                    <option value="log" {% if page_type == 'log' %}selected{% endif %}>日志</option>
-                </select>
-            </div>
-            <div class="col-md-4">
+            <div class="col-md-10">
                 <label for="wiki-keyword" class="form-label">关键词</label>
                 <div class="input-group">
                     <span class="input-group-text bg-light"><i class="bi bi-search"></i></span>
-                    <input id="wiki-keyword" type="text" name="q" class="form-control" placeholder="搜索标题或内容..." value="{{ q or '' }}">
+                    <input id="wiki-keyword" type="text" name="q" class="form-control"
+                           placeholder="搜索卡片标题或内容..." value="{{ q or '' }}">
                 </div>
             </div>
             <div class="col-md-2 d-grid">
@@ -57,36 +38,25 @@
         <div class="card-body p-4">
             <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
                 <div class="wiki-page-type">
-                    {% if page.page_type == 'source' %}
-                    <i class="bi bi-file-earmark-text"></i><span>素材摘要</span>
-                    {% elif page.page_type == 'entity' %}
-                    <i class="bi bi-tag"></i><span>实体</span>
-                    {% elif page.page_type == 'topic' %}
-                    <i class="bi bi-diagram-3"></i><span>主题</span>
-                    {% elif page.page_type == 'analysis' %}
-                    <i class="bi bi-journal-richtext"></i><span>精读分析</span>
-                    {% elif page.page_type == 'index' %}
-                    <i class="bi bi-list-ul"></i><span>索引</span>
-                    {% else %}
-                    <i class="bi bi-journal-text"></i><span>{{ page.page_type }}</span>
-                    {% endif %}
+                    <i class="bi bi-journal-richtext"></i><span>知识卡片</span>
                 </div>
+                {% if page.research_direction %}
                 <span class="badge bg-light text-dark border">{{ directions.get(page.research_direction, page.research_direction) }}</span>
+                {% endif %}
             </div>
             <h5 class="fw-bold text-dark mb-2">{{ page.title }}
-                {% if page.is_placeholder %}<span class="badge bg-warning text-dark fs-6 align-middle" title="旧版模板生成的占位内容，可在对应文献页点击“重建 Wiki”更新">占位</span>{% endif %}
                 {% if page.status == 'needs_review' %}<span class="badge bg-secondary fs-6 align-middle" title="质量评分低于阈值，暂未进入 AI 问答检索">待复核</span>{% endif %}
             </h5>
             <p class="text-muted small mb-3">
                 <i class="bi bi-clock me-1"></i>
                 更新于 {{ page.updated_at.strftime("%Y-%m-%d %H:%M") }}
             </p>
-            <span class="text-primary small fw-semibold">打开页面 <i class="bi bi-arrow-right-short"></i></span>
+            <span class="text-primary small fw-semibold">打开卡片 <i class="bi bi-arrow-right-short"></i></span>
         </div>
     </a>
     {% endfor %}
 </div>
 {% else %}
-{{ empty_state('bookshelf', '暂无 Wiki 页面', '上传文献后，系统将自动生成 Wiki 页面；也可以调整筛选条件再试一次。', '/documents/upload', '上传第一篇文献') }}
+{{ empty_state('journal-richtext', '还没有知识卡片', '在笔记页或对话里把值得保留的内容保存成卡片，之后问答会优先参考它们。', '/notes', '去笔记页保存') }}
 {% endif %}
 {% endblock %}

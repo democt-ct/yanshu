@@ -111,3 +111,9 @@ eval/reports/
 # 工具运行目录（不入库）
 .zcode/
 .mimosa/
+
+# 本地导入素材 / GUI 截图 / compose 备份（不入库）
+.kg-import/
+gui-test/shots*/
+gui-test-screenshots/
+docker-compose.yml.bak*

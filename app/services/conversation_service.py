@@ -47,15 +47,21 @@ async def list_conversations(
     db: AsyncSession,
     user_id: UUID,
     limit: int = 100,
+    exclude_modes: list[str] | None = None,
 ) -> list[Conversation]:
-    """列出用户的最近会话。"""
+    """列出用户的最近会话。
+
+    Args:
+        exclude_modes: 需要排除的会话类型（如洞察会话不进聊天侧边栏）。
+    """
+    stmt = select(Conversation).where(Conversation.user_id == user_id)
+    if exclude_modes:
+        stmt = stmt.where(Conversation.mode.notin_(exclude_modes))
     result = await db.execute(
-        select(Conversation)
-        .where(Conversation.user_id == user_id)
-        .order_by(Conversation.updated_at.desc())
-        .limit(limit)
+        stmt.order_by(Conversation.updated_at.desc()).limit(limit)
     )
     return list(result.scalars().all())
+
 
 
 async def delete_conversation(

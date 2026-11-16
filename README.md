@@ -1,25 +1,29 @@
-# 研枢 · 课题组 AI 科研助手
+# 研枢 · 个人 AI 科研助手
 
-> 面向高校课题组的 AI 科研助手：文献 RAG 问答、工作模式（自主调用工具完成多步任务）、
-> 学术检索、知识库沉淀、产物生成（PPT / 图表 / 表格），全链路可观测、可评测。
+> 面向科研工作的个人 AI 助手：文献 RAG 问答、工作模式（自主调用工具完成多步任务）、
+> 学术检索、知识卡片、知识包分享、产物生成（PPT / 图表 / 表格），全链路可观测、可评测。
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169e1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker%20Compose-full%20stack-2496ed?logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-1022%20passed-3fa34d)
+![Tests](https://img.shields.io/badge/tests-1070%20passed-3fa34d)
 
-![问答界面](docs/screenshots/chat-answer.png)
+![智能问答](docs/screenshots/chat-answer.png)
 
 ## 界面
 
-| 工作模式：轨迹 · 结论 · 产物 | 仪表盘 |
+| 智能问答 | 工作台 |
 |---|---|
-| ![工作模式](docs/screenshots/work-mode.png) | ![仪表盘](docs/screenshots/dashboard.png) |
+| ![智能问答](docs/screenshots/chat-answer.png) | ![工作台](docs/screenshots/dashboard.png) |
 
-| 观测：每次任务可追溯 | 文献管理 |
+| 文献管理：打包导出 / 导入知识包 | 知识卡片 |
 |---|---|
-| ![观测](docs/screenshots/observability.png) | ![文献库](docs/screenshots/documents.png) |
+| ![文献管理](docs/screenshots/documents.png) | ![知识卡片](docs/screenshots/knowledge-cards.png) |
+
+| 知识卡片详情 | 文献库洞察 |
+|---|---|
+| ![知识卡片详情](docs/screenshots/knowledge-card-detail.png) | ![文献库洞察](docs/screenshots/insights.png) |
 
 ## 核心能力
 
@@ -30,18 +34,22 @@
   可连续多轮完成任务；跑代码前要你确认，需要拿主意时会**主动提问**（选项按钮），
   最终产出**轨迹**（每步耗时与结果）、**结论**、**来源**、**产物卡**四块结构。
 
-**检索与知识沉淀**
+**检索与个人知识**
 
 - 文献解析入库：PDF/DOCX/TXT，表格 / 图注 / 公式分块，DOI 元数据回填；
-- 语义检索（pgvector）+ 关键词兜底，检索失败自动降级并在回答顶部说明；
+- 语义检索（pgvector）+ 关键词兜底 + 精排；检索失败自动降级并在回答顶部说明；
 - 学术检索多源并发（OpenAlex / Crossref 等），来源状态与耗时全程可见；
 - **X-MOL 账号态检索**：用户绑定自己的 X-MOL 登录态（Playwright 远程登录，加密存储），
   结构化源不可用时自动兜底，中文文献覆盖明显提升；
 - **期刊分区质量护栏**：导入中科院分区表 2025（21,771 刊）+ JCR 2025，论文标注
   「中科院 X 区」，推荐默认一二区优先、不足时补位候选；
-- 实验室知识库（Wiki）、个人笔记、收藏、教师资料。
+- **知识卡片**：把笔记、精读结论和对话里值得保留的内容存成卡片，问答时会优先参考；
+  不再为每篇文献自动生成摘要 / 实体 / 主题页，省掉无意义的 LLM 开销；
+- **知识包分享**：把本人文献原文 + 知识卡片打包成 zip，别人导入后进入他自己的个人库，
+  重新解析、去重；不做同领域实时可见，分享边界清晰；
+- 个人文献库、笔记与收藏，全部按用户隔离。
 
-**会话与记忆**
+**对话与记忆**
 
 - 记忆卡增量压缩：早期对话自动摘要并落库，跨轮复用，不再每轮重算；
 - **跨会话对话画像**：从记忆卡凝练主题 / 方法 / 数据集 / 未解决问题，跨会话累积并
@@ -52,11 +60,13 @@
 
 **工程化与安全**
 
-- Agent 三道止损：墙钟预算（默认 300s）、Token 预算（默认 40 万）、循环检测（重复调用自动收走工具）；
+- Agent 三道止损：墙钟预算（聊天页工作模式 120s；评测/API 300s）、Token 预算（默认 40 万）、
+  循环检测（重复调用自动收走工具）；连续 2 轮检索无结果会主动熔断，短/歧义问题先澄清再开工；
 - 代码执行在独立沙箱容器：断网、只读文件系统、512MB 内存上限、产物自动回收；
-- 多用户隔离：学生 / 教师 / 管理员角色，会话、文献、检索按用户与研究方向隔离；
+- **个人知识库隔离**：统一用户角色 + 隐藏管理员；会话、文献、知识卡片按 `user_id` 隔离；
+  聊天指定文献、Wiki 检索、知识卡片编辑都会校验归属，不跨用户读取；
 - 观测：每次任务的状态、各阶段耗时、检索命中、错误环节均可追溯；
-- 评测三层：**1022 个单元测试**；**20 条 Agent 黄金任务** mock 门禁（断言该调/禁调工具、
+- 评测三层：**1070 个单元测试**；**20 条 Agent 黄金任务** mock 门禁（断言该调/禁调工具、
   步数上限，零成本回归）；**浏览器冒烟 8 场景一条命令**（真实点击验证真流式、轨迹、
   侧栏、命令菜单与外部源可用性）；
 - 意图分流与检索黄金集，qa_runs 指标（好评率 / 出错环节分布）。
@@ -113,12 +123,13 @@ docker compose exec app alembic upgrade head
 - 代码沙箱只连接内部网络，无外网访问；`SANDBOX_TOKEN` 为空时 `run_code` 返回"未配置"，不影响其他功能。
 - 语义检索可接外部 OpenAI 兼容 Embedding API，也可用本地 Ollama（`docker compose up -d ollama` 后
   `ollama pull bge-m3`）；切换 embedding 模型后需全量重嵌入。
-- 健康检查：`/health/live`（进程存活）、`/health/ready`（PostgreSQL + Redis 就绪）。
+- 健康检查：`/health/live`（进程存活）、`/health/ready`（PostgreSQL + Redis 就绪）、
+  `/health/ai`（LLM / Embedding / Rerank 依赖快照，不含密钥）。
 
 ## 测试
 
 ```bash
-docker compose exec app python -m pytest -q                 # 1022 passed / 1 skipped
+docker compose exec app python -m pytest -q                 # 1070 passed / 1 skipped
 docker compose exec app python -m ruff check app tests
 docker compose exec -T app python /app/gui-test/smoke.py    # 浏览器冒烟（8 场景 / 约 30s）
 ```
@@ -128,7 +139,7 @@ docker compose exec -T app python /app/gui-test/smoke.py    # 浏览器冒烟（
 ```
 app/
 ├── routers/          # HTTP 路由（chat / documents / search / qa_runs / wiki ...）
-├── services/         # 业务层：RAG、Agent 循环、检索、记忆、沙箱、观测
+├── services/         # 业务层：RAG、Agent 循环、检索、记忆、沙箱、知识包、观测
 ├── models/           # SQLAlchemy 模型
 ├── templates/        # Jinja2 页面
 └── static/           # 前端资源（chat.js / chat.css ...）
@@ -137,7 +148,7 @@ sandbox/              # 代码执行沙箱服务（独立容器）
 deploy/               # 服务器部署脚本
 docs/                 # 架构、设计、开发与项目日志
 eval/                 # 评测集与 Agent 黄金任务
-gui-test/             # 浏览器冒烟测试（smoke.py）与 GUI 探测脚本
+gui-test/             # 浏览器冒烟测试（smoke.py）
 tests/                # pytest 测试
 docker-compose.yml
 ```

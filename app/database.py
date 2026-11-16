@@ -53,12 +53,21 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 def create_fresh_engine():
-    """创建全新的引擎（用于 Celery worker 每次任务时独立连接）。"""
-    from sqlalchemy.pool import NullPool
+    """创建全新的 NullPool 引擎（用于 Celery worker 每次任务时独立连接）。
 
-    return create_async_engine(
+    asyncpg 连接绑定创建它的事件循环；Celery worker 每个任务用
+    asyncio.run/new_event_loop，不能复用模块级连接池，否则第二次执行会报
+    “Event loop is closed / attached to a different loop”。
+    """
+    engine = create_async_engine(
         settings.database_url,
         echo=settings.debug,
         future=True,
         poolclass=NullPool,  # 禁用连接池，每次操作后关闭连接
     )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _register_task_vector(dbapi_conn, connection_record) -> None:
+        dbapi_conn.run_async(register_vector)
+
+    return engine

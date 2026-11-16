@@ -92,9 +92,9 @@
                 <span class="sidebar-icon"><i class="bi bi-search"></i></span>
                 <span class="sidebar-text">学术搜索</span>
             </a>
-            <a href="/wiki" class="sidebar-link {% if request.url.path.startswith('/wiki') %}active{% endif %}" data-title="知识库 Wiki">
+            <a href="/wiki" class="sidebar-link {% if request.url.path.startswith('/wiki') %}active{% endif %}" data-title="知识卡片">
                 <span class="sidebar-icon"><i class="bi bi-book"></i></span>
-                <span class="sidebar-text">知识库 Wiki</span>
+                <span class="sidebar-text">知识卡片</span>
             </a>
             <a href="/library" class="sidebar-link {% if request.url.path.startswith('/library') %}active{% endif %}" data-title="文献库洞察">
                 <span class="sidebar-icon"><i class="bi bi-lightbulb"></i></span>
@@ -132,10 +132,6 @@
             <a href="/notes" class="sidebar-link {% if request.url.path.startswith('/notes') %}active{% endif %}" data-title="我的笔记">
                 <span class="sidebar-icon"><i class="bi bi-pencil-square"></i></span>
                 <span class="sidebar-text">我的笔记</span>
-            </a>
-            <a href="/resources" class="sidebar-link {% if request.url.path.startswith('/resources') and not request.url.path.startswith('/resources/') %}active{% endif %}" data-title="教师资料">
-                <span class="sidebar-icon"><i class="bi bi-folder"></i></span>
-                <span class="sidebar-text">教师资料</span>
             </a>
         </div>
 

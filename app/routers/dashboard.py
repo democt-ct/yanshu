@@ -32,24 +32,21 @@ async def student_dashboard(
     # A期角色统一后不再有 student 角色；工作台对全部登录用户开放
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """学生仪表盘，展示实际数据概览。"""
-    # 方向未填写时兜底跳转（直接访问 /dashboard/student 的场景）
-    if not current_user.research_direction:
-        return RedirectResponse(url="/auth/profile?setup=1", status_code=302)
-    # 文献数量（文献库按方向共享：统计同方向全部非临时文献，并单列本人上传数）
+    """工作台，展示当前用户自己的数据概览（个人知识库）。"""
+    # 文献数量：只统计本人非临时文献；不再按方向聚合，也不因未填方向强制跳转
     doc_stmt = (
         select(Document)
         .where(
-            Document.research_direction == current_user.research_direction,
+            Document.user_id == current_user.id,
             Document.is_temporary.is_(False),
         )
         .order_by(Document.created_at.desc())
     )
     doc_result = await db.execute(doc_stmt)
     documents = list(doc_result.scalars().all())
-    doc_count = len(documents)  # 方向内共享文献总数
+    doc_count = len(documents)
     completed_docs = sum(1 for d in documents if d.status == "completed")
-    my_doc_count = sum(1 for d in documents if d.user_id == current_user.id)  # 本人上传
+    my_doc_count = doc_count
 
     # 笔记数量
     note_stmt = select(Note).where(Note.user_id == current_user.id)
@@ -63,14 +60,6 @@ async def student_dashboard(
     bookmarks = list(bm_result.scalars().all())
     bookmark_count = len(bookmarks)
 
-    # 可用资料数量
-    res_stmt = select(Resource).where(
-        (Resource.target_students == []) | (Resource.target_students.any(current_user.id))
-    )
-    res_result = await db.execute(res_stmt)
-    resources = list(res_result.scalars().all())
-    resource_count = len(resources)
-
     return templates.TemplateResponse(
         request,
         "dashboard/student.html",
@@ -81,7 +70,6 @@ async def student_dashboard(
             "completed_docs": completed_docs,
             "note_count": note_count,
             "bookmark_count": bookmark_count,
-            "resource_count": resource_count,
             "recent_notes": notes[:5],
             "recent_docs": documents[:5],
         },

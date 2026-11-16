@@ -598,9 +598,9 @@ async def test_semantic_scholar_without_key_fails_fast_without_retry():
         patch.object(ac, "effective_semantic_scholar_key", return_value=None),
         patch.object(ac, "get_source_throttle", return_value=_Throttle()),
         patch("asyncio.sleep", new=fake_sleep),
+        pytest.raises(ac.SearchApiError) as excinfo,
     ):
-        with pytest.raises(ac.SearchApiError) as excinfo:
-            await ac.search_semantic_scholar("pcb", limit=1)
+        await ac.search_semantic_scholar("pcb", limit=1)
 
     assert client.get.await_count == 1
     assert sleep_calls == []

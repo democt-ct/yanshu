@@ -266,21 +266,24 @@ users ──1:N── documents ──1:N── document_chunks
 | status        | VARCHAR(20)   | DEFAULT 'uploading', CHECK IN ('uploading','processing','ready','failed') |                                   |
 | chunk_count   | INTEGER       | DEFAULT 0                                                                 |                                   |
 | error_message | TEXT          |                                                                           | 处理失败时的错误信息              |
-| visibility    | VARCHAR(20)   | DEFAULT 'shared', CHECK IN ('shared','personal')                          | 共享池 / 个人库                   |
-| review_status | VARCHAR(20)   | NULL 或 IN ('auto_approved','pending','rejected','confirmed')             | 方向审核状态；个人文档为 NULL     |
+| visibility    | VARCHAR(20)   | DEFAULT 'personal'（应用层）, CHECK IN ('shared','personal')              | 个人库默认；shared 仅历史兼容     |
+| review_status | VARCHAR(20)   | NULL 或 IN ('auto_approved','pending','rejected','confirmed')             | 历史审核字段；个人文档为 NULL     |
 | review_reason | TEXT          |                                                                           | 审核理由（含建议的正确方向）      |
 | reviewed_at   | TIMESTAMPTZ   |                                                                           | 审核/确认时间                     |
 | created_at    | TIMESTAMPTZ   | DEFAULT NOW()                                                             |                                   |
 
 > **注：** 上传 PDF 时 PyMuPDF 自动从 `doc.metadata` 提取 title/author。如提取失败，用户可手动填写。
 
-> **可见性与方向审核（2026-08）：** 文献库分为「方向共享池」与「个人知识库」。
-> 共享库仅接受 PDF，上传后由 `document_audit_service` 按标题+摘要做方向自动审核
-> （embedding 相似度 + 边界 LLM 判定），`auto_approved`/`confirmed` 才进入共享检索；
-> `pending`/`rejected` 仅本人可见，本人可一键强制确认（`confirmed`，留痕）。
-> 个人库支持 PDF/DOCX/TXT/PNG/JPG/网页 HTML：图片经视觉模型生成文字描述、
-> 网页经 trafilatura 提取正文后走同一切分/embedding 流水线。
-> 检索与列表的统一闸门：`方向共享池(已过审) OR 本人全部文档`。
+> **可见性与归属（2026-11-16）：** 纯个人知识库。所有文献默认 `visibility='personal'`，
+> 列表、详情、原文件、检索与知识卡片一律按 `user_id` / 文档 owner 放行；方向共享池与
+> 方向审核已停用（字段保留历史兼容，不再有新写入）。个人库支持
+> PDF/DOCX/TXT/PNG/JPG/网页 HTML：图片经视觉模型生成文字描述、网页经 trafilatura
+> 提取正文后走同一切分/embedding 流水线。
+> 分享不做“同领域实时可见”，改为**知识包**：导出本人文献原文 + analysis 页为 zip；
+> 导入方以自己的 `user_id` 重新入库并重新解析，知识卡片按 `user_id` 归属。
+>
+> **知识卡片模式（2026-11-16）：** 自动生成 source/entity/topic/index/log 已退役；
+> 只保留用户主动保存的 `analysis` 卡片，问答检索也只读 analysis。旧页保留数据但不展示/不检索。
 
 #### document_chunks
 
@@ -411,13 +414,16 @@ users ──1:N── documents ──1:N── document_chunks
 
 | 方法   | 路径                       | 响应             | 说明                             |
 | ------ | -------------------------- | ---------------- | -------------------------------- |
-| GET    | `/documents`             | HTML             | 文献列表（共享池已过审 + 本人全部） |
+| GET    | `/documents`             | HTML             | 本人文献列表                     |
 | GET    | `/documents/upload`      | HTML             | 上传页面                         |
 | POST   | `/documents/upload`      | HTML (HTMX)      | 上传文件，触发异步处理，显示状态 |
 | POST   | `/documents/import-url`  | Redirect         | 导入网页到个人库（抓取+解析+向量化） |
+| GET    | `/documents/export`      | ZIP              | 导出本人全部文献为知识包         |
+| GET    | `/documents/export/{id}` | ZIP              | 导出单篇文献为知识包             |
+| GET    | `/documents/import`      | HTML             | 知识包导入页                     |
+| POST   | `/documents/import`      | Redirect         | 导入知识包（重新解析，只进本人库） |
 | GET    | `/documents/{id}`        | HTML             | 文献详情 + 分块预览              |
 | GET    | `/documents/{id}/file`   | File             | 原始文件（图片预览/下载，按权限） |
-| POST   | `/documents/{id}/confirm-direction` | Redirect | 本人强制确认方向存疑的共享文献   |
 | DELETE | `/documents/{id}`        | HTML (HTMX)      | 删除文献及相关分块               |
 | GET    | `/documents/{id}/status` | HTML (HTMX 片段) | HTMX 轮询处理状态                |
 
@@ -537,6 +543,19 @@ list_documents / read_document / run_code / save_note）；失败矩阵与预算
 回喂改道）。响应含 `answer / stopped_reason / rounds_used / steps`（完整
 执行轨迹，轨迹评测的判分输入）。
 
+聊天页工作模式（2026-11-16 P0 加固）：
+- **墙钟预算**：交互式入口用 `AGENT_CHAT_BUDGET_S`（默认 120s），评测 /
+  `/agent/run` 仍用 `AGENT_TOTAL_BUDGET_S`（默认 300s）；为总结作答预留
+  `min(AGENT_SUMMARY_RESERVE_S, 预算*35%)`（300→75s、120→42s）。
+- **零结果熔断**：连续 `AGENT_NO_PROGRESS_LIMIT`（默认 2）轮检索结果全为 0
+  且无其它证据产出时，收走 search_knowledge/search_web_papers 并提示模型
+  基于已有信息作答，避免"换词瞎搜 5 分钟"。
+- **开工前澄清**：无历史、无挂载文献时，孤立英文/型号 token（如「nh1」）或
+  无上下文指代词先发 `[CLARIFY]` 请用户补充来源，不再直接开跑。
+- **停止**：停止信号在同一进程内同时置位本地 asyncio.Event 与 Redis 标记
+  （此前 Redis 模式只写 Redis，Agent 侧同步 `is_set()` 永远读不到，停止按钮
+  实际无效）；SSE 收尾统一 `unregister`，不再泄漏内存事件。
+
 ---
 
 ## 6. 核心服务说明
@@ -582,6 +601,15 @@ list_documents / read_document / run_code / save_note）；失败矩阵与预算
 > Rerank 精排默认独立配置 `RAG_RERANK_BASE_URL` / `RAG_RERANK_API_KEY`
 > （如 SiliconFlow `/v1/rerank`）；未配置时回退 embedding 接入配置。
 > embedding 切到本地模型后，精排必须显式指向仍能提供 rerank 的外部服务。
+>
+> 失败治理（2026-11-16）：401/402/403 视为硬失败，立即进入
+> `RAG_RERANK_HARD_COOLDOWN_S`（默认 600s）冷却；超时/网络/429/5xx 连续 3 次失败
+> 进入 `RAG_RERANK_TRANSIENT_COOLDOWN_S`（默认 60s）冷却。冷却期内不再发起外部
+> 请求，直接走本地兜底重排（`RAG_LOCAL_RERANK_ENABLED`：仅对含英文缩写/型号/数字的
+> 查询按词面命中加权，纯自然语言保持原序）。失败/冷却会写
+> `retrieval_status["rerank_degraded"]=True`，最终落 `qa_runs.retrieval_degraded`
+> 并在回答前给用户"精排降级说明"。运行状态可用 `GET /health/ai` 查看
+> （`state/consecutive_failures/last_error/cooldown_remaining_s`，不含密钥）。
 
 ### 6.3 rag_service — RAG 检索与问答（意图分层分流）
 
@@ -624,8 +652,9 @@ Layer 3（策略校验）:     生成 RetrievalPlan；联网关闭、未绑定�
      检索 query 拼入最近两条用户消息（_build_contextual_retrieval_query），
      生成侧仍用原始问题
   4. retrieve_context：向量检索（预计算向量）+ 可选混合关键词（RRF）+ rerank 精排
-     （bge-reranker-v2-m3，候选 15 → top 6）+ Wiki 页（预算优先）+ 可选联网论文；
-     网页快照来源带 weak_source 标记降权
+     （bge-reranker-v2-m3，候选 15 → top 6）+ 知识卡片（analysis，预算优先）+ 可选联网论文；
+     网页快照来源带 weak_source 标记降权；精排失败/冷却时按本地词面兜底排序，
+     并在 `retrieval_status` 标记 `rerank_degraded`
   5. 按意图子模式选 prompt（SYSTEM/DEEP_READING/SURVEY/WRITING），
      回答长度按问题复杂度自适应（简单 ≤300 字，复杂可到 2000 字），
      max_tokens=RAG_MAX_TOKENS(4096)，reasoning_effort 可配（默认 medium）
@@ -639,6 +668,11 @@ Layer 3（策略校验）:     生成 RetrievalPlan；联网关闭、未绑定�
 cached，检索与首 token 耗时，上下文标题，校验结论，错误信息，`retrieval_degraded`
 降级标记），断连/中止场景取消安全落库；用户停止时部分回答落库并带「（生成已停止）」
 标记。详见 5.4 的观测接口与 `app/services/qa_run_service.serialize_qa_run`。
+2026-11-16 补齐质量数据：`prompt_tokens/completion_tokens` 由流式 usage 或 Agent
+循环用量写入（此前恒为空）；Agent 路径补写 `first_token_ms` 与按工具结果去重回算的
+`chunks_count/wiki_count/web_papers_count/context_titles`；`retrieval_degraded` 同时
+覆盖 embedding 与 rerank 两类降级，用户看到的降级说明按来源区分。
+`GET /health/ai` 提供 LLM/embedding 模型与精排健康快照（只读诊断，不含密钥）。
 
 流水线时间线（PLAN 阶段 1）：每次问答/深度研究另写 `pipeline_runs`（1 条）+
 `pipeline_steps`（每节点 1 条：intent/embed/retrieve/llm_generate/llm_validate/persist，
@@ -652,6 +686,9 @@ cached，检索与首 token 耗时，上下文标题，校验结论，错误信�
 内部降级为关键词检索（关键词分块作为一等候选注入融合，可选 rerank 精排；
 Wiki 走内置关键词兜底），降级状态经 `retrieval_status` 出参带出——回答正文
 前置"检索降级说明"块（随消息持久化），并写入 qa_runs 的 `retrieval_degraded`。
+精排故障走同一套出参约定（`rerank_degraded`）：回答前置"精排降级说明"
+（按 embedding/rerank/两者选择话术），`retrieval_status` 同时带
+`rerank_cooldown` 供观测定位。
 
 ### 6.4 search_service — 学术搜索（多源 + 节流 + 换源）
 

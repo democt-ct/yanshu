@@ -53,8 +53,18 @@ class TestWikiService:
     """Wiki 服务测试。"""
 
     async def test_analyze_document_pseudo_mode(self):
-        """测试未配置 LLM 时的伪分析模式。"""
-        result = await analyze_document("这是关于机器学习和深度学习的文献内容。")
+        """测试未配置 LLM 时的伪分析模式（不能依赖本机真实 key/网络）。"""
+        from types import SimpleNamespace
+
+        from app.services import wiki_service
+
+        fake_settings = SimpleNamespace(
+            llm_api_key="",
+            wiki_max_entities_per_doc=8,
+            wiki_max_topics_per_doc=6,
+        )
+        with patch.object(wiki_service, "settings", fake_settings):
+            result = await analyze_document("这是关于机器学习和深度学习的文献内容。")
         assert "source_summary" in result
         assert "entities" in result
         assert "topics" in result
@@ -322,15 +332,20 @@ class TestRebuildWikiRoute:
 
         from app.routers.wiki import rebuild_wiki
 
+        owner_id = uuid4()
         mock_document = MagicMock()
         mock_document.id = uuid4()
+        mock_document.user_id = owner_id
+        current_user = MagicMock()
+        current_user.id = owner_id
+        current_user.role = "user"
 
         with patch(
             "app.routers.wiki.document_service.get_document_by_id",
             new=AsyncMock(return_value=mock_document),
         ), patch("app.tasks.document_tasks.regenerate_wiki") as mock_task:
             result = await rebuild_wiki(
-                str(uuid4()), db=AsyncMock(), current_user=MagicMock()
+                str(uuid4()), db=AsyncMock(), current_user=current_user
             )
 
         assert result["status"] == "queued"
@@ -687,15 +702,16 @@ class TestEmbedWikiPages:
 
 
 class TestRetrieveWikiPagesTypeFilter:
-    """Wiki 检索只召回 source/analysis 页（排除空壳 entity/topic）。"""
+    """知识卡片模式：Wiki 检索只召回 analysis 页，不再读自动生成的 source。"""
 
     @staticmethod
-    def _assert_source_analysis_filter(stmt):
-        params = stmt.compile().params
-        assert ["source", "analysis"] in list(params.values())
+    def _assert_analysis_only_filter(stmt):
+        values = list(stmt.compile().params.values())
+        assert "analysis" in values
+        assert "source" not in values
 
     @pytest.mark.asyncio
-    async def test_vector_path_filters_source_and_analysis(self):
+    async def test_vector_path_filters_analysis_only(self):
         from app.services.rag_service import retrieve_wiki_pages
 
         mock_result = MagicMock()
@@ -712,10 +728,10 @@ class TestRetrieveWikiPagesTypeFilter:
         # 向量路径未命中后可能回退关键词路径，所有执行的 SQL 都应使用同一过滤
         assert mock_db.execute.call_count >= 1
         for call in mock_db.execute.call_args_list:
-            self._assert_source_analysis_filter(call.args[0])
+            self._assert_analysis_only_filter(call.args[0])
 
     @pytest.mark.asyncio
-    async def test_keyword_fallback_filters_source_and_analysis(self):
+    async def test_keyword_fallback_filters_analysis_only(self):
         from app.services.rag_service import retrieve_wiki_pages
 
         mock_result = MagicMock()
@@ -731,7 +747,7 @@ class TestRetrieveWikiPagesTypeFilter:
             await retrieve_wiki_pages(mock_db, "目标检测")
 
         assert mock_db.execute.call_count == 1
-        self._assert_source_analysis_filter(mock_db.execute.call_args.args[0])
+        self._assert_analysis_only_filter(mock_db.execute.call_args.args[0])
 
 
 class TestReviewScoreGate:

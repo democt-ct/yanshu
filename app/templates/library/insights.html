@@ -89,7 +89,8 @@
     <div class="card border-0 shadow-sm">
         <div class="card-body">
             <div class="insights-messages" id="insights-messages">
-                <div class="insights-welcome" id="insights-welcome">
+                <div class="insights-welcome" id="insights-welcome"
+                     {% if history_messages %}style="display:none"{% endif %}>
                     <div class="mb-3">
                         <i class="bi bi-lightbulb fs-1 text-primary"></i>
                     </div>
@@ -124,6 +125,27 @@
                         </div>
                     </div>
                 </div>
+
+                {# 刷新/返回页面时恢复会话历史（AI 正文由 library_insights.js 渲染 Markdown） #}
+                {% for msg in history_messages %}
+                {% if msg.role == 'user' %}
+                <div class="insights-message user">
+                    <div class="msg-bubble">
+                        <div class="msg-content">{{ msg.content }}</div>
+                    </div>
+                </div>
+                {% elif msg.role == 'assistant' %}
+                <div class="insights-message assistant">
+                    <div class="msg-role">AI</div>
+                    <div class="msg-bubble">
+                        <div class="msg-content">
+                            <div class="history-source d-none">{{ msg.content }}</div>
+                            <span class="content"></span>
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+                {% endfor %}
             </div>
 
             <div class="insights-input-area">
@@ -134,10 +156,14 @@
                         <i class="bi bi-send"></i> 发送
                     </button>
                 </form>
-                <p class="text-muted small mt-2 mb-0">
-                    <i class="bi bi-info-circle me-1"></i>
-                    回答基于你的本地文献库，不涉及联网搜索。
-                </p>
+                <div class="d-flex justify-content-between align-items-start mt-2">
+                    <p class="text-muted small mb-0">
+                        <i class="bi bi-info-circle me-1"></i>
+                        回答基于你的本地文献库，不涉及联网搜索。
+                    </p>
+                    <button type="button" class="btn btn-link btn-sm p-0 text-nowrap ms-2"
+                            id="insights-new-conversation">开始新对话</button>
+                </div>
             </div>
         </div>
     </div>
@@ -150,5 +176,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/library_insights.js?v=6"></script>
+<script src="/static/js/library_insights.js?v=10"></script>
 {% endblock %}

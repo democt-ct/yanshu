@@ -292,6 +292,17 @@ async def _finalize_qa_run(
     t0 = run_info.pop("t0", None)
     validated = bool(run_info.pop("validated", False))
     issues = run_info.pop("issues", None)
+    # LLM 用量：Agent 循环与快速问答（流式 usage）都以 {"prompt_tokens",
+    # "completion_tokens"} 的形式放在 run_info["tokens"]；这里映射到 qa_runs 列。
+    # 此前该键被 filter_qa_run_fields 当非表字段静默丢弃，导致成本观测永远是空的。
+    usage = run_info.pop("tokens", None)
+    if isinstance(usage, dict):
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+        if prompt_tokens:
+            run_info["prompt_tokens"] = prompt_tokens
+        if completion_tokens:
+            run_info["completion_tokens"] = completion_tokens
     total_ms = int((time.perf_counter() - t0) * 1000) if t0 else None
     run_id = uuid4()
     fields = {
@@ -317,6 +328,69 @@ async def _finalize_qa_run(
         "validation_passed": fields["validation_passed"],
         # 上下文用量徽章（前端输入区旁展示；Agent 路径为累计用量）
         "context_note": fields.get("context_note"),
+    }
+
+
+def summarize_agent_tool_results(tool_results: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """把 Agent 工具结果汇总成与问答同口径的观测字段（P0-4）。
+
+    问答链路的命中数来自最终上下文列表；Agent 没有统一上下文，只能按工具结果
+    回算：search_knowledge 的 chunk/wiki、search_web_papers 的论文。按条目去重，
+    避免同一篇文献被多轮检索重复计数。返回字段名与 qa_runs 列一致。
+    """
+    chunks = 0
+    wikis = 0
+    web_papers = 0
+    titles: list[str] = []
+    seen: set[str] = set()
+
+    def _mark(key: str, title: str) -> bool:
+        """首次出现的条目才计数；返回是否首次。"""
+        if key in seen:
+            return False
+        seen.add(key)
+        titles.append(title)
+        return True
+
+    for item in tool_results or []:
+        if not isinstance(item, dict):
+            continue
+        payload = item.get("result")
+        if not isinstance(payload, dict):
+            continue
+        tool = str(item.get("tool") or "")
+        if tool == "search_knowledge":
+            for match in payload.get("matches") or []:
+                if not isinstance(match, dict):
+                    continue
+                if match.get("type") == "chunk":
+                    doc_id = str(match.get("document_id") or "")
+                    key = f"doc:{doc_id}:{match.get('chunk_index')}"
+                    title = str(match.get("doc_title") or "").strip() or "未知文献"
+                    if _mark(key, f"文献《{title}》"):
+                        chunks += 1
+                elif match.get("type") == "wiki":
+                    title = str(match.get("title") or match.get("slug") or "").strip()
+                    if not title:
+                        continue
+                    if _mark(f"wiki:{match.get('slug') or title}", f"知识库《{title}》"):
+                        wikis += 1
+        elif tool == "search_web_papers":
+            for paper in payload.get("papers") or []:
+                if not isinstance(paper, dict):
+                    continue
+                title = str(paper.get("title") or "").strip()
+                if not title:
+                    continue
+                if _mark(f"web:{title.lower()}", f"论文《{title}》"):
+                    web_papers += 1
+
+    # titles 与命中数分开统计：同一文献多块只保留一个标题，但块数按真实块计。
+    return {
+        "chunks_count": chunks,
+        "wiki_count": wikis,
+        "web_papers_count": web_papers,
+        "context_titles": titles[:10],
     }
 
 

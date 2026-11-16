@@ -42,6 +42,7 @@ from app.models.user import User
 from app.schemas.chat import ConversationCreate
 from app.services.agent_escalation import should_escalate_to_agent
 from app.services.agent_loop import AgentLoopResult, run_agent_loop
+from app.services.agent_preflight import preflight_clarification
 from app.services.agent_tools import ToolContext
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.confirm_signal_service import get_confirm_signal_service
@@ -142,6 +143,25 @@ DEGRADED_RETRIEVAL_NOTICE = (
     "> ⚠️ **检索降级说明**：语义检索服务暂时不可用，本次已自动切换为关键词检索，"
     "结果覆盖可能不全。\n\n"
 )
+# 精排（rerank）不可用时的说明：向量召回本身正常，只是最终排序退化为原序/本地兜底
+RERANK_DEGRADED_NOTICE = (
+    "> ⚠️ **精排降级说明**：精排服务当前不可用，本次检索按向量相似度兜底排序，"
+    "结果顺序可能不是最优。\n\n"
+)
+_BOTH_DEGRADED_NOTICE = (
+    "> ⚠️ **检索降级说明**：语义检索与精排服务当前均不可用，本次使用关键词兜底，"
+    "结果覆盖与排序可能打折。\n\n"
+)
+
+
+def _degraded_notice(reasons: Any) -> str:
+    """按降级来源选择用户可见说明（embedding / rerank / 两者）。"""
+    reason_set = set(reasons or [])
+    if "embedding" in reason_set and "rerank" in reason_set:
+        return _BOTH_DEGRADED_NOTICE
+    if "rerank" in reason_set and "embedding" not in reason_set:
+        return RERANK_DEGRADED_NOTICE
+    return DEGRADED_RETRIEVAL_NOTICE
 
 
 
@@ -204,6 +224,7 @@ from app.services.chat_helpers import (  # noqa: F401,E402 —— 从 routers.ch
     _sse_research_event,
     _trace_event,
     _truncate_messages,
+    summarize_agent_tool_results,
 )
 from app.services.chat_memory_service import assemble_previous_messages  # noqa: E402
 from app.services.chat_profile_service import (  # noqa: E402
@@ -347,7 +368,19 @@ async def create_chat_conversation(
     current_user: User = Depends(get_current_user),
 ) -> Response:
     """创建新会话。"""
-    data = ConversationCreate(title=title, document_ids=document_ids)
+    # 只接受本人文献 ID：会话附件会进入检索/精读，不能把别人的 ID 存进来
+    safe_ids: list[UUID] = []
+    if document_ids:
+        from app.models.document import Document
+
+        owned = await db.execute(
+            select(Document.id).where(
+                Document.id.in_(document_ids),
+                Document.user_id == current_user.id,
+            )
+        )
+        safe_ids = list(owned.scalars().all())
+    data = ConversationCreate(title=title, document_ids=safe_ids or None)
     conversation = await create_conversation(
         db,
         current_user.id,
@@ -1672,12 +1705,14 @@ async def _agent_event_stream(
     started = time.perf_counter()
     trace: list[dict[str, Any]] = []
     settings = get_settings()
-    # 预设解析（P2）：提示词/工具/预算一次性取出，数值字段缺省回落 settings
+    # 预设解析（P2）：提示词/工具/预算一次性取出，数值字段缺省回落 settings。
+    # 聊天页交互式等待上限用 agent_chat_budget_s（2026-11-16 用户拍板 300→120s）；
+    # 评测 / /agent/run 等非交互入口仍走各自入口的 agent_total_budget_s。
     mode_preset = preset or get_mode_preset("agent")
     preset_budget_s = (
         mode_preset.budget_s
         if mode_preset.budget_s is not None
-        else settings.agent_total_budget_s
+        else settings.agent_chat_budget_s
     )
     preset_max_rounds = (
         mode_preset.max_rounds
@@ -1757,6 +1792,53 @@ async def _agent_event_stream(
                 local_system_prompt = f"{local_system_prompt}\n\n{chat_profile_line}"
         except Exception:
             logger.warning("对话画像注入失败", exc_info=True)
+
+        # P0-2 开工前澄清门（2026-11-16）：无历史、无挂载文献时，孤立 token 或无
+        # 上下文的指代词先问清楚再开工，避免像「nh1」那样跑满预算才说"无法确定"。
+        # 斜杠技能/工作流本身带明确指令，不拦。
+        if workflow is None and not skill:
+            clarify_question = preflight_clarification(
+                query,
+                has_history=bool(agent_context) or bool(agent_memory),
+                has_documents=bool(getattr(conversation, "document_ids", None)),
+            )
+            if clarify_question:
+                clarify_trace = _trace_event(
+                    trace,
+                    {
+                        "phase": "agent",
+                        "step": "clarify",
+                        "status": "ok",
+                        "detail": "问题信息不足，先请用户补充来源",
+                    },
+                    trace_enabled,
+                )
+                if clarify_trace:
+                    yield clarify_trace
+                try:
+                    async with AsyncSessionLocal() as clarify_db:
+                        await add_message(
+                            clarify_db,
+                            conversation_id,
+                            "assistant",
+                            f"> 🤔 **需要澄清**：{clarify_question}",
+                            request_id=effective_request_id,
+                            meta={"mode": "agent", "trace": trace},
+                        )
+                except Exception:
+                    logger.exception("保存工作模式澄清消息失败")
+                run_payload = await _complete_despite_cancellation(
+                    _finalize_qa_run(run_info, STATUS_COMPLETED)
+                )
+                yield (
+                    "data: [CLARIFY] "
+                    + json.dumps(clarify_question, ensure_ascii=False)
+                    + "\n\n"
+                )
+                yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+                return
+
         workflow_max_tokens = 8192
         if workflow is not None:
             local_system_prompt = f"{local_system_prompt}\n\n{workflow.prompt}"
@@ -1979,6 +2061,13 @@ async def _agent_event_stream(
             streamed_parts: list[str] = []
 
             async def _on_token(token: str) -> None:
+                # P0-4 观测：记录首字耗时（此前 Agent 路径 first_token_ms 永远为空）
+                if run_info.get("first_token_ms") is None:
+                    _t0 = run_info.get("t0")
+                    if _t0:
+                        run_info["first_token_ms"] = int(
+                            (time.perf_counter() - _t0) * 1000
+                        )
                 streamed_parts.append(token)
                 queue.put_nowait(f"data: {json.dumps(token, ensure_ascii=False)}\n\n")
 
@@ -2114,6 +2203,13 @@ async def _agent_event_stream(
         usage = getattr(result, "usage", None) or {}
         if usage:
             run_info["tokens"] = dict(usage)
+        # P0-4 观测：Agent 没有统一上下文列表，按工具结果回算命中数，让 qa_runs
+        # 的 chunks/wiki/web 字段不再恒为 0（去重后计数）；context_titles 仍沿用
+        # 下方引用卡口径，避免两处格式打架。
+        if result is not None:
+            _evidence = summarize_agent_tool_results(result.tool_results)
+            for _key in ("chunks_count", "wiki_count", "web_papers_count"):
+                run_info[_key] = _evidence.get(_key, 0)
         # 上下文徽章（Agent 口径）：按循环实际消息体估算上下文规模；
         # 网关折算 usage 可用时再附本轮累计 token
         _rounds = getattr(result, "rounds_used", None)
@@ -2145,7 +2241,23 @@ async def _agent_event_stream(
                 )
             final_text += "\n".join(lines)
 
-        run_info["generate_ms"] = int((time.perf_counter() - started) * 1000)
+        # P0-2 预算提示：强停时告诉用户"可以继续"，避免把截断当成完整答案
+        if (
+            result is not None
+            and result.stopped_reason
+            in {"budget_forced", "budget_exceeded", "token_budget_forced"}
+        ):
+            final_text = final_text.rstrip() + (
+                "\n\n（已达到本次任务的时间/用量上限，以上基于已获取的资料作答；"
+                "发送「继续」可以接着完成剩余部分。）"
+            )
+
+        # P0-4 观测：generate_ms 只记 LLM 耗时（此前等于整段 Agent 墙钟，
+        # 导致 pipeline_steps 的 llm_generate 与各工具步骤之和超过 total_ms）。
+        _llm_ms = int(getattr(result, "llm_ms", 0) or 0) if result is not None else 0
+        run_info["generate_ms"] = (
+            _llm_ms if _llm_ms > 0 else int((time.perf_counter() - started) * 1000)
+        )
         status = STATUS_STOPPED if stopped else (
             STATUS_FAILED if run_info.get("error_stage") else STATUS_COMPLETED
         )
@@ -2298,6 +2410,14 @@ async def _qa_event_stream(
             recorder.mark_stopped()
         # 客户端断连会取消本生成器，落库要屏蔽取消，否则观测数据随连接一起丢
         await _complete_despite_cancellation(recorder.finish())
+        # P0-3：统一清理停止信号。Agent 分支此前从不 unregister，内存表随请求泄漏；
+        # unregister 幂等，快速问答分支里既有的显式调用不受影响。
+        try:
+            await _complete_despite_cancellation(
+                stop_signal_service.unregister(effective_request_id)
+            )
+        except Exception:
+            logger.warning("停止信号清理失败 request_id=%s", effective_request_id)
         # 会话收尾：本次记忆卡有更新则合并进跨会话画像（幂等、失败静默）
         try:
             await _complete_despite_cancellation(
@@ -2848,9 +2968,16 @@ async def _qa_event_stream_inner(
                     academic=bool(plan.use_academic_search),
                     titles=build_context_titles(local_items, web_papers, [])[:5],
                 )
+                degraded_reasons: list[str] = []
                 if retrieval_status.get("embedding_degraded"):
-                    # 降级对用户可见（回答前附说明）并写入观测记录
+                    degraded_reasons.append("embedding")
+                if retrieval_status.get("rerank_degraded"):
+                    degraded_reasons.append("rerank")
+                if degraded_reasons:
+                    # 降级对用户可见（按来源选择说明）并写入观测记录。
+                    # rerank_degraded 由精排服务在失败/冷却时置位（P0-1）。
                     run_info["retrieval_degraded"] = True
+                    run_info["degraded_reasons"] = degraded_reasons
             except Exception:
                 yield "data: [ERROR] 检索失败，请稍后重试\n\n"
                 run_info["error_stage"] = "retrieval"
@@ -3112,7 +3239,9 @@ async def _qa_event_stream_inner(
             intent_category=intent.category,
             question_type=plan.question_type,
             retrieval_notice=(
-                DEGRADED_RETRIEVAL_NOTICE if run_info.get("retrieval_degraded") else None
+                _degraded_notice(run_info.get("degraded_reasons"))
+                if run_info.get("retrieval_degraded")
+                else None
             ),
             trace=trace,
             pipeline_recorder=recorder,
@@ -3649,7 +3778,7 @@ async def chat_upload_document(
         file_name=display_file_name,
         file_size=stored_upload.size,
         file_type=file_type,
-        research_direction=current_user.research_direction or "object_detection",
+        research_direction=current_user.research_direction,
         is_temporary=True,
         conversation_id=conversation_id,
     )

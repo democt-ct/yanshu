@@ -6,9 +6,10 @@ import json
 import logging
 import re
 from typing import Any
+from uuid import UUID
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -694,11 +695,18 @@ async def _get_or_create_wiki_page(
     builder: Any,
     research_direction: str | None = None,
     final_status: str = "completed",
+    user_id: UUID | None = None,
 ) -> WikiPage:
-    """获取或创建 wiki 页面。"""
-    result = await db.execute(
-        select(WikiPage).where(WikiPage.page_type == page_type, WikiPage.slug == slug)
+    """获取或创建 wiki 页面（按 owner + page_type + slug 唯一）。"""
+    stmt = select(WikiPage).where(
+        WikiPage.page_type == page_type, WikiPage.slug == slug
     )
+    # 个人知识库：同名实体/主题页在不同用户下是不同页面，不能跨用户复用
+    if user_id is None:
+        stmt = stmt.where(WikiPage.user_id.is_(None))
+    else:
+        stmt = stmt.where(WikiPage.user_id == user_id)
+    result = await db.execute(stmt)
     page = result.scalar_one_or_none()
     if page is None:
         page = WikiPage(
@@ -708,7 +716,8 @@ async def _get_or_create_wiki_page(
             content="",
             frontmatter={},
             status="pending",
-            research_direction=research_direction or "object_detection",
+            research_direction=research_direction,
+            user_id=user_id,
         )
         db.add(page)
         await db.flush()
@@ -740,6 +749,7 @@ async def generate_wiki_pages(
         select(WikiPage).where(
             WikiPage.page_type == "source",
             WikiPage.document_id == document.id,
+            WikiPage.user_id == document.user_id,
         )
     )
     source_page = source_result.scalars().first()
@@ -756,8 +766,10 @@ async def generate_wiki_pages(
             document.title,
             lambda existing: _build_source_page(document, analysis),
             final_status=page_status,
+            user_id=document.user_id,
         )
     source_page.document_id = document.id
+    source_page.user_id = document.user_id
     source_page.research_direction = document.research_direction
     pages.append(source_page)
 
@@ -775,7 +787,9 @@ async def generate_wiki_pages(
             name,
             lambda existing, e=entity, n=name: _build_entity_page(n, existing, analysis_with_source),
             final_status=page_status,
+            user_id=document.user_id,
         )
+        page.user_id = document.user_id
         page.research_direction = document.research_direction
         pages.append(page)
 
@@ -790,7 +804,9 @@ async def generate_wiki_pages(
             name,
             lambda existing, t=topic, n=name: _build_topic_page(n, existing, analysis_with_source),
             final_status=page_status,
+            user_id=document.user_id,
         )
+        page.user_id = document.user_id
         page.research_direction = document.research_direction
         pages.append(page)
 
@@ -836,18 +852,25 @@ async def _embed_wiki_pages(pages: list[WikiPage]) -> None:
 
 
 async def update_index_page(
-    db: AsyncSession, research_direction: str | None = None
+    db: AsyncSession,
+    research_direction: str | None = None,
+    user_id: UUID | None = None,
 ) -> WikiPage:
-    """根据当前方向的 wiki 页面重新生成索引页。"""
-    direction = research_direction or "object_detection"
+    """根据当前用户的 wiki 页面重新生成索引页（个人知识库）。"""
+    direction = research_direction
     from app.constants import DIRECTION_LABELS
 
-    direction_label = DIRECTION_LABELS.get(direction, direction)
+    direction_label = DIRECTION_LABELS.get(direction, "我的")
 
     stmt = select(WikiPage).where(
         WikiPage.page_type.in_(["source", "entity", "topic"]),
-        WikiPage.research_direction == direction,
     )
+    if user_id is None:
+        stmt = stmt.where(WikiPage.user_id.is_(None))
+    else:
+        stmt = stmt.where(WikiPage.user_id == user_id)
+    if direction:
+        stmt = stmt.where(WikiPage.research_direction == direction)
     result = await db.execute(stmt)
     pages = result.scalars().all()
 
@@ -889,10 +912,11 @@ research_direction: {direction}
     return await _get_or_create_wiki_page(
         db,
         "index",
-        f"{direction}-index",
+        f"{direction or 'all'}-index",
         f"{direction_label} 知识库索引",
         lambda existing: content,
         research_direction=direction,
+        user_id=user_id,
     )
 
 
@@ -901,16 +925,20 @@ async def update_log_page(
     document_title: str,
     created_pages: list[WikiPage],
     research_direction: str | None = None,
+    user_id: UUID | None = None,
 ) -> WikiPage:
-    """向当前方向的操作日志页追加条目。"""
-    direction = research_direction or "object_detection"
+    """向当前用户的操作日志页追加条目（个人知识库）。"""
+    direction = research_direction
     from app.constants import DIRECTION_LABELS
 
-    direction_label = DIRECTION_LABELS.get(direction, direction)
-    slug = f"{direction}-log"
-    result = await db.execute(
-        select(WikiPage).where(WikiPage.page_type == "log", WikiPage.slug == slug)
-    )
+    direction_label = DIRECTION_LABELS.get(direction, "我的")
+    slug = f"{direction or 'all'}-log"
+    stmt = select(WikiPage).where(WikiPage.page_type == "log", WikiPage.slug == slug)
+    if user_id is None:
+        stmt = stmt.where(WikiPage.user_id.is_(None))
+    else:
+        stmt = stmt.where(WikiPage.user_id == user_id)
+    result = await db.execute(stmt)
     page = result.scalar_one_or_none()
     date = now_iso()
     entry = f"""## {date} ingest | {document_title}
@@ -938,6 +966,7 @@ research_direction: {direction}
             frontmatter={},
             status="completed",
             research_direction=direction,
+            user_id=user_id,
         )
         db.add(page)
     else:
@@ -949,13 +978,26 @@ research_direction: {direction}
     return page
 
 
-async def rebuild_wiki_links(db: AsyncSession) -> None:
-    """根据所有 wiki 页面内容重建双向链接。"""
-    # 清空现有链接
-    await db.execute(WikiLink.__table__.delete())
+async def rebuild_wiki_links(
+    db: AsyncSession, user_id: UUID | None = None
+) -> None:
+    """按用户重建 Wiki 双向链接，避免同名页面跨用户互链。"""
+    if user_id is None:
+        page_stmt = select(WikiPage)
+        delete_stmt = WikiLink.__table__.delete()
+    else:
+        page_stmt = select(WikiPage).where(WikiPage.user_id == user_id)
+        user_page_ids = select(WikiPage.id).where(WikiPage.user_id == user_id)
+        delete_stmt = WikiLink.__table__.delete().where(
+            or_(
+                WikiLink.from_page_id.in_(user_page_ids),
+                WikiLink.to_page_id.in_(user_page_ids),
+            )
+        )
+    await db.execute(delete_stmt)
     await db.commit()
 
-    result = await db.execute(select(WikiPage))
+    result = await db.execute(page_stmt)
     pages = list(result.scalars().all())
     slug_to_id = {p.slug: p.id for p in pages}
     title_to_id = {p.title: p.id for p in pages}
@@ -1005,11 +1047,19 @@ async def ingest_document(db: AsyncSession, document: Document, text: str) -> li
                 review_issues,
             )
         pages = await generate_wiki_pages(db, document, analysis, page_status=page_status)
-        await update_index_page(db, research_direction=document.research_direction)
-        await update_log_page(
-            db, document.title, pages, research_direction=document.research_direction
+        await update_index_page(
+            db,
+            research_direction=document.research_direction,
+            user_id=document.user_id,
         )
-        await rebuild_wiki_links(db)
+        await update_log_page(
+            db,
+            document.title,
+            pages,
+            research_direction=document.research_direction,
+            user_id=document.user_id,
+        )
+        await rebuild_wiki_links(db, user_id=document.user_id)
         return pages
     except Exception as exc:
         logger.exception("Wiki 消化失败：document_id=%s", document.id)
@@ -1023,6 +1073,7 @@ async def ingest_document(db: AsyncSession, document: Document, text: str) -> li
             frontmatter={},
             status="failed",
             research_direction=document.research_direction,
+            user_id=document.user_id,
             error_message=str(exc),
         )
         db.add(error_page)
@@ -1036,13 +1087,13 @@ async def save_analysis_to_wiki(
     *,
     title: str,
     content: str,
-    research_direction: str,
+    research_direction: str | None = None,
     document_id: str | None = None,
+    user_id: UUID | None = None,
 ) -> WikiPage:
-    """将精读分析结果持久化为 wiki analysis 类型页面。
+    """将精读分析结果持久化为 wiki analysis 类型页面（个人知识库归属）。
 
-    按研究方向严格隔离：页面的 research_direction 固定为传入值，
-    只有同方向的用户才能在 wiki 列表中看到此页面。
+    页面按 user_id 隔离，只有本人能在 Wiki 列表和 RAG 中看到。
     每次调用生成唯一 slug（含时间戳），同一论文可多次保存不同版本分析。
     """
     from uuid import UUID as _UUID
@@ -1067,6 +1118,7 @@ async def save_analysis_to_wiki(
         status="completed",
         research_direction=research_direction,
         document_id=doc_uuid,
+        user_id=user_id,
     )
     db.add(page)
     await db.flush()
@@ -1089,11 +1141,17 @@ async def update_analysis_page(
     db: AsyncSession,
     slug: str,
     content: str,
+    user_id: UUID | None = None,
 ) -> WikiPage | None:
-    """更新 analysis 类型页面的内容，重新生成 embedding。"""
-    result = await db.execute(
-        select(WikiPage).where(WikiPage.slug == slug, WikiPage.page_type == "analysis")
+    """更新 analysis 类型页面的内容，重新生成 embedding（按 owner 限定）。"""
+    stmt = select(WikiPage).where(
+        WikiPage.slug == slug, WikiPage.page_type == "analysis"
     )
+    if user_id is None:
+        stmt = stmt.where(WikiPage.user_id.is_(None))
+    else:
+        stmt = stmt.where(WikiPage.user_id == user_id)
+    result = await db.execute(stmt)
     page = result.scalar_one_or_none()
     if page is None:
         return None

@@ -193,6 +193,22 @@ async def readiness_check() -> JSONResponse:
     return JSONResponse(content={"status": "ready", "app": settings.app_name})
 
 
+@app.get("/health/ai")
+async def ai_dependency_health() -> dict:
+    """AI 依赖健康快照（只读诊断，不含任何密钥）。
+
+    精排 402/401 这类"配置还在、额度没了"的故障不会影响存活与就绪，
+    但会静默拉低检索质量；把状态放到可查询端点，便于部署后一眼确认。
+    """
+    from app.services.rerank_service import get_rerank_health
+
+    return {
+        "llm_model": settings.llm_model,
+        "embedding_model": settings.embedding_model,
+        "rerank": get_rerank_health(),
+    }
+
+
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> Response:
     """对未认证的 HTML 请求重定向到登录页。"""

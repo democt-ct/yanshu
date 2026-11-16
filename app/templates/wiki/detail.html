@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 
-{% block title %}{{ page.title }} - Wiki - {{ app_name }}{% endblock %}
+{% block title %}{{ page.title }} - 知识卡片 - {{ app_name }}{% endblock %}
 
 {% block page_header %}
 {% from "macros/ui.html" import page_header %}
-{{ page_header(page.title, [('知识库 Wiki', '/wiki'), ('Wiki 页面', '/wiki/pages')]) }}
+{{ page_header(page.title, [('知识卡片', '/wiki'), ('卡片列表', '/wiki/pages')]) }}
 {% endblock %}
 
 {% block content %}
@@ -15,18 +15,12 @@
         <article class="card border-0 shadow wiki-detail-card">
             <div class="card-body p-4 p-md-5">
                 <div class="d-flex flex-wrap gap-2 mb-3">
+                    {% if page.research_direction %}
                     <span class="badge bg-light text-dark border">
                         <i class="bi bi-layers me-1"></i>{{ directions.get(page.research_direction, page.research_direction) }}
                     </span>
-                    <span class="badge bg-primary">
-                        {% if page.page_type == 'source' %}素材摘要
-                        {% elif page.page_type == 'entity' %}实体
-                        {% elif page.page_type == 'topic' %}主题
-                        {% elif page.page_type == 'index' %}索引
-                        {% elif page.page_type == 'log' %}日志
-                        {% elif page.page_type == 'analysis' %}精读分析
-                        {% else %}{{ page.page_type }}{% endif %}
-                    </span>
+                    {% endif %}
+                    <span class="badge bg-primary">知识卡片</span>
                 </div>
                 <h1 class="fw-bold mb-3">{{ page.title }}</h1>
                 <div class="text-muted small mb-4">
@@ -90,10 +84,10 @@
                 <div class="card-body">
                     <h6 class="fw-bold mb-3"><i class="bi bi-compass me-2 text-primary"></i>相关操作</h6>
                     <div class="d-grid gap-2">
-                        <a href="/wiki/pages?direction={{ page.research_direction }}" class="btn btn-outline-primary">
-                            <i class="bi bi-grid me-2"></i>查看同方向页面
+                        <a href="/wiki/pages" class="btn btn-outline-primary">
+                            <i class="bi bi-grid me-2"></i>查看我的知识库
                         </a>
-                        <a href="/wiki/pages?page_type={{ page.page_type }}&direction={{ page.research_direction }}" class="btn btn-outline-secondary">
+                        <a href="/wiki/pages?page_type={{ page.page_type }}" class="btn btn-outline-secondary">
                             <i class="bi bi-filter me-2"></i>查看同类型页面
                         </a>
                         <a href="/chat" class="btn btn-primary">

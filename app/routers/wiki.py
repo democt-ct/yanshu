@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import DIRECTION_LABELS
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user
 from app.models.user import User
 from app.models.wiki_page import WikiPage
 from app.services import document_service, wiki_service
@@ -40,22 +40,20 @@ async def wiki_index(
 @router.get("/pages", response_class=HTMLResponse)
 async def list_wiki_pages(
     request: Request,
-    page_type: str | None = Query(default=None),
     q: str | None = Query(default=None),
     direction: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """Wiki 页面列表，支持按研究方向过滤。"""
-    selected_direction = direction or current_user.research_direction
-    # needs_review 页面一并展示（带"待复核"徽章）：未确认内容不进 RAG，
-    # 但用户需要看到并确认它们。索引/日志/失败页不展示。
+    """知识卡片列表：只展示当前用户自己保存的 analysis 卡片。"""
     stmt = select(WikiPage).where(
         WikiPage.status.in_(["completed", "needs_review"]),
-        WikiPage.research_direction == selected_direction,
+        WikiPage.user_id == current_user.id,
+        # 自动生成的 source/entity/topic/index/log 已退役，只留用户主动保存的卡片
+        WikiPage.page_type == "analysis",
     )
-    if page_type:
-        stmt = stmt.where(WikiPage.page_type == page_type)
+    if direction:
+        stmt = stmt.where(WikiPage.research_direction == direction)
     if q:
         stmt = stmt.where(
             or_(
@@ -78,9 +76,8 @@ async def list_wiki_pages(
         "wiki/list.html",
         {
             "pages": pages,
-            "page_type": page_type,
             "q": q,
-            "direction": selected_direction,
+            "direction": direction,
             "directions": DIRECTION_LABELS,
             "user": current_user,
         },
@@ -95,16 +92,9 @@ async def save_note_to_wiki(
 ) -> dict:
     """将个人笔记显式存入知识库（用户自主选择，尊重隐私边界）。
 
-    生成的 analysis 页面归属当前用户的研究方向，与同方向 Wiki 一起被检索。
+    生成的 analysis 页面归当前用户所有，只进入本人的 Wiki 与 RAG 检索。
     """
     from app.models.note import Note
-
-    direction = current_user.research_direction
-    if not direction:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="请先在个人资料中设置研究方向",
-        )
 
     result = await db.execute(
         select(Note).where(Note.id == note_id, Note.user_id == current_user.id)
@@ -118,7 +108,8 @@ async def save_note_to_wiki(
         db,
         title=note.title[:80] or "个人笔记",
         content=note_text,
-        research_direction=direction,
+        research_direction=current_user.research_direction,
+        user_id=current_user.id,
     )
     logger.info("笔记存入知识库 note_id=%s slug=%s user=%s", note_id, page.slug, current_user.id)
     return {"slug": page.slug, "url": f"/wiki/pages/{page.slug}", "title": page.title}
@@ -131,8 +122,16 @@ async def wiki_page_detail(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """Wiki 页面详情。"""
-    result = await db.execute(select(WikiPage).where(WikiPage.slug == slug).limit(1))
+    """知识卡片详情：只能看自己保存的 analysis 卡片。"""
+    result = await db.execute(
+        select(WikiPage)
+        .where(
+            WikiPage.slug == slug,
+            WikiPage.user_id == current_user.id,
+            WikiPage.page_type == "analysis",
+        )
+        .limit(1)
+    )
     page = result.scalar_one_or_none()
     if page is None:
         raise HTTPException(
@@ -140,7 +139,15 @@ async def wiki_page_detail(
             detail="页面不存在",
         )
 
-    html_content = render_markdown_html(page.content)
+    # 卡片标题已在页头和正文上方展示；若正文又重复写同名 H1，渲染时去掉，
+    # 避免详情页出现三层相同标题。
+    content = page.content or ""
+    stripped = content.lstrip()
+    if stripped.startswith("# "):
+        first_line, _, rest = stripped.partition("\n")
+        if first_line[2:].strip() == (page.title or "").strip():
+            content = rest.lstrip("\n")
+    html_content = render_markdown_html(content)
 
     return templates.TemplateResponse(
         request,
@@ -158,9 +165,9 @@ async def wiki_page_detail(
 async def rebuild_wiki(
     document_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher", "admin")),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    """手动重新消化某篇文献。"""
+    """手动重新消化自己的某篇文献。"""
     try:
         doc_id = UUID(document_id)
     except ValueError as exc:
@@ -169,11 +176,18 @@ async def rebuild_wiki(
             detail="无效的文献 ID",
         ) from exc
 
-    document = await document_service.get_document_by_id(db, doc_id)
-    if document is None:
+    document = await document_service.get_document_by_id(
+        db,
+        doc_id,
+        user_id=current_user.id,
+        role=current_user.role,
+    )
+    if document is None or (
+        document.user_id != current_user.id and current_user.role != "admin"
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="文献不存在",
+            detail="文献不存在或无权访问",
         )
 
     # Wiki 生成（含长文献 map-reduce 分析）是多次 LLM 调用的长任务，
@@ -195,22 +209,36 @@ async def create_analysis_page(    title: str = Body(..., embed=True),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    """将精读分析结果保存为 wiki analysis 页面。
-
-    方向固定为当前用户的研究方向，确保跨方向隔离。
-    """
-    direction = current_user.research_direction
-    if not direction:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="请先在个人资料中设置研究方向",
+    """将精读分析结果保存为 wiki analysis 页面（归当前用户所有）。"""
+    if document_id:
+        try:
+            doc_uuid = UUID(document_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="无效的文献 ID",
+            ) from exc
+        document = await document_service.get_document_by_id(
+            db,
+            doc_uuid,
+            user_id=current_user.id,
+            role=current_user.role,
         )
+        if document is None or (
+            document.user_id != current_user.id and current_user.role != "admin"
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="只能关联自己的文献",
+            )
+
     page = await wiki_service.save_analysis_to_wiki(
         db,
         title=title,
         content=content,
-        research_direction=direction,
+        research_direction=current_user.research_direction,
         document_id=document_id,
+        user_id=current_user.id,
     )
     return {"slug": page.slug, "url": f"/wiki/pages/{page.slug}"}
 
@@ -219,10 +247,16 @@ async def create_analysis_page(    title: str = Body(..., embed=True),
 async def approve_wiki_page(
     slug: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher", "admin")),
+    current_user: User = Depends(get_current_user),
 ) -> RedirectResponse:
-    """将质量门控标记的 needs_review 页面确认为可用（转正）。"""
-    result = await db.execute(select(WikiPage).where(WikiPage.slug == slug))
+    """将质量门控标记的 needs_review 页面确认为可用（仅本人页面）。"""
+    result = await db.execute(
+        select(WikiPage).where(
+            WikiPage.slug == slug,
+            WikiPage.user_id == current_user.id,
+            WikiPage.page_type == "analysis",
+        )
+    )
     page = result.scalar_one_or_none()
     if page is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在")
@@ -244,7 +278,11 @@ async def update_wiki_page(
 
     其他类型由系统自动维护，用户不可直接修改。
     """
-    result = await db.execute(select(WikiPage).where(WikiPage.slug == slug).limit(1))
+    result = await db.execute(
+        select(WikiPage)
+        .where(WikiPage.slug == slug, WikiPage.user_id == current_user.id)
+        .limit(1)
+    )
     page = result.scalar_one_or_none()
     if page is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在")
@@ -253,13 +291,10 @@ async def update_wiki_page(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="只有 analysis 类型的页面支持用户编辑",
         )
-    if page.research_direction != current_user.research_direction:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="不能编辑其他研究方向的页面",
-        )
 
-    updated = await wiki_service.update_analysis_page(db, slug=slug, content=content)
+    updated = await wiki_service.update_analysis_page(
+        db, slug=slug, content=content, user_id=current_user.id
+    )
     if updated is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="更新失败")
     return {"slug": updated.slug, "ok": True}
@@ -280,13 +315,6 @@ async def save_analysis_from_message(
 
     from app.models.conversation import Conversation
     from app.models.message import Message
-
-    direction = current_user.research_direction
-    if not direction:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="请先在个人资料中设置研究方向",
-        )
 
     # 校验消息属于当前用户的会话
     try:
@@ -330,11 +358,30 @@ async def save_analysis_from_message(
     doc_ids = conversation.document_ids if conversation else []
     document_id_str = str(doc_ids[0]) if doc_ids else None
 
+    # 会话里可能残留历史外部 ID：只关联当前用户自己的文献
+    if document_id_str:
+        try:
+            linked_uuid = UUID(document_id_str)
+        except ValueError:
+            linked_uuid = None
+        if linked_uuid is not None:
+            linked = await document_service.get_document_by_id(
+                db,
+                linked_uuid,
+                user_id=current_user.id,
+                role=current_user.role,
+            )
+            if linked is None or (
+                linked.user_id != current_user.id and current_user.role != "admin"
+            ):
+                document_id_str = None
+
     page = await wiki_service.save_analysis_to_wiki(
         db,
         title=title,
         content=content,
-        research_direction=direction,
+        research_direction=current_user.research_direction,
         document_id=document_id_str,
+        user_id=current_user.id,
     )
     return {"slug": page.slug, "url": f"/wiki/pages/{page.slug}", "title": title}

@@ -1,18 +1,21 @@
 """文献库洞察路由。"""
 
+import asyncio
+import json
 import logging
 from collections.abc import AsyncGenerator
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.bookmark import PaperBookmark
 from app.models.document import Document
+from app.models.message import Message
 from app.models.recommendation import RecommendedPaper
 from app.models.user import User
 from app.services.journal_service import (
@@ -20,6 +23,10 @@ from app.services.journal_service import (
     list_distinct_tiers,
     search_journals_live,
     seed_journals_from_constants,
+)
+from app.services.rate_limit_service import (
+    check_daily_chat_quota,
+    check_stream_rate_limit,
 )
 from app.services.recommendation_service import (
     get_paper_quality_report,
@@ -207,14 +214,37 @@ async def recommendations_htmx_fragment(
 @router.get("/insights", response_class=HTMLResponse)
 async def insights_page(
     request: Request,
+    conversation_id: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """洞察问答页：基于整个文献库的创新点问答。"""
+    """洞察问答页：基于整个文献库的创新点问答。
+
+    带 conversation_id 时恢复该会话的历史消息（刷新/返回页面不丢上文）。
+    """
+    from app.services.conversation_service import get_conversation, get_messages
+
     result = await db.execute(
         select(func.count(Document.id)).where(Document.user_id == current_user.id)
     )
     document_count = result.scalar() or 0
+
+    history_messages: list[dict[str, str]] = []
+    active_conversation_id: str | None = None
+    if conversation_id:
+        try:
+            conv_uuid = UUID(conversation_id)
+        except ValueError:
+            conv_uuid = None
+        if conv_uuid is not None:
+            conversation = await get_conversation(db, conv_uuid, current_user.id)
+            # 只恢复洞察会话，避免通过参数打开普通聊天记录
+            if conversation is not None and conversation.mode == "insight":
+                active_conversation_id = str(conversation.id)
+                messages = await get_messages(db, conversation.id, current_user.id)
+                history_messages = [
+                    {"role": msg.role, "content": msg.content} for msg in messages
+                ]
 
     return templates.TemplateResponse(
         request,
@@ -222,6 +252,8 @@ async def insights_page(
         {
             "user": current_user,
             "document_count": document_count,
+            "history_messages": history_messages,
+            "active_conversation_id": active_conversation_id,
         },
     )
 
@@ -237,18 +269,35 @@ async def library_insights_stream(
     """文献库洞察问答 SSE 流式接口。
 
     基于用户上传的全部文献进行 RAG 问答。
+
+    协议帧：
+    - ``data: [CONV] <id>``：会话标识；前端后续提问回传，保证多轮上下文。
+    - ``data: [STATUS] <text>``：阶段提示（理解问题/检索/生成）。
+    - ``data: [NOTICE] <text>``：质量提示（如向量检索降级），不属于回答正文。
+    - ``data: [PING] <seconds>``：心跳，表示服务端仍在工作。
+    - ``data: [ERROR] <text>`` / ``data: [DONE]``：终态。
+
+    意图分析与全库检索放在流内执行：先返回响应头，前端才能立即展示
+    “正在理解/检索”，避免长时间无反馈被误认为卡死。
     """
     from app.services.conversation_service import (
         add_message,
         create_conversation,
         get_conversation,
         get_messages,
+        set_conversation_mode,
     )
     from app.services.intent_service import analyze_query
     from app.services.rag_service import (
         build_citations_list,
         retrieve_context,
         stream_answer,
+    )
+
+    # 与聊天主链路一致的限流与每日配额，避免连点消耗模型调用
+    await check_stream_rate_limit(request, str(current_user.id))
+    await check_daily_chat_quota(
+        request, str(current_user.id), is_admin=current_user.role == "admin"
     )
 
     # 处理会话：复用已有会话或新建
@@ -259,6 +308,9 @@ async def library_insights_stream(
             conversation = await get_conversation(db, conv_uuid, current_user.id)
         except ValueError:
             conversation = None
+        # 只允许延续洞察会话，防止把洞察消息写进普通聊天记录
+        if conversation is not None and conversation.mode != "insight":
+            conversation = None
 
     if conversation is None:
         conversation = await create_conversation(
@@ -267,90 +319,181 @@ async def library_insights_stream(
             title=f"文献库洞察: {query[:100]}",
             document_ids=[],
         )
-        conv_uuid = conversation.id
-    else:
-        conv_uuid = conversation.id
+        await set_conversation_mode(db, conversation.id, "insight")
+    conv_uuid = conversation.id
 
-    # 保存用户提问
-    await add_message(db, conv_uuid, "user", query)
+    # 保存用户提问（失败/中止时回滚，避免留下只有问没有答的孤立记录）
+    user_message = await add_message(db, conv_uuid, "user", query)
 
-    # 获取历史消息
+    # 获取历史消息（与聊天主链路一致：最近若干条保真 + 记忆卡增量压缩）
+    from app.services.chat_memory_service import assemble_previous_messages
+
     history = await get_messages(db, conv_uuid, current_user.id)
-    previous_messages = [{"role": msg.role, "content": msg.content} for msg in history[:-1]]
-
-    # 原子化分析与策略：与聊天主链路同一管线（洞察不做联网，include_web=False）
-    _, insight_plan = await analyze_query(
-        query,
-        include_web=False,
-        research_direction=current_user.research_direction,
-        previous_messages=previous_messages,
+    previous_messages = await assemble_previous_messages(
+        conv_uuid,
+        [
+            {"id": msg.id, "role": msg.role, "content": msg.content}
+            for msg in history[:-1]
+        ],
     )
-    use_knowledge_base = (
-        insight_plan.use_local_docs
-        or insight_plan.use_academic_search
-        or insight_plan.use_general_web
-    )
-
-    # 检索上下文：不限制 document_ids，检索整个文献库
-    retrieval_failed = False
-    if use_knowledge_base:
-        try:
-            local_items, web_papers = await retrieve_context(
-                db,
-                insight_plan.retrieval_query or query,
-                user_id=current_user.id,
-                research_direction=current_user.research_direction,
-                document_ids=None,
-                include_web=False,
-                include_wiki=insight_plan.use_wiki,
-                max_chunks_per_doc=8
-                if insight_plan.question_type == "experiment_detail"
-                else 3,
-            )
-        except Exception:
-            # 检索失败不再静默降级为"无上下文照常回答"，走 [ERROR] 协议告知用户
-            logger.exception("文献库洞察检索失败")
-            local_items, web_papers = [], []
-            retrieval_failed = True
-    else:
-        local_items, web_papers = [], []
 
     async def _stream() -> AsyncGenerator[str, None]:
-        if retrieval_failed:
-            yield "data: [ERROR] 检索失败，请稍后重试\n\n"
-            yield "data: [DONE]\n\n"
-            return
-        full_answer = ""
-        citations: list[str] = []
-        try:
-            async for token in stream_answer(
-                query,
-                local_items,
-                web_papers,
-                previous_messages=previous_messages,
-                use_knowledge_base=use_knowledge_base,
-                research_direction=current_user.research_direction,
-            ):
-                full_answer += token
-                yield f"data: {token}\n\n"
+        # 首帧立即返回：前端据此保存会话 ID，并展示"正在理解问题"
+        yield f"data: [CONV] {conv_uuid}\n\n"
+        yield "data: [STATUS] 正在理解问题…\n\n"
 
-            if use_knowledge_base:
-                citations = build_citations_list(local_items, web_papers)
-        except Exception as exc:
-            logger.exception("文献库洞察流式生成失败")
-            yield f"data: [ERROR] {str(exc)}\n\n"
-        finally:
-            if full_answer.strip():
-                try:
-                    await add_message(
-                        db,
-                        conv_uuid,
-                        "assistant",
-                        full_answer,
-                        citations=citations,
+        queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+
+        state = {"saved": False}
+
+        async def _produce() -> None:
+            """后台完成分析、检索与生成，通过队列向 SSE 转发。"""
+            stage = "理解问题"
+            try:
+                # 空文献库直接说明，避免模型在没有资料来源时编造"创新点"
+                doc_count = (
+                    await db.execute(
+                        select(func.count(Document.id)).where(
+                            Document.user_id == current_user.id
+                        )
                     )
+                ).scalar() or 0
+                if doc_count == 0:
+                    answer = (
+                        "你的文献库还没有文献。请先在「文献管理」上传 PDF，"
+                        "系统完成解析后就能基于全文回答创新点、方法对比等问题。"
+                    )
+                    await queue.put(("status", "文献库为空"))
+                    await queue.put(("token", answer))
+                    try:
+                        await add_message(db, conv_uuid, "assistant", answer)
+                        state["saved"] = True
+                    except Exception:
+                        logger.exception("保存空库提示失败")
+                    return
+
+                _, insight_plan = await analyze_query(
+                    query,
+                    include_web=False,
+                    research_direction=current_user.research_direction,
+                    previous_messages=previous_messages,
+                )
+                use_knowledge_base = (
+                    insight_plan.use_local_docs
+                    or insight_plan.use_academic_search
+                    or insight_plan.use_general_web
+                )
+                local_items: list = []
+                web_papers: list = []
+                if use_knowledge_base:
+                    stage = "检索文献库"
+                    await queue.put(("status", "正在检索文献库…"))
+                    retrieval_status: dict = {}
+                    local_items, web_papers = await retrieve_context(
+                        db,
+                        insight_plan.retrieval_query or query,
+                        user_id=current_user.id,
+                        research_direction=current_user.research_direction,
+                        document_ids=None,
+                        include_web=False,
+                        include_wiki=insight_plan.use_wiki,
+                        max_chunks_per_doc=8
+                        if insight_plan.question_type == "experiment_detail"
+                        else 3,
+                        retrieval_status=retrieval_status,
+                    )
+                    if retrieval_status.get("embedding_degraded"):
+                        await queue.put(
+                            (
+                                "notice",
+                                "向量检索服务当前降级，本次仅用关键词匹配，回答可能不完整。",
+                            )
+                        )
+                stage = "生成回答"
+                await queue.put(("status", "正在生成回答…"))
+
+                full_answer = ""
+                async for token in stream_answer(
+                    query,
+                    local_items,
+                    web_papers,
+                    previous_messages=previous_messages,
+                    use_knowledge_base=use_knowledge_base,
+                    research_direction=current_user.research_direction,
+                ):
+                    full_answer += token
+                    await queue.put(("token", token))
+
+                if full_answer.strip():
+                    citations = (
+                        build_citations_list(local_items, web_papers)
+                        if use_knowledge_base
+                        else []
+                    )
+                    try:
+                        await add_message(
+                            db,
+                            conv_uuid,
+                            "assistant",
+                            full_answer,
+                            citations=citations,
+                        )
+                        state["saved"] = True
+                    except Exception:
+                        logger.exception("保存助手消息失败")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("文献库洞察流式生成失败")
+                # 对用户只暴露阶段信息，不泄露供应商响应或堆栈
+                message = (
+                    "检索失败，请稍后重试"
+                    if stage == "检索文献库"
+                    else "生成回答时出现错误，请稍后重试"
+                )
+                await queue.put(("error", message))
+            finally:
+                await queue.put(("done", ""))
+
+        task = asyncio.create_task(_produce())
+        waited = 0
+        try:
+            while True:
+                try:
+                    kind, payload = await asyncio.wait_for(queue.get(), timeout=5.0)
+                except TimeoutError:
+                    # 检索或生成阶段长时间无输出时发心跳，前端据此续期
+                    waited += 5
+                    yield f"data: [PING] {waited}\n\n"
+                    continue
+                if kind == "done":
+                    break
+                if kind == "error":
+                    yield f"data: [ERROR] {payload}\n\n"
+                    break
+                if kind == "status":
+                    yield f"data: [STATUS] {payload}\n\n"
+                elif kind == "notice":
+                    yield f"data: [NOTICE] {payload}\n\n"
+                else:
+                    # token 统一 JSON 编码：模型输出里的换行/控制帧文本不能
+                    # 直接拼进 SSE，否则换行后内容会被 EventSource 丢弃。
+                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+            # 没有落库回答（失败/中止）：回滚本次提问，避免孤立记录
+            if not state["saved"]:
+                try:
+                    await db.execute(
+                        delete(Message).where(Message.id == user_message.id)
+                    )
+                    await db.commit()
+                    logger.info("已回滚未完成的洞察提问 message_id=%s", user_message.id)
                 except Exception:
-                    logger.exception("保存助手消息失败")
+                    logger.warning(
+                        "回滚洞察提问失败 message_id=%s", user_message.id, exc_info=True
+                    )
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(

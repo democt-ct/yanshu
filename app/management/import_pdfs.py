@@ -1,7 +1,7 @@
 """批量导入 PDF 文献到知识库（服务器端管理脚本）。
 
-遍历指定目录的 PDF，跳过系统已有同名文献，创建 shared 文档并投递
-Celery 处理任务（解析→分块→嵌入→方向审核→Wiki 分析）。
+遍历指定目录的 PDF，跳过系统已有同名文献，创建个人文档并投递
+Celery 处理任务（解析→分块→嵌入→Wiki 分析）。
 
 用法（容器内）：
     docker compose exec -T app python -m app.management.import_pdfs --dir /opt/imports [--limit 5]
@@ -111,7 +111,7 @@ async def _run(directory: Path, owner_email: str, limit: int | None) -> dict[str
                     file_size=dest.stat().st_size,
                     file_type="pdf",
                     research_direction=user.research_direction,
-                    visibility="shared",
+                    visibility="personal",
                 )
                 await db.commit()
 

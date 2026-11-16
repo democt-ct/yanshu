@@ -53,6 +53,9 @@ LOOP_THRESHOLD = 3
 # 单工具总量上限（2026-11-15 用户反馈）：本地知识库检索整个任务最多 5 次，
 # 超出后结构化拒绝——生成类任务（思维导图/PPT/综述）不该逐分支反复搜本地库。
 TOOL_TOTAL_LIMITS: dict[str, int] = {"search_knowledge": 5}
+# 检索类工具（2026-11-16 零结果熔断）：连续 N 轮执行成功但 evidence 全为 0
+# → 收走这两个工具，命令模型基于已有信息作答，防止"换词瞎搜"烧穿预算。
+RETRIEVAL_TOOLS = frozenset({"search_knowledge", "search_web_papers"})
 
 
 class AgentLLMError(Exception):
@@ -77,6 +80,9 @@ class AgentLoopResult:
     disabled_tools: list[str] = field(default_factory=list)
     # 成本观测（PLAN-PPT 批次3）：全循环 LLM 用量累计 {"prompt_tokens", "completion_tokens"}
     usage: dict[str, int] = field(default_factory=dict)
+    # LLM 墙钟耗时累计（毫秒，2026-11-16）：含失败/收尾调用与重试等待，
+    # 与 elapsed_ms（总耗时）分开观测，供调用方判断"时间花在模型还是工具上"。
+    llm_ms: int = 0
 
 
 def _parse_llm_message(data: dict[str, Any]) -> dict[str, Any]:
@@ -323,6 +329,22 @@ def _tool_payload(tool_names: list[str]) -> list[dict[str, Any]]:
     ]
 
 
+def _summary_reserve_s(budget_s: float) -> float:
+    """预算见底前为"总结作答"预留的秒数（随总预算缩放）。
+
+    2026-11-16：固定 75s 对 120s 交互预算会在第 45s 就收走全部工具，小预算
+    任务更是一开局就变"只许作答"。改为 min(配置上限, max(10s, 预算*35%))：
+    300s→75s、120s→42s、30s→10.5s，既保证大任务留足作答时间，又让小预算
+    能被完整使用。纯函数：只依赖配置与入参预算。
+    """
+    try:
+        configured = float(get_settings().agent_summary_reserve_s)
+    except (TypeError, ValueError):
+        # 配置缺失/被测试替身为非数值时退回历史默认值
+        configured = BUDGET_FORCED_REMAINING_S
+    return min(configured, max(10.0, float(budget_s) * 0.35))
+
+
 async def run_agent_loop(
     ctx: ToolContext,
     *,
@@ -370,6 +392,17 @@ async def run_agent_loop(
     token_cap = int(total_token_budget) if total_token_budget else int(
         settings.agent_total_token_budget
     )
+    # 预算见底阈值：按总预算缩放（300s→75s / 120s→42s / 30s→10.5s），小预算
+    # 不再第一轮就被收光工具；BUDGET_FORCED_REMAINING_S 保留为兼容上限
+    # （历史单测通过打桩该常量控制阈值，不删）。
+    budget_forced_remaining_s = min(
+        _summary_reserve_s(budget_s), float(BUDGET_FORCED_REMAINING_S)
+    )
+    # 零结果熔断阈值：连续 N 轮检索全零 → 收走检索工具（配置异常时回退默认 2）
+    try:
+        no_progress_limit = int(settings.agent_no_progress_limit)
+    except (TypeError, ValueError):
+        no_progress_limit = 2
     result = AgentLoopResult(final_text="")
     usage_sink = {"prompt_tokens": 0, "completion_tokens": 0}
     tools = _tool_payload(tool_names)
@@ -393,6 +426,19 @@ async def run_agent_loop(
         except Exception:
             logger.warning("agent_loop on_step callback failed", exc_info=True)
 
+    # LLM 墙钟耗时累计（2026-11-16）：每次 LLM 调用（含失败/收尾）都计时，
+    # 结束时写入 result.llm_ms，供调用方观测"时间花在模型还是工具上"。
+    llm_ms_total = 0.0
+
+    async def timed_llm(awaitable: Awaitable[dict[str, Any]]) -> dict[str, Any]:
+        """执行一次 LLM 调用并累计墙钟耗时（内部重试等待也计入）。"""
+        nonlocal llm_ms_total
+        llm_started = time.perf_counter()
+        try:
+            return await awaitable
+        finally:
+            llm_ms_total += (time.perf_counter() - llm_started) * 1000.0
+
     all_tools_failed_streak = 0
     budget_forced = False
     budget_reason = "time"  # time | token
@@ -403,6 +449,9 @@ async def run_agent_loop(
     loop_notified: set[str] = set()
     # 单工具总量计数（跨轮累计，2026-11-15）：本地库检索整个任务最多 5 次
     run_tool_counts: dict[str, int] = {}
+    # 零结果熔断状态：连续无新证据的检索轮数 / 是否已触发（提示与收工具只做一次）
+    no_progress_rounds = 0
+    no_progress_tripped = False
 
     def elapsed_s() -> float:
         paused = pause_tracker.get("total", 0.0) if pause_tracker else 0.0
@@ -422,7 +471,7 @@ async def run_agent_loop(
                 elapsed_s(),
             )
             break
-        if not budget_forced and budget_s - elapsed_s() <= BUDGET_FORCED_REMAINING_S:
+        if not budget_forced and budget_s - elapsed_s() <= budget_forced_remaining_s:
             # 时间预算见底：收走工具，只允许作答
             budget_forced = True
             budget_reason = "time"
@@ -449,13 +498,20 @@ async def run_agent_loop(
 
         try:
             # 流式调用（2026-11-15 用户反馈）：最终回答的 token 实时回传，
-            # 工具轮（有 tool_calls）不会把中间叙述混进回答
-            message = await chat_stream(
-                messages,
-                tools=use_tools,
-                max_tokens=max_tokens,
-                usage_sink=usage_sink,
-                on_token=on_token,
+            # 工具轮（有 tool_calls）不会把中间叙述混进回答。
+            # 单轮超时不超过剩余预算（2026-11-16）：剩余越少给得越短，最少
+            # 保 5s 让它有机会作答；绝不因模型/网络慢而越过用户等待上界。
+            message = await timed_llm(
+                chat_stream(
+                    messages,
+                    tools=use_tools,
+                    max_tokens=max_tokens,
+                    timeout_s=min(
+                        LLM_TIMEOUT_S, max(5.0, budget_s - elapsed_s())
+                    ),
+                    usage_sink=usage_sink,
+                    on_token=on_token,
+                )
             )
         except AgentLLMError as exc:
             result.llm_error = str(exc)
@@ -474,12 +530,16 @@ async def run_agent_loop(
                         }
                     )
                     try:
-                        summary = await chat_complete(
-                            messages,
-                            tools=None,
-                            max_tokens=max_tokens,
-                            timeout_s=min(SUMMARY_TIMEOUT_S, remaining_s),
-                            usage_sink=usage_sink,
+                        summary = await timed_llm(
+                            chat_complete(
+                                messages,
+                                tools=None,
+                                max_tokens=max_tokens,
+                                timeout_s=min(
+                                    SUMMARY_TIMEOUT_S, max(5.0, remaining_s)
+                                ),
+                                usage_sink=usage_sink,
+                            )
                         )
                         text = str(summary.get("content") or "").strip()
                         if text:
@@ -487,6 +547,7 @@ async def run_agent_loop(
                             result.stopped_reason = "llm_error_fallback"
                             result.messages = messages
                             result.usage = dict(usage_sink)
+                            result.llm_ms = int(llm_ms_total)
                             logger.info(
                                 "agent_loop user=%s llm_error_fallback rounds=%d steps=%d",
                                 ctx.user_id,
@@ -498,6 +559,7 @@ async def run_agent_loop(
                         pass
             result.stopped_reason = "llm_error"
             result.messages = messages
+            result.llm_ms = int(llm_ms_total)
             logger.warning(
                 "agent_loop user=%s llm_error rounds=%d steps=%d error=%s",
                 ctx.user_id,
@@ -739,6 +801,12 @@ async def run_agent_loop(
             )
         )
         await emit()
+        # 零结果熔断统计（2026-11-16）：只统计"本轮实际执行成功"的检索类工具，
+        # evidence 数复用 _result_count 语义（无结果=0）；非检索工具成功执行
+        # （read_document / read_artifact 等）视为本轮有产出证据，豁免熔断。
+        round_retrieval_attempted = False
+        round_retrieval_evidence = 0
+        round_other_evidence = False
         for (_call, name, _args, step, _is_repeat, _reason), (call_ref, outcome) in zip(
             parsed_calls, outcomes, strict=True
         ):
@@ -757,6 +825,46 @@ async def run_agent_loop(
             )
             if outcome["ok"]:
                 round_ok = True
+                if name in RETRIEVAL_TOOLS:
+                    round_retrieval_attempted = True
+                    if isinstance(payload, dict):
+                        round_retrieval_evidence += _result_count(name, payload) or 0
+                else:
+                    round_other_evidence = True
+
+        # 零结果熔断：本轮检索工具都执行成功但结果全为 0，且没有其他成功产出
+        # → 连续计数；任一检索有结果则清零；没执行检索工具则保持原值。
+        if round_retrieval_attempted:
+            if round_retrieval_evidence > 0:
+                no_progress_rounds = 0
+            elif not round_other_evidence:
+                no_progress_rounds += 1
+        if (
+            not no_progress_tripped
+            and no_progress_limit > 0
+            and no_progress_rounds >= no_progress_limit
+        ):
+            # 只提示/收工具一次：后续轮不再重复注入 system 消息
+            no_progress_tripped = True
+            disabled_tools.update(RETRIEVAL_TOOLS)
+            post_tool_notices.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"连续 {no_progress_rounds} 轮检索无新结果，已停用检索工具"
+                        "（search_knowledge / search_web_papers），请基于已有信息直接作答；"
+                        "证据不足就如实说明，不要继续换词搜索。"
+                    ),
+                }
+            )
+            logger.warning(
+                "agent_loop user=%s no_progress rounds=%d steps=%d limit=%d disabled=%s",
+                ctx.user_id,
+                round_no,
+                len(result.steps),
+                no_progress_limit,
+                sorted(RETRIEVAL_TOOLS),
+            )
 
         # 工具结果全部回喂之后，再补本轮的系统提示（保证 tool 结果紧跟 tool_call）
         if post_tool_notices:
@@ -784,6 +892,7 @@ async def run_agent_loop(
         if remaining_s < 20:
             result.stopped_reason = "budget_exceeded"
             result.messages = messages
+            result.llm_ms = int(llm_ms_total)
             logger.info(
                 "agent_loop user=%s budget_exceeded_no_summary rounds=%d steps=%d",
                 ctx.user_id,
@@ -792,12 +901,16 @@ async def run_agent_loop(
             )
             return result
         try:
-            message = await chat_complete(
-                messages,
-                tools=None,
-                max_tokens=max_tokens,
-                timeout_s=min(SUMMARY_TIMEOUT_S, remaining_s),
-                usage_sink=usage_sink,
+            # 强制总结同样受剩余预算约束（2026-11-16）：超时上限取默认值与
+            # 剩余时间的较小者，最少保 5s，失败即降级不重试。
+            message = await timed_llm(
+                chat_complete(
+                    messages,
+                    tools=None,
+                    max_tokens=max_tokens,
+                    timeout_s=min(SUMMARY_TIMEOUT_S, max(5.0, remaining_s)),
+                    usage_sink=usage_sink,
+                )
             )
             result.final_text = str(message.get("content") or "")
             result.stopped_reason = "rounds_exhausted"
@@ -805,6 +918,7 @@ async def run_agent_loop(
             result.stopped_reason = "llm_error"
             result.llm_error = str(exc)
             result.messages = messages
+            result.llm_ms = int(llm_ms_total)
             logger.warning(
                 "agent_loop user=%s llm_error_in_summary rounds=%d steps=%d error=%s",
                 ctx.user_id,
@@ -819,15 +933,17 @@ async def run_agent_loop(
 
     result.messages = messages
     result.usage = dict(usage_sink)
+    result.llm_ms = int(llm_ms_total)
     result.disabled_tools = sorted(disabled_tools)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
-        "agent_loop user=%s rounds=%d steps=%d stopped=%s elapsed_ms=%d disabled=%s",
+        "agent_loop user=%s rounds=%d steps=%d stopped=%s elapsed_ms=%d llm_ms=%d disabled=%s",
         ctx.user_id,
         result.rounds_used,
         len(result.steps),
         result.stopped_reason,
         elapsed_ms,
+        result.llm_ms,
         result.disabled_tools,
     )
     return result

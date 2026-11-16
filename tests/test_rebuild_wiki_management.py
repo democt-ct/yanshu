@@ -8,7 +8,7 @@ import pytest
 
 from app.management import rebuild_wiki_all
 
-_Row = namedtuple("Row", "id title visibility review_status file_path")
+_Row = namedtuple("Row", "id title file_path")
 
 
 def _make_session(rows):
@@ -22,7 +22,7 @@ def _make_session(rows):
 
 @pytest.mark.asyncio
 async def test_dry_run_lists_targets_without_enqueue():
-    rows = [_Row("doc-1", "文献A", "shared", "auto_approved", "/tmp")]
+    rows = [_Row("doc-1", "文献A", "/tmp")]
     session = _make_session(rows)
 
     with patch(
@@ -37,9 +37,9 @@ async def test_dry_run_lists_targets_without_enqueue():
 @pytest.mark.asyncio
 async def test_enqueue_dispatches_per_document_and_respects_limit():
     rows = [
-        _Row("doc-1", "文献A", "shared", "auto_approved", "/tmp"),
-        _Row("doc-2", "文献B", "shared", "confirmed", "/tmp"),
-        _Row("doc-3", "文献C", "shared", "auto_approved", "/tmp"),
+        _Row("doc-1", "文献A", "/tmp"),
+        _Row("doc-2", "文献B", "/tmp"),
+        _Row("doc-3", "文献C", "/tmp"),
     ]
     session = _make_session(rows)
 
@@ -55,25 +55,24 @@ async def test_enqueue_dispatches_per_document_and_respects_limit():
 
 
 @pytest.mark.asyncio
-async def test_fetch_targets_filters_shared_approved():
-    """查询条件应只取非临时、shared 且过审的文献。"""
+async def test_fetch_targets_only_filters_non_temporary():
+    """个人知识库：只取非临时文献，不再按 shared/审核状态过滤。"""
     session = _make_session([])
     with patch("app.database.AsyncSessionLocal", return_value=session):
         await rebuild_wiki_all._fetch_rebuild_targets()
 
     stmt = session.__aenter__.return_value.execute.await_args.args[0]
     compiled = str(stmt.compile())
-    params = str(stmt.compile().params)
     assert "documents.is_temporary" in compiled
-    assert "review_status" in compiled
-    assert "shared" in params  # visibility 过滤值
+    assert "review_status" not in compiled
+    assert "visibility" not in compiled
 
 
 @pytest.mark.asyncio
 async def test_missing_file_documents_are_reported_not_enqueued():
     rows = [
-        _Row("doc-ok", "存在文件", "shared", "auto_approved", "/tmp/exists.pdf"),
-        _Row("doc-gone", "文件丢失", "shared", "auto_approved", "/nonexistent/gone.pdf"),
+        _Row("doc-ok", "存在文件", "/tmp/exists.pdf"),
+        _Row("doc-gone", "文件丢失", "/nonexistent/gone.pdf"),
     ]
     session = _make_session(rows)
     Path("/tmp/exists.pdf").write_text("x", encoding="utf-8")

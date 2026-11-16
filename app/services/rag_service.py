@@ -722,8 +722,12 @@ async def retrieve_chunks(
     )
 
     if document_ids:
-        # 显式指定文档范围（如问答区绑定的临时文档）：精准检索这些文档，含临时文档
+        # 显式指定文档范围（如问答区绑定的临时文档）：精准检索这些文档，含临时文档。
+        # 必须再按 owner 过滤：document_ids 来自前端参数，不校验时可用他人文献 ID
+        # 直接读出别人的分块（个人知识库的跨用户泄露路径）。
         stmt = stmt.where(Document.id.in_(document_ids))
+        if user_id is not None:
+            stmt = stmt.where(Document.user_id == user_id)
     else:
         # 未指定范围时按方向检索共享文献库；排除临时文档
         stmt = stmt.where(Document.is_temporary.is_(False))
@@ -812,7 +816,10 @@ async def retrieve_chunks_keyword(
         .limit(candidate_limit)
     )
     if document_ids:
+        # 与向量通道同一口径：显式文档范围也必须限定在本人文献内
         stmt = stmt.where(Document.id.in_(document_ids))
+        if user_id is not None:
+            stmt = stmt.where(Document.user_id == user_id)
     else:
         stmt = stmt.where(Document.is_temporary.is_(False))
         if research_direction and user_id is not None:
@@ -875,12 +882,13 @@ async def retrieve_wiki_pages(
 ) -> list[WikiPage]:
     """检索 wiki 页面：优先使用向量检索，回退到关键词匹配。
 
-    仅检索有真实内容的 source/analysis 页；entity/topic 为占位空壳模板，不参与问答检索。
+    知识卡片模式：只检索用户主动保存的 analysis 页；自动生成的 source/entity/topic
+    页面不再参与问答（也不再自动生成）。
 
     Args:
         db: 数据库会话
         query: 查询文本
-        user_id: 当前用户 ID（目前未参与过滤，预留）
+        user_id: 当前用户 ID；提供时仅检索本人文档生成的 Wiki（个人知识库隔离）
         limit: 返回最大数量
         query_vector: 可选的预计算查询向量；未提供时实时生成
         research_direction: 研究方向过滤，None 表示不限制
@@ -899,13 +907,17 @@ async def retrieve_wiki_pages(
             select(WikiPage)
             .where(
                 WikiPage.status == "completed",
-                WikiPage.page_type.in_(["source", "analysis"]),
+                WikiPage.page_type == "analysis",
                 WikiPage.embedding.isnot(None),
                 WikiPage.embedding.cosine_distance(query_vector) <= distance_threshold,
             )
             .order_by(WikiPage.embedding.cosine_distance(query_vector))
             .limit(limit)
         )
+        # 个人知识库隔离：按 Wiki 页自己的 owner 过滤，覆盖笔记/消息沉淀的
+        # analysis 页（没有 document_id，旧 join 过滤会把它们静默排除）
+        if user_id is not None:
+            stmt = stmt.where(WikiPage.user_id == user_id)
         if research_direction:
             stmt = stmt.where(WikiPage.research_direction == research_direction)
 
@@ -930,12 +942,14 @@ async def retrieve_wiki_pages(
         select(WikiPage)
         .where(
             WikiPage.status == "completed",
-            WikiPage.page_type.in_(["source", "analysis"]),
+            WikiPage.page_type == "analysis",
             or_(*filters),
         )
         .order_by(WikiPage.updated_at.desc())
         .limit(limit)
     )
+    if user_id is not None:
+        stmt = stmt.where(WikiPage.user_id == user_id)
     if research_direction:
         stmt = stmt.where(WikiPage.research_direction == research_direction)
 
@@ -1178,7 +1192,9 @@ async def retrieve_context(
         query_vectors: 预计算的查询向量（调用方在意图 LLM 分类期间投机生成）。
                        首个向量对应原始查询 query；启用改写时仅为变体补齐 embedding。
         retrieval_status: 可选的输出字典，用于把检索内部状态带给上层（面向用户提示
-                          与观测记录）：embedding 故障降级时写入 "embedding_degraded"=True。
+                          与观测记录）：embedding 故障降级时写入
+                          "embedding_degraded"=True；精排失败/冷却降级时写入
+                          "rerank_degraded"=True（冷却期另写 "rerank_cooldown"=True）。
 
     Returns:
         (本地上下文列表, 联网搜索结果)
@@ -1320,13 +1336,19 @@ async def _retrieve_context_internal(
                             query_vector=qv,
                         )
                         if rerank_enabled:
-                            chunks = await rerank_chunks(q, chunks, top_n=rerank_top_n)
+                            chunks = await rerank_chunks(
+                                q,
+                                chunks,
+                                top_n=rerank_top_n,
+                                status=retrieval_status,
+                            )
                     wiki_pages: list[Any] = []
                     if include_wiki:
                         # 传入 qv=None 时内部自带关键词兜底（embedding 故障安全）
                         wiki_pages = await retrieve_wiki_pages(
                             db,
                             q,
+                            user_id=user_id,
                             limit=target_k,
                             query_vector=qv,
                             research_direction=research_direction,
@@ -1350,7 +1372,12 @@ async def _retrieve_context_internal(
                             # rerank 独立于 embedding 供应商，可用则精排关键词候选，
                             # 失败自动回退关键词原顺序。
                             chunks = (
-                                await rerank_chunks(q, keyword_chunks, top_n=rerank_top_n)
+                                await rerank_chunks(
+                                    q,
+                                    keyword_chunks,
+                                    top_n=rerank_top_n,
+                                    status=retrieval_status,
+                                )
                                 if rerank_enabled
                                 else keyword_chunks
                             )
@@ -1595,6 +1622,9 @@ async def stream_answer(
         # 最终 content 为空。强度可配（RAG_REASONING_EFFORT），在不吞预算的前提下
         # 尽量保留推理深度；不支持该参数的网关走移除参数后的重试。
         "reasoning_effort": settings.rag_reasoning_effort,
+        # 流式用量采集（快速问答观测）：OpenAI 兼容网关在流末尾回传 usage 块，
+        # 需显式开启 include_usage；不支持的网关会 400/422，由重试逻辑移除该键。
+        "stream_options": {"include_usage": True},
     }
 
     # 并发控制：按模式取信号量，满则排队等待；超时提示繁忙而非报错。
@@ -1611,9 +1641,19 @@ async def stream_answer(
             logger.warning("LLM 信号量等待超时（mode=%s），提示系统繁忙", mode)
             raise LLMStreamError("当前使用人数较多，系统繁忙，请稍后重试") from exc
         answer_parts: list[str] = []
-        async for token in _stream_llm_with_retry(payload, stop_signal):
+        # 流式 token 用量：网关在流末尾回传 usage 块，由 _stream_llm_with_retry
+        # 累加进 sink；请求结束后写入观测字典（chat.py 映射进 qa_runs）。
+        usage_sink: dict[str, int] = {}
+        async for token in _stream_llm_with_retry(
+            payload, stop_signal, usage_sink=usage_sink
+        ):
             answer_parts.append(token)
             yield token
+
+        # 用量采集结果随回答结束一起交付（validation_out 即上层 run_info）；
+        # 网关不返回 usage（如不支持 stream_options）时保持原样，不写空字典。
+        if validation_out is not None and usage_sink:
+            validation_out["tokens"] = dict(usage_sink)
 
         # 生成后校验：仅在有检索上下文（知识类回答）且未被用户停止时核对；
         # 校验提示作为普通 token 追加，随回答一并落库与写入缓存；
@@ -1652,20 +1692,45 @@ class LLMStreamError(Exception):
     """
 
 
+def _accumulate_usage(sink: dict[str, int], usage: dict[str, Any]) -> None:
+    """把流式响应 usage 块累加进 sink（prompt_tokens / completion_tokens）。
+
+    只统计这两个可解释字段；网关可能多次回传 usage（如重试/多段），按累加处理。
+    """
+    for key in ("prompt_tokens", "completion_tokens"):
+        value = usage.get(key)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            continue
+        sink[key] = sink.get(key, 0) + int(value)
+
+
 async def _stream_llm_with_retry(
     payload: dict[str, Any],
     stop_signal: StopSignal | None = None,
+    usage_sink: dict[str, int] | None = None,
 ) -> AsyncGenerator[str, None]:
     """向 LLM 发起流式请求，最多重试 3 次，失败抛出 LLMStreamError。
 
     仅在尚未产出任何 token 时重试；已产出部分内容后断流不再整段重试（避免答案重复），
     直接按失败处理。错误一律抛给上层走 [ERROR] 协议，不再把错误提示文本当正常回答
     产出（避免错误文本落库并写入 Q&A 缓存）。
+
+    Args:
+        payload: 请求体（OpenAI 兼容 chat/completions 协议）。
+        stop_signal: 可选的停止信号。
+        usage_sink: 可选字典；流中 `usage` 块的 prompt_tokens/completion_tokens
+            会累加进来（配合 stream_options.include_usage）。网关不支持该参数时
+            自动移除并重试一次，此时用量保持为空。
+
+    Yields:
+        面向用户的正文 token（reasoning_content 一律丢弃）。
     """
     client = get_async_client()
     last_exc: Exception | None = None
     yielded_any = False
     request_payload = dict(payload)
+    # 网关明确不支持 stream_options（400/422）时只移除重试一次，避免死循环
+    stream_options_removed = False
     for attempt in range(3):
         attempt_yielded = False
         in_think = False  # MiniMax M3：content 流内嵌 <think> 思考段的状态
@@ -1686,6 +1751,21 @@ async def _stream_llm_with_retry(
                         exc.response.status_code,
                         error_text.decode()[:500],
                     )
+                    # 网关明确不支持流式用量参数（400/422）时，移除 stream_options
+                    # 后重试一次：用量采集退化为不可用，但不影响正常回答。
+                    if (
+                        exc.response.status_code in (400, 422)
+                        and "stream_options" in request_payload
+                        and not stream_options_removed
+                    ):
+                        stream_options_removed = True
+                        request_payload.pop("stream_options", None)
+                        last_exc = exc
+                        logger.info(
+                            "LLM 网关不支持 stream_options（status=%s），移除该参数后重试",
+                            exc.response.status_code,
+                        )
+                        continue
                     # 不支持 reasoning_effort 的兼容网关通常返回 400/404/422；
                     # 移除该可选参数后重试一次，保留对其他 OpenAI 兼容服务的支持。
                     if (
@@ -1717,6 +1797,12 @@ async def _stream_llm_with_retry(
                         data: dict[str, Any] = json.loads(line)
                     except Exception:
                         continue
+                    # 用量统计块常出现在空 choices 的流末尾（如商汤），必须先于
+                    # choices 判空处理，否则 include_usage 的 usage 会被直接跳过。
+                    if usage_sink is not None:
+                        usage = data.get("usage")
+                        if isinstance(usage, dict):
+                            _accumulate_usage(usage_sink, usage)
                     choices = data.get("choices") or []
                     if not choices:
                         continue  # 部分供应商（如商汤）流末尾有空 choices 的 usage 块

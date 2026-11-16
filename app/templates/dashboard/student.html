@@ -1,23 +1,22 @@
 {% extends "base.html" %}
 
-{% block title %}学生仪表盘 - {{ app_name }}{% endblock %}
+{% block title %}工作台 - {{ app_name }}{% endblock %}
 
 {% block content %}
-{% from "macros/badges.html" import direction_badge, doc_status_badge %}
+{% from "macros/badges.html" import doc_status_badge %}
 
 <section class="content-intro dashboard-intro">
     <div>
-        <p class="content-kicker">STUDENT WORKSPACE</p>
+        <p class="content-kicker">PERSONAL WORKSPACE</p>
         <h1>你好，{{ user.username }}</h1>
-        <p>在这里查看与你的研究方向相关的材料、笔记和下一步工作。</p>
+        <p>这里只汇总你自己的文献、笔记和下一步工作。</p>
     </div>
 </section>
 
 <section class="metric-strip mb-5" aria-label="学习数据概览">
-    <div><strong>{{ doc_count }}</strong><span>方向文献</span><small>{{ completed_docs }} 篇已处理</small></div>
+    <div><strong>{{ doc_count }}</strong><span>我的文献</span><small>{{ completed_docs }} 篇已处理</small></div>
     <div><strong>{{ note_count }}</strong><span>个人笔记</span><small>沉淀阅读与实验想法</small></div>
     <div><strong>{{ bookmark_count }}</strong><span>收藏论文</span><small>待读与精读清单</small></div>
-    <div><strong>{{ resource_count }}</strong><span>共享资料</span><small>教师发布的内容</small></div>
 </section>
 
 <div class="row g-5">
@@ -25,9 +24,9 @@
         <section class="workspace-section">
             <div class="section-heading"><div><p class="section-label">工作入口</p><h2>从这里继续</h2></div></div>
             <nav class="workspace-list">
-                <a href="/chat" class=""><i class="bi bi-chat-dots"></i><span><strong>智能问答</strong><small>围绕当前方向的材料继续提问与梳理问题。</small></span><i class="bi bi-arrow-right"></i></a>
-                <a href="/wiki"><i class="bi bi-book"></i><span><strong>知识库 Wiki</strong><small>从摘要、实体和主题回看知识结构。</small></span><i class="bi bi-arrow-right"></i></a>
-                <a href="/documents"><i class="bi bi-journal-text"></i><span><strong>文献资料</strong><small>浏览同方向材料，查看解析状态和内容。</small></span><i class="bi bi-arrow-right"></i></a>
+                <a href="/chat" class=""><i class="bi bi-chat-dots"></i><span><strong>智能问答</strong><small>围绕你的文献继续提问与梳理问题。</small></span><i class="bi bi-arrow-right"></i></a>
+                <a href="/wiki"><i class="bi bi-book"></i><span><strong>知识卡片</strong><small>回看你从笔记和对话里保存的结论。</small></span><i class="bi bi-arrow-right"></i></a>
+                <a href="/documents"><i class="bi bi-journal-text"></i><span><strong>文献资料</strong><small>浏览你的文献，查看解析状态和内容。</small></span><i class="bi bi-arrow-right"></i></a>
                 <a href="/notes"><i class="bi bi-pencil-square"></i><span><strong>我的笔记</strong><small>整理阅读结论、实验想法与论文复盘。</small></span><i class="bi bi-arrow-right"></i></a>
                 <a href="/search"><i class="bi bi-search"></i><span><strong>学术搜索</strong><small>从公开学术数据库补充新的研究材料。</small></span><i class="bi bi-arrow-right"></i></a>
                 <a href="/documents/upload"><i class="bi bi-upload"></i><span><strong>上传文献</strong><small>导入 PDF、DOCX 或 TXT，纳入知识库流程。</small></span><i class="bi bi-arrow-right"></i></a>
@@ -38,8 +37,8 @@
         <section class="activity-panel">
             <p class="section-label">建议流程</p>
             <ol>
-                <li><strong>补充材料</strong><span>上传或查找与你的方向相关的文献。</span></li>
-                <li><strong>整理线索</strong><span>通过 Wiki 查看主题、概念和关联内容。</span></li>
+                <li><strong>补充材料</strong><span>上传或查找你需要的文献。</span></li>
+                <li><strong>整理线索</strong><span>把值得保留的结论存成知识卡片，方便之后检索。</span></li>
                 <li><strong>留下结论</strong><span>把有价值的问题和判断写进笔记。</span></li>
             </ol>
         </section>

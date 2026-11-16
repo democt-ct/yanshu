@@ -16,6 +16,12 @@ class WikiPage(BaseModel):
 
     __tablename__ = "wiki_pages"
 
+    # 个人知识库归属：Wiki 页按 owner 隔离；历史页可为 NULL（迁移回填后可清理）
+    user_id = Column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
     document_id = Column(
         ForeignKey("documents.id", ondelete="SET NULL"),
         nullable=True,
@@ -41,4 +47,8 @@ class WikiPage(BaseModel):
 
     document = relationship("Document", backref="wiki_pages")
 
-    __table_args__ = (UniqueConstraint("page_type", "slug", name="uix_wiki_page_type_slug"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "page_type", "slug", name="uix_wiki_page_user_type_slug"
+        ),
+    )

@@ -1,5 +1,19 @@
 # 项目修改日志
 
+## 2026-11-16 AI 问答 P0 加固：精排可见、停止生效、观测补全、工作模式护栏
+
+用户反馈"当前的 AI 问答仍有许多不足"。只读诊断（167 条 qa_runs + 当天日志 + 接口实测）定位到四个系统性问题，本轮全部落地：
+
+- **P0-1 精排静默失效治理**：实测 SiliconFlow `/v1/rerank` 返回 **402 余额不足**，而 `rerank_service` 只打一行 WARNING 后按原序返回——这是文档实测最大质量杠杆（MRR 0.628→0.767）却无人知晓。现改为：① 401/402/403 硬失败立即进入 `RAG_RERANK_HARD_COOLDOWN_S`(600s) 冷却，超时/网络/429/5xx 连续 3 次进 `RAG_RERANK_TRANSIENT_COOLDOWN_S`(60s)；② 冷却期内不再发外部请求，走新增的本地兜底重排（仅对含英文缩写/型号/数字的查询按词面加权，纯自然语言保持原序）；③ 失败写 `retrieval_status["rerank_degraded"]`，最终落 `qa_runs.retrieval_degraded` 并在回答前给"精排降级说明"；④ 新增 `GET /health/ai` 输出精排健康快照（state/连续失败/最后错误/冷却剩余，不含密钥）。
+- **P0-3 停止按钮真的停**：根因是 `set_stop()` 在 Redis 可用时只写 Redis、不置本地事件，且 `register()` 给 StopSignal 新建的 Event 与内存表里的不是同一个对象；Agent 循环只看同步 `is_set()` → 永远 False。现改为 register 复用同一 Event、set_stop 双写 Redis+本地事件、Redis key 过期/异常回退内存、归属校验保留；SSE 收尾统一 unregister（Agent 分支此前泄漏内存事件）。
+- **P0-4 质量数据补全**：`_finalize_qa_run` 把 `tokens` 映射进 `prompt_tokens/completion_tokens`（此前该键被 filter 当非表字段静默丢弃，全库恒空）；Agent 路径补记 `first_token_ms`、按工具结果去重回算 `chunks/wiki/web_papers_count`、`generate_ms` 改用新增的 `result.llm_ms`（LLM 墙钟），不再把整段 Agent 墙钟误记成"生成"；快速问答给流式请求加 `stream_options.include_usage` 并解析 usage（网关 400/422 自动去掉重试），实测 MiniMax 接受。
+- **P0-2 工作模式护栏**：① 无历史/无挂载文献时，孤立英文/型号 token（如「nh1」）或无上下文指代词先发 `[CLARIFY]` 请用户补来源（新增 `agent_preflight.py`，纯函数）；② 连续 `AGENT_NO_PROGRESS_LIMIT`(2) 轮检索结果全 0 且无其它证据 → 收走 search_knowledge/search_web_papers 并提示基于已有信息作答；③ 聊天页工作模式墙钟预算 300→`AGENT_CHAT_BUDGET_S`(120s)，评测/API 仍 300s；总结预留改为 `min(AGENT_SUMMARY_RESERVE_S, 预算*35%)`（300→75s、120→42s），避免 120s 任务第 45 秒就被收走工具；④ 主循环/收尾 LLM 单次超时不超过剩余预算；⑤ 预算强停时回答末尾提示"可发「继续」"。
+- **配置**：新增 `RAG_RERANK_TRANSIENT_COOLDOWN_S`、`RAG_RERANK_HARD_COOLDOWN_S`、`RAG_LOCAL_RERANK_ENABLED`、`AGENT_CHAT_BUDGET_S`、`AGENT_SUMMARY_RESERVE_S`、`AGENT_NO_PROGRESS_LIMIT`（已写入 `.env.example`，均有默认值，不配也生效）。
+- **验证**：全量 pytest **1062 passed / 1 skipped**；改动文件 ruff 全过（`tests/test_search.py` 仍有一处他人未提交改动引入的 SIM117，未触碰）；容器内验收脚本 **22/22 通过**——澄清门 0.23s 返回 [CLARIFY] 且不启工具；Agent 单问 token=3091/107、first_token=3405ms、状态 completed；快速问答 token=153/62、first_token=1406ms；流式中途停止 0.2s 收尾、qa_runs=stopped、中断消息落库；精排 402 后进入 600s 冷却、本地仍命中 6 条、错误快照含 402 不含密钥；浏览器冒烟 **8/8（28s）**。
+- **运维（本机，2026-11-16）**：验收期间发现 MiniMax 返回 402「Token Plan 用量上限」，本机 `.env` 的 LLM 已临时切到商汤聚合通道 **GLM-5.3**（`RAG_REASONING_EFFORT=low`，实测首字 ~0.9s、工具调用正常），原 MiniMax 三行保留在 `.env` 注释里，充值后按注释切回即可；视觉模型仍指向 MiniMax，额度恢复前看图/`analyze_image` 不可用。SiliconFlow 精排同样欠费（402），当前走本地兜底，恢复额度后应重跑检索评测对照。
+- **评测基线（8-05 以来第一次重跑）**：golden_seed 15 题、top_k=8/每篇 5 块、rerank 降级状态：with_wiki 分块 MRR 0.5069 / NDCG 0.2954 / Recall 0.3056 / 文档召回 0.8 / 覆盖率 0.3111，without_wiki 分块 MRR 0.5069 / NDCG 0.3408 / Recall 0.3889。对比文档记载的 rerank 开启基线（MRR 0.767）可量化"精排欠费"损失，恢复有效 key 后应重跑对照。
+- **遗留**：①精排真实质量恢复仍需有效 key/额度（本地词面兜底不等于交叉编码器）；②Agent 工具层暂未透出 rerank 降级状态，Agent 运行暂不记 `retrieval_degraded`；③多 worker/多副本部署时停止轮询需改 `await check()`（当前单进程已生效）；④前端 P1/P2 问题（引用与正文脱节、洞察页 SSE 换行丢内容、代码块复制失效等）不在本轮范围。
+
 ## 2026-11-16 fix：轨迹固定在回答上方 + 执行中默认展开
 
 - **用户反馈**：轨迹位置"又变了"——执行中在答案上方，收尾跳到答案下方；且执行中步骤默认收起，看不到 AI 在干什么。
@@ -3374,3 +3388,27 @@ pytest
 - **界面**：删除注册/个人资料/文献列表/文献详情/上传页/搜索页/顶刊页/仪表盘/顶栏的方向选择与徽章（9 处模板）；上传页去掉“共享/个人”选择，一律个人知识库。
 - **后端**：注册不再收方向；资料更新端点改为兼容跳转；文献列表只按本人查询；`visibility_gate_clause` 改为仅本人（共享池停用）；文献入库跳过方向审核；搜索不再按方向过滤来源，PubMed 默认关闭；意图分析不再传方向；快捷问题走 general 池。
 - **验证**：全量 **951 passed / 1 skipped**，ruff 全过；GUI 冒烟 5 个页面均无“研究方向”入口、无 JS 报错。测试断言同步更新（可见性仅本人、PubMed 默认关）。
+
+---
+
+## 2026-11-16 个人知识库收尾：跨用户泄露修复 + Wiki 个人归属 + 知识包分享
+
+用户拍板：只做个人库；分享改为“打包导出/导入”，不做同领域实时可见；领域用系统自动画像。
+
+- **跨用户泄露**：聊天 `document_ids` 在显式指定文档时跳过 owner 过滤，任何登录用户可用他人文献 ID 读出分块正文；检索层向量/关键词两条路径补 `Document.user_id` 过滤，会话创建与“消息沉淀到 Wiki”只接受本人文献 ID。
+- **Wiki 改个人归属**：`wiki_pages` 新增 `user_id`（迁移 `e5f6a7b8c9d0`，按来源文档回填 9 页）；唯一键改 `(user_id,page_type,slug)`；列表/详情/编辑/复核/检索都按 owner；`rebuild_wiki_links` 按用户重建，避免同名页跨用户互链；所有非临时文献解析后都生成 Wiki（不再要求 shared/过审）。旧的无来源 entity/topic 页保持 NULL，不再展示/检索；可对本人文献跑 `rebuild_wiki_all` 重建。
+- **工作台**：去掉“无方向强制跳资料页”，统计与最近文献只查本人；上传不再回退 object_detection（`create_document_record` 与 ORM 默认均为 personal/None）。
+- **洞察流**：token 改 JSON 编码，修复换行被 EventSource 截断；新增含换行 token 回归测试。
+- **Celery**：`purge_pipeline_history`、推荐富化、期刊 Feed 改每任务独立 NullPool engine + 同一事件循环 dispose；`extract_kg` 的 dispose 移回同一 loop，修 “Event loop is closed / attached to a different loop”。
+- **知识包**：`/documents/export`（全部/单篇）导出 zip（manifest + 原文 + analysis 页，sha256/大小校验）；`/documents/import` 导入本人库、重新解析、重复跳过；防目录穿越与压缩炸弹；文献列表新增“打包导出 / 导入知识包 / 打包分享”入口。
+- **验证**：全量 **1070 passed / 1 skipped**，ruff 全过；迁移到 `e5f6a7b8c9d0`；浏览器冒烟 **8/8**（修了 s6 因 Q&A 缓存导致的误报，prompt 加时间后缀）；新页面 `/documents`、`/documents/import`、`/wiki`、`/dashboard` 均 200 且无 JS 报错。
+
+### 知识卡片模式：退役自动 Wiki（同日，用户拍板）
+
+用户反馈“Wiki 是不是没有用”，拍板只保留个人知识卡片：
+
+- **停止自动生成**：文献解析后不再自动跑 Wiki（不再生成 source/entity/topic/index/log 页），省掉每篇一次 LLM 分析。
+- **检索收口**：问答只读用户主动保存的 `analysis` 知识卡片；自动 source 摘要不再参与。
+- **界面改名**：导航、工作台、首页、聊天与笔记入口统一改为“知识卡片”；列表/详情只展示 analysis 卡片。
+- **旧数据**：历史 source/entity/topic 页保留但不展示、不检索；手动 regenerate 任务保留为内部遗留入口。
+- **验证**：ruff 全过；全量 **1070 passed / 1 skipped**；浏览器检查 `/wiki`、`/wiki/pages`（空态）、`/chat` 侧栏、`/documents` 导入导出入口，无 JS 报错。

@@ -57,15 +57,14 @@ class Document(BaseModel):
         nullable=True,
         index=True,
     )
-    # 可见性：shared=方向共享池（需过方向审核），personal=仅本人可见可用
+    # 可见性：纯个人知识库默认 personal；shared 仅保留历史字段兼容。
     visibility = Column(
         String(20),
         nullable=False,
-        default="shared",
+        default="personal",
         index=True,
     )
-    # 方向审核状态：auto_approved/pending/rejected/confirmed（本人强制确认）；
-    # NULL 表示无需审核（个人文档）。共享检索只放行 auto_approved/confirmed。
+    # 方向审核状态：历史字段。个人文档不再审核，保持 NULL。
     review_status = Column(String(20), nullable=True)
     review_reason = Column(Text, nullable=True)
     reviewed_at = Column(DateTime(timezone=True), nullable=True)

@@ -201,7 +201,9 @@ async def s_agent_stream(p):
         Object.assign(ES, Orig);
         window.EventSource = ES;
     }""")
-    await p.fill("#query", "用一句话介绍目标检测是什么，不要检索")
+    # 唯一后缀避开 Q&A 缓存：缓存命中会在 20ms 内回放完 18 帧，
+    # 测不到“真流式”，会误报失败（2026-11-16 实测）。
+    await p.fill("#query", f"用一句话介绍目标检测是什么，不要检索（{int(time.time())}）")
     await p.click("#send-btn")
     await wait_ready(p, 180_000)
     await p.wait_for_timeout(600)

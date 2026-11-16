@@ -29,10 +29,17 @@ class StopSignal:
     都访问 Redis；Redis 不可用时回退到内存事件表。
     """
 
-    def __init__(self, request_id: str, redis: Redis | None):
+    def __init__(
+        self,
+        request_id: str,
+        redis: Redis | None,
+        event: asyncio.Event | None = None,
+    ):
         self.request_id = request_id
         self._redis = redis
-        self._event = asyncio.Event()
+        # register() 会传入 _memory_events 里登记的同一个 Event：set_stop() 的
+        # 内存置位与流式循环的 is_set() 必须观察同一对象，否则同进程停止不生效。
+        self._event = event if event is not None else asyncio.Event()
         self._last_check = 0.0
         self._stopped = False
 
@@ -110,10 +117,12 @@ class StopSignalService:
     ) -> StopSignal:
         """注册一个停止信号，返回可用于流式循环检查的 StopSignal。"""
         redis = await self._get_redis()
-        signal = StopSignal(request_id, redis)
 
-        # 无论 Redis 是否可用，都向内存表注册，确保单机/Redis 故障时仍能停止
-        _register_memory_stop_event(request_id, conversation_id, user_id)
+        # 无论 Redis 是否可用，都向内存表注册，确保单机/Redis 故障时仍能停止。
+        # 返回的 StopSignal 必须复用这里登记的同一个 Event，否则 set_stop() 置位
+        # 的内存事件与 is_set() 观察的事件是两个对象，同进程停止永远不会生效。
+        event = _register_memory_stop_event(request_id, conversation_id, user_id)
+        signal = StopSignal(request_id, redis, event)
 
         if redis is not None:
             try:
@@ -136,36 +145,54 @@ class StopSignalService:
     async def set_stop(
         self, request_id: str, conversation_id: UUID, user_id: UUID
     ) -> bool:
-        """触发指定请求 ID 的停止信号，仅当归属匹配时才生效。"""
+        """触发指定请求 ID 的停止信号，仅当归属匹配时才生效。
+
+        Redis key 存在且归属匹配时以 Redis 为准，同时置位本地内存事件，保证
+        同进程的 is_set() 立即为 True；key 不存在（含 TTL 过期）或 Redis 异常
+        时回退到内存事件表，内存归属校验通过同样生效。归属不匹配一律拒绝。
+        """
         redis = await self._get_redis()
         if redis is not None:
+            key = f"chat:stop:{request_id}"
             try:
-                key = f"chat:stop:{request_id}"
                 raw = await redis.get(key)
-                if not raw:
-                    return False
-                data = json.loads(raw)
-                if (
-                    data.get("conversation_id") != str(conversation_id)
-                    or data.get("user_id") != str(user_id)
-                ):
-                    logger.warning(
-                        "拒绝越权停止请求: request_id=%s 不属于 conversation=%s user=%s",
-                        request_id,
-                        conversation_id,
-                        user_id,
-                    )
-                    return False
-                data["stopped"] = True
-                await redis.setex(
-                    key,
-                    STOP_KEY_TTL,
-                    json.dumps(data, ensure_ascii=False),
-                )
-                return True
             except Exception as exc:
-                logger.warning("设置 Redis 停止信号失败: %s", exc)
-                return False
+                logger.warning("读取 Redis 停止信号失败，回退到内存: %s", exc)
+                raw = None
+
+            if raw:
+                data = _parse_redis_stop_payload(raw)
+                if isinstance(data, dict):
+                    if (
+                        data.get("conversation_id") != str(conversation_id)
+                        or data.get("user_id") != str(user_id)
+                    ):
+                        logger.warning(
+                            "拒绝越权停止请求: request_id=%s 不属于 conversation=%s user=%s",
+                            request_id,
+                            conversation_id,
+                            user_id,
+                        )
+                        return False
+                    data["stopped"] = True
+                    try:
+                        await redis.setex(
+                            key,
+                            STOP_KEY_TTL,
+                            json.dumps(data, ensure_ascii=False),
+                        )
+                    except Exception as exc:
+                        logger.warning("设置 Redis 停止信号失败，回退到内存: %s", exc)
+                        return _set_memory_stop_event(request_id, conversation_id, user_id)
+                    # Redis 已记录：同步置位本地事件（若已登记），流式循环的
+                    # is_set() 不必等下一轮 check() 轮询 Redis。
+                    _set_memory_stop_event(request_id, conversation_id, user_id)
+                    return True
+                logger.warning(
+                    "Redis 停止信号 payload 无法解析，回退到内存: request_id=%s",
+                    request_id,
+                )
+            # key 不存在/已过期（或 Redis 异常）→ 回退内存事件表，内存同样校验归属
         return _set_memory_stop_event(request_id, conversation_id, user_id)
 
     async def unregister(self, request_id: str) -> None:
@@ -194,6 +221,16 @@ def _is_redis_stop_payload_stopped(raw: str | bytes) -> bool:
     if isinstance(data, dict):
         return data.get("stopped") is True
     return data is True
+
+
+def _parse_redis_stop_payload(raw: str | bytes) -> object | None:
+    """解析 Redis 停止 payload；无法解析时返回 None（调用方按异常回退内存）。"""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="ignore")
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
 
 
 def _register_memory_stop_event(

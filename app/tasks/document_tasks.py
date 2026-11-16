@@ -144,19 +144,9 @@ async def _process_document_async(document_id: str) -> dict:
                     except Exception:
                         logger.warning("知识图谱抽取入队失败: %s", document_id, exc_info=True)
 
-                # Wiki 是方向共享资产：只有已过审的共享文档才生成 wiki
-                if document.visibility == "shared" and document.review_status in (
-                    "auto_approved",
-                    "confirmed",
-                ):
-                    try:
-                        parsed = parse_document(Path(document.file_path), document.file_type)
-                        await wiki_service.ingest_document(
-                            db, document, sanitize_control_chars(parsed.text)
-                        )
-                    except Exception:
-                        logger.exception("Wiki 消化失败: %s", document_id)
-                        # wiki 失败不影响主流程
+                # 知识卡片模式：不再为每篇文献自动生成 Wiki 页。
+                # 只保留用户主动“笔记/对话 → 知识卡片”（analysis 页），
+                # 避免每篇文献多跑一次 LLM 和一堆没人看的实体/主题页。
 
                 return {
                     "document_id": document_id,
@@ -204,7 +194,9 @@ def regenerate_wiki(self, document_id: str) -> dict:
                 if document is None:
                     raise ValueError(f"文献不存在: {document_id}")
                 parsed = parse_document(Path(document.file_path), document.file_type)
-                pages = await wiki_service.ingest_document(db, document, parsed.text)
+                pages = await wiki_service.ingest_document(
+                    db, document, sanitize_control_chars(parsed.text)
+                )
                 return {
                     "document_id": document_id,
                     "wiki_pages_count": len(pages),

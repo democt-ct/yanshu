@@ -1,39 +1,27 @@
 {% extends "base.html" %}
 
-{% block title %}知识库 Wiki - {{ app_name }}{% endblock %}
+{% block title %}知识卡片 - {{ app_name }}{% endblock %}
 
 {% block content %}
-{% from "macros/badges.html" import direction_badge %}
 
 <section class="content-intro wiki-intro">
     <div>
-        <p class="content-kicker">KNOWLEDGE BASE</p>
-        <h1>知识库 Wiki</h1>
-        <p>从已上传的文献中沉淀摘要、实体与主题。这里更适合回看研究脉络，而不是重复阅读原始材料。</p>
+        <p class="content-kicker">KNOWLEDGE CARDS</p>
+        <h1>知识卡片</h1>
+        <p>把笔记、精读结论和对话里值得留下的内容存成卡片；问答时会优先参考你的卡片。</p>
     </div>
     <div class="content-context">
-        <span>当前研究方向</span>
-        {% if user.research_direction %}
-        {{ direction_badge(user.research_direction, show_icon=True) }}
-        {% else %}
-        <a href="/auth/profile">尚未设置</a>
-        {% endif %}
+        <span>个人知识</span>
+        <span class="badge bg-light text-dark border">只看你自己的卡片</span>
     </div>
 </section>
 
 <form method="get" action="/wiki/pages" class="wiki-query mb-5">
     <div class="row g-2 align-items-end">
-        <div class="col-md-4">
-            <label for="wiki-direction" class="form-label">研究方向</label>
-            <select id="wiki-direction" name="direction" class="form-select">
-                {% for value, label in directions.items() %}
-                <option value="{{ value }}" {% if value == user.research_direction %}selected{% endif %}>{{ label }}</option>
-                {% endfor %}
-            </select>
-        </div>
-        <div class="col-md-6">
-            <label for="wiki-query" class="form-label">检索知识</label>
-            <input id="wiki-query" type="text" name="q" class="form-control" placeholder="搜索主题、模型、方法或概念">
+        <div class="col-md-10">
+            <label for="wiki-query" class="form-label">检索卡片</label>
+            <input id="wiki-query" type="text" name="q" class="form-control"
+                   placeholder="搜索标题或内容，例如：损失函数、数据集、实验结论">
         </div>
         <div class="col-md-2 d-grid">
             <button type="submit" class="btn btn-primary">查看结果</button>
@@ -41,32 +29,27 @@
     </div>
 </form>
 
-<section class="wiki-directory mb-5" aria-label="Wiki 分类目录">
-    <div class="section-label">浏览方式</div>
-    <a href="/wiki/pages?page_type=source">
-        <i class="bi bi-file-earmark-text"></i>
-        <span><strong>文献摘要</strong><small>快速回看每篇材料的核心结论</small></span>
+<section class="wiki-directory mb-5" aria-label="知识卡片入口">
+    <div class="section-label">怎么用</div>
+    <a href="/notes">
+        <i class="bi bi-pencil-square"></i>
+        <span><strong>从笔记保存</strong><small>在笔记页把值得留下的结论存成卡片</small></span>
         <i class="bi bi-arrow-up-right"></i>
     </a>
-    <a href="/wiki/pages?page_type=entity">
-        <i class="bi bi-tag"></i>
-        <span><strong>实体索引</strong><small>人物、模型、数据集与关键概念</small></span>
-        <i class="bi bi-arrow-up-right"></i>
-    </a>
-    <a href="/wiki/pages?page_type=topic">
-        <i class="bi bi-diagram-3"></i>
-        <span><strong>研究主题</strong><small>从分散文献中整理出的主题脉络</small></span>
+    <a href="/chat">
+        <i class="bi bi-chat-dots"></i>
+        <span><strong>从对话沉淀</strong><small>把问答里值得保留的回答保存为卡片</small></span>
         <i class="bi bi-arrow-up-right"></i>
     </a>
     <a href="/wiki/pages">
-        <i class="bi bi-list-ul"></i>
-        <span><strong>全部页面</strong><small>按更新时间和类型浏览整个索引</small></span>
+        <i class="bi bi-collection"></i>
+        <span><strong>全部卡片</strong><small>按更新时间浏览和检索</small></span>
         <i class="bi bi-arrow-up-right"></i>
     </a>
 </section>
 
 <aside class="knowledge-note">
     <i class="bi bi-info-circle"></i>
-    <p><strong>更新方式：</strong>上传文献后，系统会自动维护摘要、实体和主题索引；教师也可以在文献详情中重新生成 Wiki 内容。</p>
+    <p><strong>说明：</strong>系统不再为每篇文献自动生成摘要、实体和主题页；这里只保留你主动保存的知识卡片。</p>
 </aside>
 {% endblock %}

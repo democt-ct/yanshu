@@ -1,5 +1,6 @@
 """RAG 服务单元测试（无需数据库）."""
 
+import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -713,7 +714,9 @@ class TestDegradedRetrieval:
         ) as mock_rerank, patches["settings"], patches["embed"], patches["vector"], patches[
             "keyword"
         ], patches["wiki"], patches["web"]:
-            mock_rerank.side_effect = lambda q, chunks, top_n=None: chunks[:top_n]
+            mock_rerank.side_effect = (
+                lambda q, chunks, top_n=None, **kwargs: chunks[:top_n]
+            )
             local_items, _ = await retrieve_context(
                 AsyncMock(),
                 query="LGP-DETR 指标",
@@ -1038,6 +1041,120 @@ class TestStreamLlmWithRetry:
                 pass
 
         assert call_count == 3
+
+
+class TestStreamUsageCollection:
+    """快速问答流式用量采集（stream_options.include_usage）。"""
+
+    @staticmethod
+    def _fake_client(usage_payload: dict | None = None):
+        """构造假的流式客户端；usage_payload 非空时在流末尾回传 usage 块。"""
+        captured: dict = {}
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"回答"}}]}'
+                if usage_payload is not None:
+                    yield "data: " + json.dumps(
+                        {"choices": [], "usage": usage_payload}, ensure_ascii=False
+                    )
+                yield "data: [DONE]"
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            captured["payload"] = kwargs.get("json", {})
+            yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        return captured, fake_client
+
+    @pytest.mark.asyncio
+    async def test_stream_answer_collects_usage_into_validation_out(self):
+        """流末尾 usage 块累加进 sink 并写进 validation_out["tokens"]（即 run_info）。"""
+        captured, fake_client = self._fake_client(
+            {"prompt_tokens": 120, "completion_tokens": 34, "total_tokens": 154}
+        )
+        validation_out: dict = {}
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            mock_settings.llm_api_key = _MOCK_KEY
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_max_tokens = 100
+            tokens = [
+                token
+                async for token in stream_answer(
+                    "问题", [], [], validation_out=validation_out
+                )
+            ]
+
+        assert tokens == ["回答"]
+        assert captured["payload"]["stream_options"] == {"include_usage": True}
+        assert validation_out["tokens"] == {
+            "prompt_tokens": 120,
+            "completion_tokens": 34,
+        }
+
+    @pytest.mark.asyncio
+    async def test_stream_options_unsupported_retries_without_key(self):
+        """网关 400 不支持 stream_options：移除该键重试，保留 reasoning_effort。"""
+        payload = {
+            "model": "m",
+            "messages": [],
+            "stream": True,
+            "reasoning_effort": "medium",
+            "stream_options": {"include_usage": True},
+        }
+        request = httpx.Request("POST", "http://llm.example.com/chat/completions")
+        sent_payloads: list[dict] = []
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"ok"}}]}'
+                yield "data: [DONE]"
+
+        class FakeErrorResponse(FakeResponse):
+            def raise_for_status(self):
+                response = httpx.Response(400, request=request)
+                raise httpx.HTTPStatusError(
+                    "bad request", request=request, response=response
+                )
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            sent_payloads.append(kwargs.get("json", {}))
+            if len(sent_payloads) == 1:
+                yield FakeErrorResponse()
+            else:
+                yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        usage_sink: dict = {}
+        with patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            tokens = [
+                token
+                async for token in _stream_llm_with_retry(
+                    payload, usage_sink=usage_sink
+                )
+            ]
+
+        assert tokens == ["ok"]
+        assert len(sent_payloads) == 2
+        assert "stream_options" not in sent_payloads[1]
+        assert sent_payloads[1]["reasoning_effort"] == "medium"
+        # 网关不支持用量参数时 sink 保持空（不伪造用量）
+        assert usage_sink == {}
 
 
 class TestRetrieveContextFailure:

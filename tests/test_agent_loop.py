@@ -512,6 +512,11 @@ async def test_loop_budget_forces_answer_mode():
             "app.services.agent_tools.retrieve_context",
             new=AsyncMock(return_value=([], [])),
         ),
+        # 新行为下的测试隔离（2026-11-16）：预算预留已改为随总预算缩放
+        # min(75s, max(10s, budget*35%))，61s 预算不再用固定 75s 阈值收工具。
+        # 本用例只验证"预算见底→收工具→收尾作答"旧路径，因此把预留函数打桩
+        # 回 75s；缩放公式本身由 tests/test_agent_loop_guards.py 覆盖。
+        patch("app.services.agent_loop._summary_reserve_s", return_value=75.0),
     ):
         # 预算 61s：第一轮耗时 1.05s 后剩余 59.95s ≤ 75s 阈值 → 第二轮收走工具
         result = await run_agent_loop(
@@ -795,6 +800,11 @@ async def test_loop_detects_repeated_calls_and_disables_tool():
     with (
         patch("app.services.agent_loop.chat_complete", new=fake_chat),
         patch("app.services.agent_tools.retrieve_context", new=AsyncMock(side_effect=fake_retrieve)),
+        # 新行为下的测试隔离（2026-11-16）：本轮前两次检索均为 0 结果，零结果
+        # 熔断会在第 2 轮末停用检索工具，与本用例要验证的"同参数第 3 次调用被
+        # 循环检测拦截"冲突。置空检索工具集合，让本用例只测循环检测；熔断逻辑
+        # 由 tests/test_agent_loop_guards.py 覆盖。
+        patch("app.services.agent_loop.RETRIEVAL_TOOLS", new=frozenset()),
     ):
         result = await run_agent_loop(
             ctx, system_prompt="s", user_message="q",

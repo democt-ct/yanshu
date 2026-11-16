@@ -3,10 +3,12 @@
 import logging
 import re
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +17,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.document_chunk import DocumentChunk
 from app.models.user import User
-from app.services import document_service
+from app.services import document_service, knowledge_package_service
 from app.services.document_parser import DocumentParseError, extract_paper_metadata
 from app.services.upload_service import UploadValidationError, get_file_extension, save_upload_file
 from app.tasks.document_tasks import process_document
@@ -104,6 +106,8 @@ async def list_documents_page(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     direction: str | None = None,  # 兼容旧链接，已忽略
+    imported: int = 0,
+    skipped: int = 0,
 ) -> HTMLResponse:
     """文献列表页：纯个人知识库（只显示本人文献）。"""
     documents = await document_service.list_documents(
@@ -115,6 +119,8 @@ async def list_documents_page(
         {
             "documents": documents,
             "user": current_user,
+            "imported": imported,
+            "skipped": skipped,
         },
     )
 
@@ -142,7 +148,7 @@ async def upload_document(
 ) -> RedirectResponse:
     """处理文献上传。
 
-    共享文献库仅接受 PDF 论文；docx/txt 等只能进个人库（服务端强制）。
+    纯个人知识库：所有上传只进本人文献库，不再有共享池。
     """
     # 修复中文编码问题
     description = _fix_encoding(description) if description else None
@@ -222,6 +228,89 @@ async def upload_document(
     process_document.delay(str(document.id))
 
     return RedirectResponse(url="/documents", status_code=status.HTTP_302_FOUND)
+
+
+@router.get("/export")
+async def export_knowledge_package(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """把本人全部文献打包成可导入的知识包（zip）。"""
+    try:
+        data = await knowledge_package_service.export_package(db, current_user.id)
+    except knowledge_package_service.KnowledgePackageError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    filename = f"knowledge-package-{datetime.now(UTC).date().isoformat()}.zip"
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/export/{document_id}")
+async def export_single_document(
+    document_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """把单篇本人文献打包成知识包。"""
+    try:
+        data = await knowledge_package_service.export_package(
+            db, current_user.id, document_ids=[document_id]
+        )
+    except knowledge_package_service.KnowledgePackageError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    filename = f"knowledge-package-{document_id}.zip"
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/import", response_class=HTMLResponse)
+async def import_page(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> HTMLResponse:
+    """知识包导入页。"""
+    return templates.TemplateResponse(
+        request,
+        "documents/import.html",
+        {"user": current_user},
+    )
+
+
+@router.post("/import")
+async def import_knowledge_package(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    file: UploadFile = File(...),
+) -> Response:
+    """导入别人分享的知识包；文献重新解析，只进本人库。"""
+    data = await file.read(settings.max_upload_size_bytes + 1)
+    if len(data) > settings.max_upload_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="知识包超过大小限制",
+        )
+    try:
+        result = await knowledge_package_service.import_package(
+            db, current_user.id, data
+        )
+    except knowledge_package_service.KnowledgePackageError as exc:
+        return templates.TemplateResponse(
+            request,
+            "documents/import.html",
+            {"user": current_user, "error": str(exc)},
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return RedirectResponse(
+        url=f"/documents?imported={result['documents']}&skipped={result['skipped']}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
 
 
 @router.get("/{document_id}", response_class=HTMLResponse)
@@ -434,56 +523,6 @@ async def serve_document_file(
         media_type=media_types.get(document.file_type, "application/octet-stream"),
         filename=document.file_name,
     )
-
-
-@router.post("/{document_id}/confirm-direction")
-async def confirm_document_direction(
-    request: Request,
-    document_id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> RedirectResponse:
-    """本人强制确认共享：自动审核判定方向存疑的文档，由上传者确认后进入共享池。
-
-    仅文档所有者可操作；确认后 review_status='confirmed' 并留痕时间，
-    之后参与方向共享检索。wiki 不补生成（已知限制）。
-    """
-    try:
-        doc_id = uuid.UUID(document_id)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="无效的文献 ID",
-        ) from exc
-
-    document = await document_service.get_document_by_id(db, doc_id)
-    if document is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="文献不存在",
-        )
-    if document.user_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="只有上传者本人可以确认共享",
-        )
-    if document.visibility != "shared" or document.review_status not in (
-        "pending",
-        "rejected",
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="该文献无需确认",
-        )
-
-    from datetime import UTC, datetime
-
-    document.review_status = "confirmed"
-    document.reviewed_at = datetime.now(UTC)
-    document.review_reason = (document.review_reason or "") + "（上传者已确认共享）"
-    await db.commit()
-
-    return RedirectResponse(url="/documents", status_code=status.HTTP_302_FOUND)
 
 
 @router.delete("/{document_id}", response_class=HTMLResponse)

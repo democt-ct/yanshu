@@ -34,16 +34,16 @@ async def create_document_record(
     file_name: str,
     file_size: int,
     file_type: str,
-    research_direction: str = "object_detection",
+    research_direction: str | None = None,
     is_temporary: bool = False,
     conversation_id: UUID | None = None,
-    visibility: str = "shared",
+    visibility: str = "personal",
 ) -> Document:
     """创建文献数据库记录。
 
     is_temporary=True 时为 AI 问答区上传的临时文档，绑定到 conversation_id，
     不进入文献库列表、不参与全局检索，随对话删除而清理。
-    visibility='shared' 进方向共享池（需过方向审核），'personal' 仅本人可见。
+    visibility 仅保留字段兼容：共享池已停用，默认 'personal'（仅本人可见）。
     """
     document = Document(
         user_id=user_id,
@@ -135,7 +135,7 @@ async def list_documents(
     """查询文献列表，按创建时间倒序。
 
     默认排除临时文档（问答区上传、仅绑定单次对话），使其不出现在文献库列表中。
-    提供 viewer_user_id 时应用可见性闸门：方向共享池（已过审）+ 本人全部文档，
+    提供 viewer_user_id 时应用可见性闸门：仅本人文档（共享池已停用），
     并预加载上传者信息用于溯源展示。
     """
     stmt = select(Document).order_by(Document.created_at.desc())

@@ -4,12 +4,19 @@
 
 {% block page_header %}
 {% from "macros/ui.html" import page_header %}
-{{ page_header('文献管理', [('文献管理', '/documents')], '<a href="/documents/upload" class="btn btn-primary"><i class="bi bi-cloud-upload me-2"></i>上传文献</a>') }}
+{{ page_header('文献管理', [('文献管理', '/documents')], '<a href="/documents/import" class="btn btn-outline-secondary me-2"><i class="bi bi-box-arrow-in-down me-2"></i>导入知识包</a><a href="/documents/export" class="btn btn-outline-secondary me-2"><i class="bi bi-box-arrow-up me-2"></i>打包导出</a><a href="/documents/upload" class="btn btn-primary"><i class="bi bi-cloud-upload me-2"></i>上传文献</a>') }}
 {% endblock %}
 
 {% block content %}
 {% from "macros/badges.html" import direction_badge, doc_status_badge %}
 {% from "macros/ui.html" import empty_state, icon %}
+
+{% if imported or skipped %}
+<div class="alert alert-success">
+    <i class="bi bi-check-circle me-2"></i>
+    知识包导入完成：新增 {{ imported }} 篇，跳过重复 {{ skipped }} 篇。文献会继续解析并建立索引。
+</div>
+{% endif %}
 
 {% if documents %}
 <div class="row" id="documents-grid">
@@ -29,30 +36,10 @@
                     {% else %}
                     上传者：{{ doc.user.username if doc.user else '未知' }}
                     {% endif %}
-                    {% if doc.visibility == 'personal' %}
-                    <span class="badge bg-secondary ms-1">个人库</span>
-                    {% endif %}
                 </p>
                 <p class="card-text mb-2">
                     {{ direction_badge(doc.research_direction, show_icon=True) }}
                 </p>
-                {% if doc.user_id == user.id and doc.visibility == 'shared' and doc.review_status in ['pending', 'rejected'] %}
-                <div class="alert alert-warning py-2 px-2 small mb-3">
-                    <div class="mb-1">
-                        <i class="bi bi-exclamation-triangle me-1"></i>
-                        {% if doc.review_status == 'rejected' %}方向审核未通过{% else %}方向待确认{% endif %}
-                    </div>
-                    {% if doc.review_reason %}
-                    <div class="text-muted mb-2">{{ doc.review_reason }}</div>
-                    {% endif %}
-                    <form method="post" action="/documents/{{ doc.id }}/confirm-direction"
-                          onsubmit="return confirm('确认该文献属于当前方向并共享给同方向成员？');">
-                        <button type="submit" class="btn btn-warning btn-sm">
-                            <i class="bi bi-check2-circle me-1"></i>确认属于本方向，继续共享
-                        </button>
-                    </form>
-                </div>
-                {% endif %}
                 <p class="card-text mb-3"
                    {% if doc.status == 'processing' %}
                    hx-get="/documents/{{ doc.id }}/status"
@@ -67,6 +54,10 @@
                     <a href="/documents/{{ doc.id }}" class="btn btn-outline-primary btn-sm">
                         {{ icon('eye', size=6) }}
                         查看详情
+                    </a>
+                    <a href="/documents/export/{{ doc.id }}" class="btn btn-outline-secondary btn-sm">
+                        <i class="bi bi-box-arrow-up"></i>
+                        打包分享
                     </a>
                     <button class="btn btn-outline-danger btn-sm"
                             hx-delete="/documents/{{ doc.id }}"

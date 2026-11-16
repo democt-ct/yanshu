@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}导入知识包 - {{ app_name }}{% endblock %}
+
+{% block page_header %}
+{% from "macros/ui.html" import page_header %}
+{{ page_header('导入知识包', [('文献管理', '/documents'), ('导入知识包', '/documents/import')]) }}
+{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-lg-7">
+        <div class="card border-0 shadow-sm">
+            <div class="card-body p-4">
+                <h2 class="fw-bold mb-2">导入别人分享的知识包</h2>
+                <p class="text-muted">
+                    知识包是一个 <code>.zip</code> 文件，里面包含文献原文和整理好的知识卡片。
+                    导入后只进入你自己的个人库，不会影响分享者。
+                </p>
+
+                {% if error %}
+                <div class="alert alert-danger">
+                    <i class="bi bi-exclamation-triangle me-2"></i>{{ error }}
+                </div>
+                {% endif %}
+
+                <form method="post" action="/documents/import" enctype="multipart/form-data">
+                    <label for="package-file" class="form-label">选择知识包</label>
+                    <input id="package-file" type="file" name="file" class="form-control"
+                           accept=".zip,application/zip" required>
+                    <div class="d-flex gap-2 mt-3">
+                        <button type="submit" class="btn btn-primary">
+                            <i class="bi bi-box-arrow-in-down me-2"></i>开始导入
+                        </button>
+                        <a href="/documents" class="btn btn-outline-secondary">返回文献库</a>
+                    </div>
+                </form>
+
+                <hr class="my-4">
+                <p class="small text-muted mb-1">
+                    <i class="bi bi-info-circle me-1"></i>
+                    导入的文献会重新解析、分块并建立索引；同名同大小的文献会自动跳过。
+                </p>
+                <p class="small text-muted mb-0">
+                    如果你要分享自己的内容，在文献列表点“打包导出”或某篇文献的“打包分享”。
+                </p>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

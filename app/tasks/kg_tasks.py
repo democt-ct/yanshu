@@ -42,20 +42,22 @@ def extract_kg(self, document_id: str) -> dict:
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async def _run() -> dict:
-        async with session_factory() as db:
-            document = await document_service.get_document_by_id(db, UUID(document_id))
-            if document is None:
-                return {"ok": False, "error": "document not found"}
-            if document.is_temporary:
-                return {"ok": False, "skipped": "temporary document"}
-            result = await kg_service.extract_document(db, document)
-            logger.info("kg extract document=%s result=%s", document_id, result)
-            return result
+        try:
+            async with session_factory() as db:
+                document = await document_service.get_document_by_id(db, UUID(document_id))
+                if document is None:
+                    return {"ok": False, "error": "document not found"}
+                if document.is_temporary:
+                    return {"ok": False, "skipped": "temporary document"}
+                result = await kg_service.extract_document(db, document)
+                logger.info("kg extract document=%s result=%s", document_id, result)
+                return result
+        finally:
+            # 必须在同一个事件循环里 dispose；另起 asyncio.run 会再次踩跨 loop
+            await engine.dispose()
 
     try:
         return asyncio.run(_run())
     except Exception as exc:  # noqa: BLE001 —— 抽取失败不能影响文档主流程
         logger.exception("kg extract task failed document=%s", document_id)
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-    finally:
-        asyncio.run(engine.dispose())

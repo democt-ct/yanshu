@@ -161,6 +161,20 @@ class Settings(BaseSettings):
     # rerank 服务；不填则回退 EMBEDDING_BASE_URL / EMBEDDING_API_KEY（旧部署兼容）
     rag_rerank_base_url: str | None = Field(default=None, alias="RAG_RERANK_BASE_URL")
     rag_rerank_api_key: str | None = Field(default=None, alias="RAG_RERANK_API_KEY")
+    # 精排故障治理（P0）：连续失败/硬失败后进入冷却期，期间跳过外部调用直接走本地
+    # 兜底，避免每次检索都白发一次必败请求。硬失败（401/402/403 = 密钥或余额问题）
+    # 冷却更久；瞬时失败（超时/5xx/429）冷却更短。
+    rag_rerank_transient_cooldown_s: float = Field(
+        default=60.0, alias="RAG_RERANK_TRANSIENT_COOLDOWN_S"
+    )
+    rag_rerank_hard_cooldown_s: float = Field(
+        default=600.0, alias="RAG_RERANK_HARD_COOLDOWN_S"
+    )
+    # 外部精排不可用时的本地兜底重排：词面匹配（缩写/型号/数字等精确词加权），
+    # 只对含技术 token 的查询生效，避免把自然语言问题排乱。
+    rag_local_rerank_enabled: bool = Field(
+        default=True, alias="RAG_LOCAL_RERANK_ENABLED"
+    )
     # LLM 并发控制：精读上下文重（约普通问答 10 倍 token），单独限更小并发；
     # 信号量满时请求排队等待而非报错，保护 DeepSeek 调用与服务器资源。
     llm_deep_reading_concurrency: int = Field(default=4, alias="LLM_DEEP_READING_CONCURRENCY")
@@ -306,6 +320,14 @@ class Settings(BaseSettings):
     # 安全天花板（正常任务靠墙钟/Token/循环检测止损），不是业务限制。
     agent_max_rounds: int = Field(default=100, alias="AGENT_MAX_ROUNDS")
     agent_total_budget_s: float = Field(default=300.0, alias="AGENT_TOTAL_BUDGET_S")
+    # 工作模式（聊天页交互式）墙钟预算：控制用户最长等待；评测与 /agent/run
+    # 等非交互入口仍使用 agent_total_budget_s。
+    agent_chat_budget_s: float = Field(default=120.0, alias="AGENT_CHAT_BUDGET_S")
+    # 预算见底前为"总结作答"预留的时间上限；实际取 min(该值, 预算*35%)，
+    # 小预算任务自动缩小，避免第一轮就把工具全部收走。
+    agent_summary_reserve_s: float = Field(default=75.0, alias="AGENT_SUMMARY_RESERVE_S")
+    # 连续 N 轮检索均无新证据 → 收走检索工具，要求基于已有信息作答（防"瞎搜 5 分钟"）
+    agent_no_progress_limit: int = Field(default=2, alias="AGENT_NO_PROGRESS_LIMIT")
     # 全循环 prompt+completion 合计上限：到量收工具只许作答，防单次任务烧穿
     agent_total_token_budget: int = Field(
         default=400_000, alias="AGENT_TOTAL_TOKEN_BUDGET"
