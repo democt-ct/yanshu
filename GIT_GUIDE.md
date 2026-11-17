@@ -8,7 +8,7 @@
 
 | 项目 | 值 |
 |------|-----|
-| 远程地址 | `https://github.com/democt-ct/yanzhu.git` |
+| 远程地址 | `https://github.com/democt-ct/yanshu.git` |
 | 默认分支 | `main` |
 | 认证方式 | HTTPS + Git Credential Manager |
 | GitHub 用户 | `democt-ct` |
