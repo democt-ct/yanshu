@@ -930,3 +930,85 @@ async def test_loop_caps_local_knowledge_searches_at_five():
         for m in result.messages
     )
     assert result.stopped_reason == "final_answer"
+
+
+# ---------------------------------------------------------------------------
+# 工具结果摘要（聊天工具卡展开用）
+# ---------------------------------------------------------------------------
+
+
+def test_result_preview_lists_paper_titles():
+    from app.services.agent_loop import _result_preview
+
+    preview = _result_preview(
+        "search_web_papers",
+        {
+            "papers": [
+                {"title": "COCO 综述", "year": 2020},
+                {"title": "VisDrone 论文", "venue": "CVPR"},
+            ]
+        },
+    )
+    assert preview.splitlines() == ["1. COCO 综述（2020）", "2. VisDrone 论文（CVPR）"]
+
+
+def test_result_preview_run_code_keeps_tail_and_exit_code():
+    from app.services.agent_loop import _result_preview
+
+    preview = _result_preview(
+        "run_code",
+        {"exit_code": 0, "stdout": "line1\nline2", "artifacts": [{"filename": "a.pptx"}]},
+    )
+    assert preview.startswith("退出码 0")
+    assert "line2" in preview
+    assert "a.pptx" in preview
+
+
+def test_result_preview_error_and_unknown_shapes():
+    from app.services.agent_loop import _result_preview
+
+    assert _result_preview("run_code", {"error": "超时被终止"}).startswith("失败：")
+    assert _result_preview("search_knowledge", {"matches": []}) == "结果为空（0 条）"
+    read = _result_preview(
+        "read_document",
+        {"title": "小目标检测综述", "full_text": "正文第一段" * 100},
+    )
+    assert read.startswith("小目标检测综述\n正文第一段")
+    fallback = _result_preview("some_tool", {"weird": "x" * 2000})
+    assert fallback.endswith("…")
+    assert len(fallback) <= 701
+
+
+@pytest.mark.asyncio
+async def test_tool_step_carries_result_preview():
+    """循环把结果摘要写进 step，聊天 SSE 才能带出可展开的内容。"""
+    ctx = _ctx()
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        done = sum(1 for m in messages if m.get("role") == "tool")
+        if done:
+            return _llm_message("完成")
+        return _llm_message(
+            calls=[_tool_call("c1", "search_web_papers", {"query": "q", "limit": 2})]
+        )
+
+    from app.services import agent_tools
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch.object(
+            agent_tools,
+            "search_academic",
+            new=AsyncMock(
+                return_value={"papers": [{"title": "论文甲", "year": 2024}], "source_statuses": []}
+            ),
+        ),
+        patch.object(agent_tools, "load_storage_state", new=AsyncMock(return_value=None)),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["search_web_papers"], max_rounds=3,
+        )
+
+    assert result.steps and result.steps[0]["status"] == "ok"
+    assert "论文甲" in result.steps[0]["result_preview"]

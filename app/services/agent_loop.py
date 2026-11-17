@@ -717,7 +717,14 @@ async def run_agent_loop(
             t0 = time.perf_counter()
             if blocked_reason:
                 # 循环检测/单工具超限：不执行、不烧预算，按结构化失败回喂
-                step.update({"status": "failed", "ok": False, "elapsed_ms": 0})
+                step.update(
+                    {
+                        "status": "failed",
+                        "ok": False,
+                        "elapsed_ms": 0,
+                        "result_preview": _clip_text(f"未执行：{blocked_reason}", 400),
+                    }
+                )
                 return call, {"ok": False, "error": blocked_reason}
             spec = TOOL_REGISTRY.get(name)
             deadline = (
@@ -732,12 +739,20 @@ async def run_agent_loop(
                     "status": "ok" if outcome["ok"] else "failed",
                     "ok": outcome["ok"],
                     "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                    "result_preview": _result_preview(name, outcome.get("result")),
                 })
                 return call, outcome
             if before_tool is not None and confirm_tools and name in confirm_tools:
                 allowed = await before_tool(name, arguments, step)
                 if not allowed:
-                    step.update({"status": "failed", "ok": False, "elapsed_ms": 0})
+                    step.update(
+                        {
+                            "status": "failed",
+                            "ok": False,
+                            "elapsed_ms": 0,
+                            "result_preview": "已跳过：你未确认本次执行",
+                        }
+                    )
                     return call, {
                         "ok": False,
                         "error": "用户未确认，本次工具调用已跳过",
@@ -786,6 +801,12 @@ async def run_agent_loop(
                     "status": "ok" if outcome["ok"] else "failed",
                     "ok": outcome["ok"],
                     "elapsed_ms": elapsed_ms,
+                    "result_preview": _result_preview(
+                        name,
+                        outcome.get("result")
+                        if outcome["ok"]
+                        else {"error": outcome.get("error")},
+                    ),
                 }
             )
             return call, outcome
@@ -1021,3 +1042,91 @@ def _result_count(tool_name: str, payload: dict[str, Any]) -> int | None:
     if tool_name == "save_note":
         return 1
     return None
+
+
+# 结果摘要上限：只用于聊天卡片展开，不参与模型上下文，不必太长
+RESULT_PREVIEW_MAX_CHARS = 700
+
+
+def _clip_text(text: str, limit: int) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "…"
+
+
+def _result_preview(tool_name: str, payload: Any) -> str:
+    """把工具结果压成一段可读摘要，供聊天里的工具卡展开查看。
+
+    只做展示（不回喂模型）：列表类工具给前 6 条标题，代码/命令给退出码与
+    输出尾部，网页/文档给正文开头；认不出的结构退化为 JSON 截断。
+    """
+    if not isinstance(payload, dict):
+        return _clip_text(str(payload or ""), 400)
+    error = str(payload.get("error") or "").strip()
+    if error:
+        return _clip_text("失败：" + error, 400)
+
+    for key in ("matches", "papers", "documents", "pages", "results", "items"):
+        items = payload.get(key)
+        if not isinstance(items, list):
+            continue
+        if not items:
+            # 检索类工具明确返回空：直接给结论，别把原始 JSON 甩给用户
+            return "结果为空（0 条）"
+        lines: list[str] = []
+        for idx, item in enumerate(items[:6], 1):
+            if isinstance(item, dict):
+                title = str(
+                    item.get("title")
+                    or item.get("doc_title")
+                    or item.get("filename")
+                    or item.get("name")
+                    or item.get("summary")
+                    or ""
+                ).strip()
+                extra = item.get("year") or item.get("venue") or item.get("type") or ""
+                if not extra and item.get("slug"):
+                    extra = "wiki"
+            else:
+                title, extra = str(item).strip(), ""
+            if not title:
+                continue
+            lines.append(f"{idx}. {title}" + (f"（{extra}）" if extra else ""))
+        if not lines:
+            continue
+        if len(items) > 6:
+            lines.append(f"…共 {len(items)} 条")
+        return _clip_text("\n".join(lines), RESULT_PREVIEW_MAX_CHARS)
+
+    if tool_name in ("run_code", "run_shell"):
+        code = payload.get("exit_code")
+        parts = [f"退出码 {code}" if code is not None else "已执行"]
+        stdout = str(payload.get("stdout") or "").strip()
+        if stdout:
+            parts.append(_clip_text(stdout[-400:], 400))
+        stderr = str(payload.get("stderr") or "").strip()
+        if stderr:
+            parts.append("stderr：" + _clip_text(stderr[-300:], 300))
+        artifacts = payload.get("artifacts") or []
+        if isinstance(artifacts, list):
+            names = [
+                str(a.get("filename"))
+                for a in artifacts
+                if isinstance(a, dict) and a.get("filename")
+            ]
+            if names:
+                parts.append("产物：" + "、".join(names[:5]))
+        return _clip_text("\n".join(parts), RESULT_PREVIEW_MAX_CHARS)
+
+    if tool_name == "read_document" and payload.get("title"):
+        body = str(payload.get("full_text") or "").strip()
+        head = _clip_text(body[:400], 400)
+        return _clip_text(f"{payload['title']}\n{head}".strip(), RESULT_PREVIEW_MAX_CHARS)
+
+    for key in ("stdout", "text", "content", "answer", "user_reply", "note"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return _clip_text(value, RESULT_PREVIEW_MAX_CHARS)
+
+    return _clip_text(json.dumps(payload, ensure_ascii=False), RESULT_PREVIEW_MAX_CHARS)

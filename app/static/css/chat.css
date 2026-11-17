@@ -1613,6 +1613,80 @@
 }
 .chat-theme .chat-research-step.agent-step-msg[open] summary { color: var(--chat-text); }
 
+/* ===== 智能体时间线（工具卡与叙述按时间顺序穿插） ===== */
+.chat-theme .msg-timeline {
+    display: flex; flex-direction: column; gap: 0.6rem;
+    margin-bottom: 0.35rem;
+}
+.chat-theme .msg-timeline .tl-text { margin: 0; }
+.chat-theme .msg-timeline .tl-text:empty { display: none; }
+
+.chat-theme .tl-tool {
+    border: 1px solid var(--chat-border);
+    border-radius: 10px;
+    background: #fff;
+    font-size: 0.8rem;
+    overflow: hidden;
+}
+.chat-theme .tl-tool > summary {
+    display: flex; align-items: center; gap: 0.5rem;
+    padding: 0.45rem 0.65rem;
+    cursor: pointer; list-style: none;
+    color: var(--chat-text-secondary);
+}
+.chat-theme .tl-tool > summary::-webkit-details-marker { display: none; }
+.chat-theme .tl-tool > summary::after {
+    content: '▾'; margin-left: 0.15rem; opacity: 0.45; font-size: 0.68rem; flex: none;
+}
+.chat-theme .tl-tool[open] > summary::after { content: '▴'; }
+
+.chat-theme .tl-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: #c3c7cd;
+}
+.chat-theme .tl-tool.running .tl-dot {
+    background: var(--chat-primary, #c65d2a);
+    animation: tl-pulse 1.1s ease-in-out infinite;
+}
+.chat-theme .tl-tool.ok .tl-dot { background: #16a34a; }
+.chat-theme .tl-tool.failed .tl-dot { background: #dc2626; }
+.chat-theme .tl-tool.degraded .tl-dot { background: #d97706; }
+
+.chat-theme .tl-name { color: var(--chat-text); font-weight: 500; flex: none; }
+.chat-theme .tl-tool.running .tl-name { color: var(--chat-primary, #c65d2a); }
+.chat-theme .tl-args {
+    color: var(--chat-text-muted); flex: 1 1 auto; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-theme .tl-meta {
+    color: var(--chat-text-muted); flex: none;
+    font-variant-numeric: tabular-nums;
+}
+
+.chat-theme .tl-body {
+    padding: 0.5rem 0.65rem 0.6rem;
+    border-top: 1px dashed var(--chat-border);
+    color: var(--chat-text-secondary);
+}
+.chat-theme .tl-body-empty { font-size: 0.76rem; }
+.chat-theme .tl-preview {
+    margin: 0; max-height: 220px; overflow: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.74rem; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+}
+.chat-theme .tl-tool .confirm-buttons { padding: 0.55rem 0.65rem 0.6rem; margin-top: 0; }
+
+.chat-theme .tl-note { font-size: 0.82rem; color: var(--chat-text-secondary); }
+
+@keyframes tl-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+}
+
+@media (max-width: 768px) {
+    .chat-theme .tl-args { display: none; }
+}
+
 /* 欢迎页 */
 .chat-theme .welcome-brand { font-size: 1.6rem; font-weight: 700; letter-spacing: -0.01em; }
 .chat-theme .quick-question-card {

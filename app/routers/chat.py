@@ -1571,6 +1571,8 @@ def _agent_tool_trace_payload(step: dict[str, Any]) -> dict[str, Any]:
             "ms": step.get("elapsed_ms"),
             "result_count": step.get("result_count"),
             "ok": step.get("ok"),
+            # 工具输出摘要（≤700 字）：工具卡展开时显示，历史/观测不依赖它
+            "result_preview": str(step.get("result_preview") or "")[:800],
         },
     }
 
@@ -2168,7 +2170,7 @@ async def _agent_event_stream(
             final_text = (
                 "智能体本轮未能生成结论"
                 + (f"（模型服务异常：{llm_error}）" if llm_error else "")
-                + "。已执行的工具步骤见下方执行过程，可稍后重试。"
+                + "。已执行的工具步骤见上方时间线，可稍后重试。"
             )
             run_info["error_stage"] = "generation"
 
@@ -2273,6 +2275,7 @@ async def _agent_event_stream(
                         "round": s.get("round"),
                         "args": s.get("args_summary"),
                         "result_count": s.get("result_count"),
+                        "preview": str(s.get("result_preview") or "")[:240],
                     },
                 }
                 for s in agent_steps

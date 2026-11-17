@@ -1224,6 +1224,7 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
                 "elapsed_ms": 1200,
                 "result_count": 5,
                 "ok": True,
+                "result_preview": "1. COCO 综述（2020）\n2. VisDrone 论文（CVPR）",
             }
             steps = [done]
             if kwargs.get("on_step"):
@@ -1372,6 +1373,7 @@ def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
     assert [f["status"] for f in tool_frames] == ["running", "ok"]
     assert tool_frames[1]["meta"]["result_count"] == 5
     assert tool_frames[1]["meta"]["args_summary"].startswith("query=")
+    assert "COCO 综述" in tool_frames[1]["meta"]["result_preview"]
 
     # 最终答案走普通 token 流；收尾 STEPS → RUN → DONE
     assert "小目标检测" in "".join(tokens)
