@@ -1,5 +1,6 @@
 """认证模块测试。"""
 
+from contextlib import contextmanager
 from uuid import uuid4
 
 from jose import jwt
@@ -118,3 +119,98 @@ class TestCaptchaService:
         monkeypatch.setattr(settings, "login_captcha_disabled", True)
         assert verify_captcha("any-id", "any-answer") is True
         assert verify_captcha(None, None) is True
+
+
+class TestDemoLoginEndpoint:
+    """一键体验（演示账号）登录端点：/auth/demo-login。"""
+
+    @contextmanager
+    def _client_with_demo_user(self, monkeypatch, user):
+        from unittest.mock import AsyncMock, MagicMock
+
+        from fastapi.testclient import TestClient
+
+        from app.database import get_db
+        from app.main import app
+        from app.routers import auth as auth_router
+
+        mock_db = MagicMock()
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = user
+        mock_db.execute = AsyncMock(return_value=result)
+
+        async def _mock_get_db():
+            yield mock_db
+
+        async def _no_rate_limit(request, email=""):
+            return None
+
+        app.dependency_overrides[get_db] = _mock_get_db
+        monkeypatch.setattr(auth_router, "check_login_rate_limit", _no_rate_limit)
+        try:
+            yield TestClient(app)
+        finally:
+            app.dependency_overrides.clear()
+
+    def test_disabled_by_default_returns_unavailable(self, monkeypatch):
+        """默认未开启：返回可展示提示，不种 cookie。"""
+        from app.config import get_settings
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "demo_login_enabled", False)
+        with self._client_with_demo_user(monkeypatch, None) as client:
+            resp = client.post("/auth/demo-login")
+        assert resp.status_code == 200
+        assert "未开启" in resp.text
+        assert "access_token" not in resp.cookies
+
+    def test_success_sets_cookie_and_redirect(self, monkeypatch):
+        """开启且账号有效：种与正常登录一致的 cookie，HX-Redirect 到工作台。"""
+        from unittest.mock import MagicMock
+
+        from app.config import get_settings
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "demo_login_enabled", True)
+        monkeypatch.setattr(settings, "demo_login_email", "demo@example.com")
+
+        user = MagicMock()
+        user.id = uuid4()
+        user.email = "demo@example.com"
+        user.role = "user"
+        user.is_active = True
+
+        with self._client_with_demo_user(monkeypatch, user) as client:
+            resp = client.post("/auth/demo-login")
+        assert resp.status_code == 200
+        assert resp.headers["HX-Redirect"] == "/dashboard"
+        token = resp.cookies.get("access_token")
+        assert token and token.count(".") == 2  # JWT 三段结构
+
+    def test_missing_account_returns_unavailable(self, monkeypatch):
+        """开启但演示账号不存在/停用：可展示提示，不种 cookie。"""
+        from app.config import get_settings
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "demo_login_enabled", True)
+        monkeypatch.setattr(settings, "demo_login_email", "demo@example.com")
+        with self._client_with_demo_user(monkeypatch, None) as client:
+            resp = client.post("/auth/demo-login")
+        assert resp.status_code == 200
+        assert "未开启" in resp.text
+        assert "access_token" not in resp.cookies
+
+    def test_login_page_button_follows_config(self, monkeypatch):
+        """登录页按钮随配置出现/隐藏。"""
+        from fastapi.testclient import TestClient
+
+        from app.config import get_settings
+        from app.main import app
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "demo_login_enabled", False)
+        with TestClient(app) as client:
+            assert "一键体验" not in client.get("/auth/login").text
+
+            monkeypatch.setattr(settings, "demo_login_enabled", True)
+            assert "一键体验（演示账号）" in client.get("/auth/login").text

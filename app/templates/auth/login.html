@@ -64,6 +64,19 @@
                         </button>
                     </div>
                 </form>
+                {% if demo_login_enabled %}
+                <div class="d-flex align-items-center my-3">
+                    <hr class="flex-grow-1 text-muted opacity-25"><span class="px-2 small text-muted">或</span><hr class="flex-grow-1 text-muted opacity-25">
+                </div>
+                <form hx-post="/auth/demo-login" hx-target="#login-error" hx-swap="innerHTML">
+                    <div class="d-grid">
+                        <button type="submit" class="btn btn-outline-success" id="demo-login-btn" hx-disabled-elt="this">
+                            {{ icon('lightning-charge', size=6) }}
+                            一键体验（演示账号）
+                        </button>
+                    </div>
+                </form>
+                {% endif %}
                 <div class="mt-4 text-center">
                     <small class="text-muted">还没有账号？<a href="/auth/register" class="text-decoration-none fw-semibold">立即注册</a></small>
                 </div>
@@ -113,20 +126,20 @@ document.addEventListener("DOMContentLoaded", function () {
         toggleBtn.innerHTML = type === 'password' ? '<i class="bi bi-eye"></i>' : '<i class="bi bi-eye-slash"></i>';
     });
 
-    // HTMX 请求中禁用按钮
+    // HTMX 请求中禁用按钮（demo 登录按钮由 hx-disabled-elt 自管，跳过）
     document.body.addEventListener('htmx:beforeRequest', function(e) {
-        if (e.detail.target.id === 'login-error') {
-            btn.disabled = true;
-            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>登录中...';
-        }
+        if (e.detail.target.id !== 'login-error') return;
+        if (e.detail.elt && e.detail.elt.id === 'demo-login-btn') return;
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>登录中...';
     });
 
     // HTMX 请求完成后恢复按钮
     document.body.addEventListener('htmx:afterRequest', function(e) {
-        if (e.detail.target.id === 'login-error') {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="bi bi-box-arrow-in-right fs-6"></i> 登录';
-        }
+        if (e.detail.target.id !== 'login-error') return;
+        if (e.detail.elt && e.detail.elt.id === 'demo-login-btn') return;
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-box-arrow-in-right fs-6"></i> 登录';
     });
 })();
 </script>

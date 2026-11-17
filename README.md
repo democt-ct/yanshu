@@ -128,8 +128,9 @@ docker compose exec app alembic upgrade head
 
 ## 快速体验（演示账号）
 
-不想注册可直接用演示账号登录，账号内已预置两篇文献（一篇正式论文 + 一篇 Agent 工程手册），
-登录即可体验 RAG 问答与 Agent 工作模式：
+登录页点「**一键体验（演示账号）**」即可直接进入（部署时开启 `DEMO_LOGIN_ENABLED`
+并配置 `DEMO_LOGIN_EMAIL`）；也可以用账号密码登录，账号内已预置两篇文献
+（一篇正式论文 + 一篇 Agent 工程手册），登录即可体验 RAG 问答与 Agent 工作模式：
 
 - 账号：`demo@313070.xyz`
 - 密码：`yanshu-demo`

@@ -342,6 +342,10 @@ class Settings(BaseSettings):
     agent_ask_timeout_s: float = Field(default=180.0, alias="AGENT_ASK_TIMEOUT_S")
     # 每用户每日问答额度（滑动 24h 窗口）；0 = 不限制；管理员豁免
     user_daily_chat_limit: int = Field(default=200, alias="USER_DAILY_CHAT_LIMIT")
+    # 登录页「一键体验（演示账号）」按钮：开启后登录页出现一键登录，仅映射
+    # DEMO_LOGIN_EMAIL 对应账号（凭据公开在 README，供面试/体验；不想要就不开）
+    demo_login_enabled: bool = Field(default=False, alias="DEMO_LOGIN_ENABLED")
+    demo_login_email: str = Field(default="", alias="DEMO_LOGIN_EMAIL")
 
     @property
     def max_upload_size_bytes(self) -> int:
