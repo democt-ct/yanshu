@@ -11,6 +11,7 @@ services:
       - app
     networks:
       - lab-network
+    restart: unless-stopped
 
   app:
     build: .
@@ -33,6 +34,8 @@ services:
       # tests/test_sandbox_server.py 会直接 FileNotFoundError。
       - ./sandbox:/app/sandbox:ro
       - ./eval:/app/eval
+      # 运维/评测脚本常驻挂载：docker compose exec app python /app/scripts/run_agent_eval.py
+      - ./scripts:/app/scripts:ro
       # 浏览器级冒烟测试（gui-test/smoke.py）常驻挂载：
       # docker compose exec app python /app/gui-test/smoke.py
       - ./gui-test:/app/gui-test:ro
@@ -49,6 +52,7 @@ services:
       - lab-network
       - sandbox-net
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    restart: unless-stopped
 
   celery-worker:
     build: .
@@ -64,6 +68,7 @@ services:
       - ./alembic.ini:/app/alembic.ini:ro
       - ./tests:/app/tests:ro
       - ./eval:/app/eval
+      - ./scripts:/app/scripts:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -74,6 +79,7 @@ services:
     command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
     healthcheck:
       disable: true
+    restart: unless-stopped
 
   celery-beat:
     build: .
@@ -86,6 +92,7 @@ services:
       # beat 加载 celery_app 时会连带导入 eval_tasks（依赖 eval.runner），
       # 缺这个挂载会让 beat 启动即崩（ModuleNotFoundError: eval）。
       - ./eval:/app/eval:ro
+      - ./scripts:/app/scripts:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -96,6 +103,7 @@ services:
     command: ["celery", "-A", "app.tasks.celery_app", "beat", "--loglevel=info"]
     healthcheck:
       disable: true
+    restart: unless-stopped
 
   postgres:
     image: pgvector/pgvector:pg16
@@ -115,6 +123,7 @@ services:
       retries: 5
     networks:
       - lab-network
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
@@ -125,6 +134,36 @@ services:
       - "127.0.0.1:6379:6379"
     networks:
       - lab-network
+    restart: unless-stopped
+
+  # 每日数据库备份：与 postgres 同镜像（pg_dump/pg_restore 版本必须与服务器一致），
+  # 启动先备份一次，之后每 BACKUP_INTERVAL_SECONDS（默认 24h）一次；
+  # 产物落在宿主机 ./backups（.gitignore 已排除），保留 BACKUP_RETENTION_DAYS 天。
+  # 手动备份/恢复演练：make backup / make restore（走 docker compose run 一次性容器）。
+  backup:
+    image: pgvector/pgvector:pg16
+    container_name: lab-backup
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: lab
+      PGPASSWORD: ${DB_PASSWORD:-lab_password}
+      PGDATABASE: lab_management
+      BACKUP_DIR: /backups
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+      - ./scripts:/scripts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - lab-network
+    command: ["/bin/bash", "/scripts/backup_loop.sh"]
+    healthcheck:
+      disable: true
+    restart: unless-stopped
 
   searxng:
     image: searxng/searxng:latest

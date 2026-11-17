@@ -3412,3 +3412,18 @@ pytest
 - **界面改名**：导航、工作台、首页、聊天与笔记入口统一改为“知识卡片”；列表/详情只展示 analysis 卡片。
 - **旧数据**：历史 source/entity/topic 页保留但不展示、不检索；手动 regenerate 任务保留为内部遗留入口。
 - **验证**：ruff 全过；全量 **1070 passed / 1 skipped**；浏览器检查 `/wiki`、`/wiki/pages`（空态）、`/chat` 侧栏、`/documents` 导入导出入口，无 JS 报错。
+
+---
+
+## 2026-11-17 线B 运维小批：每日备份/恢复演练、一键门禁、崩溃自愈、脚本挂载
+
+用户拍板先做线B（O1-O4）+ 收拾 `gui-test` 残留。本批在 main 主 checkout 完成（线A 未开，无并行冲突）。
+
+- **O1 每日备份**：新增 compose `backup` 服务（与 postgres 同用 `pgvector/pgvector:pg16` 镜像——`pg_dump` 版本必须与服务器一致）；`scripts/backup.sh` 改 custom 格式 `-Fc -Z 6` + `.part` 临时文件 + `pg_restore -l` 校验 + 同名 `.sha256` + 保留期清理（`BACKUP_RETENTION_DAYS` 默认 14 天）；`scripts/backup_loop.sh` 启动即备份、之后每 `BACKUP_INTERVAL_SECONDS`（默认 86400s）。dev 与 production 两套 compose 都加了。
+- **恢复演练**：`scripts/restore.sh` 默认还原到临时库 `lab_restore_check`，校验 sha256 → 清单可读 → 关键表行数对账 + `alembic_version` + pgvector 扩展，对账后删库（`--keep` 保留）。入口：`make backup` / `make restore`。
+- **O2 一键门禁**：`scripts/check.sh` = ruff + `node --check` 前端 JS + 全量 pytest（`make check`）；`scripts/lint.sh` / `pytest.sh` 优先复用运行中的 app 容器，栈没起时起一次性容器。`.pre-commit-config.yaml` 只跑 ruff check + `git diff --cached --check`（几秒完成，`--no-verify` 可跳），已 `pre-commit install`；`ruff format` 未入门禁（存量文件会产生大 diff）。
+- **O3 崩溃自愈**：dev compose 补齐 `restart: unless-stopped`（nginx/app/celery-worker/celery-beat/postgres/redis），11 个容器普查全部通过；新增 `docs/OPS-运维手册.md`（备份/恢复/真还原 runbook/演练清单/巡检/踩坑）。
+- **O4 脚本挂载**：`./scripts:/app/scripts:ro` 挂进 app、celery-worker、celery-beat，评测 CLI 免 `docker cp`：`docker compose exec app python scripts/run_agent_eval.py`。
+- **残留清理**：`.gitignore` 收口 `gui-test/_*.py`、`gui-test/shots*`、重复副本 `gui-test/test_skills_endpoint.py`、两个本机 Ollama `.cmd`；新增 `.gitattributes` 锁 `*.sh eol=lf`（CRLF 曾让 backup.sh 在容器里报 `set: pipefail: invalid option name`）。
+- **实测**：备份 8.9M + sha256；`make restore` 对账 183 个对象全一致（users 12、documents 15、chunks 1114、conversations 198、messages 457、wiki_pages 84，alembic `e5f6a7b8c9d0`）；保留期清理删掉伪造的 20 天旧备份；redis 进程内退出 8 秒后 `RestartCount` 0→1 且 `PONG`（`docker kill` 会被记成人工停止、不自动拉起，已写入手册）；`bash scripts/check.sh` 全绿 **1070 passed / 1 skipped**，ruff 与 JS 检查通过。
+- **环境注意**：本机 Git Bash 没有 `make`，Windows 上直接跑 `bash scripts/xxx.sh`；Git Bash 会把容器内绝对路径改写成 Windows 路径（用相对路径或 `MSYS_NO_PATHCONV=1`）。

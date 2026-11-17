@@ -114,6 +114,12 @@ eval/reports/
 
 # 本地导入素材 / GUI 截图 / compose 备份（不入库）
 .kg-import/
-gui-test/shots*/
+# gui-test：保留冒烟套件（smoke.py、gui_test_*.py），临时探测脚本与截图不入库
+gui-test/_*.py
+gui-test/shots*
+gui-test/test_skills_endpoint.py
 gui-test-screenshots/
 docker-compose.yml.bak*
+# 本机 Ollama 显存装卸小工具（Windows 个人环境，不入库）
+卸载模型释放显存.cmd
+重新加载模型.cmd

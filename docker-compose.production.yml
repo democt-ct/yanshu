@@ -99,6 +99,33 @@ services:
       - lab-network
     restart: unless-stopped
 
+  # 每日数据库备份：与 postgres 同镜像保证 pg_dump 版本一致；
+  # 产物落在宿主机 ./backups，保留 BACKUP_RETENTION_DAYS 天（默认 14）。
+  backup:
+    image: pgvector/pgvector:pg16
+    container_name: lab-backup
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: lab
+      PGPASSWORD: ${DB_PASSWORD}
+      PGDATABASE: lab_management
+      BACKUP_DIR: /backups
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+      - ./scripts:/scripts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - lab-network
+    command: ["/bin/bash", "/scripts/backup_loop.sh"]
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
   searxng:
     image: searxng/searxng:latest
     container_name: lab-searxng

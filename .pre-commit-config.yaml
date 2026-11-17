@@ -1,0 +1,23 @@
+# 本地提交前钩子：只跑「快且确定」的检查，全量门禁走 `make check`。
+#
+# 安装：make hooks（等价 pre-commit install）
+# 跳过：git commit --no-verify
+#
+# 用 repo: local + docker：不依赖宿主机 Python 环境，ruff 版本永远与容器一致
+# （requirements-dev.txt 固定 ruff==0.14.3）。栈没起时 scripts/lint.sh 会临时起一次性容器。
+# 只跑 ruff check 不跑 ruff format：仓库约定是 lint 必须过，格式未强制统一
+# （存量文件 ruff format 会产生大 diff，不放进提交门禁）。
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: bash scripts/lint.sh check --force-exclude
+        language: system
+        types: [python]
+      - id: git-diff-check
+        name: git diff --cached --check
+        entry: git diff --cached --check
+        language: system
+        pass_filenames: false
+        always_run: true

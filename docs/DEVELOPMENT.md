@@ -270,24 +270,45 @@ celery -A app.tasks.celery_app worker --loglevel=info --concurrency=2
 celery -A app.tasks.celery_app flower
 ```
 
-### 7.3 数据库备份
+### 7.3 数据库备份与恢复
+
+每日备份由 compose 的 `backup` 服务自动跑（启动即备份一次，之后每 24h 一次，
+产物在 `./backups/`，保留 14 天）。手动入口：
 
 ```bash
-bash scripts/backup.sh
+# 立刻备份一次
+make backup                  # Windows 本机没有 make：bash scripts/backup.sh
+
+# 恢复演练：最新备份 → 临时库 lab_restore_check → 行数对账 → 删除临时库
+make restore                 # 或 bash scripts/restore.sh
+make restore FILE=backups/lab_backup_20261117T045437Z.dump
+
+# 看备份服务日志
+docker compose logs -f backup
 ```
 
-### 7.4 测试
+完整 runbook（含真还原到生产库的步骤、崩溃自愈演练）见
+[OPS-运维手册.md](OPS-运维手册.md)。
+
+### 7.4 测试与门禁
 
 ```bash
-# 运行全部测试
-pytest
+# 一键全量门禁（ruff + 前端 JS 语法 + 全量 pytest）
+make check                   # 或 bash scripts/check.sh
 
-# 运行指定测试文件
-pytest tests/test_documents.py
+# 只跑测试（默认走 Docker；ARGS 透传给 pytest）
+make test ARGS="-q tests/test_documents.py"
+
+# 本地虚拟环境
+make test-local ARGS="-q"
 
 # 生成覆盖率报告
 pytest --cov=app --cov-report=html
 ```
+
+提交前钩子（`make hooks` 安装，等价 `pre-commit install`）：只跑 `ruff check`
+和 `git diff --cached --check`，几秒内完成；要跳过用 `git commit --no-verify`。
+全量 pytest 不放进钩子（要跑 1.5 分钟），提交前手动 `make check`。
 
 ### 7.4.1 浏览器级冒烟测试（gui-test/smoke.py）
 

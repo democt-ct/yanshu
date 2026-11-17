@@ -127,7 +127,12 @@ lab-management/
 ├── alembic.ini                     # Alembic 配置
 │
 ├── scripts/
-│   └── backup.sh                   # 数据库备份脚本
+│   ├── backup.sh                   # 单次备份（custom 格式 + sha256 + 保留期清理）
+│   ├── backup_loop.sh              # 备份守护（启动即备份，之后每 24h）
+│   ├── restore.sh                  # 恢复演练（临时库 + 行数对账）
+│   ├── check.sh                    # 一键门禁：ruff + JS 语法 + pytest
+│   ├── lint.sh / pytest.sh         # 复用 app 容器的 ruff / pytest 入口
+│   └── check_js.sh                 # node --check 前端 JS
 │
 ├── nginx/
 │   └── nginx.conf                  # 反向代理配置
@@ -833,6 +838,11 @@ The deployment stack runs a dedicated `celery-beat` service for configured perio
 tasks. Nginx is the only public listener by default; direct application,
 PostgreSQL, Redis, and SearXNG ports bind to localhost for local diagnostics.
 
+A separate `backup` service (same `pgvector/pgvector:pg16` image as `postgres`)
+performs the daily `pg_dump`; every long-running service sets
+`restart: unless-stopped` so containers come back after a process crash or an
+engine restart (details in §7.5 and `docs/OPS-运维手册.md`).
+
 ```yaml
 # docker-compose.yml
 services:
@@ -980,33 +990,26 @@ docker compose exec app alembic upgrade head
 # http://localhost
 ```
 
-### 7.5 数据库备份
+### 7.5 数据库备份与恢复
 
-提供手动备份脚本，定时任务按需配置：
+备份由 compose 的 `backup` 服务承担（2026-11-17 起）：
 
-```bash
-# scripts/backup.sh
-#!/bin/bash
-BACKUP_DIR="./backups"
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-DB_PASSWORD=$(grep DB_PASSWORD .env | cut -d '=' -f2)
-
-mkdir -p "$BACKUP_DIR"
-
-docker compose exec -T postgres pg_dump -U lab lab_management > "$BACKUP_DIR/lab_backup_$TIMESTAMP.sql"
-
-# 保留最近 7 天的备份
-find "$BACKUP_DIR" -name "lab_backup_*.sql" -mtime +7 -delete
-
-echo "Backup saved: $BACKUP_DIR/lab_backup_$TIMESTAMP.sql"
-```
+- **镜像**：与 `postgres` 同用 `pgvector/pgvector:pg16`——`pg_dump`/`pg_restore`
+  版本必须与服务器一致，装进 app 镜像反而容易版本不匹配且让镜像再胖一圈。
+- **节奏**：容器启动先备份一次，之后每 `BACKUP_INTERVAL_SECONDS`（默认 86400s）一次。
+  postgres 官方镜像不带 cron，单实例下用 `scripts/backup_loop.sh` 的循环代替调度器。
+- **产物**：宿主机 `./backups/lab_backup_<UTC时间戳>.dump`（`pg_dump -Fc -Z 6`）+
+  同名 `.sha256`；保留 `BACKUP_RETENTION_DAYS`（默认 14）天。
+- **校验**：写入前先落 `.part` 临时文件，`pg_restore -l` 能读出清单才原子改名，
+  避免"文件有了但其实是半截"。
+- **恢复**：`scripts/restore.sh` 默认还原到临时库 `lab_restore_check`，对账
+  （关键表行数 + `alembic_version` + pgvector 扩展）后删除；生产库真还原的步骤见
+  [OPS-运维手册.md](OPS-运维手册.md)。
 
 ```bash
-# 手动备份
-bash scripts/backup.sh
-
-# 恢复备份
-docker compose exec -T postgres psql -U lab lab_management < backups/lab_backup_20260120_120000.sql
+make backup                  # 立刻备份（Windows 无 make：bash scripts/backup.sh）
+make restore                 # 恢复演练（最新备份 → 临时库 → 对账）
+docker compose logs -f backup
 ```
 
 ---

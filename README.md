@@ -129,10 +129,19 @@ docker compose exec app alembic upgrade head
 ## 测试
 
 ```bash
-docker compose exec app python -m pytest -q                 # 1070 passed / 1 skipped
-docker compose exec app python -m ruff check app tests
+make check                                                  # 一键门禁：ruff + JS 语法 + 全量 pytest
+make test ARGS="-q tests/test_documents.py"                 # 只跑指定测试
 docker compose exec -T app python /app/gui-test/smoke.py    # 浏览器冒烟（8 场景 / 约 30s）
 ```
+
+当前基线：1070 passed / 1 skipped。提交前钩子用 `make hooks` 安装（只跑 ruff，几秒完成）。
+
+## 运维
+
+- 每日数据库备份由 compose 的 `backup` 服务自动执行（产物在 `./backups/`，保留 14 天）；
+  `make backup` 手动补一次，`make restore` 做恢复演练（还原到临时库并对账，不碰生产库）。
+- 所有长驻服务设了 `restart: unless-stopped`，进程崩溃或引擎重启后自动拉起。
+- 完整 runbook：[docs/OPS-运维手册.md](docs/OPS-运维手册.md)。
 
 ## 目录结构
 
@@ -144,6 +153,7 @@ app/
 ├── templates/        # Jinja2 页面
 └── static/           # 前端资源（chat.js / chat.css ...）
 alembic/              # 数据库迁移
+scripts/              # 备份/恢复/门禁脚本（backup.sh、restore.sh、check.sh ...）
 sandbox/              # 代码执行沙箱服务（独立容器）
 deploy/               # 服务器部署脚本
 docs/                 # 架构、设计、开发与项目日志
@@ -157,6 +167,7 @@ docker-compose.yml
 
 - [系统架构与数据库设计](docs/ARCHITECTURE.md)
 - [开发规范与流程](docs/DEVELOPMENT.md)
+- [运维手册（备份/恢复/自愈演练）](docs/OPS-运维手册.md)
 - [项目日志（逐次变更与验证）](PROJECT_LOG.md)
 - [技术决策与排障记录](docs/LEARNING.md)
 - [项目总结 / 简历要点](docs/RESUME_SUMMARY.md)
