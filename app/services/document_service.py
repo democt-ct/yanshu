@@ -12,7 +12,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.config import get_settings
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
-from app.models.library_share import LibraryShare
+from app.models.document_share import DocumentShare
 from app.services.document_parser import (
     DocumentParseError,
     parse_document,
@@ -100,11 +100,11 @@ async def get_document_by_id(
             and document.review_status in ("auto_approved", "confirmed")
         ):
             return document
-        # 库级共享（实时共享）：owner 把整个库共享给我时，非临时文档可读（只读）
+        # 按篇共享：owner 把这篇文章共享给我时可读（只读）
         shared = await db.scalar(
-            select(LibraryShare.id).where(
-                LibraryShare.owner_user_id == document.user_id,
-                LibraryShare.grantee_user_id == user_id,
+            select(DocumentShare.id).where(
+                DocumentShare.document_id == document.id,
+                DocumentShare.grantee_user_id == user_id,
             )
         )
         if shared is not None and not document.is_temporary:
@@ -126,19 +126,19 @@ def visibility_gate_clause(
     research_direction: str | None,
     viewer_user_id: UUID,
 ) -> ColumnElement[bool]:
-    """检索/列表可见性闸门：本人文献 + 被共享给我的文献库（只读）。
+    """检索/列表可见性闸门：本人文献 + 被按篇共享给我的文献（只读）。
 
-    共享是「库级、实时、单向」的：owner 把整个库共享给 grantee 后，
-    grantee 立即看到 owner 名下全部非临时文献（含以后新增的）。
+    共享是「按篇、实时、单向」的：owner 勾选具体文献授权后，grantee 立即
+    看到这些文献；按篇授权避免整库共享把不同领域的文献一起带过去。
     共享池（方向共享）已停用，参数保留仅为兼容旧调用点。
     """
-    shared_owner_ids = select(LibraryShare.owner_user_id).where(
-        LibraryShare.grantee_user_id == viewer_user_id
+    shared_doc_ids = select(DocumentShare.document_id).where(
+        DocumentShare.grantee_user_id == viewer_user_id
     )
     return or_(
         Document.user_id == viewer_user_id,
         and_(
-            Document.user_id.in_(shared_owner_ids),
+            Document.id.in_(shared_doc_ids),
             Document.is_temporary.is_(False),
         ),
     )

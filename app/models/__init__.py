@@ -6,12 +6,12 @@ from app.models.chat_profile import ChatProfile
 from app.models.conversation import Conversation
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
+from app.models.document_share import DocumentShare
 from app.models.eval_run import EvalRun
 from app.models.external_auth import UserExternalAuth
 from app.models.journal import JournalProfile
 from app.models.journal_ranking import JournalRanking
 from app.models.knowledge_graph import KgEdge, KgNode, UserProfile
-from app.models.library_share import LibraryShare
 from app.models.message import Message
 from app.models.note import Note
 from app.models.pipeline import PipelineRun, PipelineStep
@@ -35,7 +35,7 @@ __all__ = [
     "JournalRanking",
     "KgEdge",
     "KgNode",
-    "LibraryShare",
+    "DocumentShare",
     "Message",
     "Note",
     "PaperBookmark",

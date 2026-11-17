@@ -3,6 +3,7 @@
 import asyncio
 from logging.config import fileConfig
 
+from app.models.library_share import LibraryShare  # noqa: F401
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
@@ -18,10 +19,10 @@ from app.models.bookmark import PaperBookmark  # noqa: F401
 from app.models.conversation import Conversation  # noqa: F401
 from app.models.document import Document  # noqa: F401
 from app.models.document_chunk import DocumentChunk  # noqa: F401
+from app.models.document_share import DocumentShare  # noqa: F401
 from app.models.external_auth import UserExternalAuth  # noqa: F401
 from app.models.journal import JournalProfile  # noqa: F401
 from app.models.knowledge_graph import KgEdge, KgNode, UserProfile  # noqa: F401
-from app.models.library_share import LibraryShare  # noqa: F401
 from app.models.message import Message  # noqa: F401
 from app.models.note import Note  # noqa: F401
 from app.models.recommendation import RecommendedPaper  # noqa: F401

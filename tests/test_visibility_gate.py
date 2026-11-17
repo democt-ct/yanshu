@@ -17,12 +17,12 @@ class TestVisibilityGateClause:
         assert "auto_approved" in sql and "confirmed" in sql
 
     def test_gate_owner_or_shared_library(self):
-        """可见性闸门 = 本人 OR 被共享库（实时共享，2026-11-17 起）。"""
+        """可见性闸门 = 本人 OR 被按篇共享（实时共享，2026-11-17 起）。"""
         uid = uuid.uuid4()
         clause = document_service.visibility_gate_clause("object_detection", uid)
         sql = str(clause.compile(compile_kwargs={"literal_binds": True}))
         assert " OR " in sql.upper()
-        assert "library_shares" in sql
+        assert "document_shares" in sql
         assert uid.hex in sql
 
     def test_gate_ignores_direction(self):
