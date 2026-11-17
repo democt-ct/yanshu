@@ -126,6 +126,17 @@ docker compose exec app alembic upgrade head
 - 健康检查：`/health/live`（进程存活）、`/health/ready`（PostgreSQL + Redis 就绪）、
   `/health/ai`（LLM / Embedding / Rerank 依赖快照，不含密钥）。
 
+## 快速体验（演示账号）
+
+不想注册可直接用演示账号登录，账号内已预置两篇文献（一篇正式论文 + 一篇 Agent 工程手册），
+登录即可体验 RAG 问答与 Agent 工作模式：
+
+- 账号：`demo@313070.xyz`
+- 密码：`yanshu-demo`
+
+演示账号与其他用户完全隔离（数据仅本人可见），受每用户每日 200 次问答额度
+（`USER_DAILY_CHAT_LIMIT`）约束。
+
 ## 测试
 
 ```bash
