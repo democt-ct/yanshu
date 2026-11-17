@@ -40,6 +40,7 @@ from app.models.message import Message
 from app.models.recommendation import RecommendedPaper
 from app.models.user import User
 from app.schemas.chat import ConversationCreate
+from app.services import document_service
 from app.services.agent_escalation import should_escalate_to_agent
 from app.services.agent_loop import AgentLoopResult, run_agent_loop
 from app.services.agent_preflight import preflight_clarification
@@ -187,7 +188,7 @@ async def _build_message_attachments(
         result = await db.execute(
             select(Document).where(
                 Document.id.in_(document_ids),
-                Document.user_id == user_id,
+                document_service.visibility_gate_clause(None, user_id),
             )
         )
         docs = {doc.id: doc for doc in result.scalars().all()}
@@ -376,7 +377,7 @@ async def create_chat_conversation(
         owned = await db.execute(
             select(Document.id).where(
                 Document.id.in_(document_ids),
-                Document.user_id == current_user.id,
+                document_service.visibility_gate_clause(None, current_user.id),
             )
         )
         safe_ids = list(owned.scalars().all())

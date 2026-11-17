@@ -126,16 +126,17 @@ docker compose exec app alembic upgrade head
 - 健康检查：`/health/live`（进程存活）、`/health/ready`（PostgreSQL + Redis 就绪）、
   `/health/ai`（LLM / Embedding / Rerank 依赖快照，不含密钥）。
 
-## 快速体验（演示账号）
+## 快速体验（测试号）
 
-登录页点「**一键体验（演示账号）**」即可直接进入（部署时开启 `DEMO_LOGIN_ENABLED`
-并配置 `DEMO_LOGIN_EMAIL`）；也可以用账号密码登录，账号内已预置两篇文献
-（一篇正式论文 + 一篇 Agent 工程手册），登录即可体验 RAG 问答与 Agent 工作模式：
+登录页点「**一键体验（测试号）**」即可直接进入（部署时开启 `TEST_LOGIN_ENABLED`
+并配置 `TEST_LOGIN_EMAIL`）；也可以用账号密码登录：
 
-- 账号：`demo@313070.xyz`
-- 密码：`yanshu-demo`
+- 账号：`test@313070.xyz`
+- 密码：`yanshu-test`
 
-演示账号与其他用户完全隔离（数据仅本人可见），受每用户每日 200 次问答额度
+测试号里预置了 9 篇目标检测（PCB/工业缺陷检测）领域文献，可直接体验 RAG 问答与
+Agent 工作模式。它与作者账号通过**实时共享**打通：作者新增文献，测试号立刻可见
+（只读，可在「共享我的库」页面授权或撤销）。测试号受每用户每日 200 次问答额度
 （`USER_DAILY_CHAT_LIMIT`）约束。
 
 ## 测试

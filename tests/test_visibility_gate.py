@@ -16,13 +16,13 @@ class TestVisibilityGateClause:
         assert "shared" in sql
         assert "auto_approved" in sql and "confirmed" in sql
 
-    def test_gate_owner_only(self):
-        """纯个人知识库：可见性闸门只允许本人（共享池已停用）。"""
+    def test_gate_owner_or_shared_library(self):
+        """可见性闸门 = 本人 OR 被共享库（实时共享，2026-11-17 起）。"""
         uid = uuid.uuid4()
         clause = document_service.visibility_gate_clause("object_detection", uid)
         sql = str(clause.compile(compile_kwargs={"literal_binds": True}))
-        assert " OR " not in sql.upper()
-        assert "shared" not in sql
+        assert " OR " in sql.upper()
+        assert "library_shares" in sql
         assert uid.hex in sql
 
     def test_gate_ignores_direction(self):
@@ -46,6 +46,8 @@ class TestGetDocumentByIdGate:
         result = MagicMock()
         result.scalar_one_or_none.return_value = doc
         db.execute.return_value = result
+        # 默认没有库级共享关系（实时共享由 tests/test_library_share.py 覆盖）
+        db.scalar.return_value = None
         return await document_service.get_document_by_id(db, uuid.uuid4(), **kwargs)
 
     @pytest.mark.asyncio

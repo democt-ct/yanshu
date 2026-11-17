@@ -96,7 +96,7 @@ async def register(
 async def login_page(request: Request) -> HTMLResponse:
     """登录页面。"""
     return templates.TemplateResponse(
-        request, "auth/login.html", {"demo_login_enabled": settings.demo_login_enabled}
+        request, "auth/login.html", {"test_login_enabled": settings.test_login_enabled}
     )
 
 
@@ -117,11 +117,11 @@ def _captcha_error_html() -> str:
     )
 
 
-def _demo_login_unavailable_html() -> str:
+def _test_login_unavailable_html() -> str:
     return (
         '<div class="alert alert-secondary alert-dismissible fade show" role="alert">'
         '<i class="bi bi-info-circle me-2"></i>'
-        "演示账号一键登录未开启，请使用账号密码登录"
+        "测试号一键登录未开启，请使用账号密码登录"
         '<button type="button" class="btn-close" data-bs-dismiss="alert"></button>'
         "</div>"
     )
@@ -180,23 +180,23 @@ async def login(
     return response
 
 
-@router.post("/demo-login")
-async def demo_login(
+@router.post("/test-login")
+async def test_login(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
-    """一键体验登录：仅映射配置的演示账号（DEMO_LOGIN_EMAIL）。
+    """一键体验登录：仅映射配置的测试号（TEST_LOGIN_EMAIL）。
 
-    演示账号凭据本就公开在 README，因此不走密码与验证码；仍复用登录限流，
+    测试号凭据本就公开在 README，因此不走密码与验证码；仍复用登录限流，
     cookie 行为与正常登录完全一致。未配置或账号失效时返回可展示提示，不抛 5xx。
     """
-    if not settings.demo_login_enabled or not settings.demo_login_email:
+    if not settings.test_login_enabled or not settings.test_login_email:
         return HTMLResponse(
-            content=_demo_login_unavailable_html(), status_code=status.HTTP_200_OK
+            content=_test_login_unavailable_html(), status_code=status.HTTP_200_OK
         )
 
     try:
-        await check_login_rate_limit(request, settings.demo_login_email)
+        await check_login_rate_limit(request, settings.test_login_email)
     except Exception:
         return HTMLResponse(
             content=(
@@ -209,10 +209,10 @@ async def demo_login(
             status_code=status.HTTP_200_OK,
         )
 
-    user = await auth_service.get_user_by_email(db, settings.demo_login_email)
+    user = await auth_service.get_user_by_email(db, settings.test_login_email)
     if user is None or not user.is_active:
         return HTMLResponse(
-            content=_demo_login_unavailable_html(), status_code=status.HTTP_200_OK
+            content=_test_login_unavailable_html(), status_code=status.HTTP_200_OK
         )
 
     access_token = auth_service.create_access_token(str(user.id), user.email, user.role)

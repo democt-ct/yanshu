@@ -3431,3 +3431,18 @@ pytest
 - **残留清理**：`.gitignore` 收口 `gui-test/_*.py`、`gui-test/shots*`、重复副本 `gui-test/test_skills_endpoint.py`、两个本机 Ollama `.cmd`；新增 `.gitattributes` 锁 `*.sh eol=lf`（CRLF 曾让 backup.sh 在容器里报 `set: pipefail: invalid option name`）。
 - **实测**：备份 8.9M + sha256；`make restore` 对账 183 个对象全一致（users 12、documents 15、chunks 1114、conversations 198、messages 457、wiki_pages 84，alembic `e5f6a7b8c9d0`）；保留期清理删掉伪造的 20 天旧备份；redis 进程内退出 8 秒后 `RestartCount` 0→1 且 `PONG`（`docker kill` 会被记成人工停止、不自动拉起，已写入手册）；`bash scripts/check.sh` 全绿 **1070 passed / 1 skipped**，ruff 与 JS 检查通过。
 - **环境注意**：本机 Git Bash 没有 `make`，Windows 上直接跑 `bash scripts/xxx.sh`；Git Bash 会把容器内绝对路径改写成 Windows 路径（用相对路径或 `MSYS_NO_PATHCONV=1`）。
+
+---
+
+## 2026-11-17 文献库实时共享 + 测试号一键体验
+
+用户拍板：测试号是给面试官看的，文献库要「实时共享」而不是拷贝副本，账号统一叫「测试号」。
+
+- **共享（新表 `library_shares`，迁移 `b7c8d9e0f1a2`）**：库级、单向、只读、可随时撤销；owner 新增文献自动可见，不复制数据。
+- **可见性统一闸门**：`document_service.visibility_gate_clause` 从「仅本人」改为「本人 OR 被共享库（非临时）」，检索（向量 + 关键词）、文献列表、精读、聊天指定文档、工作台与库计数全部走同一闸门；跨用户泄露防线不变（无共享关系时仍一律拒绝）。
+- **只读边界**：删除/打包导出仍限本人（共享文献删除返回 403）；列表与详情给共享文献加「共享 · 只读」徽章并隐藏删除按钮。
+- **授权入口**：新增 `/shares` 管理页（授权、撤销、查看「谁共享给我」）；文献列表页新增「共享我的库」按钮。
+- **改名**：`demo@313070.xyz` → `test@313070.xyz`（用户名「测试号」，密码 `yanshu-test`）；配置 `DEMO_LOGIN_*` → `TEST_LOGIN_*`，端点 `/auth/demo-login` → `/auth/test-login`，登录页按钮改为「一键体验（测试号）」。
+- **数据收尾**：测试号原有 9 篇拷贝全部删除（改为共享可见）；清理 owner 库里 2 篇冒烟测试残留；测试号现在看到 owner 的 10 篇（9 篇目标检测 + 循环工程）。
+- **验证**：全量 **1085 passed / 1 skipped**，ruff 全过；HTTP 实测一键登录种会话、文献列表 10 篇带共享徽章、详情与下载 200、删除 403、`/shares` 正常；以测试号身份真实检索命中 6 条共享分块，SQL 含 `library_shares` 过滤。
+- **遗留**：① RAG 重排（SiliconFlow）返回 **402 余额不足**，已自动降级本地兜底，需充值或换 key；② 共享是整库语义，owner 库里的《循环工程》也会被看到，若要只共享目标检测需按篇共享（未做）。

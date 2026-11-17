@@ -95,6 +95,7 @@
     {{ icon('chat-dots', size=6) }}
     去提问
 </a>
+{% if document.user_id == user.id %}
 <button class="btn btn-outline-danger ms-2"
         hx-delete="/documents/{{ document.id }}"
         hx-confirm="确定要删除该文献吗？"
@@ -102,4 +103,7 @@
     {{ icon('trash', size=6) }}
     删除
 </button>
+{% else %}
+<span class="badge bg-secondary ms-2 align-middle">共享 · 只读</span>
+{% endif %}
 {% endblock %}

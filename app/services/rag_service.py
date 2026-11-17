@@ -723,20 +723,20 @@ async def retrieve_chunks(
 
     if document_ids:
         # 显式指定文档范围（如问答区绑定的临时文档）：精准检索这些文档，含临时文档。
-        # 必须再按 owner 过滤：document_ids 来自前端参数，不校验时可用他人文献 ID
+        # 可见性闸门兜底：document_ids 来自前端参数，不校验时可用他人文献 ID
         # 直接读出别人的分块（个人知识库的跨用户泄露路径）。
         stmt = stmt.where(Document.id.in_(document_ids))
         if user_id is not None:
-            stmt = stmt.where(Document.user_id == user_id)
+            stmt = stmt.where(document_service.visibility_gate_clause(None, user_id))
     else:
-        # 未指定范围时按方向检索共享文献库；排除临时文档
+        # 未指定范围时检索「本人 + 被共享库」；排除临时文档
         stmt = stmt.where(Document.is_temporary.is_(False))
-        if research_direction:
-            # 方向共享池（已过方向审核）+ 本人全部文档（含个人库与待审文档）
-            stmt = stmt.where(document_service.visibility_gate_clause(research_direction, user_id))
-        else:
-            # 未提供方向时回退到个人文献（兜底，避免检索到无关方向）
-            stmt = stmt.where(Document.user_id == user_id)
+        if user_id is not None:
+            stmt = stmt.where(
+                document_service.visibility_gate_clause(research_direction, user_id)
+            )
+        elif research_direction:
+            stmt = stmt.where(document_service.shared_pool_clause(research_direction))
 
     # 块类型过滤：默认排除参考文献，可按类型（table/figure 等）精检索
     kind_clause = _chunk_kind_clause(kind_filter, exclude_ref)
@@ -816,19 +816,18 @@ async def retrieve_chunks_keyword(
         .limit(candidate_limit)
     )
     if document_ids:
-        # 与向量通道同一口径：显式文档范围也必须限定在本人文献内
+        # 与向量通道同一口径：显式文档范围也走可见性闸门（本人 + 被共享库）
         stmt = stmt.where(Document.id.in_(document_ids))
         if user_id is not None:
-            stmt = stmt.where(Document.user_id == user_id)
+            stmt = stmt.where(document_service.visibility_gate_clause(None, user_id))
     else:
         stmt = stmt.where(Document.is_temporary.is_(False))
-        if research_direction and user_id is not None:
-            # 与向量通道同一口径：方向共享池（已过审）+ 本人全部文档
-            stmt = stmt.where(document_service.visibility_gate_clause(research_direction, user_id))
+        if user_id is not None:
+            stmt = stmt.where(
+                document_service.visibility_gate_clause(research_direction, user_id)
+            )
         elif research_direction:
             stmt = stmt.where(document_service.shared_pool_clause(research_direction))
-        elif user_id is not None:
-            stmt = stmt.where(Document.user_id == user_id)
 
     # 与向量通道一致：默认排除参考文献分块
     kind_clause = _chunk_kind_clause(None, exclude_ref)
@@ -1064,7 +1063,7 @@ async def retrieve_full_document(
         result = await db.execute(
             select(Document).where(
                 Document.id == doc_id,
-                Document.user_id == user_id,
+                document_service.visibility_gate_clause(None, user_id),
                 Document.status == "completed",
             )
         )

@@ -28,6 +28,7 @@ from app.routers import (
     qa_runs,
     resources,
     search,
+    shares,
     teacher,
     wiki,
     workflows,
@@ -261,4 +262,5 @@ app.include_router(bookmarks.router)
 app.include_router(notes.router)
 app.include_router(teacher.router)
 app.include_router(resources.router)
+app.include_router(shares.router)
 app.include_router(workflows.router)

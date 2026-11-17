@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+
+{% block title %}文献共享 - {{ app_name }}{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+<div class="d-flex align-items-center justify-content-between mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">文献共享</h2>
+        <p class="text-muted small mb-0">
+            共享是<strong>实时、只读、可随时撤销</strong>的：对方立刻看到你库里全部文献（含以后新增的），
+            但不能删除、编辑或导出。
+        </p>
+    </div>
+    <a href="/documents" class="btn btn-outline-secondary btn-sm">
+        {{ icon('arrow-left', size=6) }}
+        返回文献列表
+    </a>
+</div>
+
+<div class="row g-4">
+    <div class="col-lg-6">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-transparent fw-semibold">
+                {{ icon('share', size=6) }}
+                我的库共享给
+            </div>
+            <div class="card-body">
+                <form method="post" action="/shares" class="d-flex gap-2 mb-3">
+                    <select class="form-select" name="grantee_id" required>
+                        <option value="" selected disabled>选择要共享的用户…</option>
+                        {% for candidate in candidates %}
+                        {% if candidate.id not in granted_ids %}
+                        <option value="{{ candidate.id }}">{{ candidate.username }}（{{ candidate.email }}）</option>
+                        {% endif %}
+                        {% endfor %}
+                    </select>
+                    <input type="hidden" name="action" value="grant">
+                    <button type="submit" class="btn btn-primary text-nowrap">授权</button>
+                </form>
+
+                {% if granted %}
+                <ul class="list-group list-group-flush">
+                    {% for share in granted %}
+                    <li class="list-group-item d-flex align-items-center justify-content-between px-0">
+                        <span>
+                            {{ share.grantee.username if share.grantee else '未知用户' }}
+                            <span class="text-muted small">（{{ share.grantee.email if share.grantee else '' }}）</span>
+                        </span>
+                        <form method="post" action="/shares" class="mb-0">
+                            <input type="hidden" name="grantee_id" value="{{ share.grantee_user_id }}">
+                            <input type="hidden" name="action" value="revoke">
+                            <button type="submit" class="btn btn-outline-danger btn-sm">撤销</button>
+                        </form>
+                    </li>
+                    {% endfor %}
+                </ul>
+                {% else %}
+                <p class="text-muted small mb-0">还没有共享给任何人。</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-transparent fw-semibold">
+                {{ icon('download', size=6) }}
+                别人共享给我的库
+            </div>
+            <div class="card-body">
+                {% if received %}
+                <ul class="list-group list-group-flush">
+                    {% for share in received %}
+                    <li class="list-group-item px-0">
+                        {{ share.owner.username if share.owner else '未知用户' }}
+                        <span class="text-muted small">（{{ share.owner.email if share.owner else '' }}）</span>
+                    </li>
+                    {% endfor %}
+                </ul>
+                <p class="text-muted small mb-0 mt-2">
+                    这些库里的文献已出现在你的<a href="/documents">文献列表</a>，标注「共享 · 只读」，可直接问答与检索。
+                </p>
+                {% else %}
+                <p class="text-muted small mb-0">目前没有别人共享给你的库。</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -21,6 +21,7 @@ from app.models.document_chunk import DocumentChunk  # noqa: F401
 from app.models.external_auth import UserExternalAuth  # noqa: F401
 from app.models.journal import JournalProfile  # noqa: F401
 from app.models.knowledge_graph import KgEdge, KgNode, UserProfile  # noqa: F401
+from app.models.library_share import LibraryShare  # noqa: F401
 from app.models.message import Message  # noqa: F401
 from app.models.note import Note  # noqa: F401
 from app.models.recommendation import RecommendedPaper  # noqa: F401

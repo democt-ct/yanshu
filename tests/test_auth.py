@@ -121,8 +121,8 @@ class TestCaptchaService:
         assert verify_captcha(None, None) is True
 
 
-class TestDemoLoginEndpoint:
-    """一键体验（演示账号）登录端点：/auth/demo-login。"""
+class TestTestLoginEndpoint:
+    """一键体验（测试号）登录端点：/auth/test-login。"""
 
     @contextmanager
     def _client_with_demo_user(self, monkeypatch, user):
@@ -157,9 +157,9 @@ class TestDemoLoginEndpoint:
         from app.config import get_settings
 
         settings = get_settings()
-        monkeypatch.setattr(settings, "demo_login_enabled", False)
+        monkeypatch.setattr(settings, "test_login_enabled", False)
         with self._client_with_demo_user(monkeypatch, None) as client:
-            resp = client.post("/auth/demo-login")
+            resp = client.post("/auth/test-login")
         assert resp.status_code == 200
         assert "未开启" in resp.text
         assert "access_token" not in resp.cookies
@@ -171,31 +171,31 @@ class TestDemoLoginEndpoint:
         from app.config import get_settings
 
         settings = get_settings()
-        monkeypatch.setattr(settings, "demo_login_enabled", True)
-        monkeypatch.setattr(settings, "demo_login_email", "demo@example.com")
+        monkeypatch.setattr(settings, "test_login_enabled", True)
+        monkeypatch.setattr(settings, "test_login_email", "test@example.com")
 
         user = MagicMock()
         user.id = uuid4()
-        user.email = "demo@example.com"
+        user.email = "test@example.com"
         user.role = "user"
         user.is_active = True
 
         with self._client_with_demo_user(monkeypatch, user) as client:
-            resp = client.post("/auth/demo-login")
+            resp = client.post("/auth/test-login")
         assert resp.status_code == 200
         assert resp.headers["HX-Redirect"] == "/dashboard"
         token = resp.cookies.get("access_token")
         assert token and token.count(".") == 2  # JWT 三段结构
 
     def test_missing_account_returns_unavailable(self, monkeypatch):
-        """开启但演示账号不存在/停用：可展示提示，不种 cookie。"""
+        """开启但测试号不存在/停用：可展示提示，不种 cookie。"""
         from app.config import get_settings
 
         settings = get_settings()
-        monkeypatch.setattr(settings, "demo_login_enabled", True)
-        monkeypatch.setattr(settings, "demo_login_email", "demo@example.com")
+        monkeypatch.setattr(settings, "test_login_enabled", True)
+        monkeypatch.setattr(settings, "test_login_email", "test@example.com")
         with self._client_with_demo_user(monkeypatch, None) as client:
-            resp = client.post("/auth/demo-login")
+            resp = client.post("/auth/test-login")
         assert resp.status_code == 200
         assert "未开启" in resp.text
         assert "access_token" not in resp.cookies
@@ -208,9 +208,9 @@ class TestDemoLoginEndpoint:
         from app.main import app
 
         settings = get_settings()
-        monkeypatch.setattr(settings, "demo_login_enabled", False)
+        monkeypatch.setattr(settings, "test_login_enabled", False)
         with TestClient(app) as client:
             assert "一键体验" not in client.get("/auth/login").text
 
-            monkeypatch.setattr(settings, "demo_login_enabled", True)
-            assert "一键体验（演示账号）" in client.get("/auth/login").text
+            monkeypatch.setattr(settings, "test_login_enabled", True)
+            assert "一键体验（测试号）" in client.get("/auth/login").text

@@ -11,6 +11,7 @@ from app.models.external_auth import UserExternalAuth
 from app.models.journal import JournalProfile
 from app.models.journal_ranking import JournalRanking
 from app.models.knowledge_graph import KgEdge, KgNode, UserProfile
+from app.models.library_share import LibraryShare
 from app.models.message import Message
 from app.models.note import Note
 from app.models.pipeline import PipelineRun, PipelineStep
@@ -34,6 +35,7 @@ __all__ = [
     "JournalRanking",
     "KgEdge",
     "KgNode",
+    "LibraryShare",
     "Message",
     "Note",
     "PaperBookmark",

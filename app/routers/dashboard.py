@@ -12,6 +12,7 @@ from app.models.document import Document
 from app.models.note import Note
 from app.models.resource import Resource
 from app.models.user import User
+from app.services import document_service
 from app.templating import templates
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -33,11 +34,11 @@ async def student_dashboard(
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
     """工作台，展示当前用户自己的数据概览（个人知识库）。"""
-    # 文献数量：只统计本人非临时文献；不再按方向聚合，也不因未填方向强制跳转
+    # 文献数量：本人非临时文献 + 被共享库（实时共享，只读）
     doc_stmt = (
         select(Document)
         .where(
-            Document.user_id == current_user.id,
+            document_service.visibility_gate_clause(None, current_user.id),
             Document.is_temporary.is_(False),
         )
         .order_by(Document.created_at.desc())
@@ -95,8 +96,10 @@ async def teacher_dashboard(
     students = list(student_result.scalars().all())
     student_count = len(students)
 
-    # 自己的文献
-    doc_stmt = select(Document).where(Document.user_id == current_user.id)
+    # 自己的文献 + 被共享库
+    doc_stmt = select(Document).where(
+        document_service.visibility_gate_clause(None, current_user.id)
+    )
     doc_result = await db.execute(doc_stmt)
     documents = list(doc_result.scalars().all())
     doc_count = len(documents)

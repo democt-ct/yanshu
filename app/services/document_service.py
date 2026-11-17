@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.sql.elements import ColumnElement
@@ -12,6 +12,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.config import get_settings
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
+from app.models.library_share import LibraryShare
 from app.services.document_parser import (
     DocumentParseError,
     parse_document,
@@ -90,7 +91,7 @@ async def get_document_by_id(
         and document.user_id != user_id
         and role != "admin"
     ):
-        # 同方向共享读取：非临时、已过审的共享文档才放开
+        # 同方向共享读取（历史口径）：非临时、已过审的共享文档才放开
         if (
             viewer_research_direction
             and not document.is_temporary
@@ -98,6 +99,15 @@ async def get_document_by_id(
             and document.visibility == "shared"
             and document.review_status in ("auto_approved", "confirmed")
         ):
+            return document
+        # 库级共享（实时共享）：owner 把整个库共享给我时，非临时文档可读（只读）
+        shared = await db.scalar(
+            select(LibraryShare.id).where(
+                LibraryShare.owner_user_id == document.user_id,
+                LibraryShare.grantee_user_id == user_id,
+            )
+        )
+        if shared is not None and not document.is_temporary:
             return document
         return None
     return document
@@ -116,11 +126,22 @@ def visibility_gate_clause(
     research_direction: str | None,
     viewer_user_id: UUID,
 ) -> ColumnElement[bool]:
-    """检索/列表可见性闸门：纯个人知识库——只显示本人文档。
+    """检索/列表可见性闸门：本人文献 + 被共享给我的文献库（只读）。
 
-    共享池已停用（领域改为自动画像后不再有方向共享语义）。
+    共享是「库级、实时、单向」的：owner 把整个库共享给 grantee 后，
+    grantee 立即看到 owner 名下全部非临时文献（含以后新增的）。
+    共享池（方向共享）已停用，参数保留仅为兼容旧调用点。
     """
-    return Document.user_id == viewer_user_id
+    shared_owner_ids = select(LibraryShare.owner_user_id).where(
+        LibraryShare.grantee_user_id == viewer_user_id
+    )
+    return or_(
+        Document.user_id == viewer_user_id,
+        and_(
+            Document.user_id.in_(shared_owner_ids),
+            Document.is_temporary.is_(False),
+        ),
+    )
 
 
 async def list_documents(

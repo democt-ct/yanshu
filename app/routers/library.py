@@ -18,6 +18,7 @@ from app.models.document import Document
 from app.models.message import Message
 from app.models.recommendation import RecommendedPaper
 from app.models.user import User
+from app.services import document_service
 from app.services.journal_service import (
     get_journals,
     list_distinct_tiers,
@@ -225,7 +226,9 @@ async def insights_page(
     from app.services.conversation_service import get_conversation, get_messages
 
     result = await db.execute(
-        select(func.count(Document.id)).where(Document.user_id == current_user.id)
+        select(func.count(Document.id)).where(
+            document_service.visibility_gate_clause(None, current_user.id)
+        )
     )
     document_count = result.scalar() or 0
 
@@ -354,7 +357,9 @@ async def library_insights_stream(
                 doc_count = (
                     await db.execute(
                         select(func.count(Document.id)).where(
-                            Document.user_id == current_user.id
+                            document_service.visibility_gate_clause(
+                                None, current_user.id
+                            )
                         )
                     )
                 ).scalar() or 0
