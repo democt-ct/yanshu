@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+
+{% block title %}知识库分组 - {{ app_name }}{% endblock %}
+
+{% block content %}
+{% from "macros/ui.html" import icon %}
+
+<div class="d-flex align-items-center justify-content-between mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">知识库分组</h2>
+        <p class="text-muted small mb-0">
+            按领域把文献分到不同的库（例如「目标检测」「Agent 工程」），
+            上传时选择库、列表可按库筛选。删库只会让文献回到「未分类」，不会删文献。
+        </p>
+    </div>
+    <a href="/documents" class="btn btn-outline-secondary btn-sm">
+        {{ icon('arrow-left', size=6) }}
+        返回文献列表
+    </a>
+</div>
+
+{% if error %}
+<div class="alert alert-warning alert-dismissible fade show" role="alert">
+    <i class="bi bi-exclamation-triangle me-2"></i>{{ error }}
+    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+</div>
+{% endif %}
+
+<div class="row g-4">
+    <div class="col-lg-5">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-transparent fw-semibold">
+                {{ icon('folder-plus', size=6) }}
+                新建库
+            </div>
+            <div class="card-body">
+                <form method="post" action="/libraries">
+                    <div class="mb-3">
+                        <label class="form-label small text-muted" for="name">库名</label>
+                        <input class="form-control" id="name" name="name" required maxlength="100"
+                               placeholder="例如：目标检测">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small text-muted" for="description">说明（可选）</label>
+                        <input class="form-control" id="description" name="description" maxlength="200"
+                               placeholder="这个库放什么文献">
+                    </div>
+                    <button type="submit" class="btn btn-primary">创建</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-7">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-transparent fw-semibold">
+                {{ icon('collection', size=6) }}
+                我的库
+            </div>
+            <div class="card-body">
+                <ul class="list-group list-group-flush">
+                    {% for library in libraries %}
+                    <li class="list-group-item d-flex align-items-center justify-content-between px-0">
+                        <div>
+                            <div class="fw-semibold">{{ library.name }}</div>
+                            {% if library.description %}
+                            <div class="text-muted small">{{ library.description }}</div>
+                            {% endif %}
+                            <div class="text-muted small">{{ counts.get(library.id, 0) }} 篇文献</div>
+                        </div>
+                        <div class="d-flex gap-2">
+                            <a href="/documents?library_id={{ library.id }}" class="btn btn-outline-primary btn-sm">查看</a>
+                            <form method="post" action="/libraries/delete" class="mb-0"
+                                  onsubmit="return confirm('删除该库？库内文献会回到未分类，不会删除文献。');">
+                                <input type="hidden" name="library_id" value="{{ library.id }}">
+                                <button type="submit" class="btn btn-outline-danger btn-sm">删除</button>
+                            </form>
+                        </div>
+                    </li>
+                    {% endfor %}
+                    <li class="list-group-item d-flex align-items-center justify-content-between px-0">
+                        <div>
+                            <div class="fw-semibold text-muted">未分类</div>
+                            <div class="text-muted small">{{ unclassified }} 篇文献</div>
+                        </div>
+                        <a href="/documents?library=none" class="btn btn-outline-secondary btn-sm">查看</a>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

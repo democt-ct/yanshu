@@ -57,6 +57,14 @@ class Document(BaseModel):
         nullable=True,
         index=True,
     )
+    # 所属知识库分组（按领域分库）：NULL = 未分类；删库时置空，不删文献
+    library_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("knowledge_libraries.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    library = relationship("KnowledgeLibrary")
     # 可见性：纯个人知识库默认 personal；shared 仅保留历史字段兼容。
     visibility = Column(
         String(20),

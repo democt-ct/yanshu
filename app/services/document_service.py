@@ -39,6 +39,7 @@ async def create_document_record(
     is_temporary: bool = False,
     conversation_id: UUID | None = None,
     visibility: str = "personal",
+    library_id: UUID | None = None,
 ) -> Document:
     """创建文献数据库记录。
 
@@ -57,6 +58,7 @@ async def create_document_record(
         file_type=file_type,
         status="pending",
         chunk_count=0,
+        library_id=library_id,
         research_direction=research_direction,
         is_temporary=is_temporary,
         conversation_id=conversation_id,
@@ -152,6 +154,8 @@ async def list_documents(
     user_id: UUID | None = None,
     viewer_user_id: UUID | None = None,
     include_temp: bool = False,
+    library_id: UUID | None = None,
+    unclassified: bool = False,
 ) -> list[Document]:
     """查询文献列表，按创建时间倒序。
 
@@ -162,9 +166,15 @@ async def list_documents(
     stmt = select(Document).order_by(Document.created_at.desc())
     if not include_temp:
         stmt = stmt.where(Document.is_temporary.is_(False))
+    if unclassified:
+        stmt = stmt.where(Document.library_id.is_(None))
+    elif library_id is not None:
+        stmt = stmt.where(Document.library_id == library_id)
     if viewer_user_id is not None:
         stmt = stmt.where(visibility_gate_clause(research_direction, viewer_user_id))
-        stmt = stmt.options(selectinload(Document.user))
+        stmt = stmt.options(
+            selectinload(Document.user), selectinload(Document.library)
+        )
     else:
         if research_direction:
             stmt = stmt.where(Document.research_direction == research_direction)

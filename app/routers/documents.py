@@ -17,7 +17,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.document_chunk import DocumentChunk
 from app.models.user import User
-from app.services import document_service, knowledge_package_service
+from app.services import document_service, knowledge_package_service, library_service
 from app.services.document_parser import DocumentParseError, extract_paper_metadata
 from app.services.upload_service import UploadValidationError, get_file_extension, save_upload_file
 from app.tasks.document_tasks import process_document
@@ -108,16 +108,33 @@ async def list_documents_page(
     direction: str | None = None,  # 兼容旧链接，已忽略
     imported: int = 0,
     skipped: int = 0,
+    library: str | None = None,
 ) -> HTMLResponse:
-    """文献列表页：纯个人知识库（只显示本人文献）。"""
+    """文献列表页：本人文献 + 被共享文献，可按知识库分组筛选。"""
+    library_id = None
+    unclassified = False
+    if library == "none":
+        unclassified = True
+    elif library:
+        try:
+            library_id = UUID(library)
+        except ValueError:
+            library_id = None
+
     documents = await document_service.list_documents(
-        db, viewer_user_id=current_user.id
+        db,
+        viewer_user_id=current_user.id,
+        library_id=library_id,
+        unclassified=unclassified,
     )
+    libraries = await library_service.list_visible_libraries(db, current_user.id)
     return templates.TemplateResponse(
         request,
         "documents/list.html",
         {
             "documents": documents,
+            "libraries": libraries,
+            "active_library": library or "",
             "user": current_user,
             "imported": imported,
             "skipped": skipped,
@@ -128,13 +145,15 @@ async def list_documents_page(
 @router.get("/upload", response_class=HTMLResponse)
 async def upload_page(
     request: Request,
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """上传页：文献存入个人知识库。"""
+    """上传页：文献存入个人知识库（可选择归属的库）。"""
+    libraries = await library_service.list_libraries(db, current_user.id)
     return templates.TemplateResponse(
         request,
         "documents/upload.html",
-        {"user": current_user},
+        {"user": current_user, "libraries": libraries},
     )
 
 
@@ -144,6 +163,7 @@ async def upload_document(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     description: str | None = Form(default=None),
+    library_id: str = Form(default=""),
     file: UploadFile = File(...),
 ) -> RedirectResponse:
     """处理文献上传。
@@ -163,6 +183,15 @@ async def upload_document(
 
     # 纯个人知识库：共享池停用，一律个人可见
     visibility = "personal"
+    # 按领域分库：选择归属库（为空 = 未分类）；无效/他人的库按未分类处理
+    target_library = None
+    if library_id:
+        try:
+            target_library = await library_service.get_library(
+                db, UUID(library_id), current_user.id
+            )
+        except ValueError:
+            target_library = None
 
     # 读取内容并校验大小
     # 保存文件
@@ -222,6 +251,7 @@ async def upload_document(
         file_size=stored_upload.size,
         file_type=file_type,
         visibility=visibility,
+        library_id=target_library.id if target_library else None,
     )
 
     # 投递异步处理任务

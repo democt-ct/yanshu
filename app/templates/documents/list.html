@@ -4,7 +4,7 @@
 
 {% block page_header %}
 {% from "macros/ui.html" import page_header %}
-{{ page_header('文献管理', [('文献管理', '/documents')], '<a href="/shares" class="btn btn-outline-secondary me-2"><i class="bi bi-share me-2"></i>共享我的库</a><a href="/documents/import" class="btn btn-outline-secondary me-2"><i class="bi bi-box-arrow-in-down me-2"></i>导入知识包</a><a href="/documents/export" class="btn btn-outline-secondary me-2"><i class="bi bi-box-arrow-up me-2"></i>打包导出</a><a href="/documents/upload" class="btn btn-primary"><i class="bi bi-cloud-upload me-2"></i>上传文献</a>') }}
+{{ page_header('文献管理', [('文献管理', '/documents')], '<a href="/libraries" class="btn btn-outline-secondary me-2"><i class="bi bi-collection me-2"></i>知识库分组</a><a href="/shares" class="btn btn-outline-secondary me-2"><i class="bi bi-share me-2"></i>共享我的文献</a><a href="/documents/import" class="btn btn-outline-secondary me-2"><i class="bi bi-box-arrow-in-down me-2"></i>导入知识包</a><a href="/documents/export" class="btn btn-outline-secondary me-2"><i class="bi bi-box-arrow-up me-2"></i>打包导出</a><a href="/documents/upload" class="btn btn-primary"><i class="bi bi-cloud-upload me-2"></i>上传文献</a>') }}
 {% endblock %}
 
 {% block content %}
@@ -17,6 +17,17 @@
     知识包导入完成：新增 {{ imported }} 篇，跳过重复 {{ skipped }} 篇。文献会继续解析并建立索引。
 </div>
 {% endif %}
+
+<div class="mb-3 d-flex flex-wrap gap-2 align-items-center">
+    <a href="/documents" class="btn btn-sm {% if not active_library %}btn-primary{% else %}btn-outline-secondary{% endif %}">全部</a>
+    {% for library in libraries %}
+    <a href="/documents?library_id={{ library.id }}"
+       class="btn btn-sm {% if active_library == (library.id | string) %}btn-primary{% else %}btn-outline-secondary{% endif %}">{{ library.name }}</a>
+    {% endfor %}
+    <a href="/documents?library=none"
+       class="btn btn-sm {% if active_library == 'none' %}btn-primary{% else %}btn-outline-secondary{% endif %}">未分类</a>
+    <a href="/libraries" class="btn btn-sm btn-outline-primary ms-auto">管理知识库</a>
+</div>
 
 {% if documents %}
 <div class="row" id="documents-grid">
@@ -50,6 +61,9 @@
                    {% endif %}>
                     {{ doc_status_badge(doc.status) }}
                     <span class="badge bg-info text-dark">{{ doc.chunk_count }} 分块</span>
+                    {% if doc.library %}
+                    <span class="badge bg-light text-dark border">{{ doc.library.name }}</span>
+                    {% endif %}
                 </p>
                 <div class="d-flex gap-2">
                     <a href="/documents/{{ doc.id }}" class="btn btn-outline-primary btn-sm">

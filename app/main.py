@@ -23,6 +23,7 @@ from app.routers import (
     documents,
     eval,
     knowledge_graph,
+    libraries,
     library,
     notes,
     qa_runs,
@@ -253,6 +254,7 @@ app.include_router(dashboard.router)
 app.include_router(documents.router)
 app.include_router(eval.router)
 app.include_router(knowledge_graph.router)
+app.include_router(libraries.router)
 app.include_router(library.router)
 app.include_router(chat.router)
 app.include_router(qa_runs.router)

@@ -24,6 +24,18 @@
 
                 <form action="/documents/upload" method="post" enctype="multipart/form-data" id="upload-form">
                     <div class="mb-3">
+                        <label for="library_id" class="form-label">存入知识库（可选）</label>
+                        <select class="form-select" id="library_id" name="library_id">
+                            <option value="">未分类</option>
+                            {% for library in libraries %}
+                            <option value="{{ library.id }}">{{ library.name }}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="form-text">
+                            按领域分库（如「目标检测」「Agent 工程」），<a href="/libraries">管理知识库</a>
+                        </div>
+                    </div>
+                    <div class="mb-3">
                         <label for="description" class="form-label">描述（可选）</label>
                         <textarea class="form-control" id="description" name="description" rows="3" maxlength="2000" placeholder="简要描述文献内容..."></textarea>
                     </div>
