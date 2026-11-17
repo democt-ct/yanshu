@@ -170,7 +170,6 @@ docker-compose.yml
 - [运维手册（备份/恢复/自愈演练）](docs/OPS-运维手册.md)
 - [项目日志（逐次变更与验证）](PROJECT_LOG.md)
 - [技术决策与排障记录](docs/LEARNING.md)
-- [项目总结 / 简历要点](docs/RESUME_SUMMARY.md)
 
 ## 部署说明
 

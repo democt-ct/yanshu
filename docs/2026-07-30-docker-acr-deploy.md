@@ -307,7 +307,7 @@ docker login --username=lab420@aliyun.com -p '<ACR密码>' registry.cn-hangzhou.
 
 先本地提交代码并推送到 GitHub，然后服务器 `git pull`（如果配了），或 scp 上传：
 ```powershell
-scp -i "$env:USERPROFILE\.ssh\aliyun_420_ed25519" docker-compose.production.yml scripts/deploy.sh root@47.121.192.204:/opt/lab-management/
+scp -i "$env:USERPROFILE\.ssh\aliyun_420_ed25519" docker-compose.production.yml scripts/deploy.sh <user>@<server-ip>:/opt/lab-management/
 ```
 
 - [ ] **Step 4: 服务器拉取并启动**

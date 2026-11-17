@@ -1812,7 +1812,7 @@ research_agent 独立计划（设计如此）。
 
 ## 2026-08-09 Research Agent 生产部署
 
-- 通过 SSH 将 Research Agent、分层证据、学术论文期刊落地页及两条 Alembic 迁移发布到新阿里云 ECS `47.116.106.3`；远端部署前 Git 工作区干净，并保留 `/tmp/lab-management-pre-agent-20260809.tar` 作为回滚备份。
+- 通过 SSH 将 Research Agent、分层证据、学术论文期刊落地页及两条 Alembic 迁移发布到新阿里云 ECS `<server-ip>`；远端部署前 Git 工作区干净，并保留 `/tmp/lab-management-pre-agent-20260809.tar` 作为回滚备份。
 - 生产镜像构建后，在一次性容器中执行本次相关 Ruff 与测试：Ruff 通过，Agent/RAG/学术搜索 `135 passed`；本地隔离真实密钥并准备 tiktoken 缓存后，完整测试 `406 passed`。
 - 数据库由 `d2e3f4a5b6c7` 升级至 `f4a5b6c7d8e9 (head)`；app、Celery worker 与 beat 使用新镜像重建，容器和 PostgreSQL 健康检查通过，公网 `/health/ready` 返回 200，Research Agent 静态脚本返回 200。
 - 部署日志发现生产环境把 `EMBEDDING_PROVIDER=dashscope` 与 OpenAI 兼容地址 `/compatible-mode/v1` 混用，导致 Celery 文档向量化返回 404；已改为 `EMBEDDING_PROVIDER=openai` 并重建服务，真实冒烟请求与文档批处理均确认返回 1024 维向量。
@@ -1847,7 +1847,7 @@ research_agent 独立计划（设计如此）。
 
 ## 2026-08-07 服务器迁移：旧实例到期，新实例部署上线
 
-- 旧实例 `47.121.192.204`（河源 2C2G）到期下线，迁移到新实例 `47.116.106.3`（`i-uf67klvsq4tc340g8nz5`，Ubuntu 22.04，2C2G/40G）。
+- 旧实例 `<old-server-ip>`（河源 2C2G）到期下线，迁移到新实例 `<server-ip>`（`<instance-id>`，Ubuntu 22.04，2C2G/40G）。
 - 新机部署：安装 Docker 29.7.2 + Compose v5.4.0（阿里云 apt/pip 源 + Docker 镜像加速）；git clone 最新代码（含评测子系统 `cb742cc`）；重建生产 `.env`（DeepSeek LLM + DashScope `text-embedding-v4` 1024 维，SECRET_KEY/JWT/DB 密码重新生成，密钥未入库）。
 - 数据迁移：从本地备份 `lab_backup.dump` 恢复（schema-only + data-only + `--disable-triggers`），`alembic upgrade head` 至 `d2e3f4a5b6c7`（含 eval_runs 两个新迁移）；13 个上传 PDF（133MB）复制进 `lab-management_uploads` 卷。
 - 验证：users 12 / documents 13 / document_chunks 852 / conversations 86 / messages 202 / wiki_pages 175 / wiki_links 253 / qa_runs 4 / recommended_papers 17；卷内文件与 `documents.file_path` 逐一比对一致；7 个容器全部运行且 app/postgres healthy；Caddy 已为 `313070.xyz` 签发新 Let's Encrypt 证书，HTTPS 与 `/health` 均 200。
@@ -1927,14 +1927,6 @@ research_agent 独立计划（设计如此）。
 - 新增的两个 JSON 接口仅返回本人运行记录（`user_id` 校验，非本人/不存在一律 404），堵住此前任意登录用户可查看他人问答记录的口子；列表/详情 HTML 页暂未收敛权限，建议后续按角色处理。
 - 前端：chat.js 新增弹窗渲染（全部走 textContent 防 XSS）与历史消息按钮事件委托，版本号升至 v=44；`messages.html` 的「查看观测」链接改为按钮。
 - 验证：`pytest tests/test_chat.py tests/test_qa_runs.py` 58 passed（新增 6 个 JSON 接口与权限用例）；完整 `pytest -q` 339 passed / 1 skipped，7 failed + 7 errors 均为环境问题（pytest tmp_path 临时目录权限 WinError 5、embedding 联网被沙箱禁用、文档解析依赖缺失），与本次改动无关；本机 venv 的 `_ssl`/ruff DLL 初始化失败（0xC0000142）、Docker daemon 权限拒绝，ruff 未能运行，改为 AST 语法/行宽(≤100)/未使用导入手工检查通过，`node --check chat.js` 通过；未在 Docker 中验证。
-
-## 2026-07-31 学习文档整理：面试手册补齐 + 自测题库
-
-- 新增 `docs/学习记录.md`：把原始聊天记录整理为结构化学习过程记录（时间线 + 关键决策 + 待补强清单）。
-- 更新 `docs/面试学习文档.md`：新增认证与会话安全、数据库模型设计、上传与文件安全、缓存一致性、多实例并发边界、QaRun 可观测性、真实踩坑章节；修正多轮对话截断参数与"规则 90%"表述（规则层命中比例是设计意图，非实测）。
-- 新增 `docs/面试自测题库.md`：模块复述题 + 深挖追问 + 三套模拟面试 + 自评标准。
-- 学习定位调整为「AI 应用开发为主、后端了解即可」：面试手册新增第四章「AI 应用开发扩展视野」（检索演进/评估/成本优化/幻觉治理），模块标注 ★★★/★★/★ 深度分级；自测题库新增第 10 组扩展视野题并分级。
-- 原始聊天导出保留在仓库外（`D:\zhuomian\420 - 学习当前项目.md`），确认后可自行归档。
 
 ## 2026-07-31 本地数据迁移至生产服务器
 
