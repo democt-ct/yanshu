@@ -1669,8 +1669,10 @@
     color: var(--chat-text-secondary);
 }
 .chat-theme .tl-body-empty { font-size: 0.76rem; }
+/* 展开的工具卡内容随内容长高，不再自己开内滚动条：
+   否则鼠标停在卡片上时滚轮只滚这个小框，整段对话看起来"卡住"（2026-11-18 用户反馈） */
 .chat-theme .tl-preview {
-    margin: 0; max-height: 220px; overflow: auto;
+    margin: 0; max-height: none; overflow: visible;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 0.74rem; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
 }
