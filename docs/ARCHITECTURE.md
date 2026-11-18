@@ -1054,7 +1054,7 @@ logging.basicConfig(
 首个用途是 `llm_active_profile`——模型档案的生效指针：
 
 - **档案来源**：`.env` 的 `LLM_PROFILE_<名字>_*` 一组一套；`.env` 直配的
-  `LLM_*` 三件套恒为 `default` 档案（兼容现状）。key 只进 `.env` 与内存，
+  `LLM_*` 三件套恒为 `default` 档案（兼容现状）。key 只进 `.env` 与内存，界面只显示"已配置"（无任何 key 字符），
   不进数据库、不回传前端（`/settings` 只见脱敏形式）。
 - **切换**：管理员专用页 `/settings`（`require_admin`）一键切换 + 连通性测试；
   切换落库后把三元组写回 `get_settings()` 单例——全部 LLM 调用点从单例读值，

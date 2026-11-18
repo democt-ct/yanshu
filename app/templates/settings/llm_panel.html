@@ -14,7 +14,7 @@
         </div>
         <div class="text-end llm-meta d-none d-xl-block text-truncate" style="max-width: 45%;">
             <div class="text-truncate" title="{{ active.base_url }}">{{ active.base_url }}</div>
-            <div><i class="bi bi-lock me-1"></i>{{ active.key_masked }}</div>
+            <div class="text-success-emphasis"><i class="bi bi-check-circle me-1"></i>密钥已配置</div>
         </div>
     </div>
     {% else %}
@@ -48,7 +48,13 @@
                     <dt>接口</dt>
                     <dd class="text-truncate" title="{{ p.base_url }}">{{ p.base_url }}</dd>
                     <dt>密钥</dt>
-                    <dd><i class="bi bi-lock me-1"></i>{{ p.key_masked }}</dd>
+                    <dd>
+                        {% if p.has_key %}
+                        <span class="text-success-emphasis"><i class="bi bi-check-circle me-1"></i>已配置</span>
+                        {% else %}
+                        <span class="text-danger"><i class="bi bi-dash-circle me-1"></i>未配置</span>
+                        {% endif %}
+                    </dd>
                 </dl>
 
                 {% if user and user.role == "admin" %}

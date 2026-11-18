@@ -61,23 +61,15 @@ class LlmProfile:
     api_key: str
     model: str
 
-    def public_dict(self) -> dict[str, str]:
-        """给前端的字典：key 一律脱敏，绝不回传原文。"""
+    def public_dict(self) -> dict[str, object]:
+        """给前端的字典：key 一个字符都不给（只标记已配置），数据库/接口均无原文。"""
         return {
             "name": self.name,
             "label": self.label,
             "base_url": self.base_url,
             "model": self.model,
-            "key_masked": mask_key(self.api_key),
+            "has_key": bool(self.api_key.strip()),
         }
-
-
-def mask_key(key: str) -> str:
-    """密钥脱敏：只露首 4 尾 4，短的直接全遮。"""
-    key = (key or "").strip()
-    if len(key) <= 8:
-        return "****"
-    return f"{key[:4]}****{key[-4:]}"
 
 
 def _merged_env() -> dict[str, str]:

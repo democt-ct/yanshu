@@ -79,11 +79,22 @@ def test_default_profile_not_drifted_by_applied_switch():
         settings_obj.llm_base_url, settings_obj.llm_api_key, settings_obj.llm_model = original
 
 
-def test_mask_key_hides_secret():
-    masked = llm_profile_service.mask_key("sk-alpha-1234567890abcd")
-    assert "sk-alpha-1234567890abcd" not in masked
-    assert masked.startswith("sk-a") and masked.endswith("abcd")
-    assert llm_profile_service.mask_key("short") == "****"
+def test_public_dict_never_contains_key_fragment():
+    """前端字典一个 key 字符都不给：只给 has_key 标记。"""
+    profile = llm_profile_service.LlmProfile(
+        name="alpha",
+        label="测试档案 Alpha",
+        base_url="https://alpha.example.com/v1",
+        api_key="sk-alpha-1234567890abcd",
+        model="alpha-chat",
+    )
+    public = profile.public_dict()
+    dumped = str(public)
+    assert "sk-alpha-1234567890abcd" not in dumped
+    # 连首尾四位也不露（避免投屏/截图泄露片段）
+    assert "sk-a" not in dumped
+    assert "abcd" not in dumped
+    assert public["has_key"] is True
 
 
 def test_settings_page_view_only_for_normal_user(monkeypatch):
@@ -140,9 +151,10 @@ def test_settings_page_renders_profiles_for_admin(monkeypatch):
         assert response.status_code == 200
         assert "系统设置" in response.text
         assert "测试档案 Alpha" in response.text
-        # key 永不回传原文，只出现脱敏形式
+        # key 一个字符都不出现在页面上（只显示"已配置"）
         assert "sk-alpha-1234567890abcd" not in response.text
-        assert "sk-a****abcd" in response.text
+        assert "sk-a" not in response.text
+        assert "已配置" in response.text
         # 管理员才有操作按钮
         assert "设为生效" in response.text
         assert "测试连接" in response.text

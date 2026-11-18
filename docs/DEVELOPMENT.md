@@ -231,7 +231,7 @@ await session.execute(text("SET ivfflat.probes = 10"))
 未配置时，上面的 `LLM_*` 三件套就是"默认档案"。管理员在 `/settings` 页一键切换
 （写 `app_settings` 表的生效指针，写回配置单例，免重启；Web 进程按
 `LLM_PROFILE_SYNC_INTERVAL_S` 轮询同步，Celery 任务入口显式同步）。
-key 只存在 `.env` 与内存：界面、数据库、接口响应里永远只有脱敏形式。
+key 只存在 `.env` 与内存：界面、数据库、接口响应里只有"已配置"标记，不含任何 key 片段。
 
 ### 6.2 本地开发与生产差异
 
