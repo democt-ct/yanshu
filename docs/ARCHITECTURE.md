@@ -1048,6 +1048,22 @@ logging.basicConfig(
 - arXiv / Semantic Scholar 请求异常（不中断主流程，记录 WARNING）
 - 用户登录失败（记录 IP，防暴力破解排查）
 
+### 7.6 运行时设置：模型档案（管理员）
+
+`app_settings` KV 表（key 主键 + value + updated_by/updated_at）承载运行时可变配置，
+首个用途是 `llm_active_profile`——模型档案的生效指针：
+
+- **档案来源**：`.env` 的 `LLM_PROFILE_<名字>_*` 一组一套；`.env` 直配的
+  `LLM_*` 三件套恒为 `default` 档案（兼容现状）。key 只进 `.env` 与内存，
+  不进数据库、不回传前端（`/settings` 只见脱敏形式）。
+- **切换**：管理员专用页 `/settings`（`require_admin`）一键切换 + 连通性测试；
+  切换落库后把三元组写回 `get_settings()` 单例——全部 LLM 调用点从单例读值，
+  86 处引用零改动、免重启生效。
+- **跨进程**：Web 进程 lifespan 按 `LLM_PROFILE_SYNC_INTERVAL_S` 轮询同步
+  （0=关闭，测试置 0）；Celery 在会触发 LLM 的任务入口（文档处理/知识图谱/
+  推荐富化/Wiki 重建）与评测 CLI 的 live 模式入口显式同步。
+- **降级**：指针指向的档案被删/改名时回退 default；数据库不可达时沿用当前配置并告警。
+
 ---
 
 ## 8. 关键设计决策

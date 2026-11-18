@@ -346,6 +346,11 @@ class Settings(BaseSettings):
     # TEST_LOGIN_EMAIL 对应账号（凭据公开在 README，供面试/体验；不想要就不开）
     test_login_enabled: bool = Field(default=False, alias="TEST_LOGIN_ENABLED")
     test_login_email: str = Field(default="", alias="TEST_LOGIN_EMAIL")
+    # 模型档案轮询间隔（秒）：Web 进程每隔这么久把生效档案同步进配置单例；0 = 关闭轮询
+    # （Celery 任务入口仍会显式同步；测试环境在 conftest 里设为 0）
+    llm_profile_sync_interval_s: int = Field(
+        default=15, alias="LLM_PROFILE_SYNC_INTERVAL_S"
+    )
 
     @property
     def max_upload_size_bytes(self) -> int:

@@ -3469,3 +3469,17 @@ pytest
 - **数据归置**：owner 建「目标检测」（9 篇）与「Agent 工程」（1 篇），现有文献全部归位。
 - **验证**：全量 **1093 passed / 1 skipped**，ruff 全过；HTTP 实测筛选条出现「目标检测」、按库筛选 9 篇、库管理页 200、上传页有选择器。
 - **未做**：检索/问答尚未按库过滤（后续可加「问答范围选库」）；共享仍按篇。
+
+---
+
+## 2026-11-18 管理员设置页：模型档案一键切换（免重启）
+
+用户拍板方案 A：`.env` 预置多套模型档案，管理员在设置页一键切换，测试号/普通用户无权限。
+
+- **档案来源**：`.env` 每组 `LLM_PROFILE_<名字>_(LABEL|BASE_URL|API_KEY|MODEL)` 一套；`.env` 直配的 `LLM_*` 三件套恒为 `default` 档案（兼容现状）。宿主机直跑回退读 `.env` 文件本身（pydantic 不会把 env_file 注进 os.environ）。本机已把注释里的 MiniMax / DeepSeek / 商汤直连 三套历史配置转成档案。
+- **生效指针**：新 KV 表 `app_settings`（迁移 `c0d1e2f3a4b5`，key=`llm_active_profile`），持久化、重启不丢。
+- **进程内生效**：切换后把三元组写回 `get_settings()` 单例——全部 LLM 调用点（86 处引用）从单例读值，零改动跟着切；这是刻意的全局态（模型是全局资源，无按用户选模型语义）。
+- **跨进程同步**：Web lifespan 按 `LLM_PROFILE_SYNC_INTERVAL_S`（默认 15s，0=关闭，conftest 置 0）轮询；Celery 在文档处理/知识图谱/推荐富化/Wiki 重建入口、评测 CLI live 模式入口显式 `apply_to_settings()`。指针失效回退 default；同步失败沿用当前配置只告警。
+- **界面**：`/settings` 管理员专用页（侧栏「管理员」区入口）：档案列表（label/模型/base_url/key 脱敏）+ 设为生效 + 连接测试；HTMX 局部刷新，hx-disabled-elt 防重复点击，错误回片段。测试连接发一次 max_tokens=8 的补全，响应永不带 key 原文。
+- **验证**：新增 8 项测试（解析/脱敏/权限门禁/切换落库+单例生效/未知档案 400/连通测试不泄 key/指针失效回退），全量 **1103 passed / 1 skipped**（唯一失败 `test_pubmed_disabled_by_default` 单独跑能过，是另一窗口在途改动的顺序耦合，与本批无关）；ruff 对本批文件全过（`chat.py` 的 lint 报错属另一窗口在途批次）；迁移已跑、`app_settings` 建表；HTTP 实测匿名 `/settings` 401、登录页「一键体验」按钮在、health 200。
+- **注意**：修订号初版撞了已有迁移（`b7c8d9e0f1a2_add_library_shares`），已换 `c0d1e2f3a4b5`；`.env.example` 的档案示例暂缓（该文件被另一窗口在途批次占用），合流后补。

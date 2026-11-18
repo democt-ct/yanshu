@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.config import get_settings
 from app.constants import DIRECTION_LABELS, TOP_VENUES
 from app.database import create_fresh_engine
+from app.services import llm_profile_service
 from app.services.recommendation_enrichment_service import (
     enrich_direction_profile,
     enrich_venue_aliases,
@@ -23,6 +24,12 @@ async def _enrich_all_async() -> dict[str, int]:
     if not settings.recommendation_offline_enrichment_enabled:
         logger.info("离线 LLM 富化未启用，跳过")
         return {"direction_profiles": 0, "venue_aliases": 0}
+
+    # worker 进程内先同步生效档案再调 LLM（模型档案方案 A）
+    try:
+        await llm_profile_service.apply_to_settings()
+    except Exception:
+        logger.warning("同步模型档案失败，沿用当前配置", exc_info=True)
 
     # 每次任务独立 NullPool engine：避免全局连接池跨事件循环复用
     engine = create_fresh_engine()

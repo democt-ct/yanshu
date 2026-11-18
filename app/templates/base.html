@@ -150,6 +150,17 @@
         </div>
         {% endif %}
 
+        <!-- 管理员 -->
+        {% if user.role == "admin" %}
+        <div class="sidebar-section">
+            <div class="sidebar-section-title">管理员</div>
+            <a href="/settings" class="sidebar-link {% if request.url.path.startswith('/settings') %}active{% endif %}" data-title="系统设置">
+                <span class="sidebar-icon"><i class="bi bi-sliders"></i></span>
+                <span class="sidebar-text">系统设置</span>
+            </a>
+        </div>
+        {% endif %}
+
         <!-- 个人 -->
         <div class="sidebar-section">
             <div class="sidebar-section-title">个人</div>

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
-from app.services import document_service, wiki_service
+from app.services import document_service, llm_profile_service, wiki_service
 from app.services.document_parser import parse_document, sanitize_control_chars
 from app.tasks.celery_app import celery_app
 
@@ -74,6 +74,12 @@ async def _process_document_async(document_id: str) -> dict:
 
     正式文档（文献库上传）走完整流水线：解析→分块→embedding→Wiki，支持跨文献检索。
     """
+    # Celery worker 是独立进程：干活前先同步一次生效档案（模型档案方案 A）
+    try:
+        await llm_profile_service.apply_to_settings()
+    except Exception:
+        logger.warning("同步模型档案失败，沿用当前配置", exc_info=True)
+
     engine = _create_task_engine()
     async_session_local = async_sessionmaker(
         bind=engine,
@@ -178,6 +184,12 @@ def regenerate_wiki(self, document_id: str) -> dict:
     """
 
     async def _run() -> dict:
+        # worker 进程内先同步生效档案再调 LLM（模型档案方案 A）
+        try:
+            await llm_profile_service.apply_to_settings()
+        except Exception:
+            logger.warning("同步模型档案失败，沿用当前配置", exc_info=True)
+
         engine = _create_task_engine()
         async_session_local = async_sessionmaker(
             bind=engine,

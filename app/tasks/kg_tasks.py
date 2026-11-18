@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
-from app.services import document_service, kg_service
+from app.services import document_service, kg_service, llm_profile_service
 from app.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,12 @@ def extract_kg(self, document_id: str) -> dict:
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async def _run() -> dict:
+        # worker 进程内先同步生效档案再调 LLM（模型档案方案 A）
+        try:
+            await llm_profile_service.apply_to_settings()
+        except Exception:
+            logger.warning("同步模型档案失败，沿用当前配置", exc_info=True)
+
         try:
             async with session_factory() as db:
                 document = await document_service.get_document_by_id(db, UUID(document_id))

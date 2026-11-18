@@ -1,0 +1,60 @@
+<div id="llm-panel">
+    {% if error %}
+    <div class="alert alert-warning py-2 small mb-3"><i class="bi bi-exclamation-triangle me-1"></i>{{ error }}</div>
+    {% endif %}
+
+    {% if active %}
+    <div class="alert alert-success py-2 small mb-3">
+        <i class="bi bi-check-circle me-1"></i>当前生效：<strong>{{ active.label }}</strong>
+        （{{ active.model }} ｜ {{ active.base_url }}）
+    </div>
+    {% else %}
+    <div class="alert alert-secondary py-2 small mb-3">
+        <i class="bi bi-info-circle me-1"></i>还没有可用模型档案：请在 .env 配置 LLM_API_KEY 或 LLM_PROFILE_*，然后重建容器。
+    </div>
+    {% endif %}
+
+    {% if profiles %}
+    <div class="list-group">
+        {% for p in profiles %}
+        <div class="list-group-item">
+            <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                <div class="me-2">
+                    <div>
+                        <strong>{{ p.label }}</strong>
+                        <code class="ms-1 small text-muted">{{ p.name }}</code>
+                        {% if active and p.name == active.name %}
+                        <span class="badge bg-success ms-1">生效中</span>
+                        {% endif %}
+                    </div>
+                    <div class="small text-muted mt-1">
+                        {{ p.model }} ｜ {{ p.base_url }} ｜ key <code>{{ p.key_masked }}</code>
+                    </div>
+                </div>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-sm btn-outline-primary"
+                            {% if active and p.name == active.name %}disabled{% endif %}
+                            hx-post="/settings/llm/active"
+                            hx-vals='{"profile": "{{ p.name }}"}'
+                            hx-target="#llm-panel" hx-swap="outerHTML"
+                            hx-disabled-elt="this">
+                        <span class="htmx-indicator spinner-border spinner-border-sm me-1"></span>设为生效
+                    </button>
+                    <button class="btn btn-sm btn-outline-secondary"
+                            hx-post="/settings/llm/test"
+                            hx-vals='{"profile": "{{ p.name }}"}'
+                            hx-target="#llm-test-result" hx-swap="innerHTML"
+                            hx-disabled-elt="this">
+                        <span class="htmx-indicator spinner-border spinner-border-sm me-1"></span>测试连接
+                    </button>
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-muted small mb-0">没有解析到任何模型档案。</p>
+    {% endif %}
+
+    <div id="llm-test-result" class="small mt-3"></div>
+</div>

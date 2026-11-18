@@ -1,0 +1,7 @@
+{% if result.ok %}
+<span class="text-success">
+    <i class="bi bi-check-circle me-1"></i>连通正常{% if result.latency_ms %}（{{ result.latency_ms }} ms）{% endif %} ｜ {{ result.model }}
+</span>
+{% else %}
+<span class="text-danger"><i class="bi bi-x-circle me-1"></i>失败：{{ result.error }}</span>
+{% endif %}

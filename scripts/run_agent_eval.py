@@ -26,6 +26,7 @@ for _candidate in (ROOT, Path("/app"), Path.cwd()):
         sys.path.insert(0, str(_candidate))
         break
 
+from app.services import llm_profile_service  # noqa: E402
 from app.services.agent_eval import run_eval, save_report  # noqa: E402
 
 
@@ -41,6 +42,13 @@ def main() -> int:
     if args.mode == "live" and os.environ.get("RUN_LIVE_EVAL") != "1":
         print("live 模式需要显式设置 RUN_LIVE_EVAL=1（会调用真实 LLM 与工具）")
         return 2
+
+    if args.mode == "live":
+        # 评测脚本独立进程：live 跑 LLM 前先同步生效档案（模型档案方案 A）
+        try:
+            asyncio.run(llm_profile_service.apply_to_settings())
+        except Exception as exc:  # noqa: BLE001 —— 同步失败不阻断评测
+            print(f"[warn] 同步模型档案失败，沿用当前配置: {exc}")
 
     report = asyncio.run(
         run_eval(

@@ -225,6 +225,14 @@ await session.execute(text("SET ivfflat.probes = 10"))
 | 安全 | `JWT_SECRET`、`JWT_ALGORITHM`、`JWT_EXPIRE_MINUTES` | JWT 认证 |
 | 上传 | `UPLOAD_DIR`、`MAX_UPLOAD_SIZE_MB` | 文件存储 |
 
+### 6.1.1 模型档案（多供应商一键切换）
+
+`.env` 里每组 `LLM_PROFILE_<名字>_(LABEL|BASE_URL|API_KEY|MODEL)` 预置一套模型；
+未配置时，上面的 `LLM_*` 三件套就是"默认档案"。管理员在 `/settings` 页一键切换
+（写 `app_settings` 表的生效指针，写回配置单例，免重启；Web 进程按
+`LLM_PROFILE_SYNC_INTERVAL_S` 轮询同步，Celery 任务入口显式同步）。
+key 只存在 `.env` 与内存：界面、数据库、接口响应里永远只有脱敏形式。
+
 ### 6.2 本地开发与生产差异
 
 | 场景 | DATABASE_URL | REDIS_URL | DEBUG |

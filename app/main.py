@@ -1,7 +1,8 @@
 """FastAPI 应用入口。"""
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -34,6 +35,10 @@ from app.routers import (
     wiki,
     workflows,
 )
+from app.routers import (
+    settings as settings_router,
+)
+from app.services import llm_profile_service
 from app.services.auth_service import get_user_by_id
 from app.services.cache_service import get_search_cache
 from app.services.http_client import close_async_client
@@ -58,13 +63,37 @@ async def lifespan(app: FastAPI):
     """应用生命周期上下文：启动时预热全局 HTTP client，关闭时释放资源。"""
     logger.info("%s 启动完成", settings.app_name)
     settings.validate_production_settings()
+    # 模型档案：启动即同步一次生效档案，再起轮询（其他进程切换后 ≤ 间隔秒数跟上）。
+    # 间隔 0 = 关闭（测试环境 conftest 置 0，避免测试碰真实数据库）。
+    llm_profile_task: asyncio.Task | None = None
+    if settings.llm_profile_sync_interval_s > 0:
+        try:
+            await llm_profile_service.apply_to_settings(force=True)
+        except Exception as exc:
+            logger.warning("启动同步模型档案失败: %s", exc)
+        llm_profile_task = asyncio.create_task(_llm_profile_poller())
     yield
     logger.info("%s 关闭中...", settings.app_name)
+    if llm_profile_task is not None:
+        llm_profile_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await llm_profile_task
     try:
         await get_search_cache().close()
     except Exception as exc:
         logger.warning("关闭搜索缓存连接失败: %s", exc)
     await close_async_client()
+
+
+async def _llm_profile_poller() -> None:
+    """周期同步生效档案到配置单例；失败只告警，沿用当前配置。"""
+    interval = max(5, settings.llm_profile_sync_interval_s)
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await llm_profile_service.apply_to_settings()
+        except Exception:
+            logger.warning("同步模型档案失败，沿用当前配置", exc_info=True)
 
 
 # 创建 FastAPI 应用
@@ -260,6 +289,7 @@ app.include_router(chat.router)
 app.include_router(qa_runs.router)
 app.include_router(wiki.router)
 app.include_router(search.router)
+app.include_router(settings_router.router)
 app.include_router(bookmarks.router)
 app.include_router(notes.router)
 app.include_router(teacher.router)

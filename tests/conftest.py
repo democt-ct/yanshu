@@ -9,6 +9,8 @@ os.environ.setdefault("SEARCH_THROTTLE_MIN_INTERVAL_MS", "10")
 os.environ.setdefault("SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS", "10")
 # 测试禁用数据库连接池：TestClient 与异步用例各自事件循环，池化连接会跨循环串用
 os.environ.setdefault("DB_NULL_POOL", "true")
+# 测试关闭模型档案轮询：轮询会真的连数据库（模型档案方案 A，行为由 test_settings_llm.py 验证）
+os.environ.setdefault("LLM_PROFILE_SYNC_INTERVAL_S", "0")
 
 
 from unittest.mock import patch
