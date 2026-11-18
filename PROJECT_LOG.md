@@ -3483,3 +3483,4 @@ pytest
 - **界面**：`/settings` 管理员专用页（侧栏「管理员」区入口）：档案列表（label/模型/base_url/key 脱敏）+ 设为生效 + 连接测试；HTMX 局部刷新，hx-disabled-elt 防重复点击，错误回片段。测试连接发一次 max_tokens=8 的补全，响应永不带 key 原文。
 - **验证**：新增 8 项测试（解析/脱敏/权限门禁/切换落库+单例生效/未知档案 400/连通测试不泄 key/指针失效回退），全量 **1103 passed / 1 skipped**（唯一失败 `test_pubmed_disabled_by_default` 单独跑能过，是另一窗口在途改动的顺序耦合，与本批无关）；ruff 对本批文件全过（`chat.py` 的 lint 报错属另一窗口在途批次）；迁移已跑、`app_settings` 建表；HTTP 实测匿名 `/settings` 401、登录页「一键体验」按钮在、health 200。
 - **注意**：修订号初版撞了已有迁移（`b7c8d9e0f1a2_add_library_shares`），已换 `c0d1e2f3a4b5`；`.env.example` 的档案示例暂缓（该文件被另一窗口在途批次占用），合流后补。
+- **同日补充（用户拍板）**：设置页改为全员可见（只读）——非管理员不渲染操作按钮，POST 端点恒为 require_admin（403 兜底）；入口挪到侧栏「概览」区。本机库此前无任何管理员，已将 `3130701400@qq.com` 升级为 admin（唯一）。

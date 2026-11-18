@@ -14,6 +14,12 @@
     </div>
     {% endif %}
 
+    {% if user and user.role == "admin" %}
+    <p class="small text-muted mb-2"><i class="bi bi-shield-check me-1"></i>你是管理员：可以切换档案、测试连通性。</p>
+    {% else %}
+    <p class="small text-muted mb-2"><i class="bi bi-info-circle me-1"></i>模型由管理员统一配置；如需切换请联系管理员。</p>
+    {% endif %}
+
     {% if profiles %}
     <div class="list-group">
         {% for p in profiles %}
@@ -31,6 +37,7 @@
                         {{ p.model }} ｜ {{ p.base_url }} ｜ key <code>{{ p.key_masked }}</code>
                     </div>
                 </div>
+                {% if user and user.role == "admin" %}
                 <div class="d-flex gap-2">
                     <button class="btn btn-sm btn-outline-primary"
                             {% if active and p.name == active.name %}disabled{% endif %}
@@ -48,6 +55,7 @@
                         <span class="htmx-indicator spinner-border spinner-border-sm me-1"></span>测试连接
                     </button>
                 </div>
+                {% endif %}
             </div>
         </div>
         {% endfor %}

@@ -86,12 +86,36 @@ def test_mask_key_hides_secret():
     assert llm_profile_service.mask_key("short") == "****"
 
 
-def test_settings_page_requires_admin():
+def test_settings_page_view_only_for_normal_user(monkeypatch):
+    """普通用户可见设置页（只读）：无操作按钮，写接口 403。"""
+    _enable_alpha_profile(monkeypatch)
+
+    async def fake_resolve(force: bool = False):
+        return llm_profile_service.LlmProfile(
+            name="default",
+            label="默认（.env 直配）",
+            base_url="https://default.example.com/v1",
+            api_key="sk-default-key-000000",
+            model="default-model",
+        )
+
+    monkeypatch.setattr(llm_profile_service, "resolve_active", fake_resolve)
     app.dependency_overrides[get_current_user] = _make_user("user")
     try:
         with TestClient(app) as client:
-            response = client.get("/settings")
-        assert response.status_code == 403
+            page = client.get("/settings")
+            switch = client.post(
+                "/settings/llm/active", data={"profile": "alpha"}, follow_redirects=False
+            )
+        assert page.status_code == 200
+        assert "测试档案 Alpha" in page.text
+        # 只读：没有切换/测试按钮，也没有 hx-post 端点暴露
+        assert "设为生效" not in page.text
+        assert "测试连接" not in page.text
+        assert '"/settings/llm/active"' not in page.text
+        assert "请联系管理员" in page.text
+        # 服务端权限独立于页面：写接口对非管理员 403
+        assert switch.status_code == 403
     finally:
         app.dependency_overrides.clear()
 
@@ -119,6 +143,10 @@ def test_settings_page_renders_profiles_for_admin(monkeypatch):
         # key 永不回传原文，只出现脱敏形式
         assert "sk-alpha-1234567890abcd" not in response.text
         assert "sk-a****abcd" in response.text
+        # 管理员才有操作按钮
+        assert "设为生效" in response.text
+        assert "测试连接" in response.text
+        assert "/settings/llm/active" in response.text
     finally:
         app.dependency_overrides.clear()
 
