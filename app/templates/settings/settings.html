@@ -2,11 +2,61 @@
 
 {% block title %}系统设置 - {{ app_name }}{% endblock %}
 
+{% block extra_head %}
+<style>
+    .llm-current {
+        padding: .85rem 1rem;
+        border: 1px solid var(--bs-success-border-subtle);
+        border-radius: .75rem;
+        background: var(--bs-success-bg-subtle);
+    }
+    .llm-card {
+        border: 1px solid var(--bs-border-color);
+        border-radius: .75rem;
+        background: var(--bs-body-bg);
+        transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    .llm-card:hover {
+        box-shadow: 0 .35rem .9rem rgba(0, 0, 0, .07);
+    }
+    .llm-card.is-active {
+        border-color: var(--bs-success);
+        box-shadow: 0 0 0 .2rem rgba(25, 135, 84, .12);
+    }
+    .llm-name {
+        font-size: .72rem;
+        letter-spacing: .02em;
+        color: var(--bs-tertiary-color);
+    }
+    .llm-meta {
+        font-size: .8rem;
+        margin: 0;
+    }
+    .llm-meta dt {
+        float: left;
+        clear: left;
+        width: 2.6rem;
+        font-weight: 400;
+        color: var(--bs-tertiary-color);
+    }
+    .llm-meta dd {
+        margin: 0 0 .15rem 2.6rem;
+        color: var(--bs-secondary-color);
+    }
+    .llm-hint {
+        font-size: .8rem;
+        color: var(--bs-secondary-color);
+    }
+</style>
+{% endblock %}
+
 {% block page_header %}
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
     <div>
         <h1 class="h4 mb-1"><i class="bi bi-gear me-2"></i>系统设置</h1>
-        <p class="text-muted small mb-0">所有用户可见；{% if user and user.role == "admin" %}你是管理员，可切换模型档案。{% else %}切换请联系管理员。{% endif %}</p>
+        <p class="text-muted small mb-0">
+            模型档案对所有用户可见；{% if user and user.role == "admin" %}你是管理员，可切换与测试。{% else %}切换仅管理员可操作。{% endif %}
+        </p>
     </div>
 </div>
 {% endblock %}
@@ -15,7 +65,7 @@
 <div class="card">
     <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
         <span><i class="bi bi-cpu me-2"></i>模型档案</span>
-        <span class="text-muted small">档案来自 .env 的 LLM_PROFILE_*；key 不经过界面、不进数据库；切换即时生效，无需重启</span>
+        <span class="text-muted small">档案来自 .env 的 LLM_PROFILE_*；key 不进界面、不进数据库；切换即时生效，无需重启</span>
     </div>
     <div class="card-body">
         {% include "settings/llm_panel.html" %}

@@ -4,9 +4,18 @@
     {% endif %}
 
     {% if active %}
-    <div class="alert alert-success py-2 small mb-3">
-        <i class="bi bi-check-circle me-1"></i>当前生效：<strong>{{ active.label }}</strong>
-        （{{ active.model }} ｜ {{ active.base_url }}）
+    <div class="llm-current d-flex align-items-center gap-3 mb-3">
+        <i class="bi bi-check-circle-fill text-success fs-4"></i>
+        <div class="flex-grow-1 min-w-0">
+            <div class="small text-success-emphasis">当前生效</div>
+            <div class="fw-semibold">
+                {{ active.label }} <span class="text-secondary fw-normal">· {{ active.model }}</span>
+            </div>
+        </div>
+        <div class="text-end llm-meta d-none d-xl-block text-truncate" style="max-width: 45%;">
+            <div class="text-truncate" title="{{ active.base_url }}">{{ active.base_url }}</div>
+            <div><i class="bi bi-lock me-1"></i>{{ active.key_masked }}</div>
+        </div>
     </div>
     {% else %}
     <div class="alert alert-secondary py-2 small mb-3">
@@ -14,38 +23,43 @@
     </div>
     {% endif %}
 
-    {% if user and user.role == "admin" %}
-    <p class="small text-muted mb-2"><i class="bi bi-shield-check me-1"></i>你是管理员：可以切换档案、测试连通性。</p>
-    {% else %}
-    <p class="small text-muted mb-2"><i class="bi bi-info-circle me-1"></i>模型由管理员统一配置；如需切换请联系管理员。</p>
+    {% if not (user and user.role == "admin") %}
+    <p class="llm-hint mb-3"><i class="bi bi-info-circle me-1"></i>模型由管理员统一配置，如需切换请联系管理员。</p>
     {% endif %}
 
     {% if profiles %}
-    <div class="list-group">
+    <div class="row row-cols-1 row-cols-lg-2 g-3">
         {% for p in profiles %}
-        <div class="list-group-item">
-            <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
-                <div class="me-2">
-                    <div>
-                        <strong>{{ p.label }}</strong>
-                        <code class="ms-1 small text-muted">{{ p.name }}</code>
-                        {% if active and p.name == active.name %}
-                        <span class="badge bg-success ms-1">生效中</span>
-                        {% endif %}
+        <div class="col">
+            <div class="llm-card h-100 p-3 d-flex flex-column{% if active and p.name == active.name %} is-active{% endif %}">
+                <div class="d-flex justify-content-between align-items-start gap-2">
+                    <div class="min-w-0">
+                        <div class="fw-semibold text-truncate">{{ p.label }}</div>
+                        <div class="llm-name">{{ p.name }}</div>
                     </div>
-                    <div class="small text-muted mt-1">
-                        {{ p.model }} ｜ {{ p.base_url }} ｜ key <code>{{ p.key_masked }}</code>
-                    </div>
+                    {% if active and p.name == active.name %}
+                    <span class="badge rounded-pill text-bg-success flex-shrink-0">生效中</span>
+                    {% endif %}
                 </div>
+
+                <dl class="llm-meta w-100 mt-2 mb-3">
+                    <dt>模型</dt>
+                    <dd class="text-truncate" title="{{ p.model }}">{{ p.model }}</dd>
+                    <dt>接口</dt>
+                    <dd class="text-truncate" title="{{ p.base_url }}">{{ p.base_url }}</dd>
+                    <dt>密钥</dt>
+                    <dd><i class="bi bi-lock me-1"></i>{{ p.key_masked }}</dd>
+                </dl>
+
                 {% if user and user.role == "admin" %}
-                <div class="d-flex gap-2">
-                    <button class="btn btn-sm btn-outline-primary"
+                <div class="mt-auto d-flex gap-2">
+                    <button class="btn btn-sm {% if active and p.name == active.name %}btn-outline-success{% else %}btn-primary{% endif %}"
                             {% if active and p.name == active.name %}disabled{% endif %}
                             hx-post="/settings/llm/active"
                             hx-vals='{"profile": "{{ p.name }}"}'
                             hx-target="#llm-panel" hx-swap="outerHTML"
                             hx-disabled-elt="this">
-                        <span class="htmx-indicator spinner-border spinner-border-sm me-1"></span>设为生效
+                        <span class="htmx-indicator spinner-border spinner-border-sm me-1"></span>{% if active and p.name == active.name %}已生效{% else %}设为生效{% endif %}
                     </button>
                     <button class="btn btn-sm btn-outline-secondary"
                             hx-post="/settings/llm/test"
