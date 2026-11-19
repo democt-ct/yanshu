@@ -105,21 +105,21 @@ document.addEventListener('DOMContentLoaded', function () {
     // 对话历史面板收起/展开
     const chatConvPanel = document.getElementById('chat-conversations');
     const convCollapseBtn = document.getElementById('conv-collapse-btn');
+    const convReopenBtn = document.getElementById('conv-reopen-btn');
     const chatLayout = document.querySelector('.chat-layout');
     // chatTheme 已在上方声明
 
-    // 桌面端恢复用户上次的手动选择；移动端强制收起（≤768px 全宽面板会挤出输入区）
+    // 桌面端恢复用户上次的手动选择；移动端默认收起（≤768px 全宽面板会挤出
+    // 输入区），但保留 #conv-reopen-btn 让用户随时把历史抽屉拉出来
     if (chatConvPanel) {
         if (window.innerWidth <= 768) {
-            chatConvPanel.classList.add('collapsed');
-            if (chatLayout) chatLayout.classList.add('sidebar-collapsed');
+            setConvPanelOpen(false);
         } else {
+            var convCollapsedPref = false;
             try {
-                if (localStorage.getItem('convCollapsed') === '1') {
-                    chatConvPanel.classList.add('collapsed');
-                    if (chatLayout) chatLayout.classList.add('sidebar-collapsed');
-                }
+                convCollapsedPref = localStorage.getItem('convCollapsed') === '1';
             } catch (e) { /* 隐私模式 */ }
+            setConvPanelOpen(!convCollapsedPref);
         }
     }
 
@@ -167,25 +167,59 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                 });
             });
+            // 移动端：点选历史会话后自动收起抽屉，把画面让给对话
+            list.addEventListener('click', function (e) {
+                if (!isMobileLayout()) return;
+                if (e.target.closest('.conv-item')) collapseConvPanel();
+            });
         }
     })();
 
     // 顶部"三根横线"= 全站导航收起/展开（app.js 统一绑定）；
     // 对话历史栏用自己头部的收起按钮 + 左边缘悬浮展开按钮（2026-11-15 用户拍板）。
 
+    function isMobileLayout() {
+        return window.innerWidth <= 768;
+    }
+
+    // 统一维护收起/展开状态：collapsed + sidebar-collapsed 决定面板可见性
+    // （移动端由 CSS 把展开后的面板渲染成覆盖层）
+    function setConvPanelOpen(open) {
+        if (chatConvPanel) {
+            chatConvPanel.classList.toggle('collapsed', !open);
+            chatConvPanel.setAttribute('aria-hidden', open ? 'false' : 'true');
+        }
+        if (chatLayout) {
+            chatLayout.classList.toggle('sidebar-collapsed', !open);
+        }
+        if (convReopenBtn) convReopenBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
     function collapseConvPanel() {
-        if (chatConvPanel) chatConvPanel.classList.add('collapsed');
-        if (chatLayout) chatLayout.classList.add('sidebar-collapsed');
-        try { localStorage.setItem('convCollapsed', '1'); } catch (e) { /* 隐私模式 */ }
+        setConvPanelOpen(false);
+        // 移动端收起只是关抽屉，不覆盖桌面端记住的偏好
+        if (!isMobileLayout()) {
+            try { localStorage.setItem('convCollapsed', '1'); } catch (e) { /* 隐私模式 */ }
+        }
     }
     function expandConvPanel() {
-        if (chatConvPanel) chatConvPanel.classList.remove('collapsed');
-        if (chatLayout) chatLayout.classList.remove('sidebar-collapsed');
-        try { localStorage.setItem('convCollapsed', '0'); } catch (e) { /* 隐私模式 */ }
+        setConvPanelOpen(true);
+        if (!isMobileLayout()) {
+            try { localStorage.setItem('convCollapsed', '0'); } catch (e) { /* 隐私模式 */ }
+        }
     }
     if (convCollapseBtn) convCollapseBtn.addEventListener('click', collapseConvPanel);
-    var convReopenBtn = document.getElementById('conv-reopen-btn');
-    if (convReopenBtn) convReopenBtn.addEventListener('click', expandConvPanel);
+    if (convReopenBtn) {
+        convReopenBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            expandConvPanel();
+        });
+    }
+    // 移动端抽屉：Esc 关闭，和桌面端弹层习惯一致
+    document.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape' || !isMobileLayout()) return;
+        if (chatConvPanel && !chatConvPanel.classList.contains('collapsed')) collapseConvPanel();
+    });
 
     // 空会话居中态：没有消息时输入框垂直居中（ChatGPT 式），有消息恢复底部
     function syncChatEmptyState() {
@@ -883,21 +917,47 @@ document.addEventListener('DOMContentLoaded', function () {
         if (window.showRightbarExpand) window.showRightbarExpand();
     }
 
+    // 历史消息的引用按模板结构读取：.src-no 编号、.src-title/.src-title-plain 标题、
+    // .src-tag 类型标签；只有结构缺失（旧版字符串引用）时才退回整段文本解析。
+    var CITATION_TYPE_BY_TAG = {
+        '本地文献': 'local',
+        '个人文献': 'local',
+        '已审知识库': 'wiki',
+        '联网论文': 'web',
+        '公开抓取': 'web',
+        '知识卡片': 'wiki'
+    };
+
     function parseCitationsFromMsg(msgDiv) {
         var citations = [];
         msgDiv.querySelectorAll('.citation-list li').forEach(function (li) {
-            var link = li.querySelector('a');
-            var text = li.textContent.trim();
-            var match = text.match(/^\[(\d+)\]\s*(.*)$/);
-            var number = match ? match[1] : '';
-            var title = match ? match[2] : text;
+            var noEl = li.querySelector('.src-no');
+            var titleEl = li.querySelector('.src-title, .src-title-plain');
+            var tagEl = li.querySelector('.src-tag');
+            var link = li.querySelector('.src-title') || li.querySelector('a');
+            var number = noEl ? noEl.textContent.trim() : '';
+            var title = titleEl ? titleEl.textContent.trim() : '';
+            var tagText = tagEl ? tagEl.textContent.trim() : '';
+
+            if (!titleEl) {
+                // 兼容旧版/异常结构：整行文本形如 "[1] 标题 类型标签"
+                var text = li.textContent.trim();
+                var match = text.match(/^\[(\d+)\]\s*(.*)$/);
+                if (!number) number = match ? match[1] : '';
+                title = match ? match[2] : text;
+                if (tagText && title.slice(-tagText.length) === tagText) {
+                    title = title.slice(0, -tagText.length).trim();
+                }
+            }
+
             var url = link ? link.getAttribute('href') : null;
-            var type = 'local';
-            if (url) {
+            var type = CITATION_TYPE_BY_TAG[tagText] || '';
+            if (!type && url) {
                 if (url.indexOf('/wiki/') === 0) type = 'wiki';
                 else if (url.indexOf('/documents/') === 0) type = 'local';
                 else type = 'web';
             }
+            if (!type) type = 'local';
             citations.push({ number: number, title: title, url: url, type: type });
         });
         return citations;
@@ -1488,6 +1548,12 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!it) return;
         slashHide();
         if (it.type === 'cmd') {
+            // 生成中不允许切换模式：正在收的流仍按旧模式跑，切换只会让界面与
+            // 实际行为不一致（模式胶囊同样受 submitLocked 保护）
+            if (window.activeEventSource || window.preSSEActive) {
+                if (typeof showToast === 'function') showToast('生成中不能切换模式，请先停止', 'info');
+                return;
+            }
             chatMode = it.value;
             try { localStorage.setItem('chatMode', chatMode); } catch (e) { /* 同上 */ }
             syncModeUI();
@@ -1567,15 +1633,21 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
+    // 程序化滚动必须是"瞬时"的：.chat-messages-area 带 CSS scroll-behavior:smooth，
+    // 直接改 scrollTop 会平滑滚动，滚动监听在动画中途读到"不在底部"就会把
+    // 自动滚动关掉。临时切 auto，赋值后恢复原值。
     function scrollToBottom() {
+        if (!messagesArea) return;
+        var prevBehavior = messagesArea.style.scrollBehavior;
+        messagesArea.style.scrollBehavior = 'auto';
         messagesArea.scrollTop = messagesArea.scrollHeight;
+        messagesArea.style.scrollBehavior = prevBehavior;
     }
 
     // 打开会话/刷新时定位到最新消息（此前无初始滚动，浏览器停在最上面）。
     // 延迟两次：首帧排版 + Markdown/公式渲染后高度还会变。
     function scrollToLatestOnLoad() {
-        if (!messagesArea) return;
-        messagesArea.scrollTop = messagesArea.scrollHeight;
+        scrollToBottom();
     }
     requestAnimationFrame(function () {
         scrollToLatestOnLoad();
@@ -1667,10 +1739,23 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     /**
-     * 提取消息文本用于复制：将 HTML 块级结构产生的换行/空行压缩为单个空格，
-     * 避免粘贴到输入框后出现上下行或大量空白。
+     * 提取消息文本用于复制：保留段落/列表/代码块换行（innerText 自带块级换行），
+     * 只把连续空行归一成一个空行，避免粘贴后出现大段空白。
      */
     function getMessageCopyText(contentEl) {
+        if (!contentEl) return '';
+        var text = contentEl.innerText || contentEl.textContent || '';
+        return text
+            .replace(/\r\n?/g, '\n')
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+    }
+
+    /**
+     * 提取消息文本用于回填提问框：所有空白压成单个空格（旧行为，避免多行提问）。
+     */
+    function getMessageCollapsedText(contentEl) {
         if (!contentEl) return '';
         var text = contentEl.innerText || contentEl.textContent || '';
         return text.replace(/\s+/g, ' ').trim();
@@ -1787,9 +1872,13 @@ document.addEventListener('DOMContentLoaded', function () {
             var userMsgs = messages.querySelectorAll('.chat-message-row.user .msg-content');
             if (userMsgs.length > 0) {
                 var last = userMsgs[userMsgs.length - 1];
-                queryInput.value = last.textContent.trim();
+                queryInput.value = getMessageCollapsedText(last);
                 queryInput.style.height = 'auto';
                 queryInput.style.height = Math.min(queryInput.scrollHeight, 140) + 'px';
+                // 重新生成：旧回答从界面移除、数据库标记废弃，且不重复保存用户提问
+                window.skipUserMessageOnce = true;
+                window.regenerateOnce = true;
+                if (div.parentNode) div.remove();
                 form.dispatchEvent(new Event('submit'));
             }
         });
@@ -1835,10 +1924,28 @@ document.addEventListener('DOMContentLoaded', function () {
     // 每秒刷新"执行中"卡片的计时：让界面在没有任何事件时也在动
     var tlTickTimer = null;
 
+    function tlStopTicker() {
+        if (!tlTickTimer) return;
+        clearInterval(tlTickTimer);
+        tlTickTimer = null;
+    }
+
+    // 没有仍在执行的卡片/思考行时停表，避免空转（本轮结束、页面切走后不再跑）
+    function tlStopTickerIfIdle() {
+        if (document.querySelector('#messages .tl-tool.running, #messages .tl-thinking')) return;
+        tlStopTicker();
+    }
+
     function tlEnsureTicker() {
         if (tlTickTimer) return;
         tlTickTimer = setInterval(function () {
             var now = Date.now();
+            // 收尾/中断后可能没有 running 行，此时让计时器自行退出；
+            // 新一轮开始时 tlEnsureTicker 会重新拉起。
+            if (!document.querySelector('#messages .tl-tool.running, #messages .tl-thinking')) {
+                tlStopTicker();
+                return;
+            }
             document.querySelectorAll('#messages .tl-tool.running').forEach(function (row) {
                 var start = parseInt(row.dataset.start || '0', 10);
                 if (!start) return;
@@ -1876,6 +1983,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         row.querySelector('.tl-think-text').textContent = label || '正在思考下一步';
         tl.currentText = null;
+        tlEnsureTicker();
         if (autoScrollEnabled) scrollToBottom();
     }
 
@@ -1915,9 +2023,13 @@ document.addEventListener('DOMContentLoaded', function () {
             var userMsgs = messages.querySelectorAll('.chat-message-row.user .msg-content');
             if (userMsgs.length > 0) {
                 var lastMsg = userMsgs[userMsgs.length - 1];
-                queryInput.value = lastMsg.textContent.trim();
+                queryInput.value = getMessageCollapsedText(lastMsg);
                 queryInput.style.height = 'auto';
                 queryInput.style.height = Math.min(queryInput.scrollHeight, 140) + 'px';
+                // 重新生成：旧回答从界面移除、数据库标记废弃，且不重复保存用户提问
+                window.skipUserMessageOnce = true;
+                window.regenerateOnce = true;
+                if (div.parentNode) div.remove();
                 form.dispatchEvent(new Event('submit'));
             }
         });
@@ -2004,8 +2116,8 @@ document.addEventListener('DOMContentLoaded', function () {
         var isAsk = stepKey.indexOf('ask:') === 0;
         var isConfirm = stepKey.indexOf('confirm:') === 0;
         if (stepKey.indexOf('round:') === 0) {
-            // 新一轮 LLM 调用开始：显示轮次与计时，下一个事件到来即消失
-            tlShowThinking('思考中 · 第 ' + stepKey.slice('round:'.length) + ' 步');
+            // 新一轮 LLM 调用开始：只显示"思考中"，不报第几步；计时跟在文字后面
+            tlShowThinking('思考中');
             return;
         }
         if (stepKey.indexOf('tool:') !== 0 && !isAsk && !isConfirm) {
@@ -2037,6 +2149,7 @@ document.addEventListener('DOMContentLoaded', function () {
             ? 'running'
             : (status === 'ok' ? 'ok' : (status === 'degraded' ? 'degraded' : 'failed'));
         row.className = 'tl-tool ' + statusClass;
+        if (status === 'running') tlEnsureTicker();
         row.querySelector('.tl-name').textContent = isAsk
             ? '询问你'
             : (isConfirm ? '需要你确认' : tlToolLabel(meta.tool));
@@ -2105,6 +2218,7 @@ document.addEventListener('DOMContentLoaded', function () {
     function tlFinalize(citations) {
         if (!agentTimeline) return;
         tlHideThinking();
+        tlStopTicker();
         if (tlRenderTimer) {
             clearTimeout(tlRenderTimer);
             tlRenderTimer = null;
@@ -2139,6 +2253,35 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         }
         agentTimeline.currentText = null;
+    }
+
+    // 异常收尾（超时/断线/[ERROR]）：把仍在"执行中"的工具卡标成失败并写明原因，
+    // 移除思考行，停掉计时器。与 tlFinalize 的区别是绝不把 running 行当成功收尾。
+    function tlAbort(reason) {
+        var label = reason || '已中断';
+        document.querySelectorAll('#messages .tl-tool.running').forEach(function (row) {
+            row.classList.remove('running');
+            row.classList.add('failed');
+            delete row.dataset.start;
+            delete row.dataset.progress;
+            var meta = row.querySelector('.tl-meta');
+            if (meta) {
+                // 去掉"执行中 · 12s"计时，保留工具进度等其余信息
+                var extra = String(meta.textContent || '')
+                    .replace(/^执行中( · \d+s)?/, '')
+                    .replace(/^ · /, '')
+                    .trim();
+                meta.textContent = label + (extra ? ' · ' + extra : '');
+            }
+            // 交互行（确认/询问）已失效，移除按钮避免继续点击
+            var btns = row.querySelector('.confirm-buttons');
+            if (btns) btns.remove();
+        });
+        document.querySelectorAll('#messages .tl-thinking').forEach(function (row) {
+            row.remove();
+        });
+        if (agentTimeline) agentTimeline.currentText = null;
+        tlStopTicker();
     }
 
     // 时间线里的提示行（澄清/中断/错误/工作流说明）
@@ -2581,10 +2724,16 @@ document.addEventListener('DOMContentLoaded', function () {
 
         chatTheme.classList.add('has-messages');
         syncChatEmptyState();
-        var submitAttachments = window.attachedDocumentId
-            ? [{ document_id: window.attachedDocumentId, file_name: window.attachedDocumentName || '文献' }]
+        var submitAttachments = (window.attachedDocumentIds && window.attachedDocumentIds.length)
+            ? window.attachedDocumentIds.map(function (id) {
+                return { document_id: id, file_name: window.attachedDocumentName || '文献' };
+            })
             : null;
-        appendUserMessage(query, submitAttachments);
+        // 升级建议触发的继续：用户消息上一轮已由服务端保存（skip_user_message=true），
+        // 这里不再重复画一个本地用户气泡，避免同一条提问出现两次。
+        if (!window.skipUserMessageOnce) {
+            appendUserMessage(query, submitAttachments);
+        }
         queryInput.value = '';
         queryInput.style.height = 'auto';
         showTyping();
@@ -2704,6 +2853,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     return;
                 }
                 window.activeEventSource.close();
+                tlAbort('已中断');
                 finishStream();
                 var timeoutHtml = '<span class="chat-error">响应时间较长，请检查网络或稍后重试。复杂问题需要检索文献，可能需要更长时间。</span>';
                 if (agentTimeline || chatMode === 'agent') {
@@ -2774,6 +2924,7 @@ document.addEventListener('DOMContentLoaded', function () {
             window.activeRequestId = null;
             window.stopRequested = false;
             window.preSSEActive = false;
+            tlStopTickerIfIdle();
             scheduleTitleRefresh(query);
         }
 
@@ -2862,6 +3013,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                     finishStream();
                     evtSource.close();
+                    // 收尾渲染会改变高度（引用卡/产物卡/公式），最后再定位一次，
+                    // 否则用户停在回答中途看不到结尾
+                    if (autoScrollEnabled) scrollToBottom();
                     return;
                 }
                 if (event.data.startsWith('[CLARIFY]')) {
@@ -2888,10 +3042,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     return;
                 }
                 if (event.data.startsWith('[ERROR]')) {
+                    // 错误不是成功收尾：running 卡标"已中断"，不能走 tlFinalize 的 ok 分支
+                    tlAbort('已中断');
                     finishStream();
                     evtSource.close();
                     var errorHtml = '<span class="chat-error">' + escapeHtml(event.data.substring(7)) + '</span>';
-                    if (agentTimeline) tlFinalize(null);
                     if (agentTimeline || chatMode === 'agent') {
                         tlNote(errorHtml);
                     } else {
@@ -3073,9 +3228,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         retryTimeoutId = null;
                         var retryRequestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
                         var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true' + '&mode=' + chatMode + '&trace=1' + skillParam;
-                        if (window.attachedDocumentId) {
-                            retryUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);
-                        }
+                        retryUrl = appendDocumentIdParams(retryUrl);
                         createEventSource(retryUrl, retryRequestId);
                     }, Math.min(2000 * retryCount, 6000));
                     return;
@@ -3083,6 +3236,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 finishStream();
                 evtSource.close();
                 if (wasStopped) return; // 用户主动停止，不显示错误提示
+                // 断线/重试失败：在跑的卡片标失败，别让它们继续转圈或变绿
+                tlAbort('已中断');
                 if (agentTimeline || chatMode === 'agent') {
                     tlNote(hasReceivedData
                         ? '<div class="chat-warning mt-2">连接中断，回答可能不完整</div>'
@@ -3099,11 +3254,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
         var skipParam = window.skipUserMessageOnce ? '&skip_user_message=true' : '';
         window.skipUserMessageOnce = false;
-        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1' + skillParam + skipParam;
+        // 重新生成：后端先把上一条回答标记废弃，再生成新答案
+        var regenerateParam = window.regenerateOnce ? '&regenerate=1' : '';
+        window.regenerateOnce = false;
+        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1' + skillParam + skipParam + regenerateParam;
         // 若问答区绑定了临时文档，附上 document_ids 参数，让后端精准检索这篇文献
-        if (window.attachedDocumentId) {
-            initialUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);
-        }
+        initialUrl = appendDocumentIdParams(initialUrl);
 
         // 若在创建会话/检索阶段用户已点停止，不再发起 SSE
         if (!window.preSSEActive) {
@@ -3226,9 +3382,36 @@ document.addEventListener('DOMContentLoaded', function () {
     function hideAttachedBadge() {
         if (attachedDocBadge) attachedDocBadge.style.display = 'none';
         window.attachedDocumentId = null;
+        window.attachedDocumentIds = [];
         window.attachedDocumentName = null;
         if (window._attachedDocPollTimer) { clearInterval(window._attachedDocPollTimer); window._attachedDocPollTimer = null; }
     }
+
+    // 请求里带上会话绑定的全部附件（问答区上传的临时文献）
+    function appendDocumentIdParams(url) {
+        var ids = window.attachedDocumentIds || [];
+        for (var i = 0; i < ids.length; i++) {
+            url += '&document_ids=' + encodeURIComponent(ids[i]);
+        }
+        return url;
+    }
+
+    // 附件随会话落库：服务端把 id+标题放进 data-attached-docs，页面加载时回填徽章，
+    // 刷新/换会话后追问仍能带上这批文献（删除会话时后端会级联清理）
+    (function hydrateAttachedDocs() {
+        var raw = chatTheme.getAttribute('data-attached-docs');
+        if (!raw) return;
+        try {
+            var docs = JSON.parse(raw);
+            if (!Array.isArray(docs) || !docs.length) return;
+            window.attachedDocumentIds = docs.map(function (d) { return d.id; });
+            window.attachedDocumentId = docs[docs.length - 1].id;
+            window.attachedDocumentName = docs.length === 1
+                ? docs[0].title
+                : docs.length + ' 篇文献';
+            showAttachedBadge(window.attachedDocumentName, 'completed');
+        } catch (e) { /* 数据异常不影响页面 */ }
+    })();
     function updateAttachedStatus(docStatus) {
         if (!attachedDocStatus) return;
         if (docStatus === 'completed') {
@@ -3313,6 +3496,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
                 if (resp.ok) {
                     var data = await resp.json();
+                    window.attachedDocumentIds = window.attachedDocumentIds || [];
+                    if (window.attachedDocumentIds.indexOf(data.document_id) < 0) {
+                        window.attachedDocumentIds.push(data.document_id);
+                    }
                     window.attachedDocumentId = data.document_id;
                     window.attachedDocumentName = data.file_name;
                     showAttachedBadge(data.file_name, data.status);

@@ -1,73 +1,140 @@
-"""模块 B 验收：深度研究参数从问句解析（真实 LLM 全链路）。
+"""模块 B 验收：模式收敛（原「深度研究参数面板」用例的当前等价物）。
 
-问句 1"帮我调研边缘推理框架的选型"→ 无文献诉求 → 回显"本次为网页调研"，
-无学术检索与筛选步骤，报告仍成文。
-问句 2"找 10 篇近五年小目标检测的数据集论文"→ 回显"本次按 10 篇 / 近 5 年 /
-数据集调研 筛选"，筛选漏斗可见。
+历史背景：深度研究预设已 visible=False 并并入工作模式，前端不再有
+「深度参数面板 / 深度研究菜单项」。本用例覆盖收敛后的可见行为：
+1) 菜单只剩 chat / agent 两个预设，深度研究不可选；
+2) 旧版 localStorage chatMode='deep' 自动迁移为工作模式；
+3) 快速问答仍是「气泡 + 非时间线」结构，能正常出答案（一条短问句）。
 """
 
 from __future__ import annotations
 
 import sys
-import time
 from pathlib import Path
 
+sys.path.insert(0, "/app")  # 容器内以脚本路径运行时，app 包需要显式入 path
 sys.path.insert(0, str(Path(__file__).parent))
 from gui_test_common import BASE_URL, check, run, shot  # noqa: E402
 
 
-def _wait_for_echo(page, keywords: list[str], timeout_s: float) -> str:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        rows = page.locator(".chat-research-step summary").all_text_contents()
-        hits = [t for t in rows if any(k in t for k in keywords)]
-        if hits:
-            return hits[0]
-        page.wait_for_timeout(1500)
-    return ""
+def _presets(page) -> list[dict]:
+    return page.evaluate("() => window.__MODE_PRESETS || []")
 
 
-def _wait_stream_done(page, timeout_s: float) -> bool:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        btn = (page.text_content("#send-btn") or "").strip()
-        if btn == "↑":
-            return True
-        page.wait_for_timeout(2000)
-    return False
+def _menu_state(page) -> tuple[list[str], list[str]]:
+    options = page.locator("#mode-capsule-menu .mode-option")
+    modes = [options.nth(i).get_attribute("data-mode") for i in range(options.count())]
+    names = [
+        options.nth(i).locator(".mode-option-name").inner_text().strip()
+        for i in range(options.count())
+    ]
+    return modes, names
 
 
 def case(page, failures: list[str]) -> None:
     page.goto(f"{BASE_URL}/chat", wait_until="domcontentloaded")
-    page.wait_for_selector("#mode-capsule")
-    page.click("#mode-capsule-btn")
-    page.click(".mode-option[data-mode='deep']")
+    page.wait_for_selector("#mode-capsule", timeout=20000)
+    page.evaluate(
+        "() => { try { localStorage.removeItem('chatMode'); } catch (e) {} }"
+    )
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("#mode-capsule", timeout=20000)
+
+    presets = _presets(page)
+    keys = [str(p.get("key")) for p in presets]
+    labels = [str(p.get("label") or "") for p in presets]
+    agent_preset = next((p for p in presets if p.get("key") == "agent"), {})
+    chat_preset = next((p for p in presets if p.get("key") == "chat"), {})
+    chat_label = str(chat_preset.get("label") or "")
+
+    # 1) 深度研究不在可见预设/菜单里，菜单是预设的镜像
     check(
         failures,
-        (page.text_content("#mode-capsule-label") or "").strip() == "深度研究",
-        "深度模式未选中",
+        keys == ["chat", "agent"],
+        f"可见预设应只剩 chat/agent，实际 {keys}",
     )
+    check(failures, "deep_research" not in keys, "深度研究预设仍可见")
+    page.click("#mode-capsule-btn")
+    page.wait_for_selector("#mode-capsule-menu", state="visible", timeout=5000)
+    modes, names = _menu_state(page)
+    check(failures, modes == keys, f"菜单应与预设一致 {keys}，实际 {modes}")
+    check(failures, names == labels, f"菜单名称应与预设一致 {labels}，实际 {names}")
+    check(
+        failures,
+        page.locator('#mode-capsule-menu .mode-option[data-mode="deep"]').count() == 0,
+        "旧 deep 选项仍出现在菜单",
+    )
+    check(
+        failures,
+        page.locator('#mode-capsule-menu .mode-option[data-mode="deep_research"]').count()
+        == 0,
+        "deep_research 选项仍出现在菜单",
+    )
+    shot(page, "b1_menu_two_modes.png")
 
-    # 问句 1：非文献调研 → 跳过文献管线
-    page.fill("#query", "帮我调研边缘推理框架的选型")
-    page.click("#send-btn")
-    echo = _wait_for_echo(page, ["网页调研", "本次按"], 150)
-    check(failures, "网页调研" in echo, f"问句1 未识别为非文献调研: {echo!r}")
-    check(failures, _wait_stream_done(page, 240), "问句1 流未结束")
-    shot(page, "b1_web_research.png")
+    # 2) Esc 关闭菜单（键盘可达性）
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    check(failures, page.locator("#mode-capsule-menu").is_hidden(), "Esc 未关闭模式菜单")
 
-    # 问句 2：显式参数 → 10 篇 / 近 5 年 / 数据集调研
-    page.fill("#query", "找 10 篇近五年小目标检测的数据集论文")
+    # 3) 旧版记忆 chatMode='deep' → 自动落到工作模式
+    page.evaluate("() => localStorage.setItem('chatMode', 'deep')")
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("#mode-capsule", timeout=20000)
+    label = (page.text_content("#mode-capsule-label") or "").strip()
+    check(
+        failures,
+        label == str(agent_preset.get("label") or ""),
+        f"旧 deep 记忆未迁移到工作模式，实际标签 {label!r}",
+    )
+    active = page.locator('.mode-option[data-mode="agent"]').evaluate(
+        "el => el.classList.contains('active')"
+    )
+    check(failures, active, "旧 deep 迁移后工作模式选项未激活")
+    shot(page, "b2_legacy_deep_migrated.png")
+
+    # 4) 切回快速问答：一条短问句能出答案，且不走智能体时间线
+    page.click("#mode-capsule-btn")
+    page.click('.mode-option[data-mode="chat"]')
+    check(
+        failures,
+        (page.text_content("#mode-capsule-label") or "").strip() == chat_label,
+        "快速问答模式未选中",
+    )
+    page.fill("#query", "1+1 等于几？只回答数字。")
     page.click("#send-btn")
-    echo2 = _wait_for_echo(page, ["本次按"], 150)
-    check(failures, "10 篇" in echo2, f"问句2 未解析出 10 篇: {echo2!r}")
-    check(failures, "数据集调研" in echo2, f"问句2 未解析出数据集调研: {echo2!r}")
-    check(failures, ("近 5 年" in echo2 or "5 年" in echo2), f"问句2 未解析出 5y: {echo2!r}")
-    shot(page, "b2_params_echo.png")
-    check(failures, _wait_stream_done(page, 240), "问句2 流未结束")
-    print("echo1:", echo)
-    print("echo2:", echo2)
+    page.wait_for_function(
+        """() => {
+            const btn = document.querySelector('#send-btn');
+            const contents = document.querySelectorAll('#messages .msg-bubble .msg-content');
+            const last = contents[contents.length - 1];
+            return btn.textContent.trim() === '↑' && last && last.textContent.trim().length > 0;
+        }""",
+        timeout=180000,
+    )
+    answer = (
+        page.locator("#messages .chat-message.assistant-msg .msg-content").last.inner_text()
+        or ""
+    ).strip()
+    check(failures, len(answer) > 0, "快速问答没有渲染出回答正文")
+    check(
+        failures,
+        "2" in answer or "二" in answer,
+        f"快速问答答案异常: {answer[:80]!r}",
+    )
+    check(
+        failures,
+        page.locator("#messages .msg-timeline").count() == 0,
+        "快速问答错误地走了智能体时间线渲染",
+    )
+    check(
+        failures,
+        page.locator("#messages .chat-live-traj").count() == 0,
+        "旧的实时轨迹盒子不应再出现",
+    )
+    shot(page, "b3_quick_answer.png")
+    print("quick answer:", answer[:80])
 
 
 if __name__ == "__main__":
-    sys.exit(run(case, "模块 B：深度研究去面板化（真实 LLM）"))
+    sys.exit(run(case, "模块 B：模式收敛（deep 并入工作模式 + 快速问答）"))

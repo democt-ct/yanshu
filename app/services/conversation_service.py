@@ -3,7 +3,7 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.conversation import Conversation
@@ -141,11 +141,37 @@ async def get_messages(
     conversation = await get_conversation(db, conversation_id, user_id)
     if conversation is None:
         return []
+    # 重新生成后旧答案会被标记 meta.superseded=true：默认不再返回给界面/上下文，
+    # 但记录仍留在库里（审计痕迹），需要时可直接查库。
+    superseded_flag = Message.meta.op("->>")("superseded")
     result = await db.execute(
         select(Message)
-        .where(Message.conversation_id == conversation_id)
+        .where(
+            Message.conversation_id == conversation_id,
+            or_(superseded_flag.is_(None), superseded_flag != "true"),
+        )
         .order_by(Message.created_at.asc())
         .offset(offset)
         .limit(limit)
     )
     return list(result.scalars().all())
+
+
+async def supersede_last_assistant_message(
+    db: AsyncSession,
+    conversation_id: UUID,
+    user_id: UUID,
+) -> UUID | None:
+    """把会话里最后一条助手回答标记为已废弃（重新生成时用）。
+
+    只改 meta 不动内容：旧答案与引用仍可查（审计痕迹），但读取接口不再返回，
+    后续生成的历史上下文也不会带上被替换的那一版。
+    """
+    messages = await get_messages(db, conversation_id, user_id)
+    for message in reversed(messages):
+        if message.role != "assistant":
+            continue
+        message.meta = {**(message.meta or {}), "superseded": True}
+        await db.commit()
+        return message.id
+    return None

@@ -56,6 +56,7 @@ from app.services.conversation_service import (
     get_messages,
     list_conversations,
     set_conversation_mode,
+    supersede_last_assistant_message,
 )
 from app.services.deep_research_service import (
     build_fallback_report,
@@ -252,6 +253,26 @@ _QA_TRACE_STEP_LABELS = {
     "recommend": "推荐筛选",
 }
 
+# 工具名中文标签：必须与 static/js/chat.js 的 TL_TOOL_LABELS 保持一致
+# （实时卡片用前端那份，历史回看用这份；两处不同会出现"生成时中文、刷新后英文"）。
+_TOOL_DISPLAY_LABELS = {
+    "search_knowledge": "检索本地文献",
+    "search_web_papers": "学术搜索",
+    "save_note": "记笔记",
+    "list_documents": "文献清单",
+    "read_document": "读文献",
+    "run_code": "运行代码",
+    "run_shell": "执行命令",
+    "fetch_web_page": "读网页",
+    "analyze_image": "看图",
+    "export_citation": "导出引用",
+    "read_artifact": "读产物",
+    "save_to_library": "存文库",
+    "ask_user": "询问你",
+    "load_skill": "加载技能",
+    "read_skill_file": "读技能文件",
+}
+
 
 def _compact_trace_steps(meta: dict | None) -> list[dict]:
     """从消息 meta.trace 提取步骤（历史消息"轨迹"块用）。
@@ -278,9 +299,12 @@ def _compact_trace_steps(meta: dict | None) -> list[dict]:
         info = frame.get("meta") or {}
         seen.add(step_key)
         if is_tool:
+            raw_tool = str(info.get("tool") or "")
             steps.append(
                 {
-                    "tool": str(info.get("tool") or ""),
+                    # 中文标签与实时工具卡保持一致；原始工具名留在 tool_key 备查
+                    "tool": _TOOL_DISPLAY_LABELS.get(raw_tool, raw_tool),
+                    "tool_key": raw_tool,
                     "args_summary": str(info.get("args_summary") or "")[:120],
                     "ms": info.get("ms"),
                     "result_count": info.get("result_count"),
@@ -367,6 +391,25 @@ async def chat_page(
         if latest_run is not None:
             last_run = _build_run_badge(latest_run)
 
+    # 本会话已绑定附件（问答区上传的临时文档）：页面加载时回填徽章，
+    # 刷新后追问仍能带上 document_ids，不必重新上传。
+    attached_docs: list[dict[str, str]] = []
+    if current_conversation and current_conversation.document_ids:
+        from app.models.document import Document
+
+        rows = (
+            await db.execute(
+                select(Document.id, Document.title, Document.file_name).where(
+                    Document.id.in_(current_conversation.document_ids),
+                    Document.user_id == current_user.id,
+                )
+            )
+        ).all()
+        attached_docs = [
+            {"id": str(row.id), "title": row.title or row.file_name}
+            for row in rows
+        ]
+
     return templates.TemplateResponse(
         request,
         "chat/chat.html",
@@ -375,6 +418,7 @@ async def chat_page(
             "last_run": last_run,
             "conversations": conversations,
             "current_conversation": current_conversation,
+            "attached_docs": attached_docs,
             "messages": messages,
             "mode_presets": presets_context(),
             "quick_questions": get_random_quick_questions(
@@ -1014,6 +1058,7 @@ async def chat_stream_with_history(
     mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究 / agent 智能体"),
     trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
     skill: str | None = Query(None, max_length=60, description="斜杠技能名（/name 菜单选中时携带）"),
+    regenerate: bool = Query(False, description="重新生成：把上一条回答标记为已废弃后再生成"),
     # 深度研究四参数 UI 已下线（PLAN 模块 B）：问句解析出参，URL 显式传参仍兼容并优先
     paper_limit: int | None = Query(None, ge=3, le=20, description="深度研究：精选篇数（旧客户端兼容）"),
     deep_range: str | None = Query(None, description="深度研究：时间范围 2y/5y/all（旧客户端兼容）"),
@@ -1066,6 +1111,7 @@ async def chat_stream_with_history(
             mode=mode,
             trace_enabled=trace,
             skill=skill,
+            regenerate=regenerate,
         ),
         effective_request_id,
     )
@@ -2633,6 +2679,7 @@ async def _qa_event_stream(
     mode: str = "chat",
     trace_enabled: bool = False,
     skill: str | None = None,
+    regenerate: bool = False,
     paper_limit: int | None = None,
     deep_range: str | None = None,
     deep_top_venues: bool | None = None,
@@ -2669,6 +2716,7 @@ async def _qa_event_stream(
             mode=mode,
             trace_enabled=trace_enabled,
             recorder=recorder,
+            regenerate=regenerate,
             paper_limit=paper_limit,
             deep_range=deep_range,
             deep_top_venues=deep_top_venues,
@@ -2713,6 +2761,7 @@ async def _qa_event_stream_inner(
     trace_enabled: bool = False,
     skill: str | None = None,
     recorder: PipelineRecorder,
+    regenerate: bool = False,
     paper_limit: int | None = None,
     deep_range: str | None = None,
     deep_top_venues: bool | None = None,
@@ -2726,6 +2775,17 @@ async def _qa_event_stream_inner(
     # 模式分派统一走预设注册表（P2）：qa 继续下面的问答流水线，
     # agent 进智能体循环，pipeline 走独立研究管线
     preset = get_mode_preset(mode)
+
+    # 重新生成：先把上一条回答标记为已废弃（保留记录做审计，读取接口不再返回），
+    # 再走正常生成；前端同时传 skip_user_message=true，避免用户提问落两条。
+    if regenerate:
+        try:
+            async with AsyncSessionLocal() as regen_db:
+                await supersede_last_assistant_message(
+                    regen_db, conversation_id, current_user.id
+                )
+        except Exception:
+            logger.warning("重新生成：标记旧回答失败", exc_info=True)
 
     # 深度研究（pipeline）：一次规划 + 并行检索 + 流式撰写（独立于快速问答
     # 流水线，跳过意图分类；研究任务不做推荐/澄清分支）
@@ -3575,6 +3635,7 @@ async def chat_stream(
     mode: str = Query("chat", description="问答模式：chat 快速问答 / deep 深度研究 / agent 智能体"),
     trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
     skill: str | None = Query(None, max_length=60, description="斜杠技能名（/name 菜单选中时携带）"),
+    regenerate: bool = Query(False, description="重新生成：把上一条回答标记为已废弃后再生成"),
     paper_limit: int | None = Query(None, ge=3, le=20, description="深度研究：精选篇数（旧客户端兼容）"),
     deep_range: str | None = Query(None, description="深度研究：时间范围 2y/5y/all（旧客户端兼容）"),
     deep_top_venues: bool | None = Query(None, description="深度研究：仅顶刊顶会（旧客户端兼容）"),
@@ -3619,6 +3680,7 @@ async def chat_stream(
             mode=mode,
             trace_enabled=trace,
             skill=skill,
+            regenerate=regenerate,
             paper_limit=paper_limit,
             deep_range=deep_range,
             deep_top_venues=deep_top_venues,
@@ -4099,6 +4161,11 @@ async def chat_upload_document(
     # 临时文档直接标记为 completed，无需经过 Celery 流水线。
     # 全文分析在提问时由 retrieve_full_document() 重解析原文件，无需提前分块或 embedding。
     document.status = "completed"
+    # 附件落库到会话：刷新/换会话后追问仍能看到；删除会话时 delete_temp_docs_for_conversation
+    # 会按 conversation_id 清理临时文档与磁盘文件。
+    current_ids = list(conversation.document_ids or [])
+    if document.id not in current_ids:
+        conversation.document_ids = [*current_ids, document.id]
     await db.commit()
 
     return JSONResponse(

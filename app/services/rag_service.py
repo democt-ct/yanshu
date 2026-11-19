@@ -1138,6 +1138,9 @@ async def _retrieve_academic(
         limit=limit,
         direction=research_direction,
         only_top_venues=False,
+        # 问答不主动限时间窗（2026-11-19 用户拍板）：此前默认 2y 会漏掉基础性老论文，
+        # 且无年份记录被硬过滤；排序仍会偏向新文献，覆盖面和时效性兼顾。
+        time_range="all",
         storage_state=storage_state,
         user_id=user_id,
         browser_source=browser_source,
@@ -1321,8 +1324,13 @@ async def _retrieve_context_internal(
                 else None
             )
             try:
+                # 锁内只做数据库读：asyncpg 不支持并发操作同一连接。精排是外部
+                # HTTP（超时可达数十秒），必须放到锁外，否则多路改写/多用户会被
+                # 一把锁串行化，而且长时间占用数据库连接（2026-11-19 审计）。
+                chunks: list[Any] = []
+                wiki_pages: list[Any] = []
+                keyword_chunks: list[Any] = []
                 async with _db_lock:
-                    chunks: list[Any] = []
                     if not embedding_failed:
                         chunks = await retrieve_chunks(
                             db,
@@ -1334,14 +1342,6 @@ async def _retrieve_context_internal(
                             document_ids=document_ids,
                             query_vector=qv,
                         )
-                        if rerank_enabled:
-                            chunks = await rerank_chunks(
-                                q,
-                                chunks,
-                                top_n=rerank_top_n,
-                                status=retrieval_status,
-                            )
-                    wiki_pages: list[Any] = []
                     if include_wiki:
                         # 传入 qv=None 时内部自带关键词兜底（embedding 故障安全）
                         wiki_pages = await retrieve_wiki_pages(
@@ -1352,7 +1352,6 @@ async def _retrieve_context_internal(
                             query_vector=qv,
                             research_direction=research_direction,
                         )
-                    keyword_chunks: list[Any] = []
                     # 降级模式（embedding 故障）下关键词通道是唯一文献来源，强制开启
                     if hybrid_keyword or embedding_failed:
                         keyword_chunks = await retrieve_chunks_keyword(
@@ -1364,22 +1363,30 @@ async def _retrieve_context_internal(
                             document_ids=document_ids,
                             user_id=user_id,
                         )
-                        if embedding_failed and keyword_chunks:
-                            # 降级模式下向量候选为空，关键词结果必须作为一等分块候选
-                            # 进入融合——仅作 boost 会被"只加权向量已召回条目"的
-                            # 规则全部丢弃，导致降级后文献分块永远进不了上下文。
-                            # rerank 独立于 embedding 供应商，可用则精排关键词候选，
-                            # 失败自动回退关键词原顺序。
-                            chunks = (
-                                await rerank_chunks(
-                                    q,
-                                    keyword_chunks,
-                                    top_n=rerank_top_n,
-                                    status=retrieval_status,
-                                )
-                                if rerank_enabled
-                                else keyword_chunks
-                            )
+                # 出锁后再精排：多个查询变体可以并行等待外部精排服务
+                if rerank_enabled:
+                    if not embedding_failed and chunks:
+                        chunks = await rerank_chunks(
+                            q,
+                            chunks,
+                            top_n=rerank_top_n,
+                            status=retrieval_status,
+                        )
+                    elif embedding_failed and keyword_chunks:
+                        # 降级模式下向量候选为空，关键词结果必须作为一等分块候选
+                        # 进入融合——仅作 boost 会被"只加权向量已召回条目"的
+                        # 规则全部丢弃，导致降级后文献分块永远进不了上下文。
+                        # rerank 独立于 embedding 供应商，可用则精排关键词候选，
+                        # 失败自动回退关键词原顺序。
+                        chunks = await rerank_chunks(
+                            q,
+                            keyword_chunks,
+                            top_n=rerank_top_n,
+                            status=retrieval_status,
+                        )
+                elif embedding_failed and keyword_chunks:
+                    # 降级且未开精排：关键词结果直接作为分块候选
+                    chunks = keyword_chunks
             except BaseException:
                 if web_task is not None:
                     web_task.cancel()

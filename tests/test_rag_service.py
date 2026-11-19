@@ -1,5 +1,6 @@
 """RAG 服务单元测试（无需数据库）."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -415,6 +416,25 @@ class TestRAGIntegration:
         assert [m["role"] for m in messages[2:4]] == ["user", "assistant"]
         assert messages[-1]["role"] == "user"
         assert "当前问题" in messages[-1]["content"]
+
+    @pytest.mark.asyncio
+    async def test_retrieve_academic_uses_full_time_range(self):
+        """问答的学术检索不再默认近 2 年（2026-11-19 拍板）：老论文也能进证据。"""
+        from app.services import rag_service
+
+        calls: dict = {}
+
+        async def fake_search(*args, **kwargs):
+            calls.update(kwargs)
+            return {"papers": [{"title": "2015 年的基础论文", "year": 2015}]}
+
+        with patch.object(
+            rag_service.search_service, "search_academic", new=fake_search
+        ):
+            papers = await rag_service._retrieve_academic("q", limit=3)
+
+        assert calls["time_range"] == "all"
+        assert papers[0]["title"] == "2015 年的基础论文"
 
 
 class TestRewriteQueryForRag:
@@ -842,6 +862,78 @@ class TestDegradedRetrieval:
         assert len(citations) == 2
         assert citations[0]["url"] == ""
         assert citations[1]["url"] == "http://example.com/paper"
+
+
+class TestRerankLocking:
+    """精排是外部 HTTP，不能占用数据库锁（并发回归）。"""
+
+    @pytest.mark.asyncio
+    async def test_rerank_runs_outside_db_lock(self):
+        """两个改写变体的精排必须能时间重叠；锁内串行会退化成先后执行。"""
+        import time
+
+        mock_settings = MagicMock()
+        mock_settings.top_k = 5
+        mock_settings.rag_hybrid_keyword_enabled = False
+        mock_settings.rag_rerank_enabled = True
+        mock_settings.rag_rerank_candidates = 15
+        mock_settings.rag_rerank_top_n = 6
+        mock_settings.rag_query_rewrite_enabled = True
+        mock_settings.rag_rewrite_variants = 2
+
+        chunk = _make_chunk("命中段落", {"document_id": "doc-1"})
+        chunk.id = "chunk-1"
+        timeline: list[tuple[str, float]] = []
+
+        async def fake_rewrite(*args, **kwargs):
+            return ["改写一", "改写二"]
+
+        async def fake_rerank(q, chunks, top_n=None, **kwargs):
+            timeline.append(("start", time.monotonic()))
+            await asyncio.sleep(0.15)
+            timeline.append(("end", time.monotonic()))
+            return list(chunks)
+
+        with patch("app.services.rag_service.settings", mock_settings), patch(
+            "app.services.rag_service.rewrite_query_for_rag", new=fake_rewrite
+        ), patch(
+            "app.services.rag_service.embed_texts",
+            new_callable=AsyncMock,
+            return_value=[[0.1] * 1024, [0.1] * 1024, [0.1] * 1024],
+        ), patch(
+            "app.services.rag_service.retrieve_chunks",
+            new_callable=AsyncMock,
+            return_value=[chunk],
+        ), patch(
+            "app.services.rag_service.retrieve_wiki_pages",
+            new_callable=AsyncMock,
+            return_value=[],
+        ), patch(
+            "app.services.rag_service.retrieve_chunks_keyword",
+            new_callable=AsyncMock,
+            return_value=[],
+        ), patch(
+            "app.services.rag_service.retrieve_web_papers",
+            new_callable=AsyncMock,
+            return_value=[],
+        ), patch(
+            "app.services.rag_service.rerank_chunks", new=fake_rerank
+        ):
+            await retrieve_context(
+                AsyncMock(),
+                query="原始问题",
+                user_id="550e8400-e29b-41d4-a716-446655440000",
+                rewrite_query=True,
+                include_web=False,
+                include_wiki=False,
+            )
+
+        starts = [ts for kind, ts in timeline if kind == "start"]
+        ends = [ts for kind, ts in timeline if kind == "end"]
+        assert len(starts) >= 2, timeline
+        intervals = sorted(zip(starts, ends, strict=True))
+        # 任意两段精排时间区间有重叠 → 没有在数据库锁内被串行化
+        assert any(b_start < a_end for (a_start, a_end), (b_start, _) in zip(intervals, intervals[1:], strict=False))
 
 
 class TestSafeUrl:

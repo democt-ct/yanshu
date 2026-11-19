@@ -28,7 +28,8 @@
                             <span class="traj-dot{% if not st.ok %} fail{% endif %}"></span>
                             <span class="traj-tool">{{ st.tool }}</span>
                             <span class="traj-args">{{ st.args_summary }}</span>
-                            <span class="traj-meta">{% if st.ms %}{{ (st.ms / 1000) | round(1) }}s{% endif %}{% if st.result_count is not none %} · {{ st.result_count }} 条{% endif %}</span>
+                            {# 耗时口径与实时工具卡一致：<1s 显示 ms，否则保留一位小数 #}
+                            <span class="traj-meta">{% if st.ms %}{% if st.ms < 1000 %}{{ st.ms }}ms{% else %}{{ (st.ms / 1000) | round(1) }}s{% endif %}{% endif %}{% if st.result_count is not none %} · {{ st.result_count }} 条{% endif %}</span>
                         </summary>
                         <pre class="traj-preview">{{ st.preview | e }}</pre>
                     </details>

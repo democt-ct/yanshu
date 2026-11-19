@@ -1694,6 +1694,54 @@ def test_skill_routes_to_agent_from_qa_stream(monkeypatch):
     assert routed["kwargs"]["skip_user_message"] is True
 
 
+def test_regenerate_supersedes_previous_answer(monkeypatch):
+    """重新生成：先把上一条回答标记废弃，再走正常生成（用户消息不重复保存）。"""
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+
+    routed, superseded = {}, {}
+
+    async def fake_agent_stream(**kwargs):
+        routed["kwargs"] = kwargs
+        yield "data: [DONE]\n\n"
+
+    async def fake_supersede(db, conversation_id, user_id):
+        superseded["conversation_id"] = conversation_id
+        return uuid4()
+
+    monkeypatch.setattr(chat_router, "_agent_event_stream", fake_agent_stream)
+    monkeypatch.setattr(
+        chat_router, "supersede_last_assistant_message", fake_supersede
+    )
+    conv_id = uuid4()
+    recorder = MagicMock()
+
+    async def _run():
+        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        async for _ in chat_router._qa_event_stream_inner(
+            request=MagicMock(),
+            conversation_id=conv_id,
+            query="再答一次",
+            current_user=user,
+            document_ids=None,
+            include_web=True,
+            rewrite_query=False,
+            effective_request_id="req-regen",
+            skip_user_message=True,
+            stop_signal=SimpleNamespace(is_set=lambda: False),
+            mode="agent",
+            trace_enabled=True,
+            recorder=recorder,
+            regenerate=True,
+        ):
+            pass
+
+    asyncio.run(_run())
+    assert superseded["conversation_id"] == conv_id
+    assert routed["kwargs"]["skip_user_message"] is True
+
+
 # ---------------------------------------------------------------------------
 # 自动升级（PLAN 模块 D）：前置自动切换 + 自评不足提示
 # ---------------------------------------------------------------------------
@@ -2116,7 +2164,9 @@ def test_compact_trace_steps_extracts_final_tool_frames():
         ],
     }
     steps = _compact_trace_steps(meta)
-    assert [s["tool"] for s in steps] == ["run_code", "search_knowledge"]
+    # 历史轨迹用中文标签（与实时工具卡一致），原始工具名保留备查
+    assert [s["tool"] for s in steps] == ["运行代码", "检索本地文献"]
+    assert [s["tool_key"] for s in steps] == ["run_code", "search_knowledge"]
     assert steps[0]["ok"] is True and steps[0]["ms"] == 12300
     # 历史轨迹每步点开可见结果摘要；没有摘要的步骤回退为空串
     assert steps[0]["preview"] == "退出码 0\n已生成 slides.pptx"
