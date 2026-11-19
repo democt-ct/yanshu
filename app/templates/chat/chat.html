@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=45">
+    <link rel="stylesheet" href="/static/css/chat.css?v=47">
 
 {% endblock %}
 
@@ -146,7 +146,9 @@
                         <i class="bi bi-x"></i>
                     </button>
                 </div>
-                <form id="chat-form" class="chat-input-box">
+                {# novalidate：生成中发送按钮=停止，输入框此时是空的；
+                   required 会让浏览器原生校验拦下点击，停止请求根本发不出去 #}
+                <form id="chat-form" class="chat-input-box" novalidate>
                     <textarea id="query" name="query" class="chat-textarea"
                            placeholder="输入你的学术问题..." rows="1"
                            required maxlength="2000" autocomplete="off"
@@ -158,8 +160,22 @@
                 </div>
                 <div class="chat-stage-status" id="chat-stage-status">
                     <span class="stage-dot"></span><span class="stage-text" id="stage-text">准备就绪</span>
-                    <span class="ctx-badge" id="ctx-badge" hidden title="本次发给模型的上下文/用量估算"></span>
                 </div>
+                {% if last_run %}
+                <div class="chat-ctx-row" id="chat-ctx-row">
+                    <button type="button" class="ctx-badge" id="ctx-badge"
+                            aria-expanded="false" title="点击查看上下文消耗明细">{{ last_run.note }}</button>
+                    <div class="ctx-detail" id="ctx-detail" hidden>
+                        {% for line in last_run.details %}<div>{{ line }}</div>{% endfor %}
+                    </div>
+                </div>
+                {% else %}
+                <div class="chat-ctx-row" id="chat-ctx-row" hidden>
+                    <button type="button" class="ctx-badge" id="ctx-badge"
+                            aria-expanded="false" title="点击查看上下文消耗明细"></button>
+                    <div class="ctx-detail" id="ctx-detail" hidden></div>
+                </div>
+                {% endif %}
                 <div class="chat-footer-hint">
                     回答基于本地文献、Semantic Scholar 及 OpenAlex 检索结果
                 </div>
@@ -219,5 +235,5 @@
 
 {% block extra_js %}
 <script>window.__MODE_PRESETS = {{ mode_presets | tojson }};</script>
-<script src="/static/js/chat.js?v=105"></script>
+<script src="/static/js/chat.js?v=112"></script>
 {% endblock %}

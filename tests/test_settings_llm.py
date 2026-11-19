@@ -65,16 +65,22 @@ def test_parse_profiles_groups_and_skips_incomplete():
 
 
 def test_default_profile_not_drifted_by_applied_switch():
-    """切回 default 必须回到 .env 原值，而不是被切换改写后的单例值（回归）。"""
+    """切回 default 必须回到启动时快照，而不是被切换改写后的单例值（回归）。
+
+    注意：期望值取模块导入时的 `_DEFAULT_SNAPSHOT`，不能取当前单例——
+    其他测试（如 test_auth 触发应用启动）会应用已保存的档案，把单例改写掉，
+    此时单例已不是 .env 原值，拿它当基准会让本用例随执行顺序随机失败。
+    """
     settings_obj = get_settings()
+    baseline_base, _baseline_key, baseline_model = llm_profile_service._DEFAULT_SNAPSHOT
     original = (settings_obj.llm_base_url, settings_obj.llm_api_key, settings_obj.llm_model)
     try:
         settings_obj.llm_model = "alpha-chat"  # 模拟：单例已被某档案改写
         profiles = {p.name: p for p in llm_profile_service.available_profiles()}
         if "default" in profiles:
             assert profiles["default"].model != "alpha-chat"
-            assert profiles["default"].model == original[2]
-            assert profiles["default"].base_url == original[0]
+            assert profiles["default"].model == baseline_model
+            assert profiles["default"].base_url == baseline_base
     finally:
         settings_obj.llm_base_url, settings_obj.llm_api_key, settings_obj.llm_model = original
 

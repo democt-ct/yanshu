@@ -980,6 +980,42 @@ def test_result_preview_error_and_unknown_shapes():
 
 
 @pytest.mark.asyncio
+async def test_on_round_fires_before_each_llm_call():
+    """轮次回调：每轮调用模型前触发一次，聊天界面用它显示"第 N 步思考中"。"""
+    seen: list[int] = []
+
+    async def fake_on_round(round_no: int) -> None:
+        seen.append(round_no)
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        done = sum(1 for m in messages if m.get("role") == "tool")
+        if done:
+            return _llm_message("完成")
+        return _llm_message(
+            calls=[_tool_call("c1", "search_knowledge", {"query": "q"})]
+        )
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch(
+            "app.services.agent_tools.retrieve_context",
+            new=AsyncMock(return_value=([], [])),
+        ),
+    ):
+        result = await run_agent_loop(
+            _ctx(),
+            system_prompt="s",
+            user_message="q",
+            tool_names=["search_knowledge"],
+            max_rounds=4,
+            on_round=fake_on_round,
+        )
+
+    assert seen == [1, 2]
+    assert result.final_text == "完成"
+
+
+@pytest.mark.asyncio
 async def test_tool_step_carries_result_preview():
     """循环把结果摘要写进 step，聊天 SSE 才能带出可展开的内容。"""
     ctx = _ctx()
@@ -1012,3 +1048,84 @@ async def test_tool_step_carries_result_preview():
 
     assert result.steps and result.steps[0]["status"] == "ok"
     assert "论文甲" in result.steps[0]["result_preview"]
+
+
+@pytest.mark.asyncio
+async def test_fast_tool_reports_completion_before_slow_tool_finishes():
+    """同轮并行时，快的工具完成就立刻推帧，不能等慢的整批结束（假"执行中"）。"""
+    snapshots: list[list[tuple[str, str]]] = []
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        done = sum(1 for m in messages if m.get("role") == "tool")
+        if done:
+            return _llm_message("完成")
+        return _llm_message(
+            calls=[
+                _tool_call("c1", "search_knowledge", {"query": "slow"}),
+                _tool_call("c2", "read_skill_file", {"name": "nature-paper2ppt", "path": "core.md"}),
+            ]
+        )
+
+    async def fake_execute(name, arguments, ctx):
+        if name == "search_knowledge":
+            await asyncio.sleep(0.3)
+            return {"tool": name, "ok": True, "result": {"documents": []}}
+        return {"tool": name, "ok": True, "result": {"found": True, "content": "x"}}
+
+    async def on_step(steps):
+        snapshots.append([(s.get("tool"), s.get("status")) for s in steps])
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        await run_agent_loop(
+            _ctx(), system_prompt="s", user_message="q",
+            tool_names=["search_knowledge", "read_skill_file"],
+            max_rounds=3, on_step=on_step,
+        )
+
+    assert any(
+        ("read_skill_file", "ok") in snap and ("search_knowledge", "running") in snap
+        for snap in snapshots
+    ), snapshots
+
+
+@pytest.mark.asyncio
+async def test_tool_progress_is_reported_to_step_snapshots():
+    """工具调用 ctx.progress 后，步骤快照带进度与递增序号（前端据此实时显示）。"""
+    snapshots: list[dict] = []
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        done = sum(1 for m in messages if m.get("role") == "tool")
+        if done:
+            return _llm_message("完成")
+        return _llm_message(
+            calls=[_tool_call("c1", "read_skill_file", {"name": "x", "path": "y"})]
+        )
+
+    async def fake_execute(name, arguments, ctx):
+        await ctx.progress("阶段一：正在读取")
+        await asyncio.sleep(0.01)
+        await ctx.progress("阶段二：已读完")
+        return {"tool": name, "ok": True, "result": {"found": True, "content": "x"}}
+
+    async def on_step(steps):
+        snapshots.append(dict(steps[0]))
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        await run_agent_loop(
+            _ctx(), system_prompt="s", user_message="q",
+            tool_names=["read_skill_file"], max_rounds=3, on_step=on_step,
+        )
+
+    progresses = [s.get("progress") for s in snapshots if s.get("progress")]
+    assert "阶段一：正在读取" in progresses
+    assert "阶段二：已读完" in progresses
+    seqs = [int(s.get("progress_seq") or 0) for s in snapshots]
+    assert max(seqs) >= 2
+    # 尾部快照不能把进度丢掉（前端每秒刷新时要用）
+    assert snapshots[-1].get("progress") == "阶段二：已读完"

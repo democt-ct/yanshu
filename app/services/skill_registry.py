@@ -16,6 +16,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 logger = logging.getLogger(__name__)
 
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "agent_skills"
@@ -149,6 +151,60 @@ class SkillRegistry:
             "truncated": truncated,
             "files": files,
         }
+
+    def load_with_core(
+        self, name: str, max_total_chars: int = 24_000
+    ) -> dict[str, Any]:
+        """加载路由器 + manifest.always_load 核心层（一次到位，减少多轮读）。
+
+        适用于所有技能：manifest.yaml 的 always_load 声明核心方法论文件
+        （含 ../nature-shared 这类共享层，缺失时跳过并列入 missing）。
+        单个文件 ≤ FRAGMENT_MAX_CHARS，总量 ≤ max_total_chars，超出部分
+        列入 missing 由模型用 read_skill_file 按需补读。
+        """
+        loaded = self.load(name)
+        if not loaded.get("found"):
+            return loaded
+
+        skill_dir = self._skill_dir(name)
+        assert skill_dir is not None
+        root = self.root.resolve()
+        core: list[dict[str, Any]] = []
+        missing: list[str] = []
+        total = 0
+
+        always: list[str] = []
+        manifest_path = skill_dir / "manifest.yaml"
+        if manifest_path.is_file():
+            try:
+                data = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+                always = [
+                    str(item).strip()
+                    for item in (data.get("always_load") or [])
+                    if str(item).strip()
+                ]
+            except Exception:
+                logger.warning("技能 manifest 解析失败: %s", name, exc_info=True)
+
+        for rel in always:
+            target = (skill_dir / rel).resolve()
+            if not str(target).startswith(str(root)) or not target.is_file():
+                missing.append(rel)
+                continue
+            text = target.read_text(encoding="utf-8", errors="ignore")
+            truncated = len(text) > FRAGMENT_MAX_CHARS
+            if truncated:
+                text = text[:FRAGMENT_MAX_CHARS] + "\n...[截断]"
+            if total + len(text) > max_total_chars:
+                missing.append(f"{rel}（超出总长上限，未随本次加载）")
+                continue
+            total += len(text)
+            core.append({"path": rel, "content": text, "truncated": truncated})
+
+        loaded["core"] = core
+        loaded["core_chars"] = total
+        loaded["missing"] = missing
+        return loaded
 
     def read_file(self, name: str, rel_path: str) -> dict[str, Any]:
         """读技能目录内的分片文件（路径穿越防护 + 尺寸上限）。"""

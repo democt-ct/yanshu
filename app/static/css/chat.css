@@ -24,7 +24,7 @@
 .chat-theme .chat-layout {
     display: flex;
     flex-direction: row;
-    height: calc(100vh - 56px);
+    height: calc(100vh - var(--chat-header-h, 56px));
     min-height: 0;
     background: var(--chat-bg);
     overflow: hidden;
@@ -956,6 +956,39 @@
     white-space: nowrap;
 }
 
+/* 上下文徽章：固定在输入框下方一行，点击展开明细 */
+.chat-theme .chat-ctx-row {
+    display: flex;
+    justify-content: center;
+    position: relative;
+    margin-top: 0.35rem;
+}
+.chat-theme .chat-ctx-row .ctx-badge {
+    cursor: pointer;
+}
+.chat-theme .chat-ctx-row .ctx-badge:hover {
+    color: var(--chat-text);
+}
+.chat-theme .ctx-detail {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    min-width: 220px;
+    background: var(--chat-surface);
+    border: 1px solid var(--chat-border);
+    border-radius: 8px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.7rem;
+    color: var(--chat-text-secondary);
+    white-space: nowrap;
+    z-index: 30;
+}
+.chat-theme .ctx-detail div {
+    line-height: 1.7;
+}
+
 .chat-theme .chat-stage-status .stage-dot {
     width: 6px;
     height: 6px;
@@ -1318,6 +1351,39 @@
 }
 .chat-theme .traj-meta { color: var(--chat-text-secondary); font-size: 0.75rem; flex: none; }
 
+/* 历史轨迹：有结果摘要的步骤可点开（与执行中的工具卡一致，2026-11-18 用户反馈） */
+.chat-theme details.traj-row { display: block; padding: 0; }
+.chat-theme details.traj-row > summary {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.42rem 0;
+    cursor: pointer;
+    list-style: none;
+}
+.chat-theme details.traj-row > summary::-webkit-details-marker { display: none; }
+.chat-theme details.traj-row > summary::after {
+    content: '▾';
+    margin-left: 0.15rem;
+    flex: none;
+    font-size: 0.68rem;
+    color: #b9b2a8;
+}
+.chat-theme details.traj-row[open] > summary::after { content: '▴'; }
+.chat-theme details.traj-row > summary:hover .traj-tool { color: var(--chat-primary, #c65d2a); }
+/* 结果摘要随内容长高（不另开内滚动条，避免滚轮被卡片吃掉） */
+.chat-theme .traj-preview {
+    margin: 0 0 0.5rem 1rem;
+    padding: 0.45rem 0.6rem;
+    border-radius: 8px;
+    background: #faf8f5;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.74rem;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
 /* 结论先行（P3）：回答首段加引导线 */
 .chat-theme .msg-content p.answer-lead {
     /* 首段强调只保留略高字重：去掉左边框与放大字号，避免看起来像引用块
@@ -1661,6 +1727,17 @@
 .chat-theme .tl-meta {
     color: var(--chat-text-muted); flex: none;
     font-variant-numeric: tabular-nums;
+    /* 进度文字可能较长：限宽省略，避免把摘要行挤爆 */
+    max-width: 55%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* 工具执行中的阶段进度（展开可见；收起时在右侧 meta 行显示） */
+.chat-theme .tl-progress {
+    font-size: 0.76rem;
+    color: var(--chat-text-secondary);
+    line-height: 1.6;
+    white-space: pre-wrap; word-break: break-word;
 }
 
 .chat-theme .tl-body {
@@ -1679,6 +1756,23 @@
 .chat-theme .tl-tool .confirm-buttons { padding: 0.55rem 0.65rem 0.6rem; margin-top: 0; }
 
 .chat-theme .tl-note { font-size: 0.82rem; color: var(--chat-text-secondary); }
+
+/* 轮次之间的"思考中"呼吸行 */
+.chat-theme .tl-thinking {
+    display: flex; align-items: center; gap: 0.5rem;
+    padding: 0.45rem 0.65rem;
+    border: 1px dashed var(--chat-border); border-radius: 10px;
+    color: var(--chat-text-muted); font-size: 0.8rem;
+}
+.chat-theme .tl-think-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: var(--chat-primary, #c65d2a);
+    animation: tl-pulse 1.1s ease-in-out infinite;
+}
+.chat-theme .tl-think-text {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-theme .tl-think-time { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
 
 @keyframes tl-pulse {
     0%, 100% { opacity: 1; }

@@ -1222,8 +1222,12 @@ document.addEventListener('DOMContentLoaded', function () {
             btn.textContent = opt;
             btn.addEventListener('click', function () {
                 var convId = getConversationId();
-                var reqId = window.activeRequestId;
-                if (!convId || !reqId) return;
+                var reqId = window.activeRequestId || window.lastRequestId;
+                if (!convId || !reqId) {
+                    tip.textContent = '连接已结束，请重新提问后再确认';
+                    box.querySelectorAll('.confirm-btn').forEach(function (b) { b.disabled = true; });
+                    return;
+                }
                 optBox.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
                 fetch(
                     '/chat/conversations/' + convId + '/ask?request_id='
@@ -1266,8 +1270,13 @@ document.addEventListener('DOMContentLoaded', function () {
             btn.textContent = pair[0];
             btn.addEventListener('click', function () {
                 var convId = getConversationId();
-                var reqId = window.activeRequestId;
-                if (!convId || !reqId) return;
+                var reqId = window.activeRequestId || window.lastRequestId;
+                if (!convId || !reqId) {
+                    // 这里的作用域里只有 tip/box（q/optBox 属于 ask 选项分支，引用会抛 ReferenceError）
+                    tip.textContent = '连接已结束，请重新提问后再执行';
+                    box.querySelectorAll('.confirm-btn').forEach(function (b) { b.disabled = true; });
+                    return;
+                }
                 box.querySelectorAll('.confirm-btn').forEach(function (b) { b.disabled = true; });
                 fetch(
                     '/chat/conversations/' + convId + '/confirm?request_id='
@@ -1277,8 +1286,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (resp.ok) {
                         tip.textContent = pair[1] ? '已允许，正在执行…' : '已拒绝';
                     } else {
-                        tip.textContent = '确认失败（可能已超时）';
-                        box.querySelectorAll('.confirm-btn').forEach(function (b) { b.disabled = false; });
+                        tip.textContent = '任务可能已结束或超时，请重新提问';
+                        box.querySelectorAll('.confirm-btn').forEach(function (b) { b.disabled = true; });
                     }
                 }).catch(function () {
                     tip.textContent = '网络错误，请重试';
@@ -1562,6 +1571,17 @@ document.addEventListener('DOMContentLoaded', function () {
         messagesArea.scrollTop = messagesArea.scrollHeight;
     }
 
+    // 打开会话/刷新时定位到最新消息（此前无初始滚动，浏览器停在最上面）。
+    // 延迟两次：首帧排版 + Markdown/公式渲染后高度还会变。
+    function scrollToLatestOnLoad() {
+        if (!messagesArea) return;
+        messagesArea.scrollTop = messagesArea.scrollHeight;
+    }
+    requestAnimationFrame(function () {
+        scrollToLatestOnLoad();
+        setTimeout(scrollToLatestOnLoad, 250);
+    });
+
     function getConversationId() {
         return chatTheme.getAttribute('data-conversation-id') ||
                new URLSearchParams(window.location.search).get('conversation_id');
@@ -1812,6 +1832,59 @@ document.addEventListener('DOMContentLoaded', function () {
         return ms >= 1000 ? (Math.round(ms / 100) / 10) + 's' : ms + 'ms';
     }
 
+    // 每秒刷新"执行中"卡片的计时：让界面在没有任何事件时也在动
+    var tlTickTimer = null;
+
+    function tlEnsureTicker() {
+        if (tlTickTimer) return;
+        tlTickTimer = setInterval(function () {
+            var now = Date.now();
+            document.querySelectorAll('#messages .tl-tool.running').forEach(function (row) {
+                var start = parseInt(row.dataset.start || '0', 10);
+                if (!start) return;
+                var meta = row.querySelector('.tl-meta');
+                if (meta) {
+                    var secs = Math.max(0, Math.round((now - start) / 1000));
+                    // 有工具内部进度时跟在计时后面，别把进度覆盖掉
+                    meta.textContent = '执行中 · ' + secs + 's' +
+                        (row.dataset.progress ? ' · ' + row.dataset.progress : '');
+                }
+            });
+            document.querySelectorAll('#messages .tl-thinking').forEach(function (row) {
+                var start = parseInt(row.dataset.start || '0', 10);
+                var timeEl = row.querySelector('.tl-think-time');
+                if (timeEl && start) {
+                    timeEl.textContent = Math.max(0, Math.round((now - start) / 1000)) + 's';
+                }
+            });
+        }, 1000);
+    }
+
+    // 两次工具调用之间（模型在思考下一轮）的呼吸行
+    function tlShowThinking(label) {
+        var tl = ensureAgentTimeline();
+        var row = tl.root.querySelector('.tl-thinking');
+        if (!row) {
+            row = document.createElement('div');
+            row.className = 'tl-thinking';
+            row.dataset.start = String(Date.now());
+            row.innerHTML =
+                '<span class="tl-think-dot"></span>' +
+                '<span class="tl-think-text"></span>' +
+                '<span class="tl-think-time">0s</span>';
+            tl.root.appendChild(row);
+        }
+        row.querySelector('.tl-think-text').textContent = label || '正在思考下一步';
+        tl.currentText = null;
+        if (autoScrollEnabled) scrollToBottom();
+    }
+
+    function tlHideThinking() {
+        if (!agentTimeline) return;
+        var row = agentTimeline.root.querySelector('.tl-thinking');
+        if (row) row.remove();
+    }
+
     function ensureAgentTimeline() {
         if (agentTimeline) return agentTimeline;
         var prevAssistant = assistant;
@@ -1849,6 +1922,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         });
         agentTimeline = { msgDiv: div, root: root, currentText: null, tools: {} };
+        tlEnsureTicker();
         // 自动升级场景：快速问答已经开了一个气泡（装着意图/检索步骤行），
         // 把它的步骤行搬进时间线，避免留下一个空气泡；已有正文则保留原气泡。
         if (prevAssistant && prevAssistant.msgDiv && prevAssistant.msgDiv !== div) {
@@ -1918,10 +1992,22 @@ document.addEventListener('DOMContentLoaded', function () {
         var meta = info.meta || {};
         var status = info.status || 'running';
         var stepKey = String(info.step || ('tool:' + (meta.idx || '')));
-        if (stepKey === 'mode') return;  // 模式已在输入区显示，不再重复占一行
+        if (stepKey === 'mode') {
+            // 默认的"智能体模式"提示不必占行；切换/轻工具等专门说明才显示
+            var modeDetail = String(info.detail || '');
+            if (modeDetail && modeDetail.indexOf('智能体模式') !== 0) {
+                tlNote(escapeHtml(modeDetail), 'agent-step:mode');
+            }
+            return;
+        }
         var tl = ensureAgentTimeline();
         var isAsk = stepKey.indexOf('ask:') === 0;
         var isConfirm = stepKey.indexOf('confirm:') === 0;
+        if (stepKey.indexOf('round:') === 0) {
+            // 新一轮 LLM 调用开始：显示轮次与计时，下一个事件到来即消失
+            tlShowThinking('思考中 · 第 ' + stepKey.slice('round:'.length) + ' 步');
+            return;
+        }
         if (stepKey.indexOf('tool:') !== 0 && !isAsk && !isConfirm) {
             // 非工具帧（工作流 / 澄清 / 自检 / 自动升级）：一行灰字说明
             tlNote(escapeHtml(info.detail || ''), 'agent-step:' + stepKey);
@@ -1942,6 +2028,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 '<div class="tl-body"></div>';
             tl.root.appendChild(row);
             tl.tools[stepKey] = row;
+            row.dataset.start = String(Date.now());
+            tlHideThinking();
             // 工具之后模型再说话 = 新段落
             tl.currentText = null;
         }
@@ -1955,7 +2043,16 @@ document.addEventListener('DOMContentLoaded', function () {
         var args = String(isAsk || isConfirm ? (info.detail || '') : (meta.args_summary || '')).trim();
         row.querySelector('.tl-args').textContent = args;
         var metaBits = [];
-        if (status === 'running') metaBits.push('执行中');
+        var progressText = String(meta.progress || '').trim();
+        if (status === 'running') {
+            metaBits.push('执行中 · 0s');  // 计时器每秒刷新
+            // 工具内部进度（联网检索/跑代码等）跟着计时一起显示，卡片收起也看得到
+            if (progressText) metaBits.push(progressText);
+            row.dataset.progress = progressText;
+        } else {
+            delete row.dataset.start;
+            delete row.dataset.progress;
+        }
         if (meta.ms != null) metaBits.push(tlFormatMs(meta.ms));
         if (meta.result_count != null) metaBits.push(meta.result_count + ' 条');
         row.querySelector('.tl-meta').textContent = metaBits.join(' · ');
@@ -1970,8 +2067,16 @@ document.addEventListener('DOMContentLoaded', function () {
             pre.textContent = preview;
             body.appendChild(pre);
         } else if (!isAsk && !isConfirm) {
-            body.className = 'tl-body tl-body-empty';
-            body.textContent = status === 'running' ? '正在执行…' : '这一步没有输出摘要';
+            if (status === 'running' && progressText) {
+                // 展开后看到当前阶段，而不是一句干等
+                var prog = document.createElement('div');
+                prog.className = 'tl-progress';
+                prog.textContent = progressText;
+                body.appendChild(prog);
+            } else {
+                body.className = 'tl-body tl-body-empty';
+                body.textContent = status === 'running' ? '正在执行…' : '这一步没有输出摘要';
+            }
         }
         // 交互行：默认展开并挂按钮；状态收尾时移除按钮（与旧轨迹一致）
         if (isConfirm) {
@@ -1999,6 +2104,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // 收尾：所有文字块做一次完整 Markdown/公式/高亮渲染，引用角标再挂上
     function tlFinalize(citations) {
         if (!agentTimeline) return;
+        tlHideThinking();
         if (tlRenderTimer) {
             clearTimeout(tlRenderTimer);
             tlRenderTimer = null;
@@ -2038,6 +2144,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // 时间线里的提示行（澄清/中断/错误/工作流说明）
     function tlNote(html, key) {
         var tl = ensureAgentTimeline();
+        tlHideThinking();
         var box = key ? tl.root.querySelector('[data-note-key="' + key + '"]') : null;
         if (!box) {
             box = document.createElement('div');
@@ -2356,6 +2463,27 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
+    // 聊天布局高度跟随真实导航栏高度（此前写死 56px，导航栏变高会在底部留白）
+    function syncChatHeightVar() {
+        var nav = document.querySelector('.navbar');
+        var h = nav ? nav.getBoundingClientRect().height : 56;
+        document.documentElement.style.setProperty('--chat-header-h', Math.round(h) + 'px');
+    }
+    syncChatHeightVar();
+    window.addEventListener('resize', syncChatHeightVar);
+
+    // 上下文徽章：点击展开/收起明细
+    (function () {
+        var badge = document.getElementById('ctx-badge');
+        var detail = document.getElementById('ctx-detail');
+        if (!badge || !detail) return;
+        badge.addEventListener('click', function () {
+            var willShow = detail.hidden;
+            detail.hidden = !willShow;
+            badge.setAttribute('aria-expanded', willShow ? 'true' : 'false');
+        });
+    })();
+
     function closeActiveEventSource() {
         if (window.activeEventSource) {
             try { window.activeEventSource.close(); } catch (e) { /* ignore */ }
@@ -2397,13 +2525,15 @@ document.addEventListener('DOMContentLoaded', function () {
         if (window.activeEventSource || window.preSSEActive) {
             window.preSSEActive = false;
             window.stopRequested = true;
-            var activeRequestId = window.activeRequestId;
+            var activeRequestId = window.activeRequestId || window.lastRequestId;
             var activeConversationId = getConversationId();
             if (activeRequestId && activeConversationId) {
                 sendBtn.disabled = true;
                 setStageStatus('正在停止生成...', true);
                 fetch('/chat/conversations/' + activeConversationId + '/stop?request_id=' + encodeURIComponent(activeRequestId), {
                     method: 'POST'
+                }).then(function (resp) {
+                    if (resp.status === 404) showToast('任务已结束', 'info');
                 }).catch(function (err) {
                     console.warn('停止请求失败:', err);
                 }).finally(function () {
@@ -2462,11 +2592,14 @@ document.addEventListener('DOMContentLoaded', function () {
         assistant = null;   // 复用外层共享变量（renderTraceStep 也要读）
         agentTimeline = null;  // 新一轮重新开始时间线
         var answerText = '';
-        // 新问题开始：隐藏上一轮的上下文徽章，等 [RUN] 带新值
-        var _ctxBadge = document.getElementById('ctx-badge');
-        if (_ctxBadge) _ctxBadge.hidden = true;
+        // 新问题开始：隐藏上一轮的上下文徽章与明细，等 [RUN] 带新值
+        var _ctxRow = document.getElementById('chat-ctx-row');
+        if (_ctxRow) _ctxRow.hidden = true;
+        var _ctxDetail = document.getElementById('ctx-detail');
+        if (_ctxDetail) _ctxDetail.hidden = true;
         resetStreamRenderCache();
         var pendingCitations = [];
+        var pendingSuggestion = null;
         var pendingRun = null;
         var pendingPipeline = null;
         var pendingArtifacts = null;
@@ -2528,6 +2661,34 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         }
 
+        // 升级建议按钮：用户点了才切工作模式，并带上同一问题与上下文
+        // （skip_user_message=true：用户消息已在上一轮保存，不重复落库）
+        function appendSwitchSuggestion(msgDiv, queryText, data) {
+            var wrap = document.createElement('div');
+            wrap.className = 'mt-2 suggest-switch';
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-sm btn-outline-primary';
+            btn.innerHTML = '<i class="bi bi-robot me-1"></i>需要我动手完成？切换到工作模式继续'
+                + (data && data.reason ? '（' + escapeHtml(data.reason) + '）' : '');
+            btn.addEventListener('click', function () {
+                wrap.remove();
+                if (submitLocked()) return;
+                chatMode = 'agent';
+                try { localStorage.setItem('chatMode', 'agent'); } catch (e) { /* ignore */ }
+                closeModeMenu();
+                syncModeUI();
+                queryInput.value = queryText || '';
+                queryInput.style.height = 'auto';
+                window.skipUserMessageOnce = true;
+                if (typeof form.requestSubmit === 'function') form.requestSubmit();
+                else form.dispatchEvent(new Event('submit', { cancelable: true }));
+            });
+            wrap.appendChild(btn);
+            msgDiv.appendChild(wrap);
+            if (autoScrollEnabled) scrollToBottom();
+        }
+
         function resetTimeout(isFirstByte) {
             if (timeoutId) clearTimeout(timeoutId);
             // 只要收到过数据，就不再因为耗时久而断开；
@@ -2579,10 +2740,34 @@ document.addEventListener('DOMContentLoaded', function () {
             // 上下文用量徽章（2026-11-16）：[RUN] 里带 context_note 时展示；
             // 问答=历史估算（含是否已压缩），Agent=本轮累计 token/轮数
             var ctxBadgeEl = document.getElementById('ctx-badge');
-            if (ctxBadgeEl) {
-                if (pendingRun && pendingRun.context_note) {
-                    ctxBadgeEl.textContent = pendingRun.context_note;
-                    ctxBadgeEl.hidden = false;
+            var ctxRowEl = document.getElementById('chat-ctx-row');
+            var ctxDetailEl = document.getElementById('ctx-detail');
+            if (ctxBadgeEl && ctxRowEl && pendingRun && pendingRun.context_note) {
+                ctxBadgeEl.textContent = pendingRun.context_note;
+                ctxRowEl.hidden = false;
+                if (ctxDetailEl) {
+                    var ctxLines = [];
+                    if (pendingRun.context_tokens) {
+                        ctxLines.push('上下文估算：≈' + Math.round(pendingRun.context_tokens) + ' token');
+                    }
+                    if (pendingRun.rounds) ctxLines.push('工具轮数：' + pendingRun.rounds);
+                    if (pendingRun.prompt_tokens || pendingRun.completion_tokens) {
+                        ctxLines.push('本轮用量：输入 ' + (pendingRun.prompt_tokens || 0)
+                            + ' / 输出 ' + (pendingRun.completion_tokens || 0));
+                    }
+                    var ctxHits = [];
+                    if (pendingRun.chunks_count) ctxHits.push('分块 ' + pendingRun.chunks_count);
+                    if (pendingRun.wiki_count) ctxHits.push('卡片 ' + pendingRun.wiki_count);
+                    if (pendingRun.web_papers_count) ctxHits.push('论文 ' + pendingRun.web_papers_count);
+                    if (ctxHits.length) ctxLines.push('命中：' + ctxHits.join(' · '));
+                    if (pendingRun.total_ms) {
+                        ctxLines.push('耗时：' + (pendingRun.total_ms / 1000).toFixed(1) + 's');
+                    }
+                    ctxDetailEl.innerHTML = ctxLines.map(function (line) {
+                        return '<div>' + escapeHtml(line) + '</div>';
+                    }).join('');
+                    ctxDetailEl.hidden = true;
+                    ctxBadgeEl.setAttribute('aria-expanded', 'false');
                 }
             }
             window.activeEventSource = null;
@@ -2603,6 +2788,8 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         // 生成唯一请求 ID，用于服务端停止生成
         var requestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+        // 停止兜底：即使 SSE 连接已断，仍能停掉后台任务
+        window.lastRequestId = requestId;
 
         function createEventSource(url, currentRequestId) {
             window.preSSEActive = false; // SSE 接管，清除检索阶段标志
@@ -2668,6 +2855,10 @@ document.addEventListener('DOMContentLoaded', function () {
                         if (pendingRun) {
                             appendRunMetrics(assistant.msgDiv, pendingRun);
                         }
+                    }
+                    if (pendingSuggestion && assistant) {
+                        appendSwitchSuggestion(assistant.msgDiv, query, pendingSuggestion);
+                        pendingSuggestion = null;
                     }
                     finishStream();
                     evtSource.close();
@@ -2804,8 +2995,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
                 if (event.data.startsWith('[STATUS]')) {
                     // 保留服务端心跳，避免首字节超时；同时把文字刷进当前
-                    // 进行中那一行——长等待期用户就是靠它知道还在干活。
-                    updateActiveTraceDetail(event.data.substring(8).trim());
+                    // 进行中那一行与底部状态条——长等待期用户就是靠它知道还在干活。
+                    var statusText = event.data.substring(8).trim();
+                    updateActiveTraceDetail(statusText);
+                    if (statusText) setStageStatus(statusText, true);
+                    return;
+                }
+                if (event.data.startsWith('[SUGGEST]')) {
+                    // 升级建议：不自动切模式，收下原因，回答结束后渲染切换按钮
+                    try {
+                        pendingSuggestion = JSON.parse(event.data.slice('[SUGGEST]'.length).trim());
+                    } catch (_) {
+                        pendingSuggestion = null;
+                    }
                     return;
                 }
                 setStageStatus('AI 正在生成回答...', true);
@@ -2820,6 +3022,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 answerText += token;
                 // 智能体：写进时间线的当前文字块（工具卡之后另起一段）
                 if (agentTimeline || chatMode === 'agent') {
+                    tlHideThinking();
                     var tlBlock = tlOpenTextBlock();
                     tlBlock.raw += token;
                     tlBlock.el.dataset.raw = tlBlock.raw;
@@ -2894,7 +3097,9 @@ document.addEventListener('DOMContentLoaded', function () {
             };
         }
 
-        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1' + skillParam;
+        var skipParam = window.skipUserMessageOnce ? '&skip_user_message=true' : '';
+        window.skipUserMessageOnce = false;
+        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1' + skillParam + skipParam;
         // 若问答区绑定了临时文档，附上 document_ids 参数，让后端精准检索这篇文献
         if (window.attachedDocumentId) {
             initialUrl += '&document_ids=' + encodeURIComponent(window.attachedDocumentId);
@@ -2961,6 +3166,38 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
         });
     }
+
+    // 切换会话前：如果旧会话还在生成，先停掉再换。
+    // 会话切换是局部替换 #messages，不断流的话旧回答会继续写进新会话画面，
+    // 停止按钮也会拿着旧 request_id 打到新会话上（404）。beforeRequest 时
+    // conversation_id 还没换，正好拿旧值调停止接口。
+    document.body.addEventListener('htmx:beforeRequest', function (e) {
+        if (!e.detail.target || e.detail.target.id !== 'messages') return;
+        if (!window.activeEventSource && !window.preSSEActive) return;
+        var reqId = window.activeRequestId || window.lastRequestId;
+        var oldConvId = getConversationId();
+        if (reqId && oldConvId) {
+            fetch('/chat/conversations/' + oldConvId + '/stop?request_id=' + encodeURIComponent(reqId), { method: 'POST' })
+                .catch(function (err) { console.warn('切换会话时停止请求失败:', err); });
+        }
+        // finishStream 是 submit 处理器内部的函数，这里拿不到；就地做等价的收尾：
+        // 关流 → "执行中"卡标成已停止 → 按钮复位 → 隐藏打字指示。
+        window.preSSEActive = false;
+        window.stopRequested = true;
+        closeActiveEventSource();
+        if (agentTimeline) tlFinalize(null);
+        window.stopRequested = false;
+        sendBtn.disabled = false;
+        sendBtn.textContent = '↑';
+        sendBtn.title = '发送';
+        sendBtn.setAttribute('aria-label', '发送');
+        sendBtn.classList.remove('chat-stop-btn');
+        hideTyping();
+        setStageStatus('准备就绪', false);
+        // 上一轮的上下文徽章属于旧会话，换页后不再显示
+        var ctxRow = document.getElementById('chat-ctx-row');
+        if (ctxRow) ctxRow.hidden = true;
+    });
 
     // HTMX 加载会话消息后重新渲染并同步状态
     document.body.addEventListener('htmx:afterSwap', function (e) {

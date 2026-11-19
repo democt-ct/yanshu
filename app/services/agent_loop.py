@@ -53,6 +53,9 @@ LOOP_THRESHOLD = 3
 # 单工具总量上限（2026-11-15 用户反馈）：本地知识库检索整个任务最多 5 次，
 # 超出后结构化拒绝——生成类任务（思维导图/PPT/综述）不该逐分支反复搜本地库。
 TOOL_TOTAL_LIMITS: dict[str, int] = {"search_knowledge": 5}
+# 工具执行进度推送间隔：工具内部上报比这更频繁时只更新快照、不推帧，
+# 避免联网检索多源完成时把 SSE 刷爆（完成帧永远不受此限制）。
+PROGRESS_EMIT_INTERVAL_S = 0.4
 # 检索类工具（2026-11-16 零结果熔断）：连续 N 轮执行成功但 evidence 全为 0
 # → 收走这两个工具，命令模型基于已有信息作答，防止"换词瞎搜"烧穿预算。
 RETRIEVAL_TOOLS = frozenset({"search_knowledge", "search_web_papers"})
@@ -351,6 +354,8 @@ async def run_agent_loop(
     system_prompt: str,
     user_message: str,
     tool_names: list[str],
+    initial_tool_names: list[str] | None = None,
+    allowed_tools: set[str] | None = None,
     max_rounds: int | None = None,
     total_budget_s: float | None = None,
     total_token_budget: int | None = None,
@@ -363,6 +368,8 @@ async def run_agent_loop(
     interactive_tools: dict[str, Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]] | None = None,
     context_messages: list[dict[str, str]] | None = None,
     on_token: Callable[[str], Awaitable[None]] | None = None,
+    on_round: Callable[[int], Awaitable[None]] | None = None,
+    result_out: AgentLoopResult | None = None,
 ) -> AgentLoopResult:
     """执行一次 agent 循环。
 
@@ -377,6 +384,9 @@ async def run_agent_loop(
     on_step：工具开始/结束时回调当前轨迹快照（供前端轮询实时展示进度）；
     回调自身的异常只记日志，绝不影响循环。
 
+    on_round：每轮调用模型前回调轮次号（聊天界面用来显示"第 N 步思考中"，
+    填补工具结束到下一轮开口之间的空档）；同样失败不影响循环。
+
     before_tool + confirm_tools：重型工具执行前确认钩子（PLAN-PPT 批次2）——
     名单内工具在执行前 await before_tool(name, args, step)，False = 用户未确认，
     工具记失败"未确认跳过"，循环继续不中断。
@@ -385,13 +395,30 @@ async def run_agent_loop(
     """
     started = time.perf_counter()
     settings = get_settings()
-    # None = 跟随配置（安全天花板 / 墙钟预算）；显式传参用于评测对照
-    safety_rounds = int(max_rounds) if max_rounds else int(settings.agent_max_rounds)
-    budget_s = float(total_budget_s) if total_budget_s else float(settings.agent_total_budget_s)
-    # 单次循环的 token 上限：多智能体按角色分配预算时由调用方传入
-    token_cap = int(total_token_budget) if total_token_budget else int(
-        settings.agent_total_token_budget
+    # 渐进式工具披露：allowed_tools 是策略边界（load_tools 不能越权）；
+    # initial_tool_names 是开局可见的工具，其余目录外工具按需展开。
+    if allowed_tools is not None and ctx.allowed_tools is None:
+        ctx.allowed_tools = set(allowed_tools)
+    visible_tools = set(
+        initial_tool_names if initial_tool_names is not None else tool_names
     )
+    # None = 跟随配置（安全天花板 / 墙钟预算）；显式传参用于评测对照
+    # 0 或负数 = 不限制（2026-11-18 用户拍板解除聊天工作模式的硬截断）；
+    # 防空转仍由轮次上限、无进展熔断、同参重复拦截兜底。
+    safety_rounds = int(max_rounds) if max_rounds else int(settings.agent_max_rounds)
+    raw_budget_s = (
+        float(total_budget_s)
+        if total_budget_s is not None
+        else float(settings.agent_total_budget_s)
+    )
+    budget_s = float("inf") if raw_budget_s <= 0 else raw_budget_s
+    # 单次循环的 token 上限：多智能体按角色分配预算时由调用方传入；0 = 不限制
+    raw_token_cap = (
+        int(total_token_budget)
+        if total_token_budget is not None
+        else int(settings.agent_total_token_budget)
+    )
+    token_cap = 0 if raw_token_cap <= 0 else raw_token_cap
     # 预算见底阈值：按总预算缩放（300s→75s / 120s→42s / 30s→10.5s），小预算
     # 不再第一轮就被收光工具；BUDGET_FORCED_REMAINING_S 保留为兼容上限
     # （历史单测通过打桩该常量控制阈值，不删）。
@@ -403,9 +430,10 @@ async def run_agent_loop(
         no_progress_limit = int(settings.agent_no_progress_limit)
     except (TypeError, ValueError):
         no_progress_limit = 2
-    result = AgentLoopResult(final_text="")
+    # result_out：调用方传入的结果容器。取消（停止/断线）时任务拿不到返回值，
+    # 靠这个对象原地更新的快照回收已完成的步骤与工具结果，避免落库写成"0 步"。
+    result = result_out if result_out is not None else AgentLoopResult(final_text="")
     usage_sink = {"prompt_tokens": 0, "completion_tokens": 0}
-    tools = _tool_payload(tool_names)
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     # 会话上下文（多轮）：记忆卡已由调用方并入 system_prompt，这里只放
     # 近期的 user/assistant 轮次，让自研循环也能"接着上文说"
@@ -481,10 +509,19 @@ async def run_agent_loop(
                     "content": "时间预算即将耗尽，请立即基于已有信息输出最终结果，不要再调用工具。",
                 }
             )
+        # 每轮重建工具清单：load_tools 展开的工具从下一轮起出现
+        active_tools = _tool_payload(sorted(visible_tools | ctx.dynamic_tools))
         use_tools = None if budget_forced else [
-            tool for tool in tools
+            tool for tool in active_tools
             if tool["function"]["name"] not in disabled_tools
         ]
+
+        # 轮次开始：先把"正在思考"播报出去，工具之间不再是一段黑屏
+        if on_round is not None:
+            try:
+                await on_round(round_no)
+            except Exception:  # noqa: BLE001 —— 展示回调失败不影响循环
+                logger.warning("agent_loop on_round callback failed", exc_info=True)
 
         # 长任务上下文保护：较早的工具结果剪成短占位（最近几条保留全文）
         pruned = _prune_old_tool_results(messages)
@@ -577,7 +614,7 @@ async def run_agent_loop(
         # Token 总量止损（批次5）：prompt+completion 合计到量即收工具只许作答，
         # 防单次任务烧穿；不影响已经在途的这一轮工具结果回喂。
         total_tokens = usage_sink["prompt_tokens"] + usage_sink["completion_tokens"]
-        if not budget_forced and total_tokens >= token_cap:
+        if token_cap > 0 and not budget_forced and total_tokens >= token_cap:
             budget_forced = True
             budget_reason = "token"
             post_tool_notices.append(
@@ -725,6 +762,7 @@ async def run_agent_loop(
                         "result_preview": _clip_text(f"未执行：{blocked_reason}", 400),
                     }
                 )
+                await emit()  # 并行批次里也要立刻翻成"失败"，不能等慢工具
                 return call, {"ok": False, "error": blocked_reason}
             spec = TOOL_REGISTRY.get(name)
             deadline = (
@@ -741,6 +779,7 @@ async def run_agent_loop(
                     "elapsed_ms": int((time.perf_counter() - t0) * 1000),
                     "result_preview": _result_preview(name, outcome.get("result")),
                 })
+                await emit()
                 return call, outcome
             if before_tool is not None and confirm_tools and name in confirm_tools:
                 allowed = await before_tool(name, arguments, step)
@@ -753,6 +792,7 @@ async def run_agent_loop(
                             "result_preview": "已跳过：你未确认本次执行",
                         }
                     )
+                    await emit()
                     return call, {
                         "ok": False,
                         "error": "用户未确认，本次工具调用已跳过",
@@ -769,6 +809,20 @@ async def run_agent_loop(
                 except Exception:  # noqa: BLE001 —— 建会话失败退回共享会话
                     own_db = None
                     tool_ctx = ctx
+            # 执行进度：工具调用 ctx.progress 时只更新本步骤的一句话，按
+            # PROGRESS_EMIT_INTERVAL_S 节流推帧（完成帧不受节流）。
+            last_progress_emit = {"ts": 0.0}
+
+            async def _progress(progress_text: str) -> None:
+                step["progress"] = str(progress_text or "")[:80]
+                step["progress_seq"] = int(step.get("progress_seq") or 0) + 1
+                now = time.perf_counter()
+                if now - last_progress_emit["ts"] < PROGRESS_EMIT_INTERVAL_S:
+                    return
+                last_progress_emit["ts"] = now
+                await emit()
+
+            tool_ctx = replace(tool_ctx, progress=_progress)
             try:
                 try:
                     outcome = await asyncio.wait_for(
@@ -809,6 +863,8 @@ async def run_agent_loop(
                     ),
                 }
             )
+            # 单工具完成立刻推帧：同轮并行时不再等最慢的那个才显示完成
+            await emit()
             return call, outcome
 
         # 本轮工具并行执行（PLAN 阶段 4.2）：多调用轮每个工具独立会话（见

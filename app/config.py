@@ -322,7 +322,10 @@ class Settings(BaseSettings):
     agent_total_budget_s: float = Field(default=300.0, alias="AGENT_TOTAL_BUDGET_S")
     # 工作模式（聊天页交互式）墙钟预算：控制用户最长等待；评测与 /agent/run
     # 等非交互入口仍使用 agent_total_budget_s。
-    agent_chat_budget_s: float = Field(default=120.0, alias="AGENT_CHAT_BUDGET_S")
+    # 聊天页工作模式墙钟预算（秒）：0 = 不限制（2026-11-18 用户拍板解除硬截断）
+    agent_chat_budget_s: float = Field(default=0.0, alias="AGENT_CHAT_BUDGET_S")
+    # 聊天页工作模式 token 预算：0 = 不限制（防空转靠轮次/无进展/重复调用拦截）
+    agent_chat_token_budget: int = Field(default=0, alias="AGENT_CHAT_TOKEN_BUDGET")
     # 预算见底前为"总结作答"预留的时间上限；实际取 min(该值, 预算*35%)，
     # 小预算任务自动缩小，避免第一轮就把工具全部收走。
     agent_summary_reserve_s: float = Field(default=75.0, alias="AGENT_SUMMARY_RESERVE_S")
@@ -332,10 +335,14 @@ class Settings(BaseSettings):
     agent_total_token_budget: int = Field(
         default=400_000, alias="AGENT_TOTAL_TOKEN_BUDGET"
     )
-    # 自动升级（PLAN 模块 D）：快速问答命中升级信号时自动切换 Agent；关闭后回纯手动
-    agent_auto_escalate_enabled: bool = Field(
-        default=True, alias="AGENT_AUTO_ESCALATE_ENABLED"
+    # 升级建议：快速问答命中信号时提示「可切换工作模式」，由用户点按钮决定，
+    # 不再自动切换（2026-11-18 用户拍板：误判会拖慢简单问题）
+    agent_escalate_suggest_enabled: bool = Field(
+        default=True, alias="AGENT_ESCALATE_SUGGEST_ENABLED"
     )
+    # 快速问答的轻工具通道：动作类小需求（导出引用/存笔记/读全文/列文献）
+    # 在快速问答里直接做掉，不切模式、不弹确认
+    quick_tools_enabled: bool = Field(default=True, alias="QUICK_TOOLS_ENABLED")
     # 重型工具（run_code）执行前用户确认的超时秒数：超时按拒绝处理（PLAN-PPT 批次2）
     agent_confirm_timeout_s: float = Field(default=120.0, alias="AGENT_CONFIRM_TIMEOUT_S")
     # ask_user 等待用户选择的超时秒数：超时回喂"用户未响应"，模型自行继续（回路批次4）

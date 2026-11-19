@@ -70,7 +70,9 @@ def test_to_openai_tools_schema_shape():
         "export_citation",
         "read_artifact",
         "save_to_library",
+        "move_documents",
         "ask_user",
+        "load_tools",
         "load_skill",
         "read_skill_file",
     }
@@ -303,6 +305,39 @@ async def test_list_documents_applies_viewer_gate():
     assert mock_list.call_args.kwargs["viewer_user_id"] == ctx.user_id
     assert out["result"]["count"] == 1
     assert out["result"]["documents"][0]["title"] == "Doc"
+
+
+@pytest.mark.asyncio
+async def test_list_documents_includes_attached_temp_docs():
+    """本轮附件（问答区上传的临时文档）必须出现在列表最前，工作模式才看得到。"""
+    ctx = _ctx()
+    ctx.document_ids = [uuid4()]
+
+    class _Doc:
+        def __init__(self, title):
+            self.id = uuid4()
+            self.title = title
+            self.year = 2024
+
+    library_doc = _Doc("库里文献")
+    attached_doc = _Doc("附件文献")
+    calls = []
+
+    async def fake_list(db, **kwargs):
+        calls.append(kwargs)
+        if kwargs.get("include_temp"):
+            return [attached_doc]
+        return [library_doc]
+
+    with patch("app.services.agent_tools.list_documents", new=fake_list):
+        out = await execute_tool("list_documents", {"limit": 10}, ctx)
+
+    assert out["ok"] is True
+    docs = out["result"]["documents"]
+    assert [d["title"] for d in docs] == ["附件文献", "库里文献"]
+    assert docs[0]["attached"] is True
+    attach_call = next(c for c in calls if c.get("include_temp"))
+    assert attach_call["document_ids"] == ctx.document_ids
 
 
 # ---------------------------------------------------------------------------

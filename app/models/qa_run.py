@@ -51,6 +51,9 @@ class QaRun(BaseModel):
     # token 用量（LLM 响应有 usage 才记，本期不改流式协议，恒为空）
     prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 上下文估算（消息体折算 token）与工具轮数：历史回看时显示用量徽章
+    context_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rounds: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # 生成后校验结果；validation_passed 为 None 表示未校验
     validation_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)

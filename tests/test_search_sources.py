@@ -206,7 +206,12 @@ class TestPubmedWiring:
         ), patch(
             "app.services.search_service.search_pubmed",
             new=AsyncMock(return_value=[pubmed_paper]),
-        ) as mock_pubmed:
+        ) as mock_pubmed, patch(
+            # 浏览器补充来源依赖本机配置，测试里必须关掉，否则会真实跑 X-MOL
+            # 并带回结果，让"PubMed 默认关闭"的断言随机失败（本机实测 8 条真实数据）
+            "app.services.search_service.browser_source_ready",
+            return_value=False,
+        ):
             result = await search_academic(
                 "medical image segmentation",
                 direction="medical_segmentation",

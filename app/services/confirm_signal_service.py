@@ -48,6 +48,26 @@ class ConfirmSignalService:
         event.set()
         return True
 
+    def resolve_any(self, request_id: str, allow: bool) -> str | None:
+        """按 request_id 前缀兜底解析（序号缺失/不一致时用）。
+
+        仅当该请求下恰好只有一个待确认项时生效，避免误确认；返回命中的完整 key。
+        """
+        keys = [
+            key
+            for key in self._events
+            if key == request_id or key.startswith(request_id + ":")
+        ]
+        if len(keys) != 1:
+            return None
+        key = keys[0]
+        event = self._events.get(key)
+        if event is None:
+            return None
+        self._results[key] = allow
+        event.set()
+        return key
+
 
 _confirm_service = ConfirmSignalService()
 

@@ -1492,6 +1492,109 @@ def test_agent_stream_stop_signal_interrupts(monkeypatch):
     assert any("data: [DONE]" in c for c in chunks)
 
 
+def test_agent_stop_keeps_partial_steps_and_citations(monkeypatch):
+    """停止时已完成的工具步骤/引用要保住，不能再写成"共执行 0 步"。"""
+    from app.services.agent_loop import AgentLoopResult
+
+    async def partial_then_hang(ctx, **kwargs):
+        # 模拟循环在取消前已完成一步工具调用（原地更新外部结果容器）
+        holder = kwargs.get("result_out")
+        holder.steps.append(
+            {
+                "idx": 1,
+                "round": 1,
+                "tool": "search_web_papers",
+                "status": "ok",
+                "elapsed_ms": 800,
+                "result_count": 2,
+                "ok": True,
+                "result_preview": "1. 甲\n2. 乙",
+            }
+        )
+        holder.tool_results.append(
+            {
+                "tool": "search_web_papers",
+                "result": {
+                    "query": "q",
+                    "papers": [
+                        {"title": "甲", "url": "https://a.example/1"},
+                        {"title": "乙", "url": "https://a.example/2"},
+                    ],
+                },
+            }
+        )
+        if kwargs.get("on_step"):
+            await kwargs["on_step"](holder.steps)
+
+        async def _hang():
+            await asyncio.sleep(30)
+            return AgentLoopResult(final_text="不该出现")
+
+        return _hang()
+
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+
+    calls = _agent_test_env(monkeypatch, run_impl=partial_then_hang)
+    state = {"n": 0}
+
+    def is_set() -> bool:
+        # 第一次检查放行，让循环任务先跑出一步；第二次检查触发停止
+        state["n"] += 1
+        return state["n"] > 1
+
+    async def _collect_stopped() -> list[str]:
+        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        chunks = []
+        async for chunk in chat_router._agent_event_stream(
+            conversation_id=uuid4(),
+            query="长任务",
+            current_user=user,
+            effective_request_id="req-partial-stop",
+            skip_user_message=False,
+            stop_signal=SimpleNamespace(is_set=is_set),
+            trace_enabled=True,
+        ):
+            chunks.append(chunk)
+        return chunks
+
+    chunks = asyncio.run(_collect_stopped())
+    meta = calls["persist_kwargs"]["meta"]
+    assert meta["stopped_reason"] == "stopped"
+    assert [s["stage"] for s in meta["pipeline_steps"]] == ["search_web_papers"]
+    assert meta["pipeline_steps"][0]["meta"]["result_count"] == 2
+    assert len(calls["persist_kwargs"]["citations"] or []) == 2
+    text = "".join(
+        json.loads(line[len("data: "):])
+        for chunk in chunks
+        for line in chunk.splitlines()
+        if line.startswith("data: ") and not line.startswith("data: [")
+    )
+    assert "共执行 1 步工具调用" in text
+    assert "成功 1 步" in text
+
+
+def test_agent_stream_forwards_document_ids_to_tool_context(monkeypatch):
+    """本轮附件 id 要传进工具上下文，list_documents/精读才看得到临时上传的文档。"""
+    from app.services.agent_loop import AgentLoopResult
+
+    seen = {}
+
+    def run_impl(ctx, **kwargs):
+        seen["ctx"] = ctx
+
+        async def _run():
+            return AgentLoopResult(final_text="完成")
+
+        return _run()
+
+    _agent_test_env(monkeypatch, run_impl=run_impl)
+    doc_id = uuid4()
+    _collect_agent_stream(document_ids=[doc_id])
+    assert seen["ctx"].document_ids == [doc_id]
+
+
 def test_agent_mode_routes_from_qa_stream(monkeypatch):
     from types import SimpleNamespace
 
@@ -1529,6 +1632,68 @@ def test_agent_mode_routes_from_qa_stream(monkeypatch):
     assert routed["kwargs"]["effective_request_id"] == "req-r"
 
 
+def test_skill_routes_to_agent_from_qa_stream(monkeypatch):
+    """快速问答里选定 /技能 也要生效：转工作模式执行，不再静默忽略。"""
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+
+    routed = {}
+
+    async def fake_agent_stream(**kwargs):
+        routed["kwargs"] = kwargs
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(chat_router, "_agent_event_stream", fake_agent_stream)
+
+    from app.services import skill_registry
+
+    class FakeRegistry:
+        def resolve_alias(self, name):
+            return {"ppt": "nature-paper2ppt"}.get(name, name)
+
+        def catalog(self):
+            return [{"name": "nature-paper2ppt"}, {"name": "nature-reviewer"}]
+
+    monkeypatch.setattr(skill_registry, "get_skill_registry", lambda: FakeRegistry())
+    # 快速问答分支在分派前会读会话与历史：全部打桩，避免碰真库
+    monkeypatch.setattr(
+        chat_router,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[])),
+    )
+    monkeypatch.setattr(chat_router, "get_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        chat_router, "assemble_previous_messages", AsyncMock(return_value=[])
+    )
+    recorder = MagicMock()
+
+    async def _run():
+        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        async for _ in chat_router._qa_event_stream_inner(
+            request=MagicMock(),
+            conversation_id=uuid4(),
+            query="把这个主题做成组会PPT",
+            current_user=user,
+            document_ids=None,
+            include_web=True,
+            rewrite_query=False,
+            effective_request_id="req-skill",
+            skip_user_message=True,
+            stop_signal=SimpleNamespace(is_set=lambda: False),
+            mode="chat",
+            trace_enabled=True,
+            recorder=recorder,
+            skill="nature-paper2ppt",
+        ):
+            pass
+
+    asyncio.run(_run())
+    assert routed["kwargs"]["skill"] == "nature-paper2ppt"
+    # 用户消息已在快速问答分支落库，转交工作模式时不能重复保存
+    assert routed["kwargs"]["skip_user_message"] is True
+
+
 # ---------------------------------------------------------------------------
 # 自动升级（PLAN 模块 D）：前置自动切换 + 自评不足提示
 # ---------------------------------------------------------------------------
@@ -1542,7 +1707,8 @@ def _escalation_env(monkeypatch, *, enabled: bool):
     from app.routers import chat as chat_router
 
     settings = get_settings()
-    monkeypatch.setattr(settings, "agent_auto_escalate_enabled", enabled)
+    monkeypatch.setattr(settings, "agent_escalate_suggest_enabled", enabled)
+    monkeypatch.setattr(settings, "quick_tools_enabled", False)
     monkeypatch.setattr(settings, "qa_cache_enabled", False)
 
     calls: dict = {"agent_kwargs": None, "escalate_called": False, "qa_stream_called": False}
@@ -1635,32 +1801,35 @@ def _run_qa_inner(monkeypatch, recorder):
     return asyncio.run(_collect())
 
 
-def test_auto_escalate_switches_to_agent_on_open_ended(monkeypatch):
+def test_escalation_suggests_switch_without_auto_switch(monkeypatch):
+    """命中信号只下发建议帧，不自动切工作模式（2026-11-18 用户拍板）。"""
     calls = _escalation_env(monkeypatch, enabled=True)
     recorder = MagicMock()
     chunks = _run_qa_inner(monkeypatch, recorder)
 
-    # 命中信号 → 直接改走智能体：首行明示原因、用户消息不重复保存
-    assert calls["agent_kwargs"]["skip_user_message"] is True
-    assert "开放式问题" in calls["agent_kwargs"]["intro_detail"]
-    # 观测时间线记入 escalation 行（带命中信号）
-    appended = [
-        c.args[0] for c in recorder.steps.append.call_args_list
-    ]
-    escalation = next(s for s in appended if s.get("stage") == "escalation")
-    assert escalation["meta"]["signals"] == "open_ended"
-    assert chunks[-1] == "data: [DONE]\n\n"
+    # 不自动切换：问答链路照常走完
+    assert calls["agent_kwargs"] is None
+    assert calls["qa_stream_called"] is True
+    # 下发建议帧，前端据此弹「切换工作模式」按钮
+    suggest = [c for c in chunks if c.startswith("data: [SUGGEST]")]
+    assert suggest and "开放式问题" in suggest[0]
+    # 观测时间线记入 escalation_suggest 行（auto_switch=False）
+    appended = [c.args[0] for c in recorder.steps.append.call_args_list]
+    step = next(s for s in appended if s.get("stage") == "escalation_suggest")
+    assert step["meta"]["signals"] == "open_ended"
+    assert step["meta"]["auto_switch"] is False
+    assert chunks[-1].startswith("data: [DONE]")
 
 
-def test_auto_escalate_disabled_keeps_qa_flow(monkeypatch):
+def test_escalation_suggest_disabled_skips_frame(monkeypatch):
     calls = _escalation_env(monkeypatch, enabled=False)
     recorder = MagicMock()
-    _run_qa_inner(monkeypatch, recorder)
+    chunks = _run_qa_inner(monkeypatch, recorder)
 
-    # 开关关闭：不判定、不切换，问答链路照常走
     assert calls["escalate_called"] is False
     assert calls["agent_kwargs"] is None
     assert calls["qa_stream_called"] is True
+    assert not [c for c in chunks if c.startswith("data: [SUGGEST]")]
 
 
 def test_validation_notice_suggests_agent():
@@ -1936,6 +2105,7 @@ def test_compact_trace_steps_extracts_final_tool_frames():
                     "args_summary": "code=from pptx import…",
                     "ms": 12300,
                     "result_count": None,
+                    "result_preview": "退出码 0\n已生成 slides.pptx",
                 },
             },
             {
@@ -1948,9 +2118,34 @@ def test_compact_trace_steps_extracts_final_tool_frames():
     steps = _compact_trace_steps(meta)
     assert [s["tool"] for s in steps] == ["run_code", "search_knowledge"]
     assert steps[0]["ok"] is True and steps[0]["ms"] == 12300
+    # 历史轨迹每步点开可见结果摘要；没有摘要的步骤回退为空串
+    assert steps[0]["preview"] == "退出码 0\n已生成 slides.pptx"
+    assert steps[1]["preview"] == ""
     assert steps[1]["ok"] is False
     assert _compact_trace_steps(None) == []
     assert _compact_trace_steps({"trace": "bad"}) == []
+
+
+def test_agent_tool_trace_payload_carries_progress():
+    """工具帧带上进度与序号：前端卡片实时显示，去重也能识别"只变进度"的帧。"""
+    from app.routers.chat import _agent_tool_trace_payload
+
+    payload = _agent_tool_trace_payload(
+        {
+            "idx": 3,
+            "tool": "search_web_papers",
+            "status": "running",
+            "args_summary": "query=x",
+            "progress": "各来源已返回，正在合并去重…",
+            "progress_seq": 4,
+        }
+    )
+    assert payload["meta"]["progress"] == "各来源已返回，正在合并去重…"
+    assert payload["meta"]["progress_seq"] == 4
+    # 没有进度的步骤回退为空串 / 0，前端按"无进度"处理
+    empty = _agent_tool_trace_payload({"idx": 1, "tool": "read_skill_file", "status": "running"})
+    assert empty["meta"]["progress"] == ""
+    assert empty["meta"]["progress_seq"] == 0
 
 
 def test_agent_stream_injects_workflow_prompt(monkeypatch):

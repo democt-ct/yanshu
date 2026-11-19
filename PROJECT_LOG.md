@@ -1,11 +1,77 @@
 # 项目修改日志
 
+## 2026-11-19 fix：附件文献在工作模式/工作流里不可见（审计清单第 2 条）
+
+- **用户反馈（审计清单第 2 条）**：聊天里上传 PDF 后切到工作模式问"这篇讲了什么"，助手回答找不到；工具和工作流都看不到临时文档。
+- **根因**：问答区附件是 `is_temporary=True`、只绑定 `Document.conversation_id` 的临时文档；工作模式没有接收请求里的 `document_ids`，`list_documents` 默认 `include_temp=False`，预检还把 `has_documents` 判为 False。
+- **改动**：
+  - `ToolContext` 新增 `document_ids`，工作模式按请求填入；`list_documents` 工具额外按 id 取出本轮附件（`include_temp=True`）排在最前，标 `attached=true`。
+  - `document_service.list_documents` 支持 `document_ids` 精确过滤（与 `include_temp` 组合使用）。
+  - `_agent_event_stream` 接收 `document_ids`：系统提示注入「本轮附件文献」清单（id + 标题），并提示"说这篇时优先 read_document"；预检 `has_documents` 同时看请求附件；agent/workflow/skill/轻工具四个入口都透传。
+- **验证**：`ruff` 通过；新增"附件排最前""document_ids 透传进工具上下文"两条用例；`test_agent_tools + test_chat` **98 passed**。真实验证：上传一份 txt 附件后用工作模式问"这篇文献的核心方法是什么"，轨迹里出现 `read_document(document_id=附件id)`，回答准确说出 DiffSeg/噪声调度/BraTS/0.91 Dice。
+- **已知边界**：附件只在本次请求携带（页面刷新后前端不再带上；`Conversation.document_ids` 仍未落库）。刷新后追问"那它的局限呢"需要重新上传或后续把附件 id 持久化到会话。
+
+## 2026-11-19 fix：wiki 引用 404 + 确认按钮报错（审计清单第 4、8 条）
+
+- **wiki 引用 404**：`build_citations_list` 输出的知识卡片链接拼成 `/wiki/{page_type}/{slug}`，而详情路由实际是 `/wiki/pages/{slug}`，点开必 404。改为正确路径，并把测试从"只校验类型/标题"升级为"URL 精确匹配 + 路由表里存在该路由"。
+- **确认按钮报错**：沙箱执行确认按钮在"请求已结束"分支引用了 `q`/`optBox`（属于 ask 选项分支的变量，此处未定义），一旦触发就抛 `ReferenceError`。改用当前作用域的 `tip`/`box`，并把提示语改为"连接已结束，请重新提问后再执行"。
+- **验证**：`ruff` 通过；`test_rag_service + test_chat` **138 passed**；`chat.js` 语法检查通过。
+
+## 2026-11-19 fix：停止/断线不再丢智能体结果
+
+- **用户反馈（审计清单第 1 条）**：按停止后保存的回答写"共执行 0 步"、引用全丢；刷新或断线时整轮答案消失，观测却记成"已完成"。
+- **根因**：结果对象在 `run_agent_loop` 内部，`loop_task.cancel()` 后拿不到返回值，路由只能按空结果收尾；断线时生成器被取消，正常落库/观测根本不执行。
+- **改动**：
+  - `run_agent_loop` 新增 `result_out` 参数：调用方传入容器，循环内部原地更新（步骤、工具结果、用量）。
+  - 智能体流预先创建 `partial_result` 并传入；停止后回落 `result = partial_result`——停止说明里的步数、引用卡、产物、观测步骤全部保留。
+  - 断线（`CancelledError`）用 `_complete_despite_cancellation` 兜底落库：保住已流出正文 + 已完成步骤 + 引用，`stopped_reason="disconnected"`，`qa_runs` 记 `stopped`，recorder 标停止；什么都没产出则不留空消息。
+- **验证**：`ruff` 通过；新增单测"停止保留已完成的步骤与引用"；`test_chat/test_agent_loop/test_sse_replay/test_pipeline_timeline` **109 passed**；真实断线实测——跑到一半杀掉连接，DB 中保留已流出正文、`stopped_reason=disconnected`、`qa_runs.status=stopped`。
+- **记录**：`docs/LEARNING.md` 新增《问答模式审计：取消、局部替换、原生校验三个坑》。
+
+## 2026-11-19 fix：问答模式 P0+P1 三连修（全面审计第一轮）
+
+- **背景**：应用户要求对问答模式做全面审计（模式/预算/停止、检索与引用、前端交互、运行时实测四条线），发现 1 个 P0 + 5 个 P1 + 若干 P2；本轮先修 P0 与影响最大的三条 P1。
+- **P0 停止按钮失效（已修+复测）**：生成中输入框为空但仍带 `required`，点 ■ 会被浏览器原生校验拦下，停止请求根本发不出去。`chat.html` 表单加 `novalidate`（处理器本就自己校验空输入）。无头 Chrome 复测：点击后 `/stop` 正常发出、按钮复位。
+- **P1-1 生成中切会话不断流（已修+复测）**：会话切换是局部替换 `#messages`，旧回答会写进新会话画面、停止请求打错会话。`chat.js` 新增 `htmx:beforeRequest` 处理器：换页前对**旧**会话调 `/stop`、关流、把"执行中"卡收尾为已停止、按钮复位、隐藏旧会话的上下文徽章（`finishStream` 是 submit 处理器内部函数拿不到，就地等价收尾）。实测：停止请求带旧会话 ID、新会话无污染、无控制台报错。`chat.js?v=111`。
+- **P1-2 快速问答里 /技能 被忽略（已修）**：`skill` 参数在快速问答分支静默丢弃。现与工作流同路：技能在注册表中即转工作模式执行（用户消息已落库，`skip_user_message=True`）。新增路由测试。
+- **P1-3 压缩历史的记忆卡没进模型（已修）**：`stream_answer` 只保留 user/assistant 消息，system 角色的记忆卡被过滤，早期对话模型完全看不到（界面却显示"已压缩"）。现允许首条 system 记忆卡进入消息序列；智能体路径此前已正确并入系统提示，无需改。新增 payload 断言测试。
+- **验证**：`ruff check app tests` 通过；`test_chat/test_rag_service/test_chat_memory/test_agent_loop` **184 passed**（新增 3 个用例）；停止按钮与切换会话均无头浏览器实测通过。
+- **遗留（审计清单，待后续轮次）**：停止/断线丢智能体部分结果、附件文献在工作模式不可见、重新生成重复提问、wiki 引用 404、历史引用解析错乱、历史工具名英文、复制丢格式、确认按钮 ReferenceError、快速问答学术检索固定 2 年窗口、rerank 占 DB 锁、gui-test 4 个脚本过期。
+
+## 2026-11-18 feat：工具卡执行进度实时显示（修"假执行中"）
+
+- **用户反馈**：工具卡执行时只有一句"正在执行…"；快的工具（读技能文件）却显示"执行中 · 5s"，看着像卡住。
+- **根因**：① 同轮多个工具并行时，`agent_loop` 只在整批开始/结束各推一帧，快工具要等最慢的跑完才翻成完成；② 工具内部阶段没有上报通道。
+- **改动**：
+  - `ToolContext` 增加 `progress` 回调（工具内 `_report` 上报，默认无回调静默）；`agent_loop` 每个工具完成立刻推帧，进度帧按 400ms 节流（完成帧不节流）。
+  - `[TRACE]` 帧 meta 增加 `progress` / `progress_seq`，聊天路由的去重签名带上序号（只变进度的帧也会推送）。
+  - 接入进度：联网检索（准备/理解意图/生成检索式/来源返回/合并筛选）、`run_code`/`run_shell`（已提交沙箱）、`read_document`（解析中）。`read_skill_file` 本身毫秒级，靠"完成即推"解决。
+  - 前端：卡片摘要行显示"执行中 · Ns · 当前阶段"（长文省略），展开后同样显示当前阶段；计时器刷新时保留进度文字。历史消息只落最终帧，不受影响。`chat.css?v=47` / `chat.js?v=110`。
+- **验证**：`ruff check app tests` 通过；`test_agent_loop.py` + `test_chat.py` **97 passed**（新增"快工具先完成""进度上报到步骤快照""帧载荷带进度"用例）；`gui_test_timeline.py` 通过；真实联网检索实测——`load_skill` 60ms 完成时联网检索仍在 running，界面显示"执行中 · 2s · 正在检索公开学术来源…"。
+
+## 2026-11-18 fix：历史回看的轨迹点不开
+
+- **用户反馈**：生成完毕后，轨迹（执行过程）每一行点不动，看不到这一步的结果。
+- **原因**：轨迹有两套渲染。生成过程中是工具卡，可点开看结果摘要；刷新页面或切回历史后走服务端模板 `chat/messages.html`，只渲染工具名、参数、耗时，既没有摘要也不可点，后端 `_compact_trace_steps` 也没把已存的 `result_preview` 带进历史数据。
+- **改动**：① `_compact_trace_steps` 为工具步骤补 `preview`（取已存 `result_preview`，截 240 字）；② 历史轨迹行改成 `<details>`，点开显示结果摘要，无摘要的步骤保持原样；③ 新增 `.traj-preview` 样式（随内容长高，不另开内滚动条）；`chat.css?v=46`。
+- **验证**：`ruff check app tests` 通过；`tests/test_chat.py` **58 passed**（补充 preview 断言）；无头 Chrome 打开真实会话——69 条历史轨迹全部可点开，展开后预览 109px、对话区仍正常滚动。
+
 ## 2026-11-18 fix：展开工具卡后滚轮被"吃掉"，对话滚不动
 
 - **用户反馈**：页面没办法上下滑动；展开"读技能文件"卡片后，鼠标停在卡片上整段对话就滚不动，挪开鼠标才恢复。
 - **根因**：工具卡展开后的 `.tl-preview` 自带 `max-height: 220px; overflow: auto` 内滚动条。鼠标停在卡片上时滚轮只滚这个 220px 小框，对话区一动不动（无头 Chrome 实测：在卡片上滚 6 次，卡片内滚了 1440px、对话区 `scrollTop` 仍为 0）。聊天页整体是一屏固定布局（只有消息区滚动），把这个错觉放大成"整页被锁死"。
 - **修复**：`.tl-preview` 改为随内容长高（`max-height: none; overflow: visible`），滚轮重新落到对话区。工具结果摘要后端已限 700 字（`RESULT_PREVIEW_MAX_CHARS`），展开后长度可控，不需要内滚动。`chat.css?v=45`。
 - **验证**：无头 Chrome 打开真实会话复测——滚轮停在展开的卡片上，对话区正常滚动（`scrollTop` 0→1440→2880），卡片内无独立滚动条。
+
+## 2026-11-18 智能体执行"看着活着"：轮次呼吸行 + 计时
+
+- **用户反馈**：工具之间像卡死——上一个工具结束到下一轮模型开口之间没有任何变化，不知道是在想还是挂了；希望中间能有点"执行到哪一步"的反馈。
+- **改动（只做感知层，不动工具内部与思考内容）**：
+  - 每轮 LLM 调用前发一帧 `[TRACE] step=round:N`（`agent_loop` 新增 `on_round` 回调，聊天路由转成 SSE），前端显示「思考中 · 第 N 步」呼吸行，带秒表；下一个事件（token、工具帧、收尾）到达即自动消失。
+  - 工具卡的"执行中"改为每秒递增计时（"执行中 · 7s"），结束后显示实际耗时；不再是一行静止文字。
+  - 停止/出错时一并清掉呼吸行和进行中状态，不会残留转圈。
+- **范围**：快速问答/深度研究不变；模型思考内容仍不推给前端；工具内部进度（检索分源、代码 stdout）未做。
+- **验证**：`ruff check app tests` 全过；agent/chat 单测 **94 passed**（新增轮次回调用例）；浏览器用例 `gui_test_timeline.py` 通过，新增断言"思考行出现、收尾不残留"，截图 `gui-test-screenshots/timeline_thinking.png`、`timeline_agent3.png`。全量 pytest **1111 passed / 1 skipped**；另有 1 项 `test_agent_tools.py::test_to_openai_tools_schema_shape` 因并行改动新增的 `move_documents` 工具未同步用例而失败，不属本轮改动。
 
 ## 2026-11-17 智能体聊天改时间线：工具卡与模型叙述按顺序穿插
 

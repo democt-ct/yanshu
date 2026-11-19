@@ -31,6 +31,9 @@ def case(page, failures) -> None:
     )
     page.click("#send-btn")
 
+    # 轮次帧到达即显示"思考中"呼吸行（工具之间不再是一段黑屏）
+    page.wait_for_selector(".tl-thinking", timeout=120000)
+    shot(page, "timeline_thinking.png")
     page.wait_for_selector(".msg-timeline", timeout=180000)
     page.wait_for_selector(".msg-timeline .tl-tool", timeout=180000)
     # 等本轮结束：发送按钮回到 ↑
@@ -55,11 +58,16 @@ def case(page, failures) -> None:
     body_text = first.locator(".tl-body").inner_text().strip()
     check(failures, len(body_text) > 0, "工具卡展开后没有内容")
 
-    # 收尾状态：不应残留"执行中"
+    # 收尾状态：不应残留"执行中"或"思考中"
     check(
         failures,
         page.locator(".msg-timeline .tl-tool.running").count() == 0,
         "结束后仍有工具卡停在执行中",
+    )
+    check(
+        failures,
+        page.locator(".tl-thinking").count() == 0,
+        '结束后仍残留"思考中"呼吸行',
     )
 
     # [MSG_ID] 到了才会解锁"存知识库"

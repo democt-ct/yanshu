@@ -328,6 +328,11 @@ async def _finalize_qa_run(
         "validation_passed": fields["validation_passed"],
         # 上下文用量徽章（前端输入区旁展示；Agent 路径为累计用量）
         "context_note": fields.get("context_note"),
+        # 上下文明细（输入框下方徽章展开面板用）
+        "context_tokens": fields.get("context_tokens"),
+        "rounds": fields.get("rounds"),
+        "prompt_tokens": fields.get("prompt_tokens"),
+        "completion_tokens": fields.get("completion_tokens"),
     }
 
 

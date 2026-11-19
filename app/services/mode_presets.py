@@ -37,6 +37,15 @@ class ModePreset:
     token_budget: int | None = None
 
 
+# 快速问答的「轻工具」提示词：动作类小需求直接做掉，不做长篇分析。
+CHAT_QUICK_TOOLS_SYSTEM_PROMPT = (
+    "你是快速助手：只用给定工具完成用户的小动作（导出引用、存笔记、读全文、列文献），"
+    "不要长篇分析、不要发散检索。做完用一两句话说明结果（存到哪、导出了什么格式）；"
+    "工具失败就直说失败原因，不要编造。如果用户的问题其实需要多步研究或生成文件，"
+    "先用一两句话给出你能给的结论，并提示可以切换到工作模式继续。"
+)
+
+
 MODE_PRESETS: dict[str, ModePreset] = {
     "chat": ModePreset(
         key="chat",
@@ -55,6 +64,22 @@ MODE_PRESETS: dict[str, ModePreset] = {
         kind=KIND_AGENT,
         system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
         tools=tuple(CHAT_AGENT_TOOLS),
+    ),
+    # 快速问答的轻工具通道（内部模式，不出现在菜单）：动作类小需求
+    # （导出引用/存笔记/读全文/列文献）在快速问答里直接做掉，不切模式。
+    "chat_tools": ModePreset(
+        key="chat_tools",
+        label="快速问答（轻工具）",
+        menu_desc="",
+        icon="bi-lightning-charge",
+        status="快速处理中（轻工具）",
+        kind=KIND_AGENT,
+        visible=False,
+        system_prompt=CHAT_QUICK_TOOLS_SYSTEM_PROMPT,
+        tools=("export_citation", "save_note", "read_document", "list_documents"),
+        max_rounds=3,
+        budget_s=45,
+        token_budget=80_000,
     ),
     # 深度研究：旧前端模式，已并入工作模式；后端保留管线入口（API 兼容）
     "deep_research": ModePreset(

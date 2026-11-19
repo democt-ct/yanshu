@@ -156,16 +156,20 @@ async def list_documents(
     include_temp: bool = False,
     library_id: UUID | None = None,
     unclassified: bool = False,
+    document_ids: list[UUID] | None = None,
 ) -> list[Document]:
     """查询文献列表，按创建时间倒序。
 
     默认排除临时文档（问答区上传、仅绑定单次对话），使其不出现在文献库列表中。
     提供 viewer_user_id 时应用可见性闸门：仅本人文档（共享池已停用），
     并预加载上传者信息用于溯源展示。
+    document_ids：只取这些 ID（配合 include_temp 即可精确取到本轮附件）。
     """
     stmt = select(Document).order_by(Document.created_at.desc())
     if not include_temp:
         stmt = stmt.where(Document.is_temporary.is_(False))
+    if document_ids:
+        stmt = stmt.where(Document.id.in_(document_ids))
     if unclassified:
         stmt = stmt.where(Document.library_id.is_(None))
     elif library_id is not None:

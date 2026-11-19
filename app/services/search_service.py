@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote_plus
@@ -1825,6 +1826,18 @@ def _filter_and_score_academic_papers(
     return relevant
 
 
+async def _notify_progress(
+    progress: Callable[[str], Awaitable[None]] | None, text: str
+) -> None:
+    """上报一条检索阶段（聊天工具卡实时显示）；无回调或回调异常都不影响检索。"""
+    if progress is None:
+        return
+    try:
+        await progress(text)
+    except Exception:  # noqa: BLE001 —— 进度只是展示
+        logger.debug("search progress callback failed", exc_info=True)
+
+
 async def search_academic(
     query: str,
     limit: int = 10,
@@ -1838,6 +1851,7 @@ async def search_academic(
     fresh: bool = False,
     storage_state: dict[str, Any] | None = None,
     user_id: UUID | None = None,
+    progress: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """统一学术搜索：返回结构化结果，或仅生成外部检索跳转入口。
 
@@ -1845,7 +1859,9 @@ async def search_academic(
     结果不好时可切换（baidu_xueshu / google_scholar_mirror）后重搜。
     storage_state：用户本人 X-MOL 登录态（6a-3），注入浏览器上下文并隔离缓存；
     若带登录态仍被判定需要登录，按"登录态失效"标记并返回 auth_expired 状态。
+    progress：执行进度回调（聊天工具卡实时展示）；只在有真实阶段时上报。
     """
+    await _notify_progress(progress, "正在理解检索意图…")
     academic_query = (await build_academic_queries(query))[0]
     if search_mode not in SEARCH_MODES:
         search_mode = "structured"
@@ -1872,6 +1888,7 @@ async def search_academic(
         extract_search_keywords(query),
     )
     academic_query = queries[0]
+    await _notify_progress(progress, "检索式已生成，开始并行检索各来源…")
 
     selected_sources = set(NAVIGATION_ACADEMIC_SOURCES if sources is None else sources)
     selected_sources.intersection_update(NAVIGATION_ACADEMIC_SOURCES)
@@ -1950,6 +1967,8 @@ async def search_academic(
         gather_args.append(browser_task)
     outcomes = await asyncio.gather(*gather_args, return_exceptions=True)
 
+    await _notify_progress(progress, "各来源已返回，正在合并去重…")
+
     api_result = outcomes[0]
     all_papers: list[dict[str, Any]] = []
     source_statuses: list[dict[str, Any]] = []
@@ -2022,6 +2041,9 @@ async def search_academic(
         )
 
     query_groups = _query_terms(await build_academic_queries(query))
+    await _notify_progress(
+        progress, f"共 {len(all_papers)} 条候选，正在筛选排序…"
+    )
     relevant = _filter_and_score_academic_papers(all_papers, query_groups, from_year)
 
     for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items():

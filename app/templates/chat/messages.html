@@ -21,12 +21,25 @@
                 </summary>
                 <div class="traj-panel">
                     {% for st in message.trace_steps %}
+                    {# 有结果摘要的步骤可点开查看，与执行中的工具卡一致 #}
+                    {% if st.preview %}
+                    <details class="traj-row">
+                        <summary>
+                            <span class="traj-dot{% if not st.ok %} fail{% endif %}"></span>
+                            <span class="traj-tool">{{ st.tool }}</span>
+                            <span class="traj-args">{{ st.args_summary }}</span>
+                            <span class="traj-meta">{% if st.ms %}{{ (st.ms / 1000) | round(1) }}s{% endif %}{% if st.result_count is not none %} · {{ st.result_count }} 条{% endif %}</span>
+                        </summary>
+                        <pre class="traj-preview">{{ st.preview | e }}</pre>
+                    </details>
+                    {% else %}
                     <div class="traj-row">
                         <span class="traj-dot{% if not st.ok %} fail{% endif %}"></span>
                         <span class="traj-tool">{{ st.tool }}</span>
                         <span class="traj-args">{{ st.args_summary }}</span>
                         <span class="traj-meta">{% if st.ms %}{{ (st.ms / 1000) | round(1) }}s{% endif %}{% if st.result_count is not none %} · {{ st.result_count }} 条{% endif %}</span>
                     </div>
+                    {% endif %}
                     {% endfor %}
                 </div>
             </details>

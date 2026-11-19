@@ -1587,11 +1587,19 @@ async def stream_answer(
     else:
         prompt = GENERAL_PROMPT.format(query=query)
 
-    history_messages = [
-        {"role": msg["role"], "content": msg["content"]}
-        for msg in (previous_messages or [])
-        if msg.get("role") in ("user", "assistant") and msg.get("content")
-    ]
+    # 历史装配：记忆卡（压缩后的早期对话）以 system 角色排在首位，必须原样
+    # 传给模型——此前只保留 user/assistant，卡片被静默丢弃，模型完全看不到
+    # 早期对话（界面却显示"历史·已压缩"）。卡片只允许出现在第一条。
+    history_messages: list[dict[str, str]] = []
+    for msg in previous_messages or []:
+        role = str(msg.get("role") or "")
+        content = str(msg.get("content") or "")
+        if not content:
+            continue
+        if role == "system" and not history_messages:
+            history_messages.append({"role": "system", "content": content})
+        elif role in ("user", "assistant"):
+            history_messages.append({"role": role, "content": content})
 
     # 精读需要逐章展开，输出上限更高；其余模式沿用默认上限
     if mode == "deep_reading":
@@ -2018,7 +2026,8 @@ def build_citations_list(
                     "type": "wiki",
                     "evidence_level": "curated_summary",
                     "title": item.title,
-                    "url": f"/wiki/{item.page_type}/{item.slug}",
+                    # 详情路由是 /wiki/pages/{slug}；此前拼成 /wiki/{type}/{slug}，点开即 404
+                    "url": f"/wiki/pages/{item.slug}",
                     "page": None,
                 }
             )

@@ -1,5 +1,31 @@
 # 项目学习笔记
 
+## 2026-11-19 问答模式审计：取消、局部替换、原生校验三个坑
+
+这一轮审计修的都是"看起来正常、实际丢东西"的问题，三个坑各有可复用的教训：
+
+1. **`Task.cancel()` 之后拿不到返回值，落库就写成"0 步"**。Agent 循环把结果放在
+   `run_agent_loop` 内部的 `AgentLoopResult` 里，停止/断线时路由 `loop_task.cancel()`
+   再 `await` 只会抛 `CancelledError`，返回值永远拿不到，于是落库消息写"共执行 0 步"、
+   引用全丢、`qa_runs` 还记成"已完成"。
+   解法：调用方创建**外部结果容器**（`result_out`），循环内部原地 `append/update`；
+   取消后直接读这个容器（`result = result or partial_result`）。
+   断线路径（生成器被取消、正常收尾不执行）要额外用
+   `_complete_despite_cancellation` 包住"落库 + 观测收尾"，保证取消后 DB 写入仍完成，
+   写完再 `raise` 传播取消；什么都没产出时不要留空消息。停止标 `stopped`、
+   断线标 `disconnected`，两者语义不同。
+2. **局部替换 DOM 的导航不会自动停掉进行中的流**。会话切换用的是 `hx-target="#messages"`
+   局部换内容，旧的 `EventSource` 还活着、`assistant`/`agentTimeline` 还指向旧节点：
+   旧回答继续写进新会话画面，停止按钮拿着旧 `request_id` 打到新会话上（404）。
+   解法：在 `htmx:beforeRequest`（此时 conversation_id 还是旧值）先对旧会话调 `/stop`、
+   关流、把"执行中"卡片收尾、复位按钮，再让 htmx 换页。
+   注意被复用的收尾函数可能定义在 submit 处理器内部（作用域拿不到），
+   要么上提，要么就地做等价收尾。
+3. **原生表单校验会拦住"变成停止键"的提交按钮**。输入框带 `required`、发送后又清空，
+   生成中再点「■」时浏览器先跑约束校验，`submit` 事件根本不触发 → 停止请求发不出去。
+   Enter 能停只是因为代码里 `dispatchEvent(new Event('submit'))` 绕过校验，手动测试极易漏。
+   解法：表单加 `novalidate`（处理器自己校验空输入），并补一条"流式中点 ■"的浏览器用例。
+
 ## 2026-11-16 质量问题的四个放大器：静默降级、双对象、静默丢字段、固定阈值
 
 排查"AI 问答不好用"时，四类问题都不是显性报错，而是让系统"看起来正常、实际带病"：

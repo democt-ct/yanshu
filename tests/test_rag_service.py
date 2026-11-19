@@ -233,11 +233,19 @@ class TestBuildCitationsList:
 
     def test_wiki_page_citations(self):
         page = _make_wiki_page("深度学习", "深度学习是...")
+        page.slug = "deep-learning"
+        page.page_type = "concept"
         result = build_citations_list([page])
         assert len(result) == 1
         assert result[0]["type"] == "wiki"
         assert result[0]["evidence_level"] == "curated_summary"
         assert result[0]["title"] == "深度学习"
+        # 详情路由必须是 /wiki/pages/{slug}；旧拼接 /wiki/{type}/{slug} 点开 404
+        assert result[0]["url"] == "/wiki/pages/deep-learning"
+        from app.routers import wiki as wiki_router
+
+        known_paths = {getattr(r, "path", "") for r in wiki_router.router.routes}
+        assert "/wiki/pages/{slug}" in known_paths
 
     def test_web_paper_citations(self):
         paper = {
@@ -357,6 +365,56 @@ class TestRAGIntegration:
             tokens = [token async for token in stream_answer("test", [], [])]
 
         assert tokens == ["visible answer"]
+
+    @pytest.mark.asyncio
+    async def test_stream_answer_sends_memory_card_to_model(self):
+        """压缩历史的记忆卡（system 角色）必须进入模型消息，不能被过滤掉。"""
+
+        captured: dict = {}
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"ok"}}]}'
+                yield "data: [DONE]"
+
+        @asynccontextmanager
+        async def fake_stream(*args, **kwargs):
+            captured["payload"] = kwargs.get("json")
+            yield FakeResponse()
+
+        fake_client = MagicMock()
+        fake_client.stream = fake_stream
+        previous_messages = [
+            {"role": "system", "content": "【记忆卡】早期对话摘要"},
+            {"role": "user", "content": "早期问题"},
+            {"role": "assistant", "content": "早期回答"},
+        ]
+        with patch("app.services.rag_service.settings") as mock_settings, patch(
+            "app.services.rag_service.get_async_client", return_value=fake_client
+        ):
+            mock_settings.llm_api_key = _MOCK_KEY
+            mock_settings.llm_base_url = "https://api.example.com"
+            mock_settings.llm_model = "test-model"
+            mock_settings.rag_max_tokens = 100
+            tokens = [
+                token
+                async for token in stream_answer(
+                    "当前问题", [], [], previous_messages=previous_messages
+                )
+            ]
+
+        assert tokens == ["ok"]
+        messages = captured["payload"]["messages"]
+        # 第 1 条是基础系统指令，第 2 条必须是记忆卡；随后是历史轮次与当前问题
+        assert messages[0]["role"] == "system"
+        assert messages[1]["role"] == "system"
+        assert "记忆卡" in messages[1]["content"]
+        assert [m["role"] for m in messages[2:4]] == ["user", "assistant"]
+        assert messages[-1]["role"] == "user"
+        assert "当前问题" in messages[-1]["content"]
 
 
 class TestRewriteQueryForRag:

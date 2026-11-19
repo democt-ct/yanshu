@@ -76,20 +76,12 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     AGENT_SYSTEM_PROMPT
     + "\n回答直接面向提问的用户：用中文、结构清晰、先给结论；"
     "用到的来源在结尾以列表形式给出标题与链接。"
-    "\n\n用户要求把文献做成 PPT/演示文稿时，按以下工作法执行（控制成本）："
-    "\n1) 用 read_document 读全文，只读一次，禁止反复重读；"
-    "\n2) 基于读到的内容提炼 8-12 页组会结构：封面、研究背景、方法、实验结果、结论；"
-    "\n3) 用一次 run_code 调 python-pptx 生成 report.pptx：每页=标题+3-5条要点短语"
-    "（不要整段文字），保存为 report.pptx；"
-    "\n4) 最终回答两三行内说清：交付了什么（共几页、文件名、大小），"
-    "并告诉用户点击文件名或下方产物卡即可下载/预览；"
-    "不要用「已完成」「已生成并保存」这类过程性表态开头，"
-    "不要贴版面内容表格，不要复述每页要点。"
-    "\n\n用户要求修改/调整已生成的产物时：先用 read_artifact 读回上一版结构，"
-    "只改用户点名的部分后重新生成，其余页保持原样；不确定用户想怎么改时先问。"
     "\n\n科研任务（做PPT/检索策略/引文/精读/审稿/写作/润色/图表/统计等）开工前，"
     "先用 load_skill 加载对应技能（工具说明里有完整清单与触发时机），按技能方法论执行；"
-    "技能是经过打磨的专家工作流，优先于你自己拟的草稿方案。"
+    "技能是经过打磨的专家工作流，优先于你自己拟的草稿方案——不要凭记忆套固定页数、"
+    "固定脚本或固定结构。"
+    "\n修改已生成的产物：先用 read_artifact 读回上一版，只改用户点名的部分，"
+    "其余保持原样；不确定用户想怎么改时先问。"
     "\n回答中不要复述工具调用与技能加载过程（用户在执行过程面板已可见），"
     "回答的第一段先用一到两句话给出结论（不超过 80 字），再分段展开细节；"
     "每段控制在 4 行以内、段落之间空行分隔，不要写成一大段墙文。"
@@ -110,7 +102,54 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     "（不存在 /app），产物直接用相对路径写到当前目录即可；"
     "禁止 os.chdir 和环境探测，代码要一次成型——"
     "执行代码需要用户确认，失败重试会重复打扰用户并烧掉任务预算。"
+    "\n\n工具返回 error 时必须如实告诉用户失败与原因（权限/不存在/网络等），"
+    "禁止把失败说成完成、禁止编造结果；有替代方案就说清换了什么方案。"
+    "\n本轮任务文本开头会附带「用户知识库快照」（截至本轮开始；库/最近文献/笔记/卡片/共享），"
+    "可直接据此回答或行动，不要反问用户“你有哪些库/记过什么笔记”；"
+    "需要精确数据时用 list_documents / search_knowledge 查，冲突时以工具结果为准。"
+    "\n工具分两层：核心工具直接可用；联网检索、抓网页、跑代码、看图、导出引用等"
+    "目录外能力，需要时先 load_tools 加载（目录在工具说明里），不要声称自己做不到。"
 )
+
+# 渐进式工具披露（2026-11-19）：核心工具常驻完整 schema，其余只给一行目录，
+# 模型需要时用 load_tools 一次展开（展开后本次运行常驻，不反复往返）。
+# 新增工具时：加进 CHAT_AGENT_TOOLS，并在 TOOL_CATALOG 补一行即可。
+CORE_AGENT_TOOLS = (
+    # 高频工具常驻完整 schema（不走目录）
+    "search_knowledge",
+    "search_web_papers",
+    "read_document",
+    "list_documents",
+    "save_note",
+    "ask_user",
+    "load_skill",
+    "read_skill_file",
+    "load_tools",
+)
+
+TOOL_CATALOG = {
+    # 低频 / 重型 / 描述长的工具才进目录（懒加载）
+    "fetch_web_page": "抓取公网网页正文",
+    "run_code": "在隔离沙箱执行 Python（计算/生成文件）",
+    "run_shell": "在隔离沙箱执行 shell 命令",
+    "analyze_image": "看图（图片/图表理解）",
+    "export_citation": "导出引用（BibTeX / GB-T 7714）",
+    "read_artifact": "读回已生成产物的结构",
+    "save_to_library": "把检索到的论文存入知识库",
+    "move_documents": "把文献归到知识库",
+}
+
+def tool_catalog_text() -> str:
+    """目录文案：只列白名单内的工具（白名单是外层边界）。
+
+    函数而非模块常量：CHAT_AGENT_TOOLS 在本块之后定义，调用发生在
+    TOOL_REGISTRY 组装时（模块导入末尾），顺序安全。
+    """
+    return "\n".join(
+        f"- {name}：{desc}"
+        for name, desc in TOOL_CATALOG.items()
+        if name in CHAT_AGENT_TOOLS
+    )
 
 # 聊天 Agent 工具白名单（决策 2：run_code 默认开；沙箱不可用时该工具返回
 # 失败原因，循环继续，不影响其他工具）
@@ -127,9 +166,11 @@ CHAT_AGENT_TOOLS = [
     "export_citation",
     "read_artifact",
     "save_to_library",
+    "move_documents",
     "ask_user",
     "load_skill",
     "read_skill_file",
+    "load_tools",
 ]
 
 # 观测页工具名中文映射（pipeline_steps.stage = 工具名）
@@ -171,7 +212,28 @@ class ToolContext:
     db: AsyncSession
     user_id: UUID
     research_direction: str | None = None
+    # 本次请求附带的文献（问答区临时上传/勾选的文档）：list_documents 会额外列出，
+    # 让工作模式也能"看到"用户刚上传的这篇，而不是回答"找不到"。
+    document_ids: list[UUID] | None = None
     # 本次聊天的 SSE request_id：工具审批事件回投时用
+    # 执行进度上报（聊天工具卡实时显示）：由 agent_loop 按当前步骤注入；
+    # 无回调时工具照常执行，进度信息丢弃。
+    progress: Callable[[str], Awaitable[None]] | None = None
+    # 渐进式工具披露（2026-11-19）：本次运行允许的工具集合；目录外工具由
+    # load_tools 加入 dynamic_tools，下一轮即可调用（运行内常驻）。
+    allowed_tools: set[str] | None = None
+    dynamic_tools: set[str] = field(default_factory=set)
+
+
+async def _report(ctx: ToolContext, text: str) -> None:
+    """上报一条工具执行进度；没有回调或回调失败都不影响工具本身。"""
+    cb = getattr(ctx, "progress", None)
+    if cb is None:
+        return
+    try:
+        await cb(text)
+    except Exception:  # noqa: BLE001 —— 进度只是展示，不能拖垮工具
+        logger.debug("tool progress callback failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +344,7 @@ async def _search_web_papers(
         logger.warning(
             "加载 X-MOL 登录态失败 user=%s", ctx.user_id, exc_info=True
         )
+    await _report(ctx, "正在准备检索…")
     result = await search_academic(
         query,
         limit,
@@ -289,6 +352,7 @@ async def _search_web_papers(
         only_top_venues=False,
         storage_state=storage_state,
         user_id=ctx.user_id,
+        progress=ctx.progress,
     )
     papers = result.get("papers") or []
     noisy = {"continue_in_source", "not_selected", "not_needed", "not_configured"}
@@ -322,6 +386,57 @@ async def _search_web_papers(
     return payload
 
 
+async def _move_documents(
+    ctx: ToolContext,
+    document_ids: list[str],
+    library: str = "",
+    create_if_missing: bool = False,
+) -> dict[str, Any]:
+    """把本人文献移动到指定知识库（library 传名称或 id；空串 = 移回未分类）。"""
+    from app.services import library_service
+
+    ids: list[UUID] = []
+    for raw in document_ids or []:
+        try:
+            ids.append(UUID(str(raw)))
+        except (ValueError, AttributeError):
+            continue
+    if not ids:
+        return {"ok": False, "error": "document_ids 不能为空"}
+
+    target_library_id = None
+    name = (library or "").strip()
+    if name:
+        found = None
+        try:
+            found = await library_service.get_library(ctx.db, UUID(name), ctx.user_id)
+        except ValueError:
+            found = None
+        if found is None:
+            existing = await library_service.list_libraries(ctx.db, ctx.user_id)
+            found = next((lib for lib in existing if lib.name == name), None)
+        if found is None and create_if_missing:
+            try:
+                found = await library_service.create_library(ctx.db, ctx.user_id, name)
+            except library_service.LibraryError as exc:
+                return {"ok": False, "error": str(exc)}
+        if found is None:
+            names = [
+                lib.name
+                for lib in await library_service.list_libraries(ctx.db, ctx.user_id)
+            ]
+            return {
+                "ok": False,
+                "error": f"知识库不存在：{name}；现有知识库：{names or '（无）'}",
+            }
+        target_library_id = found.id
+
+    moved = await library_service.assign_documents(
+        ctx.db, ctx.user_id, ids, target_library_id
+    )
+    return {"ok": True, "moved": moved, "library": name or "未分类"}
+
+
 async def _save_note(
     ctx: ToolContext,
     title: str,
@@ -349,7 +464,7 @@ async def _save_note(
 
 
 async def _list_documents(ctx: ToolContext, limit: int = 50) -> dict[str, Any]:
-    """列出当前用户可见的文献库文档。"""
+    """列出当前用户可见的文献库文档；本轮附件（含临时上传）排在最前面。"""
     limit = max(1, min(int(limit), 200))
     docs = await list_documents(
         ctx.db,
@@ -357,17 +472,39 @@ async def _list_documents(ctx: ToolContext, limit: int = 50) -> dict[str, Any]:
         research_direction=ctx.research_direction,
         viewer_user_id=ctx.user_id,
     )
-    payload: dict[str, Any] = {
-        "documents": [
-            {
-                "id": str(doc.id),
-                "title": _clip(doc.title, 200) or "(untitled)",
-                "year": doc.year,
-            }
-            for doc in docs
-        ],
-        "count": len(docs),
-    }
+    # 本轮附件：问答区上传的临时文档默认不在文献库里，但用户说"这篇"时必须能被看到
+    attached_ids = list(ctx.document_ids or [])
+    attached: list[Any] = []
+    if attached_ids:
+        attached = await list_documents(
+            ctx.db,
+            limit=len(attached_ids),
+            viewer_user_id=ctx.user_id,
+            include_temp=True,
+            document_ids=attached_ids,
+        )
+    seen = {doc.id for doc in attached}
+    entries = [
+        {
+            "id": str(doc.id),
+            "title": _clip(doc.title, 200) or "(untitled)",
+            "year": doc.year,
+            "attached": True,
+        }
+        for doc in attached
+    ]
+    entries += [
+        {
+            "id": str(doc.id),
+            "title": _clip(doc.title, 200) or "(untitled)",
+            "year": doc.year,
+        }
+        for doc in docs
+        if doc.id not in seen
+    ]
+    payload: dict[str, Any] = {"documents": entries, "count": len(entries)}
+    if attached:
+        payload["note"] = "本轮附件文献已排在最前（attached=true），可直接 read_document 精读。"
     if len(docs) >= 200:
         payload["note"] = "仅显示前 200 条，库里可能有更多文档。"
     return payload
@@ -396,6 +533,7 @@ async def _read_document(
     cached = _doc_cache.get(cache_key)
     if cached and now - cached[0] < _DOC_CACHE_TTL_S:
         return dict(cached[1])
+    await _report(ctx, "正在解析文档全文…")
     formatted, title = await retrieve_full_document(
         ctx.db, [doc_uuid], ctx.user_id, max_chars=max_chars
     )
@@ -615,6 +753,7 @@ async def _run_code(ctx: ToolContext, code: str, timeout_s: int = 20) -> dict[st
     if time.monotonic() < _sandbox_cooldown_until:
         raise RuntimeError("代码沙箱暂时不可用（近期连接失败），请稍后再试或改用其他工具")
     timeout_s = max(1, min(int(timeout_s), 30))
+    await _report(ctx, f"已提交沙箱执行（上限 {timeout_s}s）…")
     try:
         async with httpx.AsyncClient(timeout=float(timeout_s) + 10) as client:
             resp = await client.post(
@@ -655,6 +794,7 @@ async def _run_shell(
     if not settings.sandbox_token:
         raise RuntimeError("代码沙箱未配置（SANDBOX_TOKEN 为空），无法执行命令")
     timeout_s = max(1, min(int(timeout_s), 25))
+    await _report(ctx, f"已提交沙箱执行（上限 {timeout_s}s）…")
     try:
         async with httpx.AsyncClient(timeout=float(timeout_s) + 10) as client:
             resp = await client.post(
@@ -919,18 +1059,103 @@ async def _export_citation(
     }
 
 
+async def _load_tools(ctx: ToolContext, names: list[str]) -> dict[str, Any]:
+    """按需展开目录外工具的完整定义：加载后从下一轮起可调用。"""
+    requested = [str(name).strip() for name in (names or []) if str(name).strip()]
+    if not requested:
+        return {"ok": False, "error": "names 不能为空"}
+
+    loaded: list[str] = []
+    unknown: list[str] = []
+    denied: list[str] = []
+    for name in requested:
+        if name not in TOOL_REGISTRY:
+            unknown.append(name)
+            continue
+        if ctx.allowed_tools is not None and name not in ctx.allowed_tools:
+            denied.append(name)
+            continue
+        ctx.dynamic_tools.add(name)
+        loaded.append(name)
+
+    return {
+        "ok": bool(loaded),
+        "loaded": loaded,
+        "unknown": unknown,
+        "denied": denied,
+        "note": "已加载的工具从下一轮起可调用；本次运行内常驻，不要重复加载。",
+    }
+
+
 async def _load_skill(ctx: ToolContext, name: str) -> dict[str, Any]:
-    """加载技能路由器（SKILL.md + 分片清单 + 本系统适配说明）。"""
+    """加载技能路由器 + manifest.always_load 核心层（一次到位，减少多轮读）。
+
+    所有技能通用：manifest 里 always_load 声明的核心文件随本次调用一起返回；
+    片段/参考材料仍按需用 read_skill_file（支持 paths 批量）读取。
+    """
     from app.services.skill_registry import get_skill_registry
 
-    return get_skill_registry().load(name)
+    loaded = get_skill_registry().load_with_core(name)
+    if not loaded.get("found"):
+        return loaded
+
+    parts = [loaded.get("adaptation", ""), loaded.get("content", "")]
+    core = loaded.get("core") or []
+    if core:
+        parts.append("=== 核心方法论（manifest.always_load，已随本次加载返回）===")
+        for item in core:
+            parts.append(f"--- {item['path']} ---\n{item['content']}")
+    if loaded.get("missing"):
+        parts.append(
+            "未随本次加载（缺失或超长，需要时用 read_skill_file 补读）："
+            + "、".join(loaded["missing"])
+        )
+
+    return {
+        "found": True,
+        "skill": name,
+        "content": "\n\n".join(part for part in parts if part),
+        "core_files": [item["path"] for item in core],
+        "files": loaded.get("files", []),
+    }
 
 
-async def _read_skill_file(ctx: ToolContext, name: str, path: str) -> dict[str, Any]:
-    """读技能目录内的分片文件（渐进加载，单次 ≤8k 字符）。"""
+async def _read_skill_file(
+    ctx: ToolContext,
+    name: str,
+    path: str = "",
+    paths: list[str] | None = None,
+) -> dict[str, Any]:
+    """读技能目录内的分片文件（渐进加载，单文件 ≤8k 字符）。
+
+    支持 paths 一次读多个文件，减少"逐个读"的多轮往返；单文件失败不影响
+    其余文件（逐项返回 error）。
+    """
     from app.services.skill_registry import get_skill_registry
 
-    return get_skill_registry().read_file(name, path)
+    registry = get_skill_registry()
+    targets = [item for item in (paths or []) if item]
+    if path:
+        targets.insert(0, path)
+    if not targets:
+        return {"found": False, "error": "path 或 paths 不能为空"}
+    if len(targets) == 1:
+        return registry.read_file(name, targets[0])
+
+    merged: list[dict[str, Any]] = []
+    for item in targets:
+        result = registry.read_file(name, item)
+        if result.get("found"):
+            merged.append(
+                {
+                    "path": item,
+                    "content": result.get("content", ""),
+                    "truncated": result.get("truncated", False),
+                }
+            )
+        else:
+            merged.append({"path": item, "error": result.get("error", "读取失败")})
+    return {"found": True, "skill": name, "files": merged, "count": len(merged)}
 
 
 
@@ -1154,6 +1379,36 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         required=["url"],
         timeout=15.0,
     ),
+    "move_documents": ToolSpec(
+        name="move_documents",
+        description=(
+            "把本人文献归到某个知识库，或从库里移出（library 传空串 = 移回未分类）。"
+            "只在用户明确要求整理/归类文献时调用；不要为了“看起来完成了”而调用。"
+            "知识库名以本轮任务文本开头的「用户知识库快照」为准；库不存在且用户没要求新建时不要擅自建库。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "document_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "要移动的文献 id 列表（来自 list_documents/search_knowledge）",
+                },
+                "library": {
+                    "type": "string",
+                    "description": "目标知识库名称或 id；空串表示移回未分类",
+                },
+                "create_if_missing": {
+                    "type": "boolean",
+                    "description": "库不存在时是否新建（默认 false，用户明确要求时才传 true）",
+                },
+            },
+        },
+        handler=_move_documents,
+        required=["document_ids"],
+        timeout=20.0,
+        idempotent=True,
+    ),
     "save_to_library": ToolSpec(
         name="save_to_library",
         description=(
@@ -1199,10 +1454,34 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         timeout=190.0,
         idempotent=False,
     ),
+    "load_tools": ToolSpec(
+        name="load_tools",
+        description=(
+            "加载目录外工具的完整定义（参数 schema）。当前目录：\n"
+            + tool_catalog_text()
+            + "\n需要其中某个工具时先调用 load_tools 传入工具名，下一轮即可调用；"
+            "本次运行内已加载的不要重复加载。核心工具（本地检索/学术检索/精读/列文献/笔记/技能/提问）无需加载。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "要加载的工具名列表",
+                },
+            },
+        },
+        handler=_load_tools,
+        required=["names"],
+        timeout=20.0,
+    ),
     "load_skill": ToolSpec(
         name="load_skill",
         description=(
-            "加载一个科研技能的完整方法论（路由器）。可用技能与触发时机：\n"
+            "加载一个科研技能：返回路由器 + manifest.always_load 声明的核心方法论"
+            "（一次到位，不必再逐个读 core 文件）；参考材料/片段用 read_skill_file 按需补读。"
+            "可用技能与触发时机：\n"
             + '- nature-academic-search（文献检索策略/引文核对/检索式）\n- nature-citation（引用格式与引文管理）\n- nature-figure（科研图表绘制）\n- nature-literature-pipeline（文献综述流水线）\n- nature-paper-card（论文要点卡片）\n- nature-paper2ppt（论文做PPT/文献汇报/组会PPT）\n- nature-polishing（润色/降重/语言润饰）\n- nature-reader（论文精读方法）\n- nature-ref-verifier（参考文献真实性验证）\n- nature-reviewer（审稿视角分析/找问题）\n- nature-statistics（统计方法与结果报告）\n- nature-writing（学术论文写作）'
             + "\n遇到上述任务时先 load_skill 对应技能，按其方法论执行；"
             "路由器里引用的分片文件用 read_skill_file 读取。"
@@ -1221,17 +1500,23 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         name="read_skill_file",
         description=(
             "读取技能目录内的分片文件（manifest.yaml / core / 工作流片段）。"
-            "先 load_skill 拿到文件清单，再按需读取；单次最多 8k 字符。"
+            "先 load_skill 拿到文件清单，再按需读取；单文件最多 8k 字符。"
+            "一次需要多个文件时用 paths 数组一次读完（比逐个读少好几轮往返，推荐）。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "技能名"},
                 "path": {"type": "string", "description": "技能内相对路径，如 manifest.yaml"},
+                "paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "一次读多个文件（可只传 paths，不传 path）",
+                },
             },
         },
         handler=_read_skill_file,
-        required=["name", "path"],
+        required=["name"],
         timeout=20.0,
     ),
 }
