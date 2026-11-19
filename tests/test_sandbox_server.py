@@ -4,6 +4,7 @@ sandbox/server.py 是自包含模块（不依赖 app 包），用 importlib 按�
 """
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -80,3 +81,167 @@ def test_execute_env_is_filtered_of_secrets(sandbox_server, monkeypatch):
     assert result.exit_code == 0
     assert "NOT_LEAKED" in result.stdout
     assert "super-secret-token" not in result.stdout
+
+
+def _parse_frames(lines):
+    return [json.loads(line) for line in lines]
+
+
+def test_stream_execute_yields_stdout_and_end_frame(sandbox_server):
+    """流式执行：stdout 增量帧在前，结束帧最后，内容完整。"""
+    code = "print('one', flush=True)\nprint('two', flush=True)"
+    frames = _parse_frames(sandbox_server._stream_execute_code(code, 10))
+
+    types = [frame["type"] for frame in frames]
+    assert "stdout" in types
+    assert types[-1] == "end"
+    assert "".join(f["data"] for f in frames if f["type"] == "stdout").split() == [
+        "one", "two",
+    ]
+    end = frames[-1]
+    assert end["exit_code"] == 0
+    assert end["timed_out"] is False
+    assert end["artifacts"] == []
+
+
+def test_stream_execute_reports_stderr_and_exit_code(sandbox_server):
+    frames = _parse_frames(
+        sandbox_server._stream_execute_code("raise ValueError('boom')", 10)
+    )
+
+    stderr = "".join(f["data"] for f in frames if f["type"] == "stderr")
+    assert "boom" in stderr
+    assert frames[-1]["exit_code"] != 0
+
+
+def test_stream_execute_collects_artifacts(sandbox_server):
+    code = "from pathlib import Path\nPath('out.txt').write_text('hello', encoding='utf-8')"
+    frames = _parse_frames(sandbox_server._stream_execute_code(code, 10))
+
+    end = frames[-1]
+    assert end["exit_code"] == 0
+    assert [a["filename"] for a in end["artifacts"]] == ["out.txt"]
+    assert end["artifacts"][0]["size_bytes"] == 5
+
+
+def test_stream_execute_kills_on_timeout(sandbox_server):
+    frames = _parse_frames(
+        sandbox_server._stream_execute_code(
+            "import time\nwhile True:\n    time.sleep(0.1)", 1
+        )
+    )
+
+    end = frames[-1]
+    assert end["timed_out"] is True
+    assert end["exit_code"] is None
+    assert end["duration_ms"] < 15000  # 没有悬挂
+
+
+def test_stream_execute_truncates_huge_output(sandbox_server):
+    frames = _parse_frames(
+        sandbox_server._stream_execute_code("print('x' * 100_000)", 15)
+    )
+
+    stdout = "".join(f["data"] for f in frames if f["type"] == "stdout")
+    assert len(stdout) <= sandbox_server.MAX_OUTPUT_CHARS + 10
+
+
+def test_stream_shell_runs_command(sandbox_server):
+    frames = _parse_frames(
+        sandbox_server._stream_shell("printf 'hello\\n'; echo oops >&2", 10)
+    )
+
+    stdout = "".join(f["data"] for f in frames if f["type"] == "stdout")
+    stderr = "".join(f["data"] for f in frames if f["type"] == "stderr")
+    assert "hello" in stdout
+    assert "oops" in stderr
+    assert frames[-1]["exit_code"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 2B：持久工作区与过期清理
+# ---------------------------------------------------------------------------
+
+
+def test_persistent_workspace_keeps_files_between_runs(
+    sandbox_server, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(sandbox_server, "PERSIST_ROOT", tmp_path)
+    workspace = (
+        "11111111-1111-1111-1111-111111111111/"
+        "22222222-2222-2222-2222-222222222222"
+    )
+
+    first = sandbox_server.execute_code(
+        "open('a.txt','w').write('hello')", 10, workspace=workspace
+    )
+    assert first.exit_code == 0
+    assert (tmp_path / workspace / "a.txt").is_file()
+    assert [a.filename for a in first.artifacts] == ["a.txt"]
+
+    second = sandbox_server.execute_code(
+        "print(open('a.txt').read())", 10, workspace=workspace
+    )
+    assert second.stdout.strip() == "hello"
+    # 本次没改动的旧文件不重复回收（否则每轮都把全部历史产物再发一遍）
+    assert second.artifacts == []
+
+
+def test_invalid_workspace_falls_back_to_one_shot(
+    sandbox_server, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(sandbox_server, "PERSIST_ROOT", tmp_path)
+
+    result = sandbox_server.execute_code("print(1)", 10, workspace="../../etc")
+
+    assert result.exit_code == 0
+    assert result.stdout.strip() == "1"
+
+
+def test_cleanup_removes_files_older_than_retention(
+    sandbox_server, tmp_path, monkeypatch
+):
+    import os
+    import time as _time
+
+    monkeypatch.setattr(sandbox_server, "PERSIST_ROOT", tmp_path)
+    monkeypatch.setattr(sandbox_server, "WORKSPACE_RETENTION_DAYS", 7)
+    workspace = tmp_path / "u" / "c"
+    workspace.mkdir(parents=True)
+    old_file = workspace / "old.txt"
+    new_file = workspace / "new.txt"
+    old_file.write_text("x", encoding="utf-8")
+    new_file.write_text("y", encoding="utf-8")
+    past = _time.time() - 8 * 86400
+    os.utime(old_file, (past, past))
+
+    removed = sandbox_server.cleanup_old_workspaces()
+
+    assert removed == 1
+    assert not old_file.exists()
+    assert new_file.exists()
+
+
+def test_background_job_runs_and_reports(sandbox_server, tmp_path, monkeypatch):
+    import time as _time
+
+    monkeypatch.setattr(sandbox_server, "PERSIST_ROOT", tmp_path)
+    monkeypatch.setattr(sandbox_server, "JOBS_ROOT", tmp_path / "jobs")
+    workspace = "11111111-1111-1111-1111-111111111111"
+
+    info = sandbox_server._start_background_job(
+        "echo hello; sleep 0.3; echo bye", 10, workspace
+    )
+    job_id = info["job_id"]
+    deadline = _time.time() + 10
+    data = {}
+    while _time.time() < deadline:
+        data = sandbox_server.read_job(job_id)
+        if data.get("status") == "done":
+            break
+        _time.sleep(0.1)
+
+    assert data["status"] == "done"
+    assert data["exit_code"] == 0
+    assert "hello" in data["stdout"]
+    assert "bye" in data["stdout"]

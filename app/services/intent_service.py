@@ -33,6 +33,40 @@ from app.services.http_client import get_async_client
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
+# 意图/分类只需要极短的结构化 JSON：显式用最低思考档位（2026-11-19）。
+# 实测 MiniMax M3.1 Flash 不接受 "none"（400：requires adaptive thinking），
+# "low" 是各网关公共的最低可用值；不支持该参数的网关（400/404/422）自动去掉
+# 参数重试一次，保证老网关不受影响。
+_CLASSIFY_REASONING_EFFORT = "low"
+_CLASSIFY_RETRY_STATUS = frozenset({400, 404, 422})
+
+
+async def _post_classification(
+    payload: dict[str, Any], *, timeout: float
+):
+    """提交一次分类请求；reasoning_effort 不被支持时自动降级重试。"""
+    client = get_async_client()
+    response = await client.post(
+        f"{settings.llm_base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+        json=payload,
+        timeout=timeout,
+    )
+    if (
+        getattr(response, "status_code", None) in _CLASSIFY_RETRY_STATUS
+        and "reasoning_effort" in payload
+    ):
+        retry = dict(payload)
+        retry.pop("reasoning_effort", None)
+        response = await client.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+            json=retry,
+            timeout=timeout,
+        )
+    response.raise_for_status()
+    return response
+
 
 # ---------------------------------------------------------------------------
 # 寒暄/闲聊黑名单（高精度，只匹配非常明确的闲聊表达）
@@ -324,6 +358,10 @@ class QueryAnalysis:
     # 对话行为：domain=正常领域问题；system_meta=问系统能力/身份；
     # greeting=寒暄；clarify=信息不足需澄清；other=无法归类的其他请求。
     dialogue_act: str = "domain"
+    # 执行路由（2D）：rag=普通检索问答；quick_tools=只读小动作/读链接/看图；
+    # suggest_agent=需要多步工具或产物；full_document=按全文回答附挂文献。
+    route: str = "rag"
+    route_signals: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -345,6 +383,9 @@ class RetrievalPlan:
     dialogue_act: str = "domain"
     # 本次判定走的是规则层还是 LLM：可观测层据此统计"意图分类到底花了多少时间"
     analysis_route: str = "llm"
+    # 执行路由（2D）：与 QueryAnalysis.route 同义，供聊天编排决定走哪条链路
+    route: str = "rag"
+    route_signals: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -453,6 +494,15 @@ def _analysis_from_rule_decision(
         question_type = mode_to_type.get(decision.answer_mode, "document_qa")
         depth = "detailed" if decision.answer_mode in {"deep_reading", "survey"} else "normal"
         dialogue_act = "domain"
+    # 规则层也给出执行路由（无 LLM 时的兜底）：动作类小需求直接走轻工具
+    from app.services.quick_intent import needs_quick_tools, query_has_url
+
+    route = (
+        "quick_tools"
+        if decision.category != "casual"
+        and (needs_quick_tools(query) or query_has_url(query))
+        else "rag"
+    )
     return QueryAnalysis(
         resolved_query=query.strip(),
         question_type=question_type,
@@ -468,6 +518,8 @@ def _analysis_from_rule_decision(
         clarification_question=None,
         reasons=(decision.reason,),
         dialogue_act=dialogue_act,
+        route=route,
+        route_signals=("规则路由",),
     )
 
 
@@ -615,6 +667,8 @@ def _build_retrieval_plan(
         reason="；".join(reasons),
         analysis_route=route,
         dialogue_act=dialogue_act,
+        route=analysis.route,
+        route_signals=analysis.route_signals,
     )
 
 
@@ -623,6 +677,8 @@ _ATOMIC_QUERY_PROMPT = """你是科研问答路由分析器。不要做三分类
 {{
   "resolved_query": "结合历史后的完整问题，必须是可直接用于检索的问句（含具体主题词，如方法名/数据集名），不要描述用户心理或对话过程；无法解析时保留原问题",
   "dialogue_act": "domain|system_meta|greeting|clarify|other",
+  "route": "rag|quick_tools|suggest_agent|full_document",
+  "route_signals": ["简短理由"],
   "question_type": "concept|document_qa|experiment_detail|comparison|survey|recommendation|writing|real_time|capability|unclear",
   "needs_local_docs": true,
   "needs_wiki": true,
@@ -641,6 +697,10 @@ _ATOMIC_QUERY_PROMPT = """你是科研问答路由分析器。不要做三分类
 先判断 dialogue_act：正常领域问题=domain；问助手/系统能做什么/身份/功能=system_meta；寒暄=greeting；
 缺少对象、范围或指代不明=clarify；确实无法归类但仍需回应用户=other（不要硬套 recommendation）。
 system_meta/greeting/other 的所有 needs 必须为 false；capability 的 needs 也全部为 false。
+route 决定实际走哪条链路：quick_tools=只要一个小动作（导出引用/存笔记/读某篇全文/列文献/
+读一个链接/看一张图），不需要多轮研究；suggest_agent=需要多步检索/精读/生成文件/前后对比，
+建议用户切工作模式；full_document=针对挂载文献或明确点名的某篇，需按全文回答；rag=其余普通问答。
+route 与 needs 不冲突：例如读链接可以 route=quick_tools 且 needs_general_web=true。
 挂载文献时由后端强制全文；问题含“它/这篇/上面”等且【历史与当前问题都无法确定对象】时 dialogue_act=clarify；
 但若当前问题本身已用「」或引号明确点名了实体/文献名（代词指的就是它），视为指代明确，dialogue_act=domain，不要 clarify。
 用户研究方向：{direction_label}
@@ -669,6 +729,15 @@ def _parse_query_analysis(data: dict[str, Any], query: str) -> QueryAnalysis:
     if not isinstance(reasons, list):
         reasons = []
     normalized_reasons = tuple(str(reason) for reason in reasons if str(reason).strip())
+    route = str(data.get("route") or "rag").strip()
+    if route not in {"rag", "quick_tools", "suggest_agent", "full_document"}:
+        route = "rag"
+    raw_signals = data.get("route_signals") or []
+    route_signals = (
+        tuple(str(s)[:80] for s in raw_signals[:4] if str(s).strip())
+        if isinstance(raw_signals, list)
+        else ()
+    )
     return QueryAnalysis(
         resolved_query=str(data.get("resolved_query") or query).strip() or query.strip(),
         question_type=question_type,
@@ -684,6 +753,8 @@ def _parse_query_analysis(data: dict[str, Any], query: str) -> QueryAnalysis:
         clarification_question=str(data.get("clarification_question") or "").strip() or None,
         reasons=normalized_reasons or ("LLM 原子化分析",),
         dialogue_act=dialogue_act,
+        route=route,
+        route_signals=route_signals,
     )
 
 
@@ -719,19 +790,17 @@ async def _llm_analyze_query(
         history=history,
         query=query,
     )
-    response = await get_async_client().post(
-        f"{settings.llm_base_url}/chat/completions",
-        headers={"Authorization": f"Bearer {settings.llm_api_key}"},
-        json={
+    response = await _post_classification(
+        {
             "model": settings.llm_model,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
             "temperature": 0.0,
             "max_tokens": 1500,
+            "reasoning_effort": _CLASSIFY_REASONING_EFFORT,
         },
         timeout=15.0,
     )
-    response.raise_for_status()
     content = response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
     from app.services.rag_service import strip_think_tags
 
@@ -907,20 +976,17 @@ async def _llm_classify(
 
     prompt = _LLM_INTENT_PROMPT.format(query=query, direction_label=direction_label)
     try:
-        client = get_async_client()
-        response = await client.post(
-            f"{settings.llm_base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
-            json={
+        response = await _post_classification(
+            {
                 "model": settings.llm_model,
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "temperature": 0.0,
                 "max_tokens": 400,
+                "reasoning_effort": _CLASSIFY_REASONING_EFFORT,
             },
             timeout=10.0,
         )
-        response.raise_for_status()
         content = (
             response.json()
             .get("choices", [{}])[0]
@@ -1084,20 +1150,17 @@ async def classify_recommendation_intent(query: str) -> dict[str, Any]:
 
     prompt = _RECOMMENDATION_INTENT_PROMPT.format(query=query)
     try:
-        client = get_async_client()
-        response = await client.post(
-            f"{settings.llm_base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
-            json={
+        response = await _post_classification(
+            {
                 "model": settings.llm_model,
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "temperature": 0.0,
                 "max_tokens": 400,
+                "reasoning_effort": _CLASSIFY_REASONING_EFFORT,
             },
             timeout=settings.recommendation_llm_timeout_seconds,
         )
-        response.raise_for_status()
         content = (
             response.json()
             .get("choices", [{}])[0]

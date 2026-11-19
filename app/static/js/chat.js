@@ -5,7 +5,10 @@
 document.addEventListener('DOMContentLoaded', function () {
     const form = document.getElementById('chat-form');
     const queryInput = document.getElementById('query');
-    const messages = document.getElementById('messages');
+    // 注意：会话切换走 HTMX 局部替换 #messages，节点会被换掉。
+    // 这里用 let 并在 htmx:afterSwap 里重新取，避免流式内容继续写进已脱离文档的旧节点
+    // （表现就是：页面消息区空白/不更新，但底部状态还在变）。
+    let messages = document.getElementById('messages');
     const sendBtn = document.getElementById('send-btn');
     const chatContainer = document.getElementById('chat-container');
     const typingIndicator = document.getElementById('typing-indicator');
@@ -833,8 +836,12 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         var docsPane = document.getElementById('rightbar-pane-docs');
         var artPane = document.getElementById('rightbar-pane-artifacts');
+        var readPane = document.getElementById('rightbar-pane-reading');
         if (docsPane) docsPane.hidden = name !== 'docs';
         if (artPane) artPane.hidden = name !== 'artifacts';
+        if (readPane) readPane.hidden = name !== 'reading';
+        // 阅读态给更宽的画布；窄列表态保持 280px
+        if (rightbar) rightbar.classList.toggle('reading', name === 'reading');
     }
 
     function rightPanelOpen() {
@@ -864,6 +871,94 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         rightPanelOpen();
+    }
+
+    // ===== 阅读格（2C）：点文献/网页在右侧打开，聊天不跳走 =====
+    var readingViewer = document.getElementById('reading-viewer');
+    var readingEmpty = document.getElementById('reading-empty');
+    var readingTitle = document.getElementById('reading-title');
+    var readingLink = document.getElementById('reading-link');
+    var readingBody = document.getElementById('reading-body');
+
+    function openReading(info) {
+        if (!readingViewer || !readingBody) return;
+        var title = String(info.title || '阅读');
+        if (readingTitle) readingTitle.textContent = title;
+        if (readingLink) {
+            if (info.url) {
+                readingLink.href = info.url;
+                readingLink.hidden = false;
+            } else {
+                readingLink.hidden = true;
+                readingLink.removeAttribute('href');
+            }
+        }
+        if (readingEmpty) readingEmpty.hidden = true;
+        readingViewer.hidden = false;
+        readingBody.innerHTML = '<div class="artifact-viewer-loading">加载中…</div>';
+        rightPanelTab('reading');
+        rightPanelOpen();
+        if (info.document_id) {
+            // 复用文献分块片段（服务端已做权限校验），避免另造一套正文接口
+            fetch('/documents/' + encodeURIComponent(info.document_id) + '/chunks', {
+                credentials: 'same-origin'
+            }).then(function (resp) {
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                return resp.text();
+            }).then(function (html) {
+                readingBody.innerHTML = html;
+            }).catch(function () {
+                readingBody.textContent = '正文加载失败：可能尚未解析完成或无权访问。';
+            });
+        } else if (info.text) {
+            var pre = document.createElement('pre');
+            pre.className = 'reading-text';
+            pre.textContent = String(info.text);
+            readingBody.innerHTML = '';
+            readingBody.appendChild(pre);
+        } else {
+            readingBody.textContent = '没有可显示的正文，点击“原文”查看来源。';
+        }
+    }
+    window.__openReading = openReading;
+
+    // 拖动调宽（只作用于阅读态；宽度记在本地）
+    var rightbarResizer = document.getElementById('rightbar-resizer');
+    if (rightbarResizer && rightbar) {
+        var storedWidth = 0;
+        try {
+            storedWidth = parseInt(localStorage.getItem('rightbarReadingWidth') || '0', 10);
+        } catch (e) { /* 隐私模式下忽略 */ }
+        if (storedWidth >= 320 && storedWidth <= 760) {
+            document.documentElement.style.setProperty(
+                '--rightbar-reading-width', storedWidth + 'px'
+            );
+        }
+        rightbarResizer.addEventListener('mousedown', function (ev) {
+            ev.preventDefault();
+            var startX = ev.clientX;
+            var startW = rightbar.getBoundingClientRect().width;
+            function onMove(e) {
+                var w = Math.max(300, Math.min(760, startW + (startX - e.clientX)));
+                document.documentElement.style.setProperty(
+                    '--rightbar-reading-width', w + 'px'
+                );
+            }
+            function onUp() {
+                document.removeEventListener('mousemove', onMove);
+                document.removeEventListener('mouseup', onUp);
+                document.body.classList.remove('rightbar-resizing');
+                try {
+                    localStorage.setItem(
+                        'rightbarReadingWidth',
+                        String(Math.round(rightbar.getBoundingClientRect().width))
+                    );
+                } catch (e) { /* ignore */ }
+            }
+            document.body.classList.add('rightbar-resizing');
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
+        });
     }
 
     document.querySelectorAll('.rightbar-tab').forEach(function (tab) {
@@ -896,9 +991,23 @@ document.addEventListener('DOMContentLoaded', function () {
             var metaDiv = document.createElement('div');
             metaDiv.className = 'rightbar-item-meta';
             var meta = c.type === 'local' ? '本地文献' : (c.type === 'wiki' ? '知识卡片' : '联网论文');
-            metaDiv.textContent = meta + (url && isSafeUrl(url) ? ' · 点击查看原文' : '');
+            if (c.document_id) {
+                meta += ' · 点击阅读';
+            } else if (url && isSafeUrl(url)) {
+                meta += ' · 点击查看原文';
+            }
+            metaDiv.textContent = meta;
 
-            if (url && isSafeUrl(url)) {
+            if (c.document_id) {
+                // 本地文献：右侧阅读格打开正文，聊天不跳走（2C）
+                container.className = 'rightbar-item rightbar-item-read';
+                container.appendChild(titleDiv);
+                container.appendChild(metaDiv);
+                container.addEventListener('click', function () {
+                    openReading({title: c.title, document_id: c.document_id});
+                });
+                rightbarList.appendChild(container);
+            } else if (url && isSafeUrl(url)) {
                 var a = document.createElement('a');
                 a.href = url;
                 a.target = '_blank';
@@ -1312,6 +1421,72 @@ document.addEventListener('DOMContentLoaded', function () {
         row.appendChild(box);
     }
 
+    // 输入框上方的常驻确认条：不依赖时间线折叠卡，等待用户操作时始终可见
+    function hideConfirmBanner() {
+        var banner = document.getElementById('chat-confirm-banner');
+        if (banner) banner.hidden = true;
+    }
+    function showConfirmBanner(kind, info) {
+        var banner = document.getElementById('chat-confirm-banner');
+        var textEl = document.getElementById('chat-confirm-text');
+        var actionsEl = document.getElementById('chat-confirm-actions');
+        if (!banner || !textEl || !actionsEl) return;
+        var meta = info.meta || {};
+        var seq = meta.idx != null ? meta.idx : 0;
+        var convId = getConversationId();
+        var reqId = window.activeRequestId || window.lastRequestId;
+        textEl.textContent = kind === 'confirm'
+            ? ('需要你确认执行：' + (meta.args_summary || '在沙箱执行代码'))
+            : (info.detail || '请选择下一步');
+        actionsEl.textContent = '';
+        function addBtn(label, cls, handler) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'confirm-btn ' + cls;
+            btn.textContent = label;
+            btn.addEventListener('click', function () {
+                if (!convId || !reqId) {
+                    textEl.textContent = '连接已结束，请重新提问后再操作';
+                    return;
+                }
+                actionsEl.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+                handler(convId, reqId, seq).then(function (ok) {
+                    if (ok) {
+                        banner.hidden = true;
+                    } else {
+                        textEl.textContent = '操作失败（任务可能已结束或超时），请重新提问';
+                    }
+                });
+            });
+            actionsEl.appendChild(btn);
+        }
+        if (kind === 'confirm') {
+            addBtn('允许执行', 'confirm-allow', function (cid, rid, sq) {
+                return fetch('/chat/conversations/' + cid + '/confirm?request_id='
+                    + encodeURIComponent(rid) + '&seq=' + sq + '&allow=true',
+                    { method: 'POST' }).then(function (r) { return r.ok; })
+                    .catch(function () { return false; });
+            });
+            addBtn('拒绝', 'confirm-deny', function (cid, rid, sq) {
+                return fetch('/chat/conversations/' + cid + '/confirm?request_id='
+                    + encodeURIComponent(rid) + '&seq=' + sq + '&allow=false',
+                    { method: 'POST' }).then(function (r) { return r.ok; })
+                    .catch(function () { return false; });
+            });
+        } else {
+            (meta.options || []).forEach(function (opt) {
+                addBtn(opt, 'confirm-allow', function (cid, rid, sq) {
+                    return fetch('/chat/conversations/' + cid + '/ask?request_id='
+                        + encodeURIComponent(rid) + '&seq=' + sq
+                        + '&choice=' + encodeURIComponent(opt),
+                        { method: 'POST' }).then(function (r) { return r.ok; })
+                        .catch(function () { return false; });
+                });
+            });
+        }
+        banner.hidden = false;
+    }
+
     // 确认按钮行：允许/拒绝 → POST 确认接口；按钮置灰防重复点击
     function renderConfirmButtons(row, info) {
         if (row.querySelector('.confirm-buttons')) return;
@@ -1467,6 +1642,9 @@ document.addEventListener('DOMContentLoaded', function () {
     queryInput.addEventListener('input', function () {
         this.style.height = 'auto';
         this.style.height = Math.min(this.scrollHeight, 140) + 'px';
+        // 用户手动改字了：之前的「重生成/模式切换」跳过用户气泡的标记作废，
+        // 否则这次提问既不会显示气泡、也不会落库（刷新后消息消失）。
+        window.skipUserMessageOnce = false;
     });
 
     // ===== 斜杠命令菜单（ZCode 式）：输入 / 弹出快捷命令与技能选择 =====
@@ -1644,15 +1822,36 @@ document.addEventListener('DOMContentLoaded', function () {
         messagesArea.style.scrollBehavior = prevBehavior;
     }
 
-    // 打开会话/刷新时定位到最新消息（此前无初始滚动，浏览器停在最上面）。
-    // 延迟两次：首帧排版 + Markdown/公式渲染后高度还会变。
-    function scrollToLatestOnLoad() {
-        scrollToBottom();
+    // 打开会话/刷新时定位到最新消息。
+    // 刷新时浏览器会恢复上次滚动位置（常在顶部），这里关掉恢复；并在布局
+    // 稳定期（字体/图表/公式渲染让高度变化）持续贴底，用户一滚动就停手。
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+    var _pinUntil = 0;
+    function _pinBottom(force) {
+        if (!messagesArea) return;
+        if (!force && Date.now() > _pinUntil) return;
+        messagesArea.scrollTop = messagesArea.scrollHeight;
     }
-    requestAnimationFrame(function () {
-        scrollToLatestOnLoad();
-        setTimeout(scrollToLatestOnLoad, 250);
+    function pinToLatestOnLoad() {
+        _pinUntil = Date.now() + 1500;
+        _pinBottom(true);
+        requestAnimationFrame(function () { _pinBottom(true); });
+        setTimeout(function () { _pinBottom(true); }, 120);
+        setTimeout(function () { _pinBottom(true); }, 600);
+    }
+    ['wheel', 'touchstart', 'keydown'].forEach(function (name) {
+        window.addEventListener(name, function () { _pinUntil = 0; }, { passive: true });
     });
+    window.addEventListener('load', pinToLatestOnLoad);
+    if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(function () { _pinBottom(false); });
+    }
+    if (window.ResizeObserver && messages) {
+        var _pinObserver = new ResizeObserver(function () { _pinBottom(false); });
+        _pinObserver.observe(messages);
+        setTimeout(function () { _pinObserver.disconnect(); }, 1800);
+    }
+    pinToLatestOnLoad();
 
     function getConversationId() {
         return chatTheme.getAttribute('data-conversation-id') ||
@@ -1795,6 +1994,19 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             wireCopyButton(msg);
         });
+        // 历史工具卡：用服务端定型数据填展开区（与实时同一份 render payload）
+        messages.querySelectorAll('[data-tool-render]').forEach(function (el) {
+            if (el.dataset.renderReady === 'true') return;
+            el.dataset.renderReady = 'true';
+            var render = null;
+            try {
+                render = JSON.parse(el.getAttribute('data-tool-render'));
+            } catch (e) {
+                return;
+            }
+            var body = el.querySelector('.traj-body');
+            if (body) renderToolRenderInto(body, render);
+        });
         updateWelcomeState();
 
         // 历史会话加载后，把最后一条 AI 回答的引用同步到右侧资料栏
@@ -1909,7 +2121,10 @@ document.addEventListener('DOMContentLoaded', function () {
         save_to_library: '存文库',
         ask_user: '询问你',
         load_skill: '加载技能',
-        read_skill_file: '读技能文件'
+        read_skill_file: '读技能文件',
+        spawn_subagent: '派子智能体',
+        list_artifacts: '列历史产物',
+        job_status: '查后台任务'
     };
 
     function tlToolLabel(name) {
@@ -1942,7 +2157,7 @@ document.addEventListener('DOMContentLoaded', function () {
             var now = Date.now();
             // 收尾/中断后可能没有 running 行，此时让计时器自行退出；
             // 新一轮开始时 tlEnsureTicker 会重新拉起。
-            if (!document.querySelector('#messages .tl-tool.running, #messages .tl-thinking')) {
+            if (!document.querySelector('#messages .tl-tool.running, #messages .tl-thinking:not(.done)')) {
                 tlStopTicker();
                 return;
             }
@@ -1957,7 +2172,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         (row.dataset.progress ? ' · ' + row.dataset.progress : '');
                 }
             });
-            document.querySelectorAll('#messages .tl-thinking').forEach(function (row) {
+            document.querySelectorAll('#messages .tl-thinking:not(.done)').forEach(function (row) {
                 var start = parseInt(row.dataset.start || '0', 10);
                 var timeEl = row.querySelector('.tl-think-time');
                 if (timeEl && start) {
@@ -1967,30 +2182,73 @@ document.addEventListener('DOMContentLoaded', function () {
         }, 1000);
     }
 
-    // 两次工具调用之间（模型在思考下一轮）的呼吸行
+    // 每一轮模型思考各占一行（思考 → 工具 → 思考 → 工具，按真实顺序排列）
     function tlShowThinking(label) {
         var tl = ensureAgentTimeline();
-        var row = tl.root.querySelector('.tl-thinking');
-        if (!row) {
-            row = document.createElement('div');
-            row.className = 'tl-thinking';
-            row.dataset.start = String(Date.now());
-            row.innerHTML =
+        tlFinishThinking();  // 上一段思考先收尾
+        var row = document.createElement('div');
+        row.className = 'tl-thinking';
+        row.dataset.start = String(Date.now());
+        row.innerHTML =
+            '<div class="tl-think-head">' +
                 '<span class="tl-think-dot"></span>' +
                 '<span class="tl-think-text"></span>' +
-                '<span class="tl-think-time">0s</span>';
-            tl.root.appendChild(row);
-        }
+                '<span class="tl-think-time">0s</span>' +
+            '</div>' +
+            '<pre class="tl-think-body" hidden></pre>';
+        tl.root.appendChild(row);
         row.querySelector('.tl-think-text').textContent = label || '正在思考下一步';
+        row.addEventListener('click', function (e) {
+            if (e.target && e.target.closest && e.target.closest('.tl-think-body')) return;
+            var body = row.querySelector('.tl-think-body');
+            if (body) body.hidden = !body.hidden;
+        });
+        tl.currentThinking = row;
         tl.currentText = null;
         tlEnsureTicker();
         if (autoScrollEnabled) scrollToBottom();
     }
 
-    function tlHideThinking() {
+    // 思考内容流式追加：末尾保留一段，避免 DOM 无限增长
+    function tlAppendThinking(delta, chars) {
+        if (!delta) return;
+        var tl = ensureAgentTimeline();
+        if (!tl || !tl.root) return;
+        var row = tl.currentThinking;
+        if (!row) { tlShowThinking('思考中'); row = tl.currentThinking; }
+        if (!row) return;
+        var body = row.querySelector('.tl-think-body');
+        if (!body) return;
+        body.textContent += delta;
+        if (body.textContent.length > 8000) {
+            body.textContent = body.textContent.slice(-6000);
+        }
+        if (!body.hidden) body.scrollTop = body.scrollHeight;
+        var total = chars || body.textContent.length;
+        var label = row.querySelector('.tl-think-text');
+        if (label) label.textContent = '思考中 · ' + total + ' 字';
+        var stage = document.getElementById('stage-text');
+        if (stage) stage.textContent = '思考中 · ' + total + ' 字';
+        if (autoScrollEnabled) scrollToBottom();
+    }
+    // 回答开始：思考行收成可点击展开的"思考完成"
+    function tlFinishThinking() {
         if (!agentTimeline) return;
-        var row = agentTimeline.root.querySelector('.tl-thinking');
-        if (row) row.remove();
+        var row = agentTimeline.currentThinking;
+        if (!row) return;
+        var body = row.querySelector('.tl-think-body');
+        var chars = body ? body.textContent.length : 0;
+        row.classList.add('done');
+        var label = row.querySelector('.tl-think-text');
+        if (label) label.textContent = chars ? ('思考完成 · ' + chars + ' 字') : '思考完成';
+        if (body) body.hidden = true;
+        var time = row.querySelector('.tl-think-time');
+        if (time) time.textContent = '';
+        agentTimeline.currentThinking = null;
+    }
+
+    function tlHideThinking() {
+        tlFinishThinking();
     }
 
     function ensureAgentTimeline() {
@@ -2033,7 +2291,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 form.dispatchEvent(new Event('submit'));
             }
         });
-        agentTimeline = { msgDiv: div, root: root, currentText: null, tools: {} };
+        agentTimeline = { msgDiv: div, root: root, currentText: null, currentThinking: null, tools: {} };
         tlEnsureTicker();
         // 自动升级场景：快速问答已经开了一个气泡（装着意图/检索步骤行），
         // 把它的步骤行搬进时间线，避免留下一个空气泡；已有正文则保留原气泡。
@@ -2099,6 +2357,154 @@ document.addEventListener('DOMContentLoaded', function () {
         }, 120);
     }
 
+    // 工具结果定型渲染（1A）：实时卡与历史轨迹共用同一份服务端 render 结构。
+    // 只认 type + 约定字段，不再各自猜 JSON；未知类型退化为纯文本。
+    function renderToolRenderInto(box, render) {
+        box.textContent = '';
+        if (!render || !render.type) return;
+        var type = render.type;
+        if (type === 'error') {
+            var err = document.createElement('div');
+            err.className = 'tl-render-note tl-render-error';
+            err.textContent = render.text || render.title || '执行失败';
+            box.appendChild(err);
+            return;
+        }
+        if (render.title) {
+            var titleEl = document.createElement('div');
+            titleEl.className = 'tl-render-title';
+            titleEl.textContent = render.title;
+            box.appendChild(titleEl);
+        }
+        var metaBits = [];
+        if (render.exit_code != null) metaBits.push('退出码 ' + render.exit_code);
+        if (render.meta) metaBits.push(String(render.meta));
+        if (metaBits.length) {
+            var metaEl = document.createElement('div');
+            metaEl.className = 'tl-render-meta';
+            metaEl.textContent = metaBits.join(' · ');
+            box.appendChild(metaEl);
+        }
+        // 阅读锚点（2C）：文献类结果在右侧打开，聊天不跳走
+        if (type === 'document' && render.document_id) {
+            var readBtn = document.createElement('button');
+            readBtn.type = 'button';
+            readBtn.className = 'tl-render-read';
+            readBtn.textContent = '在右侧阅读';
+            readBtn.addEventListener('click', function () {
+                openReading({
+                    title: render.title,
+                    document_id: render.document_id,
+                    url: render.url || ''
+                });
+            });
+            box.appendChild(readBtn);
+        }
+        if (type === 'artifact' && render.artifact_url) {
+            var artBtn = document.createElement('button');
+            artBtn.type = 'button';
+            artBtn.className = 'tl-render-read';
+            artBtn.textContent = '打开产物';
+            artBtn.addEventListener('click', function () {
+                openArtifactViewer(render.artifact_url, render.title || '产物');
+            });
+            box.appendChild(artBtn);
+        }
+        if (type === 'list' || type === 'artifact') {
+            var list = document.createElement('div');
+            list.className = 'tl-render-list';
+            (render.items || []).forEach(function (item) {
+                var rowEl = document.createElement(item.document_id || item.url ? 'a' : 'div');
+                rowEl.className = 'tl-render-item';
+                if (item.document_id) {
+                    rowEl.href = '#';
+                    rowEl.className += ' tl-render-item-read';
+                    rowEl.addEventListener('click', function (e) {
+                        e.preventDefault();
+                        openReading({
+                            title: item.title,
+                            document_id: item.document_id,
+                            url: item.url || ''
+                        });
+                    });
+                } else if (item.url) {
+                    rowEl.href = item.url;
+                    rowEl.target = '_blank';
+                    rowEl.rel = 'noopener noreferrer';
+                }
+                var head = document.createElement('div');
+                head.className = 'tl-render-item-head';
+                var nameEl = document.createElement('span');
+                nameEl.className = 'tl-render-item-title';
+                nameEl.textContent = item.title || '';
+                head.appendChild(nameEl);
+                if (item.badge) {
+                    var badgeEl = document.createElement('span');
+                    badgeEl.className = 'tl-render-badge';
+                    badgeEl.textContent = item.badge;
+                    head.appendChild(badgeEl);
+                }
+                if (item.meta) {
+                    var itemMetaEl = document.createElement('span');
+                    itemMetaEl.className = 'tl-render-item-meta';
+                    itemMetaEl.textContent = item.meta;
+                    head.appendChild(itemMetaEl);
+                }
+                rowEl.appendChild(head);
+                if (item.detail) {
+                    var detailEl = document.createElement('div');
+                    detailEl.className = 'tl-render-item-detail';
+                    detailEl.textContent = item.detail;
+                    rowEl.appendChild(detailEl);
+                }
+                list.appendChild(rowEl);
+            });
+            if (list.children.length) box.appendChild(list);
+            if (render.empty) {
+                var emptyEl = document.createElement('div');
+                emptyEl.className = 'tl-render-note';
+                emptyEl.textContent = render.empty;
+                box.appendChild(emptyEl);
+            }
+        } else if (render.terminal) {
+            var term = document.createElement('pre');
+            term.className = 'tl-term';
+            term.textContent = render.terminal;
+            box.appendChild(term);
+            requestAnimationFrame(function () { term.scrollTop = term.scrollHeight; });
+        } else if (render.text) {
+            var textEl = document.createElement('pre');
+            textEl.className = 'tl-render-text';
+            textEl.textContent = render.text;
+            box.appendChild(textEl);
+        }
+        if (render.url) {
+            var linkEl = document.createElement('a');
+            linkEl.className = 'tl-render-link';
+            linkEl.href = render.url;
+            linkEl.target = '_blank';
+            linkEl.rel = 'noopener noreferrer';
+            linkEl.textContent = render.url;
+            box.appendChild(linkEl);
+        }
+        if (render.note) {
+            var noteEl = document.createElement('div');
+            noteEl.className = 'tl-render-note';
+            noteEl.textContent = render.note;
+            box.appendChild(noteEl);
+        }
+        (render.artifacts || []).forEach(function (art) {
+            if (!art || !art.url) return;
+            var artEl = document.createElement('a');
+            artEl.className = 'tl-render-artifact';
+            artEl.href = art.url;
+            artEl.target = '_blank';
+            artEl.rel = 'noopener noreferrer';
+            artEl.textContent = art.filename || '产物';
+            box.appendChild(artEl);
+        });
+    }
+
     // 工具卡：一行高，展开看结果摘要；confirm/ask 交互行原地带按钮
     function tlRenderToolCard(info) {
         var meta = info.meta || {};
@@ -2140,8 +2546,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 '<div class="tl-body"></div>';
             tl.root.appendChild(row);
             tl.tools[stepKey] = row;
-            row.dataset.start = String(Date.now());
-            tlHideThinking();
+            // 计时起点用服务端步骤开始时间：首帧晚到也显示真实已耗时
+            row.dataset.start = String(meta.started_at || Date.now());
+            tlFinishThinking();
             // 工具之后模型再说话 = 新段落
             tl.currentText = null;
         }
@@ -2153,6 +2560,14 @@ document.addEventListener('DOMContentLoaded', function () {
         row.querySelector('.tl-name').textContent = isAsk
             ? '询问你'
             : (isConfirm ? '需要你确认' : tlToolLabel(meta.tool));
+        if ((isAsk || isConfirm) && status === 'running') {
+            // 等待用户操作时：卡片滚到视野中间、底部状态条明示、输入框上方弹操作条
+            try { row.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
+            setStageStatus(isConfirm ? '需要你确认执行' : '请选择下一步', true);
+            showConfirmBanner(isConfirm ? 'confirm' : 'ask', info);
+        } else if (isAsk || isConfirm) {
+            hideConfirmBanner();
+        }
         var args = String(isAsk || isConfirm ? (info.detail || '') : (meta.args_summary || '')).trim();
         row.querySelector('.tl-args').textContent = args;
         var metaBits = [];
@@ -2172,24 +2587,91 @@ document.addEventListener('DOMContentLoaded', function () {
 
         var body = row.querySelector('.tl-body');
         var preview = String(meta.result_preview || '').trim();
+        var outputTail = String(meta.output_tail || '');
+        var childList = meta.children || [];
+        var render = meta.render || null;
+        // 终端区每次整块重建：先记住用户是否在跟底部、滚到了哪，
+        // 重建后原位恢复，避免"用户往上翻历史输出，下一帧被拽回底部"。
+        var oldTerm = body.querySelector('.tl-term');
+        var termFollow = oldTerm ? oldTerm.dataset.follow !== '0' : true;
+        var termScroll = oldTerm ? oldTerm.scrollTop : 0;
         body.textContent = '';
         body.className = 'tl-body';
-        if (preview) {
-            var pre = document.createElement('pre');
-            pre.className = 'tl-preview';
-            pre.textContent = preview;
-            body.appendChild(pre);
-        } else if (!isAsk && !isConfirm) {
-            if (status === 'running' && progressText) {
-                // 展开后看到当前阶段，而不是一句干等
-                var prog = document.createElement('div');
-                prog.className = 'tl-progress';
-                prog.textContent = progressText;
-                body.appendChild(prog);
-            } else {
-                body.className = 'tl-body tl-body-empty';
-                body.textContent = status === 'running' ? '正在执行…' : '这一步没有输出摘要';
+        if (render) {
+            // 服务端定型（1A）：按 render.type 套模板，不再自己猜 JSON
+            renderToolRenderInto(body, render);
+        } else {
+            // 旧消息/执行中：沿用文本摘要 + 实时终端回退路径
+            if (preview) {
+                var previewText = preview;
+                if (outputTail.trim()) {
+                    var firstBreak = preview.indexOf('\n');
+                    previewText = firstBreak >= 0 ? preview.slice(0, firstBreak) : preview;
+                }
+                var pre = document.createElement('pre');
+                pre.className = 'tl-preview';
+                pre.textContent = previewText;
+                body.appendChild(pre);
             }
+            if (outputTail.trim()) {
+                var term = document.createElement('pre');
+                term.className = 'tl-term';
+                term.textContent = outputTail;
+                term.dataset.follow = termFollow ? '1' : '0';
+                body.appendChild(term);
+                term.addEventListener('scroll', function () {
+                    var nearBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 24;
+                    term.dataset.follow = nearBottom ? '1' : '0';
+                });
+                if (termFollow) {
+                    requestAnimationFrame(function () {
+                        term.scrollTop = term.scrollHeight;
+                    });
+                } else {
+                    term.scrollTop = termScroll;
+                }
+            } else if (!preview && !childList.length && !isAsk && !isConfirm) {
+                if (status === 'running' && progressText) {
+                    // 展开后看到当前阶段，而不是一句干等
+                    var prog = document.createElement('div');
+                    prog.className = 'tl-progress';
+                    prog.textContent = progressText;
+                    body.appendChild(prog);
+                } else {
+                    body.className = 'tl-body tl-body-empty';
+                    body.textContent = status === 'running' ? '正在执行…' : '这一步没有输出摘要';
+                }
+            }
+        }
+        // 子智能体：父卡里按子任务逐行显示状态/当前工具/步数
+        if (childList.length) {
+            var childBox = document.createElement('div');
+            childBox.className = 'tl-children';
+            childList.forEach(function (child) {
+                var childRow = document.createElement('div');
+                childRow.className = 'tl-child ' + (
+                    child.status === 'ok'
+                        ? 'ok'
+                        : (child.status === 'failed' ? 'failed' : 'running')
+                );
+                var dot = document.createElement('span');
+                dot.className = 'tl-child-dot';
+                var nameEl = document.createElement('span');
+                nameEl.className = 'tl-child-title';
+                nameEl.textContent = child.title || '子任务';
+                var metaEl = document.createElement('span');
+                metaEl.className = 'tl-child-meta';
+                var bits = [];
+                if (child.tool) bits.push(tlToolLabel(child.tool));
+                if (child.steps) bits.push(child.steps + ' 步');
+                if (child.ms) bits.push(tlFormatMs(child.ms));
+                metaEl.textContent = bits.join(' · ');
+                childRow.appendChild(dot);
+                childRow.appendChild(nameEl);
+                childRow.appendChild(metaEl);
+                childBox.appendChild(childRow);
+            });
+            body.appendChild(childBox);
         }
         // 交互行：默认展开并挂按钮；状态收尾时移除按钮（与旧轨迹一致）
         if (isConfirm) {
@@ -2217,7 +2699,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // 收尾：所有文字块做一次完整 Markdown/公式/高亮渲染，引用角标再挂上
     function tlFinalize(citations) {
         if (!agentTimeline) return;
-        tlHideThinking();
+        tlFinishThinking();
         tlStopTicker();
         if (tlRenderTimer) {
             clearTimeout(tlRenderTimer);
@@ -2741,6 +3223,7 @@ document.addEventListener('DOMContentLoaded', function () {
         assistant = null;   // 复用外层共享变量（renderTraceStep 也要读）
         agentTimeline = null;  // 新一轮重新开始时间线
         var answerText = '';
+        hideConfirmBanner();
         // 新问题开始：隐藏上一轮的上下文徽章与明细，等 [RUN] 带新值
         var _ctxRow = document.getElementById('chat-ctx-row');
         if (_ctxRow) _ctxRow.hidden = true;
@@ -2900,6 +3383,15 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (pendingRun.context_tokens) {
                         ctxLines.push('上下文估算：≈' + Math.round(pendingRun.context_tokens) + ' token');
                     }
+                    if (pendingRun.system_prompt_tokens) {
+                        ctxLines.push('系统提示：≈' + Math.round(pendingRun.system_prompt_tokens) + ' token');
+                    }
+                    if (pendingRun.tool_schema_tokens) {
+                        ctxLines.push('工具定义：≈' + Math.round(pendingRun.tool_schema_tokens) + ' token（随请求另发）');
+                    }
+                    if (pendingRun.history_tokens) {
+                        ctxLines.push('历史与检索：≈' + Math.round(pendingRun.history_tokens) + ' token');
+                    }
                     if (pendingRun.rounds) ctxLines.push('工具轮数：' + pendingRun.rounds);
                     if (pendingRun.prompt_tokens || pendingRun.completion_tokens) {
                         ctxLines.push('本轮用量：输入 ' + (pendingRun.prompt_tokens || 0)
@@ -2963,6 +3455,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (!isNaN(_seq)) lastEventSeq = _seq;
                 }
                 if (event.data === '[DONE]') {
+                    tlFinishThinking();
                     // 取消尚未执行的节流渲染，避免收尾后又被旧内容覆盖
                     cancelStreamRender();
                     if (agentTimeline) {
@@ -3150,10 +3643,21 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
                 if (event.data.startsWith('[STATUS]')) {
                     // 保留服务端心跳，避免首字节超时；同时把文字刷进当前
-                    // 进行中那一行与底部状态条——长等待期用户就是靠它知道还在干活。
+                    // 进行中那一行、底部状态条与时间线——长等待期用户就是靠它知道还在干活。
                     var statusText = event.data.substring(8).trim();
                     updateActiveTraceDetail(statusText);
                     if (statusText) setStageStatus(statusText, true);
+                    if (statusText.indexOf('思考中') >= 0) tlShowThinking(statusText);
+                    return;
+                }
+                if (event.data.startsWith('[THINK]')) {
+                    var thinkPayload = null;
+                    try {
+                        thinkPayload = JSON.parse(event.data.slice('[THINK]'.length).trim());
+                    } catch (_) { thinkPayload = null; }
+                    if (thinkPayload && thinkPayload.delta) {
+                        tlAppendThinking(thinkPayload.delta, thinkPayload.chars);
+                    }
                     return;
                 }
                 if (event.data.startsWith('[SUGGEST]')) {
@@ -3174,6 +3678,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 } catch (_) {
                     token = event.data; // 兜底：解码失败则按原文使用
                 }
+                tlHideThinking();
                 answerText += token;
                 // 智能体：写进时间线的当前文字块（工具卡之后另起一段）
                 if (agentTimeline || chatMode === 'agent') {
@@ -3358,6 +3863,10 @@ document.addEventListener('DOMContentLoaded', function () {
     // HTMX 加载会话消息后重新渲染并同步状态
     document.body.addEventListener('htmx:afterSwap', function (e) {
         if (e.detail.target.id === 'messages') {
+            // 节点已被替换：重新绑定，否则后续流式渲染/追加都会写进旧节点（界面看着空白）
+            messages = document.getElementById('messages');
+            assistant = null;
+            agentTimeline = null;
             renderHistory();
             var id = new URLSearchParams(window.location.search).get('conversation_id');
             if (id) {

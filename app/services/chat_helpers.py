@@ -331,6 +331,9 @@ async def _finalize_qa_run(
         # 上下文明细（输入框下方徽章展开面板用）
         "context_tokens": fields.get("context_tokens"),
         "rounds": fields.get("rounds"),
+        "system_prompt_tokens": fields.get("system_prompt_tokens"),
+        "tool_schema_tokens": fields.get("tool_schema_tokens"),
+        "history_tokens": fields.get("history_tokens"),
         "prompt_tokens": fields.get("prompt_tokens"),
         "completion_tokens": fields.get("completion_tokens"),
     }
@@ -428,13 +431,29 @@ def _sse_research_event(payload: dict[str, Any]) -> str:
     return f"data: [RESEARCH] {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _slim_trace_for_storage(payload: dict[str, Any]) -> dict[str, Any]:
+    """落库用瘦身：实时输出每帧都带尾部，历史只需保留最后一段。
+
+    SSE 帧仍用原始 payload（实时刷新要完整），只把写进消息 meta 的副本截短，
+    避免一条长任务消息的 trace 被几十帧输出撑大。
+    """
+    meta = payload.get("meta")
+    if not isinstance(meta, dict) or not meta.get("output_tail"):
+        return payload
+    slim = dict(payload)
+    slim_meta = dict(meta)
+    slim_meta["output_tail"] = str(meta.get("output_tail") or "")[-800:]
+    slim["meta"] = slim_meta
+    return slim
+
+
 def _trace_event(
     trace: list[dict[str, Any]], payload: dict[str, Any], enabled: bool
 ) -> str | None:
     """统一链路事件：记录并返回 SSE 帧；未启用 trace 时不发（兼容旧前端）。"""
     if not enabled:
         return None
-    trace.append(payload)
+    trace.append(_slim_trace_for_storage(payload))
     return f"data: [TRACE] {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 

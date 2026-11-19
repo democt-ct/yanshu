@@ -16,7 +16,16 @@ _ACTION_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# 用户贴了链接：读网页是只读小动作，走轻工具通道（fetch_web_page），
+# 不要让快速问答只看链接文字瞎猜。
+_URL_PATTERN = re.compile(r"https?://[^\s，。；、）)】]+", re.IGNORECASE)
+
 
 def needs_quick_tools(query: str) -> bool:
     """问题是否属于「轻工具动作类」（导出/笔记/精读/列文献）。"""
     return bool(_ACTION_PATTERNS.search(query or ""))
+
+
+def query_has_url(query: str) -> bool:
+    """问题里是否带 http(s) 链接（贴链接总结/读网页）。"""
+    return bool(_URL_PATTERN.search(query or ""))

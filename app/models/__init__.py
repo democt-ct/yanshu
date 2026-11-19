@@ -1,6 +1,7 @@
 """模型包。"""
 
 from app.models.app_setting import AppSetting
+from app.models.artifact import Artifact
 from app.models.blackboard import BlackboardEntry
 from app.models.bookmark import PaperBookmark
 from app.models.chat_profile import ChatProfile
@@ -27,6 +28,7 @@ from app.models.workflow import WorkflowRun, WorkflowStep
 
 __all__ = [
     "AppSetting",
+    "Artifact",
     "BlackboardEntry",
     "ChatProfile",
     "Conversation",

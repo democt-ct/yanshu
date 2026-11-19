@@ -560,6 +560,44 @@ list_documents / read_document / run_code / save_note）；失败矩阵与预算
 - **停止**：停止信号在同一进程内同时置位本地 asyncio.Event 与 Redis 标记
   （此前 Redis 模式只写 Redis，Agent 侧同步 `is_set()` 永远读不到，停止按钮
   实际无效）；SSE 收尾统一 `unregister`，不再泄漏内存事件。
+- **同轮并行**：一轮里模型给出多个 tool_call 时，`asyncio.gather` 并发执行；
+  每个工具用独立 `AsyncSession`（共享会话并发会报 provisioning 错误），结果
+  仍按调用顺序回喂。
+- **命令输出流式**（2026-11-19）：`run_code`/`run_shell` 优先调沙箱
+  `/execute/stream`、`/shell/stream`（NDJSON：stdout/stderr 增量 + 结束帧），
+  工具层边收边回调 `ToolContext.output`；`agent_loop` 写入步骤
+  `output_tail`（0.4s 节流、尾部 2k 字），聊天 SSE 的 `meta.output_tail` 供
+  前端工具卡渲染终端区。老沙箱 404 时自动退回一次性接口并在结束时补推输出。
+- **子智能体**（2026-11-19）：`spawn_subagent` 工具派出只读子任务；每个子智能体
+  独立数据库会话、独立轮次/时间/Token 预算（8 轮/90s/40k，全任务合计 150k），
+  同轮多次调用并行。子智能体工具集不含写库、沙箱执行与 `spawn_subagent`
+  （不可递归），避免并发写冲突与绕过用户确认；父卡通过 `step.children` 展示
+  子任务状态。
+- **工具结果定型**（2026-11-19，1A）：`services/tool_render.py` 把工具返回值压成
+  `{type, title, items/text/terminal, meta, note}` 结构，8 个家族覆盖全部白名单
+  工具与子智能体；步骤带 `step.render`，聊天 SSE 透传 `meta.render`，历史轨迹
+  （`_compact_trace_steps` 取每步最后一条终态帧）用 `data-tool-render` 交给同一
+  个前端渲染函数，实时与历史展示一致；无 render 的旧消息走文本回退路径。
+- **快速问答提速与长度**（2026-11-19，1B）：`ModePreset.reasoning_effort` 决定
+  生成档位（chat/chat_tools = low，最低可用档；缺省回落 `RAG_REASONING_EFFORT`）；
+  实测 MiniMax 拒绝 none（requires adaptive thinking），因此不强行关思考。
+  意图分类请求同样用 low，网关 400/404/422 时去参重试。生成端按
+  `dialogue_act` + 分析器 `answer_depth` 注入长度规则（寒暄一两句、other 简短、
+  领域问题 brief/normal/detailed）。
+- **轻工具入口**（2026-11-19，1C）：含 URL 或纯图片附件的请求绕过"未绑定文献需
+  澄清"，直接走 chat_tools 预设（`fetch_web_page` / `analyze_image` 在白名单内）。
+- **产物登记**（2026-11-19，2A）：`artifacts` 表记录用户/会话/消息/请求与文件路径；
+  `run_code`/`run_shell` 落盘时登记，助手消息落库后按 `request_id` 回填 `message_id`；
+  `list_artifacts` 默认本会话、`scope=all` 跨会话；删会话按登记表清理文件。
+- **持久工作区与后台命令**（2026-11-19，2B）：`run_code`/`run_shell` 带
+  `workspace=<user>/<conversation>` 走沙箱持久卷；`run_shell(background=true)` +
+  `job_status(job_id, wait_s)` 支持长命令异步执行与结果回收。
+- **右侧阅读**（2026-11-19，2C）：右栏三格（参考资料/产物/阅读），阅读态加宽且
+  可拖动；工具轨迹带 document_id/产物锚点，点击复用 `/documents/{id}/chunks`
+  在右侧打开正文，聊天不跳转。
+- **执行路由**（2026-11-19，2D）：意图模型输出 `route`
+  （rag/quick_tools/suggest_agent/full_document），聊天编排据此选择问答流水线、
+  轻工具或升级建议；无 LLM 时规则层用 quick_intent 正则兜底。
 
 ---
 
@@ -824,7 +862,15 @@ embedding 指向本地时，rerank 精排需独立配置 `RAG_RERANK_*` 指回�
 - 隔离：容器 `read_only` + tmpfs 工作区（64MB）、`mem_limit 512m`、`cpus 0.5`、
   `pids_limit 64`；子进程另有 RLIMIT_AS(1GB)/RLIMIT_CPU/RLIMIT_FSIZE 二道闸
   （RLIMIT_AS 限制虚拟地址空间，不能压到 400MB —— numpy 导入会被误伤卡死）；
-- 执行：每次一个独立工作目录，新进程组，超时 kill 全组；执行完即删；
+- 执行：每次一个独立工作目录，新进程组，超时 kill 全组；
+- 持久工作区（2B）：沙箱挂 `sandbox_workspace:/workspace`，按
+  `<user_id>/<conversation_id>` 保留文件（跨轮次可打开旧文件增量修改）；
+  只回收本次运行改动的文件；超过 `SANDBOX_WORKSPACE_RETENTION_DAYS`（默认 7 天）
+  的文件在启动时与每 6 小时清理一次，活跃会话不受影响；
+- 流式：`/execute/stream`、`/shell/stream` 以 NDJSON 逐帧下发 stdout/stderr，
+  最后发结束帧（退出码/耗时/产物）；限额、超时杀组与产物规则和一次性接口一致；
+- 后台命令（2B）：`/shell/background` 立即返回 job_id（进程写日志文件），
+  `/jobs/{id}` 查状态/输出/产物，`DELETE /jobs/{id}` 取消；任务日志保留 1 天；
 - 输出：stdout/stderr 各截 32KB；产物 ≤5 个、单个 ≤2MB、扩展名白名单；
 - 产物：app 收到 base64 后落盘 `uploads/sandbox/<user_id>/<run_id>/`，
   经 `/agent/artifacts/{user_id}/{run_id}/{filename}` 仅本人可访问；

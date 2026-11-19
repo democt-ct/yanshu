@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=49">
+    <link rel="stylesheet" href="/static/css/chat.css?v=61">
 
 {% endblock %}
 
@@ -108,6 +108,11 @@
 
             <!-- 输入区域（固定在底部） -->
             <div class="chat-input-area">
+                <!-- 确认/询问操作条：等待用户操作时固定在输入框上方，避免在时间线里找不到 -->
+                <div class="chat-confirm-banner" id="chat-confirm-banner" hidden>
+                    <div class="chat-confirm-text" id="chat-confirm-text"></div>
+                    <div class="chat-confirm-actions" id="chat-confirm-actions"></div>
+                </div>
                 <input type="file" id="file-input" accept=".pdf,.docx,.txt" style="display:none">
                 <!-- 输入框上方唯一一行：模式胶囊在左、附加文档按钮在右 -->
                 <div class="chat-input-toolbar">
@@ -185,10 +190,12 @@
 
         <!-- 右侧参考资料栏 -->
         <aside class="chat-rightbar" id="chat-rightbar">
+            <div class="rightbar-resizer" id="rightbar-resizer" title="拖动调整宽度"></div>
             <div class="rightbar-header">
                 <div class="rightbar-tabs" role="tablist">
                     <button type="button" class="rightbar-tab active" data-tab="docs" role="tab">参考资料</button>
                     <button type="button" class="rightbar-tab" data-tab="artifacts" role="tab">产物</button>
+                    <button type="button" class="rightbar-tab" data-tab="reading" role="tab">阅读</button>
                 </div>
                 <button type="button" class="rightbar-toggle-btn" id="chat-rightbar-toggle"
                         title="收起资料栏" aria-label="收起资料栏">
@@ -210,6 +217,20 @@
                         <div class="rightbar-empty-title">暂无产物</div>
                         <div class="rightbar-empty-hint">智能体生成的 PPT/图表等文件会出现在这里，点击聊天里的产物卡即可查看。</div>
                     </div>
+                </div>
+            </div>
+            <div class="rightbar-content" id="rightbar-pane-reading" hidden>
+                <div class="rightbar-empty" id="reading-empty">
+                    <div class="rightbar-empty-icon"><i class="bi bi-book"></i></div>
+                    <div class="rightbar-empty-title">还没有打开阅读内容</div>
+                    <div class="rightbar-empty-hint">点工具轨迹里的文献/网页步骤，或参考资料条目，正文会在这里打开，聊天不跳走。</div>
+                </div>
+                <div class="reading-viewer" id="reading-viewer" hidden>
+                    <div class="reading-head">
+                        <div class="reading-title" id="reading-title"></div>
+                        <a class="reading-link" id="reading-link" target="_blank" rel="noopener noreferrer" hidden>原文</a>
+                    </div>
+                    <div class="reading-body" id="reading-body"></div>
                 </div>
             </div>
         </aside>
@@ -236,5 +257,5 @@
 
 {% block extra_js %}
 <script>window.__MODE_PRESETS = {{ mode_presets | tojson }};</script>
-<script src="/static/js/chat.js?v=115"></script>
+<script src="/static/js/chat.js?v=125"></script>
 {% endblock %}

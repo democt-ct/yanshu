@@ -344,9 +344,9 @@ class Settings(BaseSettings):
     # 在快速问答里直接做掉，不切模式、不弹确认
     quick_tools_enabled: bool = Field(default=True, alias="QUICK_TOOLS_ENABLED")
     # 重型工具（run_code）执行前用户确认的超时秒数：超时按拒绝处理（PLAN-PPT 批次2）
-    agent_confirm_timeout_s: float = Field(default=120.0, alias="AGENT_CONFIRM_TIMEOUT_S")
+    agent_confirm_timeout_s: float = Field(default=600.0, alias="AGENT_CONFIRM_TIMEOUT_S")
     # ask_user 等待用户选择的超时秒数：超时回喂"用户未响应"，模型自行继续（回路批次4）
-    agent_ask_timeout_s: float = Field(default=180.0, alias="AGENT_ASK_TIMEOUT_S")
+    agent_ask_timeout_s: float = Field(default=600.0, alias="AGENT_ASK_TIMEOUT_S")
     # 每用户每日问答额度（滑动 24h 窗口）；0 = 不限制；管理员豁免
     user_daily_chat_limit: int = Field(default=200, alias="USER_DAILY_CHAT_LIMIT")
     # 登录页「一键体验（测试号）」按钮：开启后登录页出现一键登录，仅映射

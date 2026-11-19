@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.database import Base
 
 # 导入所有模型，确保 Alembic 能检测到表结构变更
+from app.models.artifact import Artifact  # noqa: F401
 from app.models.base import BaseModel  # noqa: F401
 from app.models.blackboard import BlackboardEntry  # noqa: F401
 from app.models.bookmark import PaperBookmark  # noqa: F401

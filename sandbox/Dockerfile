@@ -11,6 +11,8 @@ RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ --trus
 
 # 非 root 运行；图表统一无头后端；缓存目录指向可写 tmpfs（只读 rootfs）
 RUN useradd --create-home --shell /usr/sbin/nologin sandbox
+# 持久工作区目录：命名卷首次挂载会继承镜像目录的属主，保证非 root 可写（2B）
+RUN mkdir -p /workspace && chown -R sandbox:sandbox /workspace
 ENV MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1 \
     MPLCONFIGDIR=/tmp/sandbox/.mpl XDG_CACHE_HOME=/tmp/sandbox/.cache
 USER sandbox

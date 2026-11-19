@@ -946,3 +946,109 @@ def test_quoted_entity_checked_against_original_query_too():
     assert plan.needs_clarification is False
     assert plan.use_full_document is False
     assert plan.use_local_docs is True
+
+
+@pytest.mark.asyncio
+async def test_classification_turns_off_thinking_and_retries_without_it():
+    """1B2：分类请求最低思考档位；网关不支持（400）时去掉参数重试。"""
+    calls: list[dict] = []
+
+    class _Resp:
+        def __init__(self, status: int, content: str = "") -> None:
+            self.status_code = status
+            self._content = content
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": self._content}}]}
+
+    class _Client:
+        async def post(self, *args, **kwargs):
+            calls.append(kwargs.get("json") or {})
+            if len(calls) == 1:
+                return _Resp(400)
+            return _Resp(
+                200,
+                '{"category":"knowledge","mode":"default","need_web":false,'
+                '"confidence":0.9}',
+            )
+
+    with (
+        patch("app.services.intent_service.settings.llm_api_key", "test-key"),
+        patch(
+            "app.services.intent_service.get_async_client",
+            return_value=_Client(),
+        ),
+        patch(
+            "app.services.cache_service.get_search_cache",
+            return_value=type(
+                "Cache",
+                (),
+                {"get_json": AsyncMock(return_value=None), "set_json": AsyncMock()},
+            )(),
+        ),
+    ):
+        decision = await classify_intent("某个冷门的灰区技术问题", include_web=True)
+
+    assert calls[0]["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in calls[1]
+    assert decision.category == "knowledge"
+
+
+def test_atomic_analysis_parses_route_and_signals():
+    """2D：意图模型输出的执行路由与依据要透传；非法值回落到 rag。"""
+    from app.services.intent_service import _parse_query_analysis
+
+    analysis = _parse_query_analysis(
+        {
+            "resolved_query": "对比三种方法",
+            "question_type": "comparison",
+            "route": "suggest_agent",
+            "route_signals": ["需要多轮精读与对比", "可能需要生成表格"],
+            "confidence": 0.9,
+        },
+        "对比三种方法",
+    )
+    assert analysis.route == "suggest_agent"
+    assert len(analysis.route_signals) == 2
+
+    bad = _parse_query_analysis(
+        {
+            "resolved_query": "x",
+            "question_type": "concept",
+            "route": "does-not-exist",
+            "confidence": 0.5,
+        },
+        "x",
+    )
+    assert bad.route == "rag"
+    assert bad.route_signals == ()
+
+
+def test_rule_analysis_falls_back_to_quick_tools_route():
+    """无 LLM 时规则层也要识别轻工具路由（正则兜底，2D）。"""
+    from app.services.intent_service import IntentDecision, _analysis_from_rule_decision
+
+    decision = IntentDecision("literature", "default", True, True, False, "文献检索意图")
+    analysis = _analysis_from_rule_decision(decision, "帮我导出这篇的 BibTeX")
+    assert analysis.route == "quick_tools"
+
+    plain = _analysis_from_rule_decision(
+        decision, "PCB 缺陷检测有哪些轻量化方法"
+    )
+    assert plain.route == "rag"
+
+
+def test_retrieval_plan_carries_route():
+    from app.services.intent_service import _build_retrieval_plan
+
+    analysis = _analysis(route="full_document", route_signals=("挂载文献",))
+    plan = _build_retrieval_plan(
+        analysis, include_web=True, document_ids=None, query_text="这篇的方法是什么"
+    )
+
+    assert plan.route == "full_document"
+    assert plan.route_signals == ("挂载文献",)

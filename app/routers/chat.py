@@ -101,7 +101,7 @@ from app.services.qa_run_service import (  # noqa: F401 —— record_qa_run 已
     count_local_items,
     record_qa_run,
 )
-from app.services.quick_intent import needs_quick_tools
+from app.services.quick_intent import needs_quick_tools, query_has_url
 from app.services.rag_service import (
     LLMStreamError,
     _retrieve_academic,
@@ -284,21 +284,29 @@ def _compact_trace_steps(meta: dict | None) -> list[dict]:
       摘要取 detail——刷新历史后与实时视图看到的轨迹保持一致。
     """
     trace = (meta or {}).get("trace") or []
-    steps: list[dict] = []
-    seen: set[str] = set()
+    # 同一步骤可能有多个终态帧（工具执行完先发一帧，回喂循环再补出定型
+    # render/结果条数）。历史取"最后一条终态帧"，否则会丢掉 1A 的定型数据。
+    latest: dict[str, dict] = {}
+    order: list[str] = []
     for frame in trace:
         if not isinstance(frame, dict):
             continue
         step_key = str(frame.get("step") or "")
         is_tool = step_key.startswith("tool:")
         is_qa_phase = step_key in _QA_TRACE_STEP_LABELS
-        if not (is_tool or is_qa_phase) or step_key in seen:
+        if not (is_tool or is_qa_phase):
             continue
         if frame.get("status") not in ("ok", "failed", "degraded"):
             continue
+        if step_key not in latest:
+            order.append(step_key)
+        latest[step_key] = frame
+
+    steps: list[dict] = []
+    for step_key in order:
+        frame = latest[step_key]
         info = frame.get("meta") or {}
-        seen.add(step_key)
-        if is_tool:
+        if step_key.startswith("tool:"):
             raw_tool = str(info.get("tool") or "")
             steps.append(
                 {
@@ -309,8 +317,12 @@ def _compact_trace_steps(meta: dict | None) -> list[dict]:
                     "ms": info.get("ms"),
                     "result_count": info.get("result_count"),
                     "ok": frame.get("status") != "failed",
-                    # 结果摘要（≤240 字）：历史轨迹每步点开可见，与执行中的工具卡一致
+                    # 结果摘要：历史轨迹每步点开可见，与执行中的工具卡一致
                     "preview": str(info.get("result_preview") or "")[:240],
+                    # 命令/代码输出尾部：历史回看时终端区仍有内容
+                    "output": str(info.get("output_tail") or "")[-800:],
+                    # 展示定型（1A）：历史与实时共用同一份结构
+                    "render": info.get("render") or None,
                 }
             )
         else:
@@ -529,6 +541,9 @@ async def _stream_answer_for_conversation(
     run_info: dict[str, Any] | None = None,
     intent_category: str | None = None,
     question_type: str | None = None,
+    reasoning_effort: str | None = None,
+    dialogue_act: str | None = None,
+    answer_depth: str | None = None,
     retrieval_notice: str | None = None,
     trace: list[dict[str, Any]] | None = None,
     pipeline_recorder: PipelineRecorder | None = None,
@@ -582,6 +597,9 @@ async def _stream_answer_for_conversation(
             validation_out=run_info,
             intent_category=intent_category,
             question_type=question_type,
+            reasoning_effort=reasoning_effort,
+            dialogue_act=dialogue_act,
+            answer_depth=answer_depth,
         ):
             if stop_signal and await stop_signal.check():
                 stopped_by_user = True
@@ -1196,6 +1214,7 @@ _ESCALATION_SIGNAL_LABELS = {
     "open_ended": "开放式问题",
     "cross_doc": "多文献串行任务",
     "self_eval_failed": "证据不足",
+    "intent_route": "任务需要多步规划",
 }
 
 
@@ -1740,11 +1759,22 @@ def _agent_tool_trace_payload(step: dict[str, Any]) -> dict[str, Any]:
             "result_count": step.get("result_count"),
             "ok": step.get("ok"),
             # 工具输出摘要（≤700 字）：工具卡展开时显示，历史/观测不依赖它
-            "result_preview": str(step.get("result_preview") or "")[:800],
+            "result_preview": str(step.get("result_preview") or "")[:20000],
             # 执行进度（工具内部上报的最新阶段）与序号：前端实时显示；
             # 序号参与去重，保证"只有进度变化"的帧也能送到前端。
             "progress": str(step.get("progress") or "")[:80],
             "progress_seq": int(step.get("progress_seq") or 0),
+            # 命令/代码实时输出尾部：工具卡终端区边跑边刷新；序号参与去重，
+            # 保证"只有输出变化"的帧也能送到前端。
+            "output_tail": str(step.get("output_tail") or "")[-2400:],
+            "output_seq": int(step.get("output_seq") or 0),
+            # 步骤开始时间（毫秒）：前端工具卡计时用（历史回看用 ms）
+            "started_at": step.get("started_at"),
+            # 子智能体进度（spawn_subagent）：父卡里按子任务行显示
+            "children": step.get("children") or [],
+            "nested_seq": int(step.get("nested_seq") or 0),
+            # 展示定型（1A）：实时卡与历史轨迹共用；前端按 render.type 套模板
+            "render": step.get("render"),
         },
     }
 
@@ -2080,12 +2110,14 @@ async def _agent_event_stream(
                 yield "data: [DONE]\n\n"
                 return
 
-        workflow_max_tokens = 8192
+        # 推理型模型会先烧掉大量 reasoning token：8192 常被思考吃光导致正文为空，
+        # 这里给足输出预算（未用到的 token 不计费）。
+        workflow_max_tokens = 32768
         if workflow is not None:
             local_system_prompt = f"{local_system_prompt}\n\n{workflow.prompt}"
             if workflow.tool_names:
                 preset_tools = [t for t in preset_tools if t in workflow.tool_names]
-            workflow_max_tokens = 16384
+            workflow_max_tokens = 32768
             # 精读卡：服务端一次定位目标文献，避免模型反复查找
             if workflow.key == "deep_read_card":
                 prepared = None
@@ -2122,6 +2154,15 @@ async def _agent_event_stream(
                     # 进度序号：只变进度的帧也要推（否则前端看不到实时阶段）
                     + "|"
                     + str(step.get("progress_seq") or 0)
+                    # 输出序号：只变输出的帧也要推（命令边跑边出字）
+                    + "|"
+                    + str(step.get("output_seq") or 0)
+                    # 子任务进度序号：只变子任务状态的帧也要推
+                    + "|"
+                    + str(step.get("nested_seq") or 0)
+                    # 定型结构是否已生成：回喂后才补 render，这一帧必须放行
+                    + "|"
+                    + ("1" if step.get("render") else "0")
                 )
                 if seen_steps.get(step_idx) == step_sig:
                     continue
@@ -2148,12 +2189,34 @@ async def _agent_event_stream(
             if frame:
                 queue.put_nowait(frame)
 
+        # 收工具/降级解释（1D3）：循环检测、零结果熔断、预算见底时给用户一句
+        # 可见说明，避免"模型突然不检索了"看起来像卡住。
+        notice_count = {"n": 0}
+
+        async def on_notice(text: str) -> None:
+            notice_count["n"] += 1
+            frame = _trace_event(
+                trace,
+                {
+                    "phase": "agent",
+                    "step": f"notice:{notice_count['n']}",
+                    "status": "ok",
+                    "detail": str(text or ""),
+                    "meta": {"kind": "notice"},
+                },
+                trace_enabled,
+            )
+            if frame:
+                queue.put_nowait(frame)
+
         # 确认机制（PLAN-PPT 批次2）：run_code 执行前等用户批准；等待时长计入
         # pause_tracker 从 180s 预算中扣除（用户思考不烧执行预算）
         pause_tracker = {"total": 0.0}
         confirm_service = get_confirm_signal_service()
         reply_service = get_user_reply_service()
         ask_count = {"n": 0}
+        # 等待用户确认/选择期间，心跳文案要改口（否则看起来像模型在思考）
+        waiting_user = {"flag": False, "label": ""}
 
         async def ask_user_hook(arguments: dict[str, Any], step: dict[str, Any]) -> dict[str, Any]:
             """ask_user 交互（回路批次4）：弹选项等用户选；等待不烧预算。"""
@@ -2183,9 +2246,14 @@ async def _agent_event_stream(
             if frame:
                 queue.put_nowait(frame)
             t0 = time.perf_counter()
-            answer = await reply_service.wait(
-                ask_key, timeout_s=settings.agent_ask_timeout_s
-            )
+            waiting_user["flag"] = True
+            waiting_user["label"] = "等待你选择…"
+            try:
+                answer = await reply_service.wait(
+                    ask_key, timeout_s=settings.agent_ask_timeout_s
+                )
+            finally:
+                waiting_user["flag"] = False
             paused = time.perf_counter() - t0
             pause_tracker["total"] += paused
             if answer is None:
@@ -2282,9 +2350,14 @@ async def _agent_event_stream(
             if frame:
                 queue.put_nowait(frame)
             t0 = time.perf_counter()
-            allowed = await confirm_service.wait(
-                confirm_key, timeout_s=settings.agent_confirm_timeout_s
-            )
+            waiting_user["flag"] = True
+            waiting_user["label"] = f"等待你确认执行{kind}…"
+            try:
+                allowed = await confirm_service.wait(
+                    confirm_key, timeout_s=settings.agent_confirm_timeout_s
+                )
+            finally:
+                waiting_user["flag"] = False
             gate.set_run_code_decision(
                 decision_key, "allowed" if allowed else "denied"
             )
@@ -2315,12 +2388,22 @@ async def _agent_event_stream(
                 user_id=current_user.id,
                 research_direction=current_user.research_direction,
                 document_ids=list(document_ids) if document_ids else None,
+                # 产物登记（2A）：把本次 run_code/run_shell 产物挂到会话与请求
+                conversation_id=conversation_id,
+                request_id=effective_request_id,
             )
             # 最终回答实时流式下发（2026-11-15 修复"不是流式 SSE"）：
             # agent_loop 的流式 LLM 每收到一个 token 就推进队列，前端边收边渲染；
             # 这里记录已发出的文本，收尾时只补发后处理新增的尾部（如产物链接）。
             # 容器在 try 之外初始化：断线取消时也要能拿到已流出的内容。
             streamed_parts.clear()
+
+            async def _on_reasoning(delta: str, chars: int) -> None:
+                # 思考内容按增量流式下发（前端逐字追加），不再只给字数
+                payload = json.dumps(
+                    {"delta": delta, "chars": chars}, ensure_ascii=False
+                )
+                queue.put_nowait(f"data: [THINK] {payload}\n\n")
 
             async def _on_token(token: str) -> None:
                 # P0-4 观测：记录首字耗时（此前 Agent 路径 first_token_ms 永远为空）
@@ -2350,12 +2433,14 @@ async def _agent_event_stream(
                     total_token_budget=preset_token_budget,
                     on_step=on_step,
                     on_round=on_round,
+                    on_notice=on_notice,
                     before_tool=before_tool,
                     confirm_tools={"run_code", "run_shell"},
                     pause_tracker=pause_tracker,
                     artifact_verifier=_verify_agent_artifacts,
                     interactive_tools={"ask_user": ask_user_hook},
                     on_token=_on_token,
+                    on_reasoning=_on_reasoning,
                     result_out=partial_result,
                 )
             )
@@ -2380,7 +2465,11 @@ async def _agent_event_stream(
                     # 每 10s 发一条状态，前端不至于看起来像卡死。
                     idle = time.perf_counter() - _last_frame_at
                     if idle >= 10:
-                        yield f"data: [STATUS] 模型生成中…已等待 {int(idle)}s\n\n"
+                        if waiting_user["flag"]:
+                            heartbeat = waiting_user["label"] or "等待你的操作…"
+                        else:
+                            heartbeat = f"模型生成中…已等待 {int(idle)}s"
+                        yield f"data: [STATUS] {heartbeat}\n\n"
                         _last_frame_at = time.perf_counter()
                     continue
                 yield frame
@@ -2507,6 +2596,33 @@ async def _agent_event_stream(
         run_info["context_tokens"] = int(_ctx_tokens)
         if _rounds is not None:
             run_info["rounds"] = int(_rounds)
+        # 上下文明细：系统提示 / 工具定义 / 历史与检索（按字符/1.6 粗估 token）
+        try:
+            from app.services.agent_tools import TOOL_REGISTRY as _TOOL_REG
+
+            _visible = set(initial_tool_names) | set(ctx.dynamic_tools)
+            _tool_chars = sum(
+                len(
+                    json.dumps(
+                        {
+                            "name": _name,
+                            "description": _TOOL_REG[_name].description,
+                            "parameters": _TOOL_REG[_name].parameters,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                for _name in _visible
+                if _name in _TOOL_REG
+            )
+            _sys_tokens = int(len(local_system_prompt) / 1.6)
+            _tool_tokens = int(_tool_chars / 1.6)
+            run_info["system_prompt_tokens"] = _sys_tokens
+            run_info["tool_schema_tokens"] = _tool_tokens
+            # 消息上下文 = 系统提示 + 历史/检索（工具 schema 随请求另发，单独列）
+            run_info["history_tokens"] = max(0, int(_ctx_tokens) - _sys_tokens)
+        except Exception:
+            logger.warning("上下文明细计算失败", exc_info=True)
         if usage:
             _used = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
             run_info["context_note"] = (
@@ -2743,6 +2859,34 @@ async def _qa_event_stream(
             )
         except Exception:
             logger.warning("对话画像合并钩子失败", exc_info=True)
+
+
+_IMAGE_FILE_TYPES = frozenset({"png", "jpg", "jpeg", "gif", "webp", "bmp"})
+
+
+async def _attachments_are_images(
+    user_id: UUID, document_ids: list[UUID] | None
+) -> bool:
+    """本轮附件是否全是图片：图片走轻工具看图，不能当论文全文去解析。"""
+    if not document_ids:
+        return False
+    from app.models.document import Document
+
+    async with AsyncSessionLocal() as db:
+        rows = (
+            (
+                await db.execute(
+                    select(Document.file_type).where(
+                        Document.id.in_(document_ids),
+                        Document.user_id == user_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    types = {str(value or "").lower().lstrip(".") for value in rows if value}
+    return bool(types) and types <= _IMAGE_FILE_TYPES
 
 
 async def _qa_event_stream_inner(
@@ -2988,6 +3132,7 @@ async def _qa_event_stream_inner(
                     "use_wiki": plan.use_wiki,
                     "use_full_document": plan.use_full_document,
                     "use_general_web": plan.use_general_web,
+                    "route": getattr(plan, "route", "rag"),
                 },
             },
             trace_enabled,
@@ -3001,8 +3146,25 @@ async def _qa_event_stream_inner(
         if not needs_query_vectors:
             embed_task.cancel()
 
+        # 贴链接/发图片是明确的轻工具动作：不能因为"未绑定文献、需要全文"被
+        # 澄清分支拦下（1C2）。先判定，澄清分支跳过它们，后续直接进轻工具通道。
+        effective_document_ids = document_ids or conversation.document_ids or None
+        image_attachments = await _attachments_are_images(
+            current_user.id, effective_document_ids
+        )
+        url_in_query = query_has_url(query)
+        quick_tools_candidate = (
+            settings.quick_tools_enabled
+            and (
+                image_attachments
+                or url_in_query
+                or getattr(plan, "route", "rag") == "quick_tools"
+                or (needs_quick_tools(query) and not plan.use_full_document)
+            )
+        )
+
         # 策略层判定指代不明：先向用户澄清，不强行回答或空检索
-        if plan.needs_clarification:
+        if plan.needs_clarification and not quick_tools_candidate:
             embed_task.cancel()
             clarification_text = (
                 query_analysis.clarification_question
@@ -3167,19 +3329,17 @@ async def _qa_event_stream_inner(
         deep_reading_context: str | None = None
         doc_title: str | None = None
 
-        effective_document_ids = document_ids or conversation.document_ids or None
-
         # 快速问答的轻工具通道（2026-11-18 用户拍板）：动作类小需求
-        # （导出引用/存笔记/读全文/列文献）在快速问答里直接做掉，不切模式、
-        # 不弹确认；预算与轮次都很小，避免把秒级问答拖成工作模式。
-        if (
-            settings.quick_tools_enabled
-            and not plan.use_full_document
-            and needs_quick_tools(query)
-        ):
+        # （导出引用/存笔记/读全文/列文献/读链接/看图）在快速问答里直接做掉，
+        # 不切模式、不弹确认；预算与轮次都很小，避免把秒级问答拖成工作模式。
+        if quick_tools_candidate:
             embed_task.cancel()
             logger.info(
-                "quick tools branch user=%s query=%s", current_user.id, query[:60]
+                "quick tools branch user=%s query=%s url=%s image=%s",
+                current_user.id,
+                query[:60],
+                url_in_query,
+                image_attachments,
             )
             async for chunk in _agent_event_stream(
                 conversation_id=conversation_id,
@@ -3190,9 +3350,11 @@ async def _qa_event_stream_inner(
                 stop_signal=stop_signal,
                 recorder=recorder,
                 trace_enabled=trace_enabled,
-                intro_detail="快速处理中（轻工具：导出引用 / 笔记 / 全文 / 列表）",
+                intro_detail=(
+                    "快速处理中（轻工具：导出引用 / 笔记 / 全文 / 列表 / 读链接 / 看图）"
+                ),
                 preset=get_mode_preset("chat_tools"),
-                document_ids=document_ids,
+                document_ids=effective_document_ids,
             ):
                 yield chunk
             return
@@ -3203,6 +3365,10 @@ async def _qa_event_stream_inner(
             should_escalate, escalate_signals = should_escalate_to_agent(
                 query=query, plan=plan, document_ids=effective_document_ids
             )
+            # 2D：意图模型判定"需要多步规划"时也发建议（正则信号作为补充）
+            if not should_escalate and getattr(plan, "route", "rag") == "suggest_agent":
+                should_escalate = True
+                escalate_signals = ["intent_route"]
             if should_escalate:
                 signal_labels = "、".join(
                     _ESCALATION_SIGNAL_LABELS.get(s, s) for s in escalate_signals
@@ -3607,6 +3773,9 @@ async def _qa_event_stream_inner(
             run_info=run_info,
             intent_category=intent.category,
             question_type=plan.question_type,
+            reasoning_effort=preset.reasoning_effort,
+            dialogue_act=getattr(plan, "dialogue_act", None),
+            answer_depth=getattr(plan, "answer_depth", None),
             retrieval_notice=(
                 _degraded_notice(run_info.get("degraded_reasons"))
                 if run_info.get("retrieval_degraded")

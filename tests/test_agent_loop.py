@@ -9,11 +9,12 @@ import pytest
 
 from app.services.agent_loop import (
     AgentLLMError,
+    _result_preview,
     _tool_payload,
     chat_complete,
     run_agent_loop,
 )
-from app.services.agent_tools import ToolContext
+from app.services.agent_tools import TOOL_REGISTRY, ToolContext
 
 
 def _ctx(db=None) -> ToolContext:
@@ -932,6 +933,49 @@ async def test_loop_caps_local_knowledge_searches_at_five():
     assert result.stopped_reason == "final_answer"
 
 
+@pytest.mark.asyncio
+async def test_loop_caps_web_fetches_and_reclaims_tool():
+    """抓取网页单任务硬上限 24 次：超限后工具被收回，模型只能基于已有信息作答。"""
+    ctx = _ctx()
+    executed = []
+    payloads = []
+
+    async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
+        payloads.append([t["function"]["name"] for t in (tools or [])])
+        done = sum(1 for m in messages if m.get("role") == "tool")
+        if done >= 27:
+            return _llm_message("基于已抓取内容作答")
+        return _llm_message(
+            calls=[_tool_call(f"c{done}", "fetch_web_page", {"url": f"https://example.com/{done}"})]
+        )
+
+    async def fake_fetch(ctx_, url, max_chars=6000):
+        executed.append(url)
+        return {"ok": True, "url": url, "content": "正文" * 50}
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        # 注册表持有的是函数引用，必须替换 spec.handler 本身（改模块属性无效）
+        patch.object(
+            TOOL_REGISTRY["fetch_web_page"], "handler", new=AsyncMock(side_effect=fake_fetch)
+        ),
+    ):
+        result = await run_agent_loop(
+            ctx, system_prompt="s", user_message="q",
+            tool_names=["fetch_web_page"], max_rounds=40,
+        )
+
+    assert len(executed) == 24  # 只有前 24 次真正执行
+    assert any(
+        m.get("role") == "tool" and "上限 24" in str(m.get("content"))
+        for m in result.messages
+    )
+    assert "fetch_web_page" in result.disabled_tools
+    # 超限后的轮次里，工具定义已被收回（不再出现在 payload）
+    assert "fetch_web_page" not in payloads[-1]
+    assert result.stopped_reason == "final_answer"
+
+
 # ---------------------------------------------------------------------------
 # 工具结果摘要（聊天工具卡展开用）
 # ---------------------------------------------------------------------------
@@ -965,7 +1009,7 @@ def test_result_preview_run_code_keeps_tail_and_exit_code():
 
 
 def test_result_preview_error_and_unknown_shapes():
-    from app.services.agent_loop import _result_preview
+    from app.services.agent_loop import RESULT_PREVIEW_MAX_CHARS, _result_preview
 
     assert _result_preview("run_code", {"error": "超时被终止"}).startswith("失败：")
     assert _result_preview("search_knowledge", {"matches": []}) == "结果为空（0 条）"
@@ -974,9 +1018,11 @@ def test_result_preview_error_and_unknown_shapes():
         {"title": "小目标检测综述", "full_text": "正文第一段" * 100},
     )
     assert read.startswith("小目标检测综述\n正文第一段")
-    fallback = _result_preview("some_tool", {"weird": "x" * 2000})
-    assert fallback.endswith("…")
-    assert len(fallback) <= 701
+    big = _result_preview(
+        "some_tool", {"weird": "x" * (RESULT_PREVIEW_MAX_CHARS + 500)}
+    )
+    assert big.endswith("…")
+    assert len(big) <= RESULT_PREVIEW_MAX_CHARS + 1
 
 
 @pytest.mark.asyncio
@@ -1129,3 +1175,110 @@ async def test_tool_progress_is_reported_to_step_snapshots():
     assert max(seqs) >= 2
     # 尾部快照不能把进度丢掉（前端每秒刷新时要用）
     assert snapshots[-1].get("progress") == "阶段二：已读完"
+
+
+# ---------------------------------------------------------------------------
+# 1D3 收工具解释帧：用户能看到"为什么突然不检索了"
+# ---------------------------------------------------------------------------
+
+
+def _append(store: list[str]):
+    async def _inner(text: str) -> None:
+        store.append(text)
+
+    return _inner
+
+
+@pytest.mark.asyncio
+async def test_zero_progress_emits_user_notice():
+    ctx = _ctx()
+    notices: list[str] = []
+    rounds = {"n": 0}
+
+    async def fake_chat(messages, tools=None, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] > 2:
+            return _llm_message("基于已有信息作答。")
+        return _llm_message(
+            calls=[_tool_call(f"c{rounds['n']}", "search_knowledge", {"query": f"q{rounds['n']}"})]
+        )
+
+    async def fake_execute(name, arguments, ctx):
+        return {"tool": name, "ok": True, "result": {"matches": []}}
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=fake_chat),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+        patch("app.services.agent_loop.get_settings") as fake_settings,
+    ):
+        fake_settings.return_value.agent_no_progress_limit = 2
+        fake_settings.return_value.agent_max_rounds = 10
+        fake_settings.return_value.agent_total_budget_s = 30
+        fake_settings.return_value.agent_total_token_budget = 0
+        await run_agent_loop(
+            ctx,
+            system_prompt="s",
+            user_message="q",
+            tool_names=["search_knowledge"],
+            max_rounds=10,
+            total_budget_s=30,
+            on_notice=_append(notices),
+        )
+
+    assert any("没有新进展" in text for text in notices)
+
+
+@pytest.mark.asyncio
+async def test_repeat_call_emits_user_notice():
+    ctx = _ctx()
+    notices: list[str] = []
+    calls = [
+        _llm_message(calls=[_tool_call(f"c{i}", "search_knowledge", {"query": "same"})])
+        for i in range(3)
+    ] + [_llm_message("完成")]
+
+    async def fake_execute(name, arguments, ctx):
+        return {"tool": name, "ok": True, "result": {"matches": [{"title": "hit"}]}}
+
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=calls)),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        await run_agent_loop(
+            ctx,
+            system_prompt="s",
+            user_message="q",
+            tool_names=["search_knowledge"],
+            max_rounds=6,
+            total_budget_s=30,
+            on_notice=_append(notices),
+        )
+
+    assert any("重复调用" in text for text in notices)
+
+
+# ---------------------------------------------------------------------------
+# 1D4 检索来源失败可见
+# ---------------------------------------------------------------------------
+
+
+def test_result_preview_shows_unavailable_sources():
+    preview = _result_preview(
+        "search_web_papers",
+        {
+            "papers": [{"title": "A paper"}],
+            "unavailable_sources": [{"id": "openalex", "status": "timeout"}],
+        },
+    )
+    assert "来源不可用" in preview
+    assert "OpenAlex" in preview
+
+
+def test_result_preview_explains_empty_due_to_expired_auth():
+    preview = _result_preview(
+        "search_web_papers",
+        {"papers": [], "auth_expired": ["xmol"]},
+    )
+    assert preview.startswith("结果为空")
+    assert "登录态失效" in preview
+    assert "X-MOL" in preview

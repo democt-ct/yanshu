@@ -35,12 +35,18 @@ class ModePreset:
     max_rounds: int | None = None
     budget_s: float | None = None
     token_budget: int | None = None
+    # 生成/分类的思考档位：None = 跟随全局 rag_reasoning_effort；"low" = 最低
+    # 可用档位（快速问答与轻工具，2026-11-19）。实测 MiniMax M3.1 Flash 不接受
+    # "none"（400：requires adaptive thinking），low 是各网关的公共最低档；
+    # 完全不支持该参数的网关由 rag_service 的去参重试兜底。
+    reasoning_effort: str | None = None
 
 
 # 快速问答的「轻工具」提示词：动作类小需求直接做掉，不做长篇分析。
 CHAT_QUICK_TOOLS_SYSTEM_PROMPT = (
-    "你是快速助手：只用给定工具完成用户的小动作（导出引用、存笔记、读全文、列文献），"
-    "不要长篇分析、不要发散检索。做完用一两句话说明结果（存到哪、导出了什么格式）；"
+    "你是快速助手：只用给定工具完成用户的小动作（导出引用、存笔记、读全文、列文献、"
+    "读链接、看图），不要长篇分析、不要发散检索。用户贴了链接就先 fetch_web_page 读正文；"
+    "用户发的是图片就先 analyze_image 看图。做完用一两句话说明结果（存到哪、导出了什么格式）；"
     "工具失败就直说失败原因，不要编造。如果用户的问题其实需要多步研究或生成文件，"
     "先用一两句话给出你能给的结论，并提示可以切换到工作模式继续。"
 )
@@ -54,6 +60,7 @@ MODE_PRESETS: dict[str, ModePreset] = {
         icon="bi-lightning-charge",
         status="当前模式：快速问答",
         kind=KIND_QA,
+        reasoning_effort="low",
     ),
     "agent": ModePreset(
         key="agent",
@@ -64,6 +71,8 @@ MODE_PRESETS: dict[str, ModePreset] = {
         kind=KIND_AGENT,
         system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
         tools=tuple(CHAT_AGENT_TOOLS),
+        # 工作模式维持全局档位（默认 medium）；agent 的模型调用不走
+        # stream_answer，这个字段只用于 QA 生成路径。
     ),
     # 快速问答的轻工具通道（内部模式，不出现在菜单）：动作类小需求
     # （导出引用/存笔记/读全文/列文献）在快速问答里直接做掉，不切模式。
@@ -76,10 +85,18 @@ MODE_PRESETS: dict[str, ModePreset] = {
         kind=KIND_AGENT,
         visible=False,
         system_prompt=CHAT_QUICK_TOOLS_SYSTEM_PROMPT,
-        tools=("export_citation", "save_note", "read_document", "list_documents"),
+        tools=(
+            "export_citation",
+            "save_note",
+            "read_document",
+            "list_documents",
+            "fetch_web_page",
+            "analyze_image",
+        ),
         max_rounds=3,
         budget_s=45,
         token_budget=80_000,
+        reasoning_effort="low",
     ),
     # 深度研究：旧前端模式，已并入工作模式；后端保留管线入口（API 兼容）
     "deep_research": ModePreset(

@@ -141,6 +141,40 @@ ANSWER_PROFILE_GUIDANCE: dict[str, str] = {
     "survey": "按技术路线归类梳理，给出代表工作、对比与尚未解决的问题。",
 }
 
+
+def answer_length_guidance(
+    dialogue_act: str | None, answer_depth: str | None
+) -> str:
+    """按对话行为 + 分析给出的篇幅档位生成长度要求（1B3）。
+
+    寒暄只回一两句，不做"起标题分节"的过度展开；其他/无法归类保持简短；
+    领域问题用分析器给的 brief/normal/detailed。注入到生成 prompt 开头，
+    与检索策略同一来源，避免前端再猜。
+    """
+    if dialogue_act == "greeting":
+        return (
+            "【篇幅】这是一句寒暄：用一两句话直接回应即可，"
+            "不要起标题、不要分节、不要列点、不要展开背景。"
+        )
+    if dialogue_act == "other":
+        return (
+            "【篇幅】简短回应（最多 3 句或 3 个短条目）：先确认用户要什么，"
+            "不要长篇展开。"
+        )
+    depth = answer_depth if answer_depth in {"brief", "normal", "detailed"} else "normal"
+    if depth == "brief":
+        return (
+            "【篇幅】本轮只需简短回答：1-3 句或最多 3 个短条目，"
+            "先给结论，不要起标题分节。"
+        )
+    if depth == "detailed":
+        return (
+            "【篇幅】可以详细展开：按 2-3 个小节说明证据、方法与对比，"
+            "每段不超过 4 行。"
+        )
+    return "【篇幅】正常展开：先给结论，再分 2-3 段说明，避免空话和重复。"
+
+
 async def rewrite_query_for_rag(
     query: str, count: int = 3, stop_signal: StopSignal | None = None
 ) -> list[str]:
@@ -1442,6 +1476,9 @@ async def stream_answer(
     validation_out: dict[str, Any] | None = None,
     intent_category: str | None = None,
     question_type: str | None = None,
+    reasoning_effort: str | None = None,
+    dialogue_act: str | None = None,
+    answer_depth: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """流式生成回答。
 
@@ -1594,6 +1631,11 @@ async def stream_answer(
     else:
         prompt = GENERAL_PROMPT.format(query=query)
 
+    # 长度匹配（1B3）：寒暄/简短请求不要长篇大论；专业模式（精读/综述/写作）
+    # 有自己的结构要求，不叠加。
+    if mode not in ("deep_reading", "survey", "writing"):
+        prompt = f"{answer_length_guidance(dialogue_act, answer_depth)}\n\n{prompt}"
+
     # 历史装配：记忆卡（压缩后的早期对话）以 system 角色排在首位，必须原样
     # 传给模型——此前只保留 user/assistant，卡片被静默丢弃，模型完全看不到
     # 早期对话（界面却显示"历史·已压缩"）。卡片只允许出现在第一条。
@@ -1633,9 +1675,14 @@ async def stream_answer(
         "temperature": 0.3,
         "max_tokens": max_tokens,
         # 推理型模型在长检索上下文下可能把输出预算全部消耗在 reasoning_content，
-        # 最终 content 为空。强度可配（RAG_REASONING_EFFORT），在不吞预算的前提下
-        # 尽量保留推理深度；不支持该参数的网关走移除参数后的重试。
-        "reasoning_effort": settings.rag_reasoning_effort,
+        # 最终 content 为空。档位按模式取（ModePreset.reasoning_effort，快速问答为
+        # none=关思考）；缺省跟全局 RAG_REASONING_EFFORT；不支持该参数的网关走
+        # 移除参数后的重试。
+        "reasoning_effort": (
+            reasoning_effort
+            if reasoning_effort is not None
+            else settings.rag_reasoning_effort
+        ),
         # 流式用量采集（快速问答观测）：OpenAI 兼容网关在流末尾回传 usage 块，
         # 需显式开启 include_usage；不支持的网关会 400/422，由重试逻辑移除该键。
         "stream_options": {"include_usage": True},

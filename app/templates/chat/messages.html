@@ -21,9 +21,9 @@
                 </summary>
                 <div class="traj-panel">
                     {% for st in message.trace_steps %}
-                    {# 有结果摘要的步骤可点开查看，与执行中的工具卡一致 #}
-                    {% if st.preview %}
-                    <details class="traj-row">
+                    {# 有结果摘要、命令输出或定型结构的步骤可点开查看，与执行中的工具卡一致 #}
+                    {% if st.preview or st.output or st.render %}
+                    <details class="traj-row"{% if st.render %} data-tool-render='{{ st.render | tojson }}'{% endif %}>
                         <summary>
                             <span class="traj-dot{% if not st.ok %} fail{% endif %}"></span>
                             <span class="traj-tool">{{ st.tool }}</span>
@@ -31,7 +31,12 @@
                             {# 耗时口径与实时工具卡一致：<1s 显示 ms，否则保留一位小数 #}
                             <span class="traj-meta">{% if st.ms %}{% if st.ms < 1000 %}{{ st.ms }}ms{% else %}{{ (st.ms / 1000) | round(1) }}s{% endif %}{% endif %}{% if st.result_count is not none %} · {{ st.result_count }} 条{% endif %}</span>
                         </summary>
-                        <pre class="traj-preview">{{ st.preview | e }}</pre>
+                        <div class="traj-body">
+                        {% if not st.render %}
+                            {% if st.output %}<pre class="traj-term">{{ st.output | e }}</pre>{% endif %}
+                            {% if st.preview %}<pre class="traj-preview">{{ st.preview | e }}</pre>{% endif %}
+                        {% endif %}
+                        </div>
                     </details>
                     {% else %}
                     <div class="traj-row">

@@ -30,6 +30,7 @@ import httpx
 from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.services.agent_tools import TOOL_REGISTRY, ToolContext, execute_tool
+from app.services.tool_render import build_tool_render, source_status_note
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +53,18 @@ LOOP_WINDOW = 6
 LOOP_THRESHOLD = 3
 # 单工具总量上限（2026-11-15 用户反馈）：本地知识库检索整个任务最多 5 次，
 # 超出后结构化拒绝——生成类任务（思维导图/PPT/综述）不该逐分支反复搜本地库。
-TOOL_TOTAL_LIMITS: dict[str, int] = {"search_knowledge": 5}
+TOOL_TOTAL_LIMITS: dict[str, int] = {
+    "search_knowledge": 5,
+    # 2026-11-19 用户实测：做 PPT 时模型会一轮抓 6-8 个网页、连续几十轮不停，
+    # 300+ 次抓取仍不收手（参数都不同，同参循环检测拦不住）。给抓取类工具
+    # 设总量上限，超限直接收回工具，逼模型基于已有资料作答/生成文件。
+    "fetch_web_page": 24,
+}
 # 工具执行进度推送间隔：工具内部上报比这更频繁时只更新快照、不推帧，
 # 避免联网检索多源完成时把 SSE 刷爆（完成帧永远不受此限制）。
 PROGRESS_EMIT_INTERVAL_S = 0.4
+# 命令/代码实时输出在步骤里保留的尾部长度（前端终端区显示；完整输出去结果摘要）
+OUTPUT_TAIL_CHARS = 2000
 # 检索类工具（2026-11-16 零结果熔断）：连续 N 轮执行成功但 evidence 全为 0
 # → 收走这两个工具，命令模型基于已有信息作答，防止"换词瞎搜"烧穿预算。
 RETRIEVAL_TOOLS = frozenset({"search_knowledge", "search_web_papers"})
@@ -193,6 +202,7 @@ async def chat_stream(
     timeout_s: float = LLM_TIMEOUT_S,
     usage_sink: dict[str, int] | None = None,
     on_token: Callable[[str], Awaitable[None]] | None = None,
+    on_reasoning: Callable[[str, int], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """流式 LLM 调用：内容 token 经 on_token 实时回调，返回与非流式同构的消息。
 
@@ -228,6 +238,9 @@ async def chat_stream(
     last_error = "unknown"
     for attempt in (1, 2):
         content_parts: list[str] = []
+        reasoning_chars = 0
+        reasoning_buffer: list[str] = []
+        last_reasoning_at = 0.0
         tool_calls: dict[int, dict[str, Any]] = {}
         has_tool_calls = False
         finish_reason: str | None = None
@@ -267,6 +280,21 @@ async def chat_stream(
                     if choice.get("finish_reason"):
                         finish_reason = str(choice["finish_reason"])
                     delta = choice.get("delta") or {}
+                    reasoning_delta = (
+                        delta.get("reasoning_content")
+                        or delta.get("reasoning")
+                        or ""
+                    )
+                    if reasoning_delta and on_reasoning is not None:
+                        reasoning_chars += len(str(reasoning_delta))
+                        reasoning_buffer.append(str(reasoning_delta))
+                        now = time.monotonic()
+                        if now - last_reasoning_at >= 0.3:
+                            last_reasoning_at = now
+                            await on_reasoning(
+                                "".join(reasoning_buffer), reasoning_chars
+                            )
+                            reasoning_buffer.clear()
                     for call_delta in delta.get("tool_calls") or []:
                         index = int(call_delta.get("index") or 0)
                         slot = tool_calls.setdefault(
@@ -292,6 +320,10 @@ async def chat_stream(
                         # 因此每次尝试都可以安全实时下发
                         if on_token is not None and not has_tool_calls:
                             await on_token(token)
+            # 流结束：把最后不足一个节流窗口的思考增量补发出去
+            if reasoning_buffer and on_reasoning is not None:
+                await on_reasoning("".join(reasoning_buffer), reasoning_chars)
+                reasoning_buffer.clear()
             content = "".join(content_parts)
             if not content.strip() and not has_tool_calls:
                 # 推理型模型把预算烧在 reasoning 上：加倍 max_tokens 再试一次
@@ -368,7 +400,9 @@ async def run_agent_loop(
     interactive_tools: dict[str, Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]] | None = None,
     context_messages: list[dict[str, str]] | None = None,
     on_token: Callable[[str], Awaitable[None]] | None = None,
+    on_reasoning: Callable[[str, int], Awaitable[None]] | None = None,
     on_round: Callable[[int], Awaitable[None]] | None = None,
+    on_notice: Callable[[str], Awaitable[None]] | None = None,
     result_out: AgentLoopResult | None = None,
 ) -> AgentLoopResult:
     """执行一次 agent 循环。
@@ -402,6 +436,10 @@ async def run_agent_loop(
     visible_tools = set(
         initial_tool_names if initial_tool_names is not None else tool_names
     )
+    # 子智能体共享状态：本次运行内所有 spawn_subagent 调用共用一份计数与 Token
+    # 预算（并行/总数上限见 agent_tools）；子智能体自身不带这个工具，不会递归派活。
+    if "spawn_subagent" in set(tool_names or ()):
+        ctx.subagent_state = {"active": 0, "spawned": 0, "tokens_used": 0}
     # None = 跟随配置（安全天花板 / 墙钟预算）；显式传参用于评测对照
     # 0 或负数 = 不限制（2026-11-18 用户拍板解除聊天工作模式的硬截断）；
     # 防空转仍由轮次上限、无进展熔断、同参重复拦截兜底。
@@ -453,6 +491,15 @@ async def run_agent_loop(
             await on_step([dict(step) for step in result.steps])
         except Exception:
             logger.warning("agent_loop on_step callback failed", exc_info=True)
+
+    async def _notice(text: str) -> None:
+        """给用户看的解释帧（收工具/降级原因）：只展示，不改变循环决策。"""
+        if on_notice is None:
+            return
+        try:
+            await on_notice(text)
+        except Exception:
+            logger.warning("agent_loop on_notice callback failed", exc_info=True)
 
     # LLM 墙钟耗时累计（2026-11-16）：每次 LLM 调用（含失败/收尾）都计时，
     # 结束时写入 result.llm_ms，供调用方观测"时间花在模型还是工具上"。
@@ -509,6 +556,7 @@ async def run_agent_loop(
                     "content": "时间预算即将耗尽，请立即基于已有信息输出最终结果，不要再调用工具。",
                 }
             )
+            await _notice("时间预算即将耗尽，已收起工具，准备基于已有信息作答。")
         # 每轮重建工具清单：load_tools 展开的工具从下一轮起出现
         active_tools = _tool_payload(sorted(visible_tools | ctx.dynamic_tools))
         use_tools = None if budget_forced else [
@@ -548,6 +596,7 @@ async def run_agent_loop(
                     ),
                     usage_sink=usage_sink,
                     on_token=on_token,
+                    on_reasoning=on_reasoning,
                 )
             )
         except AgentLLMError as exc:
@@ -623,6 +672,7 @@ async def run_agent_loop(
                     "content": "Token 预算已耗尽，请立即基于已有信息输出最终结果，不要再调用工具。",
                 }
             )
+            await _notice("Token 预算已用完，已收起工具，准备基于已有信息作答。")
         calls = message.get("tool_calls") or []
 
         # 预算见底轮模型仍幻觉 tool_calls（实测 MiniMax 推理模型偶发）：
@@ -707,16 +757,24 @@ async def run_agent_loop(
                 )
             limit = TOOL_TOTAL_LIMITS.get(name)
             if limit is not None and run_tool_counts[name] > limit:
+                # 超限后把工具整个收回（只回一条失败结果的话，模型下一轮还会继续调）
+                disabled_tools.add(name)
+                hint = {
+                    "search_knowledge": "请改用 search_web_papers 检索外部文献，或直接基于已有资料作答。",
+                    "fetch_web_page": "请停止继续抓取网页，基于已获得的信息直接作答或生成文件。",
+                }.get(name, "请基于已有信息直接作答。")
                 blocked_reason = (
                     f"本次任务已执行 {limit} 次 {name}（上限 {limit}），该工具已被收回。"
-                    "请改用 search_web_papers 检索外部文献，或直接基于领域知识"
-                    "与已有资料作答。"
+                    + hint
                 )
             step = {
                 "idx": len(result.steps) + 1,
                 "round": round_no,
                 "tool": name,
                 "status": "running",
+                # 开始时间（毫秒时间戳）：前端工具卡用自己的时钟显示已耗时，
+                # 不依赖首帧到达时刻，网络抖动不会让计时从 0 重来。
+                "started_at": int(time.time() * 1000),
                 # 参数摘要：聊天 SSE 实时展示用（"正在调用 search_web_papers(query=…, limit 5)"）
                 "args_summary": _args_summary(arguments),
             }
@@ -735,6 +793,10 @@ async def run_agent_loop(
                             "该工具已被暂时收走。请换一种策略，或直接基于已有资料输出最终结果。"
                         ),
                     }
+                )
+                await _notice(
+                    f"{repeat_name} 被重复调用相同参数，已停止继续检索，"
+                    "改用其他策略或直接基于已有信息作答。"
                 )
 
         # 单工具预算：优先用 ToolSpec 声明的超时（分层超时，批次5）；
@@ -822,7 +884,45 @@ async def run_agent_loop(
                 last_progress_emit["ts"] = now
                 await emit()
 
-            tool_ctx = replace(tool_ctx, progress=_progress)
+            # 实时输出（命令/代码执行）：保留尾部一段，按同一节流推帧；
+            # 前端据此把工具卡渲染成"边跑边出"的终端。
+            last_output_emit = {"ts": 0.0}
+
+            async def _output(stream_name: str, chunk: str) -> None:
+                if not chunk:
+                    return
+                tail = str(step.get("output_tail") or "") + chunk
+                step["output_tail"] = tail[-OUTPUT_TAIL_CHARS:]
+                step["output_seq"] = int(step.get("output_seq") or 0) + 1
+                now = time.perf_counter()
+                if now - last_output_emit["ts"] < PROGRESS_EMIT_INTERVAL_S:
+                    return
+                last_output_emit["ts"] = now
+                await emit()
+
+            # 子智能体进度：父卡里显示"子任务 1/2 · 检索中"，同样节流推帧。
+            last_nested_emit = {"ts": 0.0}
+
+            async def _nested(children: list[dict[str, Any]]) -> None:
+                step["children"] = [dict(child) for child in children][:8]
+                step["nested_seq"] = int(step.get("nested_seq") or 0) + 1
+                # 子任务完成/失败必须立刻推帧，不能被节流吞掉（否则收尾时
+                # 卡片还显示"进行中"）；纯 running 进度才节流。
+                terminal = any(
+                    str(child.get("status")) in ("ok", "failed") for child in children
+                )
+                now = time.perf_counter()
+                if (
+                    not terminal
+                    and now - last_nested_emit["ts"] < PROGRESS_EMIT_INTERVAL_S
+                ):
+                    return
+                last_nested_emit["ts"] = now
+                await emit()
+
+            tool_ctx = replace(
+                tool_ctx, progress=_progress, output=_output, nested=_nested
+            )
             try:
                 try:
                     outcome = await asyncio.wait_for(
@@ -890,6 +990,9 @@ async def run_agent_loop(
             if call_ref is not _call:  # 防御：错配立即暴露而不是静默喂错
                 raise RuntimeError("tool_call 结果与调用顺序错配")
             payload = outcome.get("result") if outcome["ok"] else {"error": outcome.get("error")}
+            # 展示定型（1A）：实时工具卡与历史轨迹共用这一份结构，前端只按
+            # render.type 套模板；失败也定型为 error，避免前端自己猜。
+            step["render"] = build_tool_render(name, payload, ok=outcome["ok"])
             if outcome["ok"] and isinstance(payload, dict):
                 step["result_count"] = _result_count(name, payload)
                 result.tool_results.append({"tool": name, "result": payload})
@@ -908,6 +1011,10 @@ async def run_agent_loop(
                         round_retrieval_evidence += _result_count(name, payload) or 0
                 else:
                     round_other_evidence = True
+
+        # 定型结构（render）与 result_count 在回喂循环里才生成：这里补一帧，
+        # 保证最后一轮工具卡也能拿到结构化结果，而不是等下一次事件。
+        await emit()
 
         # 零结果熔断：本轮检索工具都执行成功但结果全为 0，且没有其他成功产出
         # → 连续计数；任一检索有结果则清零；没执行检索工具则保持原值。
@@ -933,6 +1040,10 @@ async def run_agent_loop(
                         "证据不足就如实说明，不要继续换词搜索。"
                     ),
                 }
+            )
+            await _notice(
+                f"连续 {no_progress_rounds} 轮检索没有新进展，已停止检索，"
+                "转为基于已有信息作答。"
             )
             logger.warning(
                 "agent_loop user=%s no_progress rounds=%d steps=%d limit=%d disabled=%s",
@@ -965,6 +1076,7 @@ async def run_agent_loop(
                 "content": "已达到安全轮数上限（防异常循环的兜底值），请立即输出最终结果，不要再调用工具。",
             }
         )
+        await _notice("已达到安全轮数上限，停止继续调用工具，准备总结作答。")
         remaining_s = budget_s - elapsed_s()
         if remaining_s < 20:
             result.stopped_reason = "budget_exceeded"
@@ -1062,7 +1174,7 @@ def _prune_old_tool_results(messages: list[dict[str, Any]]) -> int:
         messages[i]["content"] = (
             content[:TOOL_PRUNE_KEEP_CHARS]
             + f"\n…[早期工具结果已裁剪，原 {len(content)} 字；"
-            "如需细节请缩小范围重新调用工具]"
+            "不要重复抓取/检索同一来源，请基于已有信息作答]"
         )
         pruned += 1
     return pruned
@@ -1091,6 +1203,9 @@ def _tool_message_content(payload: Any) -> str:
 
 
 def _result_count(tool_name: str, payload: dict[str, Any]) -> int | None:
+    if tool_name == "list_artifacts":
+        value = payload.get("count")
+        return int(value) if isinstance(value, int) else None
     for key in ("matches", "papers", "documents"):
         value = payload.get(key)
         if isinstance(value, list):
@@ -1101,7 +1216,8 @@ def _result_count(tool_name: str, payload: dict[str, Any]) -> int | None:
 
 
 # 结果摘要上限：只用于聊天卡片展开，不参与模型上下文，不必太长
-RESULT_PREVIEW_MAX_CHARS = 700
+# 工具结果展示上限（只用于 UI 展开，不回喂模型）：给足全量，前端内滚动查看
+RESULT_PREVIEW_MAX_CHARS = 20_000
 
 
 def _clip_text(text: str, limit: int) -> str:
@@ -1128,8 +1244,10 @@ def _result_preview(tool_name: str, payload: Any) -> str:
         if not isinstance(items, list):
             continue
         if not items:
-            # 检索类工具明确返回空：直接给结论，别把原始 JSON 甩给用户
-            return "结果为空（0 条）"
+            # 检索类工具明确返回空：直接给结论，别把原始 JSON 甩给用户；
+            # 若是来源失败导致的空结果，必须把原因一并说出来（1D4）。
+            status = source_status_note(payload)
+            return "结果为空（0 条）" + (f"；{status}" if status else "")
         lines: list[str] = []
         for idx, item in enumerate(items[:6], 1):
             if isinstance(item, dict):
@@ -1153,7 +1271,44 @@ def _result_preview(tool_name: str, payload: Any) -> str:
             continue
         if len(items) > 6:
             lines.append(f"…共 {len(items)} 条")
+        status = source_status_note(payload)
+        if status:
+            lines.append(status)
         return _clip_text("\n".join(lines), RESULT_PREVIEW_MAX_CHARS)
+
+    if tool_name == "list_artifacts":
+        items = payload.get("artifacts") or []
+        if not isinstance(items, list) or not items:
+            return "还没有生成过产物"
+        lines = [
+            f"{idx}. {str(item.get('filename') or '').strip()}"
+            for idx, item in enumerate(items[:6], 1)
+            if isinstance(item, dict) and str(item.get("filename") or "").strip()
+        ]
+        if len(items) > 6:
+            lines.append(f"…共 {len(items)} 个")
+        return _clip_text("\n".join(lines), RESULT_PREVIEW_MAX_CHARS)
+
+    if tool_name == "spawn_subagent":
+        title = str(payload.get("title") or "子任务").strip()
+        summary = str(payload.get("summary") or "").strip()
+        return _clip_text(
+            f"{title}：{summary}" if summary else f"{title}：（没有给出结论）",
+            1200,
+        )
+
+    if tool_name == "job_status":
+        if str(payload.get("status") or "") == "done":
+            stdout = str(payload.get("stdout") or "").strip()
+            code = payload.get("exit_code")
+            parts = [f"退出码 {code}" if code is not None else "后台任务完成"]
+            if stdout:
+                parts.append(_clip_text(stdout[-400:], 400))
+            return _clip_text("\n".join(parts), RESULT_PREVIEW_MAX_CHARS)
+        return "后台任务运行中（可稍后再查或等待）"
+
+    if tool_name == "run_shell" and payload.get("background"):
+        return f"后台执行中（job {str(payload.get('job_id') or '')[:8]}）；用 job_status 查看结果"
 
     if tool_name in ("run_code", "run_shell"):
         code = payload.get("exit_code")

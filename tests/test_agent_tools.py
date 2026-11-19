@@ -49,6 +49,28 @@ def _reset_agent_tools_globals():
     agent_tools._doc_cache.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_artifact_registry(monkeypatch):
+    """产物登记（2A）默认打桩：单测不写真实数据库。"""
+    from app.services import agent_tools
+
+    class _DB:
+        def add(self, _obj):
+            return None
+
+        async def commit(self):
+            return None
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _DB()
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(agent_tools, "AsyncSessionLocal", lambda: _Ctx())
+
+
 # ---------------------------------------------------------------------------
 # schema 与注册表
 # ---------------------------------------------------------------------------
@@ -69,12 +91,15 @@ def test_to_openai_tools_schema_shape():
         "analyze_image",
         "export_citation",
         "read_artifact",
+        "list_artifacts",
+        "job_status",
         "save_to_library",
         "move_documents",
         "ask_user",
         "load_tools",
         "load_skill",
         "read_skill_file",
+        "spawn_subagent",
     }
     for tool in tools:
         assert tool["type"] == "function"
@@ -385,6 +410,29 @@ def _sandbox_response(**overrides):
     return resp
 
 
+def _stream_404():
+    """模拟老沙箱：没有流式接口，实现应自动降级到一次性接口。"""
+    resp = MagicMock()
+    resp.status_code = 404
+    resp.__aenter__ = AsyncMock(return_value=resp)
+    resp.__aexit__ = AsyncMock(return_value=False)
+    resp.aread = AsyncMock(return_value=b"")
+    return resp
+
+
+def _sandbox_client(response=None, post_error=None):
+    """假 httpx 客户端：流式接口 404，post 返回给定响应或抛指定异常。"""
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.stream = MagicMock(side_effect=lambda *args, **kwargs: _stream_404())
+    if post_error is not None:
+        client.post = AsyncMock(side_effect=post_error)
+    else:
+        client.post = AsyncMock(return_value=response)
+    return client
+
+
 @pytest.mark.asyncio
 async def test_run_code_saves_artifacts_and_returns_url(tmp_path, monkeypatch):
     from app.services import agent_tools
@@ -392,10 +440,7 @@ async def test_run_code_saves_artifacts_and_returns_url(tmp_path, monkeypatch):
     ctx = _ctx()
     settings = _sandbox_settings(upload_dir=str(tmp_path))
     monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
-    client = MagicMock()
-    client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=False)
-    client.post = AsyncMock(return_value=_sandbox_response())
+    client = _sandbox_client(_sandbox_response())
 
     with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
         out = await execute_tool(
@@ -428,10 +473,7 @@ async def test_run_code_reports_timeout_and_errors(tmp_path, monkeypatch):
     resp = _sandbox_response(
         exit_code=None, timed_out=True, stdout="", artifacts=[]
     )
-    client = MagicMock()
-    client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=False)
-    client.post = AsyncMock(return_value=resp)
+    client = _sandbox_client(resp)
 
     with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
         out = await execute_tool("run_code", {"code": "while True: pass"}, _ctx())
@@ -603,10 +645,7 @@ async def test_run_code_sandbox_unreachable_sets_cooldown(tmp_path, monkeypatch)
 
     settings = _sandbox_settings(upload_dir=str(tmp_path))
     monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
-    client = MagicMock()
-    client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=False)
-    client.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
+    client = _sandbox_client(post_error=httpx.ConnectError("refused"))
 
     with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
         first = await execute_tool("run_code", {"code": "print(1)"}, _ctx())
@@ -800,10 +839,7 @@ async def test_run_shell_calls_sandbox_endpoint(tmp_path, monkeypatch):
     ctx = _ctx()
     settings = _llm_settings(upload_dir=str(tmp_path))
     monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
-    client = MagicMock()
-    client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=False)
-    client.post = AsyncMock(return_value=_sandbox_response(stdout="hi"))
+    client = _sandbox_client(_sandbox_response(stdout="hi"))
 
     with patch("app.services.agent_tools.httpx.AsyncClient", return_value=client):
         out = await execute_tool(

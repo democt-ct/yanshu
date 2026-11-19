@@ -10,6 +10,8 @@ ToolContext（db 会话、user_id），参数中不出现也不接受任何身�
 
 import asyncio
 import base64
+import contextlib
+import json
 import logging
 import re
 import time
@@ -41,7 +43,7 @@ DEFAULT_TOOL_TIMEOUT = 45.0
 
 # run_code：沙箱外层超时略高于沙箱内超时上限（30s），留传输余量
 RUN_CODE_TOOL_TIMEOUT = 60.0
-MAX_CODE_CHARS = 20000
+MAX_CODE_CHARS = 60000
 SAFE_ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
 # save_note 正文的长度上限：模型可能把整篇文献全文塞进一条笔记。
@@ -80,7 +82,8 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     "先用 load_skill 加载对应技能（工具说明里有完整清单与触发时机），按技能方法论执行；"
     "技能是经过打磨的专家工作流，优先于你自己拟的草稿方案——不要凭记忆套固定页数、"
     "固定脚本或固定结构。"
-    "\n修改已生成的产物：先用 read_artifact 读回上一版，只改用户点名的部分，"
+    "\n修改已生成的产物：先用 list_artifacts 找到它（默认本会话，传 scope=all 可跨会话），"
+    "再用 read_artifact 读回上一版结构；只改用户点名的部分，"
     "其余保持原样；不确定用户想怎么改时先问。"
     "\n回答中不要复述工具调用与技能加载过程（用户在执行过程面板已可见），"
     "回答的第一段先用一到两句话给出结论（不超过 80 字），再分段展开细节；"
@@ -98,10 +101,14 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     "不得自行假设参数直接开工。"
     "\n输出 Markdown 表格时必须表头列数与数据行一致（需要序号列就在表头写“序号”），"
     "否则表格无法渲染。"
-    "\n\nrun_code 在一次性隔离沙箱中执行：沙箱是独立容器，没有任何项目目录"
-    "（不存在 /app），产物直接用相对路径写到当前目录即可；"
+    "\n\nrun_code / run_shell 在会话持久工作区执行：当前目录保留本会话生成过的文件"
+    "（跨轮次可用）。修改已有产物时先用 run_shell 的 ls 看当前目录，再打开旧文件"
+    "打补丁，不要整文件重写；跨会话找旧产物先用 list_artifacts(scope=\"all\")。"
+    "沙箱没有项目目录（不存在 /app），产物用相对路径写到当前目录；"
     "禁止 os.chdir 和环境探测，代码要一次成型——"
     "执行代码需要用户确认，失败重试会重复打扰用户并烧掉任务预算。"
+    "\n命令预计超过 30 秒（批量处理、渲染、长循环）时用 run_shell(background=true) "
+    "启动，拿到 job_id 后可以先做别的；需要结果时用 job_status(job_id, wait_s=...)。"
     "\n\n工具返回 error 时必须如实告诉用户失败与原因（权限/不存在/网络等），"
     "禁止把失败说成完成、禁止编造结果；有替代方案就说清换了什么方案。"
     "\n本轮任务文本开头会附带「用户知识库快照」（截至本轮开始；库/最近文献/笔记/卡片/共享），"
@@ -109,6 +116,11 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     "需要精确数据时用 list_documents / search_knowledge 查，冲突时以工具结果为准。"
     "\n工具分两层：核心工具直接可用；联网检索、抓网页、跑代码、看图、导出引用等"
     "目录外能力，需要时先 load_tools 加载（目录在工具说明里），不要声称自己做不到。"
+    "\n\n任务能拆成互不依赖的几块时（如同时检索多个方向、并行精读多篇文献、"
+    "同时对比几种方案），用 spawn_subagent 派子智能体并行做：一次派 2-3 个，"
+    "每个写清目标、范围和期望产出。子智能体只读（检索/精读/看网页/看图），"
+    "不写库、不跑代码；有先后依赖的步骤不要拆，一步能做完的也不要派（派活有额外开销）。"
+    "拿到子结果后由你核对、去重、汇总成最终答案。"
 )
 
 # 渐进式工具披露（2026-11-19）：核心工具常驻完整 schema，其余只给一行目录，
@@ -125,6 +137,9 @@ CORE_AGENT_TOOLS = (
     "load_skill",
     "read_skill_file",
     "load_tools",
+    "spawn_subagent",
+    "list_artifacts",
+    "job_status",
 )
 
 TOOL_CATALOG = {
@@ -165,13 +180,46 @@ CHAT_AGENT_TOOLS = [
     "analyze_image",
     "export_citation",
     "read_artifact",
+    "list_artifacts",
+    "job_status",
     "save_to_library",
     "move_documents",
     "ask_user",
     "load_skill",
     "read_skill_file",
     "load_tools",
+    "spawn_subagent",
 ]
+
+# 子智能体（ZCode 式派活，2026-11-19）：只读工具 + 各自独立会话，天然无冲突。
+# 写库类（存笔记/入库/移动）与需用户确认的沙箱执行不下发——子智能体无法弹确认，
+# 写操作仍归主智能体串行执行，避免并发改同一份数据。
+SUBAGENT_TOOLS = (
+    "search_knowledge",
+    "list_documents",
+    "search_web_papers",
+    "read_document",
+    "fetch_web_page",
+    "analyze_image",
+    "read_artifact",
+    "export_citation",
+)
+
+SUBAGENT_SYSTEM_PROMPT = (
+    "你是主智能体派出的子任务执行者。只完成分配给你的这一件事，不扩展范围、"
+    "不向用户提问、不保存笔记或改动知识库。用检索、精读、看网页、看图取证；"
+    "完成后用中文给出可直接引用的结论（关键事实、数字、文献标题与链接），"
+    "不要写过程废话。证据不足就明确说明缺什么，不要编造。"
+)
+
+# 派活预算（每个任务共享）：并行 3 个、总数 6 个、单子任务 8 轮 / 90s / 40k token，
+# 全任务子智能体合计 150k token。超限拒绝派活并让主智能体自己做。
+SUBAGENT_MAX_PARALLEL = 3
+SUBAGENT_MAX_TOTAL = 6
+SUBAGENT_MAX_ROUNDS = 8
+SUBAGENT_BUDGET_S = 90.0
+SUBAGENT_TOKEN_BUDGET_EACH = 40_000
+SUBAGENT_TOKEN_BUDGET_TOTAL = 150_000
 
 # 观测页工具名中文映射（pipeline_steps.stage = 工具名）
 TOOL_LABELS: dict[str, str] = {
@@ -181,12 +229,20 @@ TOOL_LABELS: dict[str, str] = {
     "read_document": "精读文献",
     "save_note": "保存笔记",
     "run_code": "执行代码",
+    "run_shell": "执行命令",
+    "fetch_web_page": "读取网页",
+    "analyze_image": "看图",
     "export_citation": "导出引用",
     "read_artifact": "读取产物",
     "save_to_library": "入库文献",
+    "move_documents": "归类文献",
     "ask_user": "询问用户",
     "load_skill": "加载技能",
     "read_skill_file": "读技能分片",
+    "load_tools": "加载工具",
+    "spawn_subagent": "派子智能体",
+    "list_artifacts": "列历史产物",
+    "job_status": "查后台任务",
 }
 
 
@@ -219,6 +275,17 @@ class ToolContext:
     # 执行进度上报（聊天工具卡实时显示）：由 agent_loop 按当前步骤注入；
     # 无回调时工具照常执行，进度信息丢弃。
     progress: Callable[[str], Awaitable[None]] | None = None
+    # 实时输出（命令/代码执行）：(流名 stdout|stderr, 输出片段)；由 agent_loop
+    # 注入，聊天工具卡像终端一样边跑边显示；无回调时照常执行。
+    output: Callable[[str, str], Awaitable[None]] | None = None
+    # 子智能体：主循环注入的共享状态（并行/总数/Token 预算），以及子任务进度
+    # 回调（父工具卡里显示"子任务 1/2 · 检索中"）。
+    subagent_state: dict[str, Any] | None = None
+    nested: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None
+    # 产物登记（2A）：会话/请求 ID 用于把本次产物挂到对话，供 list_artifacts
+    # 跨轮查找与删会话级联清理；非会话入口（/agent/run）允许为空。
+    conversation_id: UUID | None = None
+    request_id: str | None = None
     # 渐进式工具披露（2026-11-19）：本次运行允许的工具集合；目录外工具由
     # load_tools 加入 dynamic_tools，下一轮即可调用（运行内常驻）。
     allowed_tools: set[str] | None = None
@@ -234,6 +301,17 @@ async def _report(ctx: ToolContext, text: str) -> None:
         await cb(text)
     except Exception:  # noqa: BLE001 —— 进度只是展示，不能拖垮工具
         logger.debug("tool progress callback failed", exc_info=True)
+
+
+async def _emit_output(ctx: ToolContext, stream: str, text: str) -> None:
+    """把一段实时输出推给展示层；失败只记调试日志，不影响工具执行。"""
+    cb = getattr(ctx, "output", None)
+    if cb is None or not text:
+        return
+    try:
+        await cb(stream, text)
+    except Exception:  # noqa: BLE001 —— 展示失败不能拖垮工具
+        logger.debug("tool output callback failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -702,16 +780,39 @@ def extract_artifact_structure(path: Path, max_pages: int = 20) -> dict[str, Any
 
 
 async def _read_artifact(ctx: ToolContext, url: str) -> dict[str, Any]:
-    """读回本人某次 run_code 产物的结构（修改产物前先读旧版，PLAN 回路批次1）。"""
+    """读回本人某次产物的结构（修改产物前先读旧版，PLAN 回路批次1）。
+
+    2A 起优先按登记表定位（跨会话可用）；老消息的 URL 没有登记时回退到
+    按 URL 拼路径的兼容逻辑。
+    """
+    from sqlalchemy import select
+
+    from app.models.artifact import Artifact
+
     settings = get_settings()
     parts = url.strip("/").split("/")
     if len(parts) != 5 or parts[0] != "agent" or parts[1] != "artifacts":
         return {"found": False, "error": "URL 格式不正确（应为 /agent/artifacts/...）"}
     if str(parts[2]) != str(ctx.user_id):
         return {"found": False, "error": "只能读取本人名下的产物"}
-    if not SAFE_ARTIFACT_NAME.match(parts[3]) or not SAFE_ARTIFACT_NAME.match(parts[4]):
-        return {"found": False, "error": "路径不合法"}
-    path = Path(settings.upload_dir) / "sandbox" / parts[2] / parts[3] / parts[4]
+
+    row = (
+        await ctx.db.execute(
+            select(Artifact).where(
+                Artifact.url == url, Artifact.user_id == ctx.user_id
+            )
+        )
+    ).scalars().first()
+    if row is not None:
+        path = Path(settings.upload_dir) / row.storage_path
+    else:
+        # 兼容旧数据：URL 路径即落盘路径
+        if not SAFE_ARTIFACT_NAME.match(parts[3]) or not SAFE_ARTIFACT_NAME.match(
+            parts[4]
+        ):
+            return {"found": False, "error": "路径不合法"}
+        path = Path(settings.upload_dir) / "sandbox" / parts[2] / parts[3] / parts[4]
+
     if not path.is_file():
         return {"found": False, "error": "产物文件不存在（可能已被清理）"}
     structure = extract_artifact_structure(path)
@@ -720,11 +821,62 @@ async def _read_artifact(ctx: ToolContext, url: str) -> dict[str, Any]:
     return structure
 
 
-def _save_artifacts(user_id: UUID, artifacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """把沙箱产物落盘到 uploads/sandbox/<user>/<run>/，返回描述给模型与用户。"""
+async def _list_artifacts(
+    ctx: ToolContext, scope: str = "conversation", limit: int = 20
+) -> dict[str, Any]:
+    """列出本人生成的产物（2A）：默认本会话，scope=all 可跨会话。"""
+    from sqlalchemy import select
+
+    from app.models.artifact import Artifact
+
+    scope = "all" if str(scope).lower() == "all" else "conversation"
+    limit = max(1, min(int(limit or 20), 50))
+    stmt = select(Artifact).where(Artifact.user_id == ctx.user_id)
+    if scope == "conversation":
+        if ctx.conversation_id is None:
+            return {
+                "artifacts": [],
+                "scope": scope,
+                "count": 0,
+                "note": "当前请求不在会话中；要跨会话查找请传 scope=all",
+            }
+        stmt = stmt.where(Artifact.conversation_id == ctx.conversation_id)
+    rows = (
+        (
+            await ctx.db.execute(
+                stmt.order_by(Artifact.created_at.desc()).limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "artifacts": [
+            {
+                "id": str(item.id),
+                "filename": item.filename,
+                "type": item.artifact_type,
+                "size_bytes": item.size_bytes,
+                "url": item.url,
+                "created_at": item.created_at.isoformat() if item.created_at else None,
+            }
+            for item in rows
+        ],
+        "scope": scope,
+        "count": len(rows),
+    }
+
+
+async def _save_artifacts(
+    ctx: ToolContext, artifacts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """把沙箱产物落盘并登记（2A）；登记失败只记日志，不影响产物交付。"""
+    from app.models.artifact import Artifact
+
     settings = get_settings()
     saved: list[dict[str, Any]] = []
-    run_dir = Path(settings.upload_dir) / "sandbox" / str(user_id) / uuid.uuid4().hex[:12]
+    run_id = uuid.uuid4().hex[:12]
+    run_dir = Path(settings.upload_dir) / "sandbox" / str(ctx.user_id) / run_id
     for item in artifacts:
         filename = str(item.get("filename") or "")
         if not SAFE_ARTIFACT_NAME.match(filename) or ".." in filename:
@@ -738,14 +890,234 @@ def _save_artifacts(user_id: UUID, artifacts: list[dict[str, Any]]) -> list[dict
             {
                 "filename": filename,
                 "size_bytes": len(raw),
-                "url": f"/agent/artifacts/{user_id}/{run_dir.name}/{filename}",
+                "url": f"/agent/artifacts/{ctx.user_id}/{run_id}/{filename}",
+                "type": Path(filename).suffix.lower().lstrip("."),
+                "storage_path": f"sandbox/{ctx.user_id}/{run_id}/{filename}",
             }
         )
-    return saved
+    if not saved:
+        return saved
+    try:
+        async with AsyncSessionLocal() as db:
+            for item in saved:
+                db.add(
+                    Artifact(
+                        user_id=ctx.user_id,
+                        conversation_id=ctx.conversation_id,
+                        request_id=ctx.request_id,
+                        filename=item["filename"],
+                        artifact_type=item["type"] or "bin",
+                        size_bytes=item["size_bytes"],
+                        url=item["url"],
+                        storage_path=item["storage_path"],
+                        run_id=run_id,
+                    )
+                )
+            await db.commit()
+    except Exception:  # noqa: BLE001 —— 登记失败不能拖垮产物交付
+        logger.warning(
+            "artifact registry insert failed user=%s files=%d",
+            ctx.user_id,
+            len(saved),
+            exc_info=True,
+        )
+    return [
+        {key: item[key] for key in ("filename", "size_bytes", "url")}
+        for item in saved
+    ]
+
+
+MAX_STREAM_OUTPUT_CHARS = 32768  # 与沙箱侧上限一致；超出部分只显示不累积
+
+
+class SandboxStreamUnsupportedError(RuntimeError):
+    """沙箱版本不支持流式接口（404/405/501）——降级到一次性接口。"""
+
+
+async def _sandbox_stream(
+    ctx: ToolContext, path: str, payload: dict[str, Any], timeout_s: int
+) -> dict[str, Any]:
+    """调用沙箱流式接口：输出边收边推给展示层，返回与一次性接口同构的结果。"""
+    settings = get_settings()
+    stdout_parts: list[str] = []
+    stderr_parts: list[str] = []
+    received = {"stdout": 0, "stderr": 0}
+    end_frame: dict[str, Any] | None = None
+    client_timeout = httpx.Timeout(
+        connect=10.0, read=float(timeout_s) + 15.0, write=10.0, pool=10.0
+    )
+    async with (
+        httpx.AsyncClient(timeout=client_timeout) as client,
+        client.stream(
+            "POST",
+            f"{settings.sandbox_url}{path}",
+            headers={"X-Sandbox-Token": settings.sandbox_token},
+            json=payload,
+        ) as resp,
+    ):
+        if resp.status_code in (404, 405, 501):
+            raise SandboxStreamUnsupportedError(
+                f"沙箱不支持流式接口（HTTP {resp.status_code}）"
+            )
+        if resp.status_code != 200:
+            await resp.aread()
+            raise RuntimeError(f"沙箱服务返回 HTTP {resp.status_code}")
+        async for raw in resp.aiter_lines():
+            line = (raw or "").strip()
+            if not line:
+                continue
+            try:
+                frame = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(frame, dict):
+                continue
+            kind = str(frame.get("type") or "")
+            if kind in ("stdout", "stderr"):
+                data = str(frame.get("data") or "")
+                if not data:
+                    continue
+                await _emit_output(ctx, kind, data)
+                room = MAX_STREAM_OUTPUT_CHARS - received[kind]
+                if room > 0:
+                    piece = data[:room]
+                    received[kind] += len(piece)
+                    bucket = stdout_parts if kind == "stdout" else stderr_parts
+                    bucket.append(piece)
+            elif kind == "end":
+                end_frame = frame
+    if end_frame is None:
+        raise RuntimeError("沙箱流式响应不完整（缺少结束帧）")
+    end_frame["stdout"] = "".join(stdout_parts)
+    end_frame["stderr"] = "".join(stderr_parts)
+    return end_frame
+
+
+async def _sandbox_once(
+    path: str, payload: dict[str, Any], timeout_s: int
+) -> dict[str, Any]:
+    """一次性接口（老沙箱降级路径）：等进程结束一次拿回全部输出。"""
+    settings = get_settings()
+    async with httpx.AsyncClient(timeout=float(timeout_s) + 10) as client:
+        resp = await client.post(
+            f"{settings.sandbox_url}{path}",
+            headers={"X-Sandbox-Token": settings.sandbox_token},
+            json=payload,
+        )
+    if resp.status_code != 200:
+        raise RuntimeError(f"沙箱服务返回 HTTP {resp.status_code}")
+    return resp.json()
+
+
+async def _sandbox_get(path: str, timeout_s: float = 15.0) -> dict[str, Any]:
+    """GET 沙箱接口（后台任务状态查询用）。"""
+    settings = get_settings()
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        resp = await client.get(
+            f"{settings.sandbox_url}{path}",
+            headers={"X-Sandbox-Token": settings.sandbox_token},
+        )
+    if resp.status_code == 404:
+        raise RuntimeError("后台任务不存在（可能已过期或被清理）")
+    if resp.status_code != 200:
+        raise RuntimeError(f"沙箱服务返回 HTTP {resp.status_code}")
+    return resp.json()
+
+
+async def _job_status(
+    ctx: ToolContext, job_id: str, wait_s: int = 0
+) -> dict[str, Any]:
+    """查询后台命令状态（2B）：wait_s>0 时最多等这么久，完成后回收产物。"""
+    job_id = str(job_id or "").strip()
+    if not job_id:
+        raise ValueError("job_id 不能为空")
+    deadline = time.monotonic() + max(0, min(int(wait_s or 0), 60))
+    while True:
+        data = await _sandbox_get(f"/jobs/{job_id}")
+        status = str(data.get("status") or "running")
+        if status == "done":
+            artifacts = await _save_artifacts(ctx, data.get("artifacts") or [])
+            result: dict[str, Any] = {
+                "job_id": job_id,
+                "status": "done",
+                "exit_code": data.get("exit_code"),
+                "timed_out": bool(data.get("timed_out")),
+                "duration_ms": data.get("duration_ms"),
+                "stdout": _clip(data.get("stdout"), 8000),
+                "artifacts": artifacts,
+            }
+            if data.get("stderr"):
+                result["stderr"] = _clip(data.get("stderr"), 2000)
+            if result["timed_out"]:
+                result["error"] = "后台命令超过时限被终止"
+            elif result["exit_code"] not in (0, None):
+                result["error"] = "后台命令执行失败（非零退出码），stderr 见上"
+            return result
+        if time.monotonic() >= deadline:
+            return {
+                "job_id": job_id,
+                "status": "running",
+                "stdout": _clip(data.get("stdout"), 4000),
+                "note": "后台命令仍在运行；稍后再用 job_status 查看，或传 wait_s 等待",
+            }
+        await asyncio.sleep(0.5)
+
+
+async def _sandbox_call(
+    ctx: ToolContext,
+    *,
+    once_path: str,
+    stream_path: str,
+    payload: dict[str, Any],
+    timeout_s: int,
+) -> dict[str, Any]:
+    """优先流式；老沙箱没有流式接口时自动退回一次性接口并补推完整输出。"""
+    try:
+        return await _sandbox_stream(ctx, stream_path, payload, timeout_s)
+    except SandboxStreamUnsupportedError:
+        logger.info("sandbox stream unsupported, falling back to %s", once_path)
+        data = await _sandbox_once(once_path, payload, timeout_s)
+        if isinstance(data, dict):
+            # 老沙箱没有增量可推：结束时把完整输出补推一次，前端照样能显示
+            await _emit_output(ctx, "stdout", str(data.get("stdout") or ""))
+            await _emit_output(ctx, "stderr", str(data.get("stderr") or ""))
+        return data
+
+
+async def _exec_result(
+    ctx: ToolContext, data: dict[str, Any], timeout_s: int, noun: str
+) -> dict[str, Any]:
+    """把沙箱返回（流式结束帧或一次性响应）压成工具结果。"""
+    artifacts = await _save_artifacts(ctx, data.get("artifacts") or [])
+    result: dict[str, Any] = {
+        "exit_code": data.get("exit_code"),
+        "timed_out": data.get("timed_out", False),
+        "stdout": _clip(data.get("stdout"), 4000),
+        "duration_ms": data.get("duration_ms"),
+        "artifacts": artifacts,
+    }
+    if data.get("stderr"):
+        result["stderr"] = _clip(data.get("stderr"), 2000)
+    if result["timed_out"]:
+        result["error"] = f"{noun}执行超过 {timeout_s}s 被终止"
+    elif data.get("exit_code") not in (0, None):
+        result["error"] = f"{noun}执行失败（非零退出码），stderr 见上"
+    return result
+
+
+def _sandbox_workspace(ctx: ToolContext) -> str | None:
+    """持久工作区标识（2B）：<user_id>/<conversation_id>。
+
+    非会话入口（/agent/run、评测）返回 None，继续用一次性沙箱，避免
+    不同任务/用户之间互相看到文件。
+    """
+    if ctx.conversation_id is None:
+        return None
+    return f"{ctx.user_id}/{ctx.conversation_id}"
 
 
 async def _run_code(ctx: ToolContext, code: str, timeout_s: int = 20) -> dict[str, Any]:
-    """在隔离沙箱中执行 Python 代码（断网、限额、即弃）。"""
+    """在隔离沙箱中执行 Python 代码（断网、限额、即弃；输出边跑边回传）。"""
     global _sandbox_cooldown_until
     settings = get_settings()
     if not settings.sandbox_token:
@@ -755,73 +1127,73 @@ async def _run_code(ctx: ToolContext, code: str, timeout_s: int = 20) -> dict[st
     timeout_s = max(1, min(int(timeout_s), 30))
     await _report(ctx, f"已提交沙箱执行（上限 {timeout_s}s）…")
     try:
-        async with httpx.AsyncClient(timeout=float(timeout_s) + 10) as client:
-            resp = await client.post(
-                f"{settings.sandbox_url}/execute",
-                headers={"X-Sandbox-Token": settings.sandbox_token},
-                json={"code": code, "timeout_s": timeout_s},
-            )
+        data = await _sandbox_call(
+            ctx,
+            once_path="/execute",
+            stream_path="/execute/stream",
+            payload={
+                "code": code,
+                "timeout_s": timeout_s,
+                "workspace": _sandbox_workspace(ctx),
+            },
+            timeout_s=timeout_s,
+        )
     except httpx.HTTPError as exc:
         # 沙箱连不上：本地冷却，避免模型后续每轮重试都吃满连接超时。
         _sandbox_cooldown_until = time.monotonic() + SANDBOX_COOLDOWN_S
         logger.warning("agent_tool run_code sandbox_unreachable error=%s", exc)
         raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
-    if resp.status_code != 200:
-        raise RuntimeError(f"沙箱服务返回 HTTP {resp.status_code}")
-    data = resp.json()
-    artifacts = _save_artifacts(ctx.user_id, data.get("artifacts") or [])
-    result: dict[str, Any] = {
-        "exit_code": data.get("exit_code"),
-        "timed_out": data.get("timed_out", False),
-        "stdout": _clip(data.get("stdout"), 4000),
-        "duration_ms": data.get("duration_ms"),
-        "artifacts": artifacts,
-    }
-    if data.get("stderr"):
-        result["stderr"] = _clip(data.get("stderr"), 2000)
-    if result["timed_out"]:
-        result["error"] = f"代码执行超过 {timeout_s}s 被终止"
-    elif data.get("exit_code") not in (0, None):
-        result["error"] = "代码执行失败（非零退出码），stderr 见上"
-    return result
+    return await _exec_result(ctx, data, timeout_s, "代码")
 
 
 async def _run_shell(
-    ctx: ToolContext, command: str, timeout_s: int = 20
+    ctx: ToolContext, command: str, timeout_s: int = 20, background: bool = False
 ) -> dict[str, Any]:
-    """在隔离沙箱执行 shell 命令（bash -lc），限额与产物回收同 run_code。"""
+    """在隔离沙箱执行 shell 命令（bash -lc）；background=true 立即返回 job_id。"""
     settings = get_settings()
     if not settings.sandbox_token:
         raise RuntimeError("代码沙箱未配置（SANDBOX_TOKEN 为空），无法执行命令")
+    if background:
+        await _report(ctx, "已提交后台执行…")
+        try:
+            data = await _sandbox_once(
+                "/shell/background",
+                {
+                    "command": command,
+                    "timeout_s": max(30, min(int(timeout_s), 1800)),
+                    "workspace": _sandbox_workspace(ctx),
+                },
+                timeout_s=15,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("agent_tool run_shell background error=%s", exc)
+            raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
+        if not data.get("job_id"):
+            raise RuntimeError("沙箱未返回 job_id（后台执行不可用）")
+        return {
+            "background": True,
+            "job_id": str(data["job_id"]),
+            "status": "running",
+            "note": "命令已在后台执行；用 job_status(job_id, wait_s=...) 查看输出与产物",
+        }
     timeout_s = max(1, min(int(timeout_s), 25))
     await _report(ctx, f"已提交沙箱执行（上限 {timeout_s}s）…")
     try:
-        async with httpx.AsyncClient(timeout=float(timeout_s) + 10) as client:
-            resp = await client.post(
-                f"{settings.sandbox_url}/shell",
-                headers={"X-Sandbox-Token": settings.sandbox_token},
-                json={"command": command, "timeout_s": timeout_s},
-            )
+        data = await _sandbox_call(
+            ctx,
+            once_path="/shell",
+            stream_path="/shell/stream",
+            payload={
+                "command": command,
+                "timeout_s": timeout_s,
+                "workspace": _sandbox_workspace(ctx),
+            },
+            timeout_s=timeout_s,
+        )
     except httpx.HTTPError as exc:
+        logger.warning("agent_tool run_shell sandbox_unreachable error=%s", exc)
         raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
-    if resp.status_code != 200:
-        raise RuntimeError(f"沙箱服务返回 HTTP {resp.status_code}")
-    data = resp.json()
-    artifacts = _save_artifacts(ctx.user_id, data.get("artifacts") or [])
-    result: dict[str, Any] = {
-        "exit_code": data.get("exit_code"),
-        "timed_out": data.get("timed_out", False),
-        "stdout": _clip(data.get("stdout"), 4000),
-        "duration_ms": data.get("duration_ms"),
-        "artifacts": artifacts,
-    }
-    if data.get("stderr"):
-        result["stderr"] = _clip(data.get("stderr"), 2000)
-    if result["timed_out"]:
-        result["error"] = f"命令执行超过 {timeout_s}s 被终止"
-    elif data.get("exit_code") not in (0, None):
-        result["error"] = "命令执行失败（非零退出码），stderr 见上"
-    return result
+    return await _exec_result(ctx, data, timeout_s, "命令")
 
 
 async def _fetch_web_page(
@@ -856,7 +1228,15 @@ async def _fetch_web_page(
             return False
         return _host_is_public(parsed.hostname)
 
-    if not await asyncio.to_thread(_url_ok, url):
+    # DNS 解析放到线程里做，但必须限时：个别域名解析会挂很久，
+    # 一轮 6-8 个并发抓取时会把默认线程池占满，连带登录等请求一起卡住。
+    try:
+        host_ok = await asyncio.wait_for(
+            asyncio.to_thread(_url_ok, url), timeout=5
+        )
+    except TimeoutError:
+        return {"ok": False, "error": "解析目标域名超时，请换一个来源"}
+    if not host_ok:
         return {"ok": False, "error": "只允许抓取公网 http(s) 页面（禁止内网/本机地址）"}
 
     current = url
@@ -1159,6 +1539,154 @@ async def _read_skill_file(
 
 
 
+async def _spawn_subagent(
+    ctx: ToolContext, task: str, title: str = ""
+) -> dict[str, Any]:
+    """派一个子智能体独立执行子任务（独立会话/独立预算/只读工具）。
+
+    与主智能体同轮的其他 spawn_subagent 调用会并行执行（agent_loop 已按
+    "每个工具独立数据库连接"调度）。子智能体不写库、不弹确认，所以互不冲突；
+    写操作与沙箱执行仍留在主智能体。
+    """
+    from app.services.agent_loop import run_agent_loop  # 延迟导入：避免循环依赖
+
+    task = str(task or "").strip()[:4000]
+    if len(task) < 10:
+        return {
+            "ok": False,
+            "error": "子任务描述太短：请写清目标、范围和期望产出（至少 10 字）",
+        }
+    label = str(title or "").strip()[:40] or task[:40]
+
+    state = ctx.subagent_state if isinstance(ctx.subagent_state, dict) else {}
+    ctx.subagent_state = state
+    state.setdefault("active", 0)
+    state.setdefault("spawned", 0)
+    state.setdefault("tokens_used", 0)
+    if state["active"] >= SUBAGENT_MAX_PARALLEL:
+        return {
+            "ok": False,
+            "error": f"并行子智能体已达上限（{SUBAGENT_MAX_PARALLEL} 个），请等已有子任务完成后再派",
+        }
+    if state["spawned"] >= SUBAGENT_MAX_TOTAL:
+        return {
+            "ok": False,
+            "error": f"本次任务子智能体总数已达上限（{SUBAGENT_MAX_TOTAL} 个），剩余工作请自己做",
+        }
+    if (
+        SUBAGENT_TOKEN_BUDGET_TOTAL > 0
+        and state["tokens_used"] >= SUBAGENT_TOKEN_BUDGET_TOTAL
+    ):
+        return {
+            "ok": False,
+            "error": "子智能体总 Token 预算已用完，请主智能体自行完成剩余工作",
+        }
+
+    state["active"] += 1
+    state["spawned"] += 1
+    started = time.perf_counter()
+    child_row: dict[str, Any] = {
+        "title": label,
+        "status": "running",
+        "steps": 0,
+        "tool": "",
+        "ms": 0,
+    }
+
+    async def _push_child() -> None:
+        cb = getattr(ctx, "nested", None)
+        if cb is None:
+            return
+        try:
+            await cb([dict(child_row)])
+        except Exception:  # noqa: BLE001 —— 展示失败不影响子任务
+            logger.debug("subagent nested callback failed", exc_info=True)
+
+    async def _on_child_step(steps: list[dict[str, Any]]) -> None:
+        child_row["steps"] = len(steps)
+        child_row["tool"] = str(steps[-1].get("tool") or "") if steps else ""
+        child_row["ms"] = int((time.perf_counter() - started) * 1000)
+        await _push_child()
+
+    child_db = AsyncSessionLocal()
+    try:
+        child_ctx = ToolContext(
+            db=child_db,
+            user_id=ctx.user_id,
+            research_direction=ctx.research_direction,
+            document_ids=ctx.document_ids,
+            allowed_tools=set(SUBAGENT_TOOLS),
+        )
+        result = await run_agent_loop(
+            child_ctx,
+            system_prompt=SUBAGENT_SYSTEM_PROMPT,
+            user_message=task,
+            tool_names=list(SUBAGENT_TOOLS),
+            max_rounds=SUBAGENT_MAX_ROUNDS,
+            total_budget_s=SUBAGENT_BUDGET_S,
+            total_token_budget=SUBAGENT_TOKEN_BUDGET_EACH,
+            on_step=_on_child_step,
+        )
+    except Exception as exc:  # noqa: BLE001 —— 子任务失败不拖垮主任务
+        child_row["status"] = "failed"
+        child_row["ms"] = int((time.perf_counter() - started) * 1000)
+        await _push_child()
+        logger.warning(
+            "subagent failed user=%s title=%s error=%s", ctx.user_id, label, exc
+        )
+        raise RuntimeError(
+            f"子智能体执行失败（{type(exc).__name__}）："
+            f"{_friendly_error(exc, SUBAGENT_BUDGET_S)}"
+        ) from exc
+    finally:
+        with contextlib.suppress(Exception):
+            await child_db.close()
+        state["active"] = max(0, int(state.get("active") or 0) - 1)
+
+    used_tokens = int(result.usage.get("prompt_tokens", 0)) + int(
+        result.usage.get("completion_tokens", 0)
+    )
+    state["tokens_used"] = int(state.get("tokens_used") or 0) + used_tokens
+    summary = (result.final_text or "").strip()
+    child_row["status"] = "ok" if summary else "failed"
+    child_row["ms"] = int((time.perf_counter() - started) * 1000)
+    child_row["steps"] = len(result.steps)
+    await _push_child()
+    logger.info(
+        "subagent done user=%s title=%s rounds=%d steps=%d tokens=%d stopped=%s",
+        ctx.user_id,
+        label,
+        result.rounds_used,
+        len(result.steps),
+        used_tokens,
+        result.stopped_reason,
+    )
+
+    artifacts: list[dict[str, Any]] = []
+    for item in result.tool_results:
+        if str(item.get("tool") or "") not in ("run_code", "run_shell"):
+            continue
+        payload = item.get("result")
+        if isinstance(payload, dict):
+            artifacts.extend(payload.get("artifacts") or [])
+    return {
+        "title": label,
+        "summary": summary[:3000] or "（子任务没有给出结论，请在最终回答里自行补足）",
+        "steps": [
+            {
+                "tool": step.get("tool"),
+                "status": step.get("status"),
+                "ms": step.get("elapsed_ms"),
+            }
+            for step in result.steps[-8:]
+        ],
+        "rounds": result.rounds_used,
+        "stopped_reason": result.stopped_reason,
+        "used_tokens": used_tokens,
+        "artifacts": artifacts[:5],
+    }
+
+
 TOOL_REGISTRY: dict[str, ToolSpec] = {
     "search_knowledge": ToolSpec(
         name="search_knowledge",
@@ -1283,8 +1811,11 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
     "run_shell": ToolSpec(
         name="run_shell",
         description=(
-            "在隔离沙箱中执行 shell 命令（bash -lc；断网、只读文件系统、512MB 内存、单次≤25s）。"
-            "适合列目录/处理已有文件/运行简单命令；生成的文件写到当前目录即可被回收为产物。"
+            "在隔离沙箱中执行 shell 命令（bash -lc；断网、只读文件系统、512MB 内存）。"
+            "当前目录是会话持久工作区：本会话之前生成的文件都在，适合列目录/处理已有文件；"
+            "生成的文件写到当前目录即可被回收为产物。"
+            "命令可能超过 30s 时传 background=true：立即返回 job_id，主流程可继续，"
+            "之后用 job_status 查看/等待结果。前台单次≤25s。"
             "无网络，不能安装软件；执行前需要用户确认。"
         ),
         parameters={
@@ -1293,7 +1824,11 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                 "command": {"type": "string", "description": "完整 shell 命令"},
                 "timeout_s": {
                     "type": "integer",
-                    "description": "执行超时秒数，默认 20，最大 25",
+                    "description": "执行超时秒数（前台默认 20 最大 25；后台默认 300 最大 1800）",
+                },
+                "background": {
+                    "type": "boolean",
+                    "description": "长命令后台执行（默认 false）",
                 },
             },
         },
@@ -1379,6 +1914,53 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         required=["url"],
         timeout=15.0,
     ),
+    "list_artifacts": ToolSpec(
+        name="list_artifacts",
+        description=(
+            "列出本人生成的产物文件（PPT/Word/Excel/PDF/图片等）。默认只看当前会话；"
+            "用户说“上次那个 PPT/之前生成的报告”时传 scope=all 跨会话查找，"
+            "拿到 URL 后再用 read_artifact 读回结构进行修改。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "scope": {
+                    "type": "string",
+                    "enum": ["conversation", "all"],
+                    "description": "conversation=本会话（默认）；all=跨会话",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "最多返回条数，默认 20，最大 50",
+                },
+            },
+        },
+        handler=_list_artifacts,
+        timeout=15.0,
+        idempotent=True,
+    ),
+    "job_status": ToolSpec(
+        name="job_status",
+        description=(
+            "查看 run_shell(background=true) 启动的后台命令：运行中返回输出尾部，"
+            "结束后返回退出码、输出与产物。wait_s>0 会等待最多这么多秒（上限 60），"
+            "适合作答前等长命令跑完；仍在运行就先做别的，稍后再查。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "后台任务 ID"},
+                "wait_s": {
+                    "type": "integer",
+                    "description": "最多等待秒数（默认 0，上限 60）",
+                },
+            },
+        },
+        handler=_job_status,
+        required=["job_id"],
+        timeout=75.0,
+        idempotent=True,
+    ),
     "move_documents": ToolSpec(
         name="move_documents",
         description=(
@@ -1452,6 +2034,36 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=_ask_user,
         required=["question", "options"],
         timeout=190.0,
+        idempotent=False,
+    ),
+    "spawn_subagent": ToolSpec(
+        name="spawn_subagent",
+        description=(
+            "派一个子智能体独立执行只读子任务（检索/精读/看网页/看图）。"
+            "同一轮里多次调用会并行执行；适合拆分互不依赖的调研块，例如"
+            "“方向A的近年进展”“方向B的代表方法”“这三篇各自的方法与结论”。"
+            "子任务之间必须有依赖的不要拆；一步能完成的不要派。"
+            "子智能体不写库、不跑代码、不向用户提问；写操作与产物生成留在主智能体。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "description": "子任务短标题（≤20 字，显示在工具卡上）",
+                },
+                "task": {
+                    "type": "string",
+                    "description": (
+                        "子任务说明：目标 + 范围 + 期望产出（要列出哪些事实/文献/数字）。"
+                        "子智能体看不到当前对话，必须自包含。"
+                    ),
+                },
+            },
+        },
+        handler=_spawn_subagent,
+        required=["task"],
+        timeout=SUBAGENT_BUDGET_S + 15.0,
         idempotent=False,
     ),
     "load_tools": ToolSpec(

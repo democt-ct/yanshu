@@ -1,13 +1,19 @@
 """会话与消息服务。"""
 
+import logging
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
+from app.models.artifact import Artifact
 from app.models.conversation import Conversation
 from app.models.message import Message
+
+logger = logging.getLogger(__name__)
 
 
 async def create_conversation(
@@ -69,7 +75,19 @@ async def delete_conversation(
     conversation_id: UUID,
     user_id: UUID,
 ) -> bool:
-    """删除指定会话，级联删除其消息。返回是否成功删除。"""
+    """删除指定会话，级联删除其消息与产物文件。返回是否成功删除。"""
+    storage_paths = (
+        (
+            await db.execute(
+                select(Artifact.storage_path).where(
+                    Artifact.conversation_id == conversation_id,
+                    Artifact.user_id == user_id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
     result = await db.execute(
         delete(Conversation).where(
             Conversation.id == conversation_id,
@@ -77,6 +95,19 @@ async def delete_conversation(
         )
     )
     await db.commit()
+    if result.rowcount > 0 and storage_paths:
+        # 数据库删除已提交；文件删除失败只记日志，不影响会话删除结果
+        root = Path(get_settings().upload_dir)
+        for rel_path in storage_paths:
+            try:
+                (root / rel_path).unlink(missing_ok=True)
+            except OSError:
+                logger.warning(
+                    "删除会话产物文件失败 conversation=%s path=%s",
+                    conversation_id,
+                    rel_path,
+                    exc_info=True,
+                )
     return result.rowcount > 0
 
 
@@ -103,6 +134,19 @@ async def add_message(
     db.add(message)
     await db.commit()
     await db.refresh(message)
+    # 产物登记回填（2A）：工具执行时消息还不存在，落库后按 request_id 补上
+    # message_id，便于从消息定位它生成了哪些文件。
+    if role == "assistant" and request_id:
+        await db.execute(
+            update(Artifact)
+            .where(
+                Artifact.request_id == request_id,
+                Artifact.conversation_id == conversation_id,
+                Artifact.message_id.is_(None),
+            )
+            .values(message_id=message.id)
+        )
+        await db.commit()
     return message
 
 

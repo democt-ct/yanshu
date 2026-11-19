@@ -51,7 +51,10 @@ services:
     networks:
       - lab-network
       - sandbox-net
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    # --timeout-graceful-shutdown：热重载/停机时别无限等长连接。
+    # 聊天 SSE 是长连接，默认会一直等它结束——改代码触发的 reload 就会卡住整个服务，
+    # 表现为页面一直"思考中"、其他请求也超时。5 秒后强制断开，前端自己会续传/重试。
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--timeout-graceful-shutdown", "5"]
     restart: unless-stopped
 
   celery-worker:
@@ -220,9 +223,13 @@ services:
     container_name: lab-sandbox
     environment:
       SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
+      # 持久工作区（2B）：会话产物保留 7 天，支持"改上次的文件"
+      WORKSPACE_RETENTION_DAYS: ${SANDBOX_WORKSPACE_RETENTION_DAYS:-7}
     read_only: true
     tmpfs:
       - /tmp/sandbox:size=64m,mode=1777
+    volumes:
+      - sandbox_workspace:/workspace
     mem_limit: 512m
     cpus: 0.5
     pids_limit: 64
@@ -236,6 +243,7 @@ volumes:
   searxngdata:
   uploads:
   ollama-models:
+  sandbox_workspace:
 
 networks:
   lab-network:
