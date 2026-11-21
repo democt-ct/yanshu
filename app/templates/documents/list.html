@@ -3,13 +3,25 @@
 {% block title %}文献管理 - {{ app_name }}{% endblock %}
 
 {% block page_header %}
-{% from "macros/ui.html" import page_header %}
-{{ page_header('文献管理', [('文献管理', '/documents')], '<a href="/libraries" class="btn btn-outline-secondary me-2"><i class="bi bi-collection me-2"></i>知识库分组</a><a href="/shares" class="btn btn-outline-secondary me-2"><i class="bi bi-share me-2"></i>共享我的文献</a><a href="/documents/import" class="btn btn-outline-secondary me-2"><i class="bi bi-box-arrow-in-down me-2"></i>导入知识包</a><a href="/documents/export" class="btn btn-outline-secondary me-2"><i class="bi bi-box-arrow-up me-2"></i>打包导出</a><a href="/documents/upload" class="btn btn-primary"><i class="bi bi-cloud-upload me-2"></i>上传文献</a>') }}
+<section class="content-intro">
+    <div>
+        <p class="content-kicker">LIBRARY</p>
+        <h1>文献列表</h1>
+        <p>管理你的个人知识库：查看解析状态、按知识库筛选，或打包分享。</p>
+    </div>
+    <div class="content-context">
+        <a href="/libraries">知识库分组</a>
+        <a href="/shares">共享我的文献</a>
+        <a href="/documents/import">导入知识包</a>
+        <a href="/documents/export">打包导出</a>
+        <a href="/documents/upload" class="btn btn-primary btn-sm"><i class="bi bi-cloud-upload me-1"></i>上传文献</a>
+    </div>
+</section>
 {% endblock %}
 
 {% block content %}
 {% from "macros/badges.html" import direction_badge, doc_status_badge %}
-{% from "macros/ui.html" import empty_state, icon %}
+{% from "macros/ui.html" import empty_state %}
 
 {% if imported or skipped %}
 <div class="alert alert-success">
@@ -18,78 +30,57 @@
 </div>
 {% endif %}
 
-<div class="mb-3 d-flex flex-wrap gap-2 align-items-center">
-    <a href="/documents" class="btn btn-sm {% if not active_library %}btn-primary{% else %}btn-outline-secondary{% endif %}">全部</a>
+<div class="chip-row">
+    <a href="/documents" class="chip {% if not active_library %}active{% endif %}">全部</a>
     {% for library in libraries %}
     <a href="/documents?library_id={{ library.id }}"
-       class="btn btn-sm {% if active_library == (library.id | string) %}btn-primary{% else %}btn-outline-secondary{% endif %}">{{ library.name }}</a>
+       class="chip {% if active_library == (library.id | string) %}active{% endif %}">{{ library.name }}</a>
     {% endfor %}
     <a href="/documents?library=none"
-       class="btn btn-sm {% if active_library == 'none' %}btn-primary{% else %}btn-outline-secondary{% endif %}">未分类</a>
-    <a href="/libraries" class="btn btn-sm btn-outline-primary ms-auto">管理知识库</a>
+       class="chip {% if active_library == 'none' %}active{% endif %}">未分类</a>
+    <a href="/libraries" class="chip ms-auto">管理知识库</a>
 </div>
 
 {% if documents %}
-<div class="row" id="documents-grid">
+<div class="info-list" id="documents-grid">
     {% for doc in documents %}
-    <div class="col-md-6 col-lg-4 mb-4 document-card-wrapper">
-        <div class="card document-card h-100 border-0 shadow-sm hover-card">
-            <div class="card-body">
-                <h5 class="card-title fw-bold mb-2">{{ doc.title }}</h5>
-                <p class="card-text text-muted small mb-2">
-                    {{ icon('file-earmark', size=6) }}
-                    {{ doc.file_name }} · {{ (doc.file_size / 1024) | round(1) }} KB
-                </p>
-                <p class="card-text text-muted small mb-2">
-                    {{ icon('person', size=6) }}
-                    {% if doc.user_id == user.id %}
-                    我上传的
-                    {% else %}
-                    上传者：{{ doc.user.username if doc.user else '未知' }}
-                    <span class="badge bg-secondary ms-1">共享 · 只读</span>
-                    {% endif %}
-                </p>
-                <p class="card-text mb-2">
-                    {{ direction_badge(doc.research_direction, show_icon=True) }}
-                </p>
-                <p class="card-text mb-3"
-                   {% if doc.status == 'processing' %}
-                   hx-get="/documents/{{ doc.id }}/status"
-                   hx-target="this"
-                   hx-trigger="every 2s"
-                   hx-swap="outerHTML"
-                   {% endif %}>
-                    {{ doc_status_badge(doc.status) }}
-                    <span class="badge bg-info text-dark">{{ doc.chunk_count }} 分块</span>
-                    {% if doc.library %}
-                    <span class="badge bg-light text-dark border">{{ doc.library.name }}</span>
-                    {% endif %}
-                </p>
-                <div class="d-flex gap-2">
-                    <a href="/documents/{{ doc.id }}" class="btn btn-outline-primary btn-sm">
-                        {{ icon('eye', size=6) }}
-                        查看详情
-                    </a>
-                    {% if doc.user_id == user.id %}
-                    <a href="/documents/export/{{ doc.id }}" class="btn btn-outline-secondary btn-sm">
-                        <i class="bi bi-box-arrow-up"></i>
-                        打包分享
-                    </a>
-                    <button class="btn btn-outline-danger btn-sm"
-                            hx-delete="/documents/{{ doc.id }}"
-                            hx-target="closest .document-card-wrapper"
-                            hx-swap="outerHTML"
-                            hx-confirm="确定要删除该文献吗？">
-                        {{ icon('trash', size=6) }}
-                        删除
-                    </button>
-                    {% endif %}
-                </div>
+    <div class="info-row document-card-wrapper">
+        <div class="row-main">
+            <h3 class="row-title"><a href="/documents/{{ doc.id }}">{{ doc.title }}</a></h3>
+            <div class="row-meta">
+                <span><i class="bi bi-file-earmark"></i>{{ doc.file_name }} · {{ (doc.file_size / 1024) | round(1) }} KB</span>
+                <span><i class="bi bi-person"></i>{% if doc.user_id == user.id %}我上传的{% else %}上传者：{{ doc.user.username if doc.user else '未知' }}（共享 · 只读）{% endif %}</span>
+                <span><i class="bi bi-clock"></i>{{ doc.created_at.strftime("%Y-%m-%d %H:%M") }}</span>
             </div>
-            <div class="card-footer bg-transparent text-muted small border-top-0">
-                {{ icon('clock', size=6) }}
-                {{ doc.created_at.strftime("%Y-%m-%d %H:%M") }}
+            <div class="row-badges"
+                 {% if doc.status == 'processing' %}
+                 hx-get="/documents/{{ doc.id }}/status"
+                 hx-target="this"
+                 hx-trigger="every 2s"
+                 hx-swap="outerHTML"
+                 {% endif %}>
+                {{ doc_status_badge(doc.status) }}
+                <span class="badge bg-info text-dark">{{ doc.chunk_count }} 分块</span>
+                {{ direction_badge(doc.research_direction, show_icon=True) }}
+                {% if doc.library %}
+                <span class="badge bg-light text-dark border">{{ doc.library.name }}</span>
+                {% endif %}
             </div>
+        </div>
+        <div class="row-actions">
+            <a href="/documents/{{ doc.id }}" class="btn btn-outline-secondary btn-sm">查看详情</a>
+            {% if doc.user_id == user.id %}
+            <a href="/documents/export/{{ doc.id }}" class="btn btn-outline-secondary btn-sm" title="打包分享">
+                <i class="bi bi-box-arrow-up"></i>
+            </a>
+            <button class="btn btn-outline-danger btn-sm" title="删除"
+                    hx-delete="/documents/{{ doc.id }}"
+                    hx-target="closest .document-card-wrapper"
+                    hx-swap="outerHTML"
+                    hx-confirm="确定要删除该文献吗？">
+                <i class="bi bi-trash"></i>
+            </button>
+            {% endif %}
         </div>
     </div>
     {% endfor %}

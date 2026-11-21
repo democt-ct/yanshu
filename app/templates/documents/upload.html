@@ -3,104 +3,106 @@
 {% block title %}上传文献 - {{ app_name }}{% endblock %}
 
 {% block page_header %}
-{% from "macros/ui.html" import page_header %}
-{{ page_header('上传文献', [('文献管理', '/documents')]) }}
+<section class="content-intro">
+    <div>
+        <p class="content-kicker">UPLOAD</p>
+        <h1>上传文献</h1>
+        <p>支持 PDF、DOCX、TXT、PNG、JPG；文献存入个人知识库，仅自己可见。</p>
+    </div>
+    <div class="content-context"><a href="/documents">返回列表</a></div>
+</section>
 {% endblock %}
 
 {% block content %}
 {% from "macros/ui.html" import icon %}
 
-<div class="row justify-content-center fade-in">
-    <div class="col-md-8 col-lg-6">
-        <div class="card border-0 shadow">
-            <div class="card-body p-4 p-md-5">
-                <div class="text-center mb-4">
-                    <div class="d-inline-flex align-items-center justify-content-center rounded-circle mb-3" style="width: 64px; height: 64px; background: linear-gradient(135deg, #e07b3c 0%, #c65d2a 100%);">
-                        {{ icon('cloud-upload', size=1) }}
-                    </div>
-                    <h2 class="fw-bold">上传文献</h2>
-                    <p class="text-muted small">支持 PDF、DOCX、TXT、PNG、JPG（仅自己可见）</p>
+<div class="settings-sheet form-sheet">
+    <form action="/documents/upload" method="post" enctype="multipart/form-data" id="upload-form">
+        <section class="settings-form">
+            <div class="settings-heading">
+                <div>
+                    <p class="section-label">FILE</p>
+                    <h2>文献文件</h2>
+                    <p>PDF、DOCX、TXT 不超过 50MB；PNG、JPG 不超过 10MB。系统自动提取期刊名称和文章标题作为显示名称。</p>
                 </div>
-
-                <form action="/documents/upload" method="post" enctype="multipart/form-data" id="upload-form">
-                    <div class="mb-3">
-                        <label for="library_id" class="form-label">存入知识库（可选）</label>
-                        <select class="form-select" id="library_id" name="library_id">
-                            <option value="">未分类</option>
-                            {% for library in libraries %}
-                            <option value="{{ library.id }}">{{ library.name }}</option>
-                            {% endfor %}
-                        </select>
-                        <div class="form-text">
-                            按领域分库（如「目标检测」「Agent 工程」），<a href="/libraries">管理知识库</a>
-                        </div>
-                    </div>
-                    <div class="mb-3">
-                        <label for="description" class="form-label">描述（可选）</label>
-                        <textarea class="form-control" id="description" name="description" rows="3" maxlength="2000" placeholder="简要描述文献内容..."></textarea>
-                    </div>
-                    <div class="mb-3">
-                        <div class="form-text">文献存入个人知识库（仅自己可见可用），支持 PDF/DOCX/TXT/图片。</div>
-                    </div>
-                    <div class="mb-4">
-                        <label for="file" class="form-label">文献文件</label>
-                        <div class="border border-2 border-dashed rounded-3 p-4 text-center" id="drop-zone" style="border-style: dashed !important; border-color: #dee2e6; transition: all 0.25s;">
-                            {{ icon('cloud-arrow-up', size=1) }}
-                            <p class="text-muted mb-1">点击或拖拽文件到此处上传</p>
-                            <p class="text-muted small">PDF、DOCX、TXT 不超过 50MB；PNG、JPG 不超过 10MB（仅个人库）</p>
-                            <input type="file" class="form-control d-none" id="file" name="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" required>
-                            <button type="button" class="btn btn-outline-primary btn-sm" onclick="document.getElementById('file').click()">选择文件</button>
-                        </div>
-                        <div class="form-text mt-2">系统将自动从文献中提取期刊名称和文章标题作为显示名称。</div>
-                        <div id="file-info" class="mt-2" style="display: none;">
-                            <div class="d-flex align-items-center p-2 rounded-2" style="background: rgba(25, 135, 84, 0.05);">
-                                <i class="bi bi-file-earmark-text text-success me-2"></i>
-                                <span id="file-name" class="text-success small fw-medium flex-grow-1"></span>
-                                <span id="file-size" class="text-muted small me-2"></span>
-                                <button type="button" class="btn btn-sm btn-outline-danger" onclick="clearFile()">
-                                    <i class="bi bi-x-lg"></i>
-                                </button>
-                            </div>
-                        </div>
-                        <!-- 上传进度条 -->
-                        <div id="upload-progress" class="mt-2" style="display: none;">
-                            <div class="d-flex justify-content-between small mb-1">
-                                <span class="text-muted">上传中...</span>
-                                <span id="progress-text" class="text-primary fw-medium">0%</span>
-                            </div>
-                            <div class="progress" style="height: 6px;">
-                                <div id="progress-bar" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="d-flex gap-2">
-                        <button type="submit" class="btn btn-primary btn-lg flex-fill" id="submit-btn">
-                            {{ icon('cloud-upload', size=6) }}
-                            上传并处理
-                        </button>
-                        <a href="/documents" class="btn btn-outline-secondary btn-lg">返回列表</a>
-                    </div>
-                </form>
             </div>
-        </div>
-        <div class="card border-0 shadow mt-4">
-            <div class="card-body p-4">
-                <h5 class="fw-bold mb-3">
-                    <i class="bi bi-link-45deg me-2"></i>导入网页到个人知识库
-                </h5>
-                <form action="/documents/import-url" method="post">
-                    <div class="mb-3">
-                        <input type="url" class="form-control" name="url" required
-                               placeholder="https://example.com/article" maxlength="2000">
-                        <div class="form-text">抓取网页正文并加入个人知识库，可参与 AI 问答检索。</div>
-                    </div>
-                    <button type="submit" class="btn btn-outline-primary">
-                        <i class="bi bi-cloud-download me-1"></i>导入网页
+            <div class="drop-zone" id="drop-zone">
+                {{ icon('cloud-arrow-up', size=1) }}
+                <p class="mb-1">点击或拖拽文件到此处上传</p>
+                <p class="small mb-2">PDF / DOCX / TXT / PNG / JPG</p>
+                <input type="file" class="form-control d-none" id="file" name="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" required>
+                <button type="button" class="btn btn-outline-secondary btn-sm" onclick="document.getElementById('file').click()">选择文件</button>
+            </div>
+            <div id="file-info" class="mt-2" style="display: none; max-width: 640px;">
+                <div class="d-flex align-items-center p-2 rounded-2" style="background: rgba(25, 135, 84, 0.05);">
+                    <i class="bi bi-file-earmark-text text-success me-2"></i>
+                    <span id="file-name" class="text-success small fw-medium flex-grow-1"></span>
+                    <span id="file-size" class="text-muted small me-2"></span>
+                    <button type="button" class="btn btn-sm btn-outline-danger" onclick="clearFile()">
+                        <i class="bi bi-x-lg"></i>
                     </button>
-                </form>
+                </div>
+            </div>
+            <!-- 上传进度条 -->
+            <div id="upload-progress" class="mt-2" style="display: none; max-width: 640px;">
+                <div class="d-flex justify-content-between small mb-1">
+                    <span class="text-muted">上传中...</span>
+                    <span id="progress-text" class="text-primary fw-medium">0%</span>
+                </div>
+                <div class="progress" style="height: 6px;">
+                    <div id="progress-bar" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>
+                </div>
+            </div>
+        </section>
+        <section class="settings-form">
+            <div class="settings-heading">
+                <div>
+                    <p class="section-label">ARCHIVE</p>
+                    <h2>归档信息（可选）</h2>
+                    <p>按领域分库（如「目标检测」「Agent 工程」），便于筛选与检索。</p>
+                </div>
+            </div>
+            <div class="mb-3">
+                <label for="library_id" class="form-label">存入知识库</label>
+                <select class="form-select" id="library_id" name="library_id">
+                    <option value="">未分类</option>
+                    {% for library in libraries %}
+                    <option value="{{ library.id }}">{{ library.name }}</option>
+                    {% endfor %}
+                </select>
+                <div class="form-text"><a href="/libraries">管理知识库</a></div>
+            </div>
+            <div class="mb-0">
+                <label for="description" class="form-label">描述</label>
+                <textarea class="form-control" id="description" name="description" rows="3" maxlength="2000" placeholder="简要描述文献内容..."></textarea>
+            </div>
+        </section>
+        <div class="d-flex gap-2 py-3">
+            <button type="submit" class="btn btn-primary" id="submit-btn">
+                {{ icon('cloud-upload', size=6) }}
+                上传并处理
+            </button>
+            <a href="/documents" class="btn btn-outline-secondary">返回列表</a>
+        </div>
+    </form>
+    <section class="settings-form">
+        <div class="settings-heading">
+            <div>
+                <p class="section-label">WEB</p>
+                <h2>导入网页到个人知识库</h2>
+                <p>抓取网页正文并加入个人知识库，可参与 AI 问答检索。</p>
             </div>
         </div>
-    </div>
+        <form action="/documents/import-url" method="post">
+            <div class="mb-3">
+                <input type="url" class="form-control" name="url" required
+                       placeholder="https://example.com/article" maxlength="2000">
+            </div>
+            <button type="submit" class="btn btn-outline-secondary">
+                <i class="bi bi-cloud-download me-1"></i>导入网页
+            </button>
+        </form>
+    </section>
 </div>
 {% endblock %}
 
@@ -118,23 +120,20 @@
     const progressBar = document.getElementById('progress-bar');
     const progressText = document.getElementById('progress-text');
 
-    // 拖拽效果
+    // 拖拽效果（class 切换，配色走全局样式）
     dropZone.addEventListener('dragover', function(e) {
         e.preventDefault();
-        this.style.borderColor = '#e07b3c';
-        this.style.backgroundColor = 'rgba(13, 110, 253, 0.05)';
+        this.classList.add('dragover');
     });
 
     dropZone.addEventListener('dragleave', function(e) {
         e.preventDefault();
-        this.style.borderColor = '#dee2e6';
-        this.style.backgroundColor = '';
+        this.classList.remove('dragover');
     });
 
     dropZone.addEventListener('drop', function(e) {
         e.preventDefault();
-        this.style.borderColor = '#dee2e6';
-        this.style.backgroundColor = '';
+        this.classList.remove('dragover');
         if (e.dataTransfer.files.length) {
             fileInput.files = e.dataTransfer.files;
             showFileInfo(e.dataTransfer.files[0]);

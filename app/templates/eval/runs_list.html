@@ -3,59 +3,57 @@
   {% if r.status == 'pending' or r.status == 'running' %}{% set has_active = true %}{% endif %}
 {% endfor %}
 
-<div class="card border-0 shadow-sm"
+<div class="mt-5"
      {% if has_active %}
      hx-get="/eval/runs/htmx"
      hx-trigger="load, every 3s"
      hx-swap="outerHTML"
      {% endif %}>
-    <div class="card-header bg-white border-0 py-3 d-flex justify-content-between align-items-center">
-        <h5 class="mb-0"><i class="bi bi-list-check me-2 text-primary"></i>运行记录</h5>
+    <div class="section-heading">
+        <div><p class="section-label">RUNS</p><h2>运行记录</h2></div>
         {% if has_active %}
         <span class="badge bg-primary"><span class="spinner-border spinner-border-sm me-1"></span>评测运行中</span>
         {% endif %}
     </div>
-    <div class="card-body pt-0">
-        {% set badge_class = {'pending': 'bg-secondary', 'running': 'bg-primary', 'completed': 'bg-success', 'failed': 'bg-danger'} %}
-        {% if runs %}
-        <div class="table-responsive">
-            <table class="table table-sm align-middle">
-                <thead class="table-light">
-                    <tr>
-                        <th>名称</th>
-                        <th>数据集</th>
-                        <th>问答</th>
-                        <th>状态</th>
-                        <th class="text-end">进度</th>
-                        <th>创建时间</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for r in runs %}
-                    <tr>
-                        <td><a href="/eval/runs/{{ r.id }}" class="text-decoration-none">{{ r.name }}</a></td>
-                        <td><code>{{ r.dataset }}</code></td>
-                        <td>{% if r.include_qa %}<span class="badge bg-info text-dark">QA</span>{% else %}<span class="text-muted">-</span>{% endif %}</td>
-                        <td>
-                            <span class="badge {{ badge_class.get(r.status, 'bg-secondary') }}">
-                                {{ status_labels.get(r.status, r.status) }}
-                            </span>
-                        </td>
-                        <td class="text-end">
-                            <div class="progress" style="height: 6px; min-width: 70px;" role="progressbar"
-                                 aria-label="评测进度" aria-valuenow="{{ r.progress }}" aria-valuemin="0" aria-valuemax="100">
-                                <div class="progress-bar" style="width: {{ r.progress }}%"></div>
-                            </div>
-                            <small class="text-muted">{{ r.progress }}%</small>
-                        </td>
-                        <td class="text-muted small">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '' }}</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-        {% else %}
-        <p class="text-muted mb-0">还没有评测记录，从右侧表单发起第一次评测。</p>
-        {% endif %}
+    {% set badge_class = {'pending': 'bg-secondary', 'running': 'bg-primary', 'completed': 'bg-success', 'failed': 'bg-danger'} %}
+    {% if runs %}
+    <div class="table-responsive">
+        <table class="quiet-table">
+            <thead>
+                <tr>
+                    <th>名称</th>
+                    <th>数据集</th>
+                    <th>问答</th>
+                    <th>状态</th>
+                    <th class="text-end">进度</th>
+                    <th>创建时间</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in runs %}
+                <tr>
+                    <td><a href="/eval/runs/{{ r.id }}" class="text-decoration-none">{{ r.name }}</a></td>
+                    <td><code>{{ r.dataset }}</code></td>
+                    <td>{% if r.include_qa %}<span class="badge bg-info text-dark">QA</span>{% else %}<span class="text-muted">-</span>{% endif %}</td>
+                    <td>
+                        <span class="badge {{ badge_class.get(r.status, 'bg-secondary') }}">
+                            {{ status_labels.get(r.status, r.status) }}
+                        </span>
+                    </td>
+                    <td class="text-end">
+                        <div class="progress" style="height: 6px; min-width: 70px;" role="progressbar"
+                             aria-label="评测进度" aria-valuenow="{{ r.progress }}" aria-valuemin="0" aria-valuemax="100">
+                            <div class="progress-bar" style="width: {{ r.progress }}%"></div>
+                        </div>
+                        <small class="text-muted">{{ r.progress }}%</small>
+                    </td>
+                    <td class="text-muted small">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
     </div>
+    {% else %}
+    <p class="empty-copy">还没有评测记录，从右侧表单发起第一次评测。</p>
+    {% endif %}
 </div>

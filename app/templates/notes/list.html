@@ -2,68 +2,65 @@
 
 {% block title %}我的笔记 - {{ app_name }}{% endblock %}
 
-{% block extra_head %}
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.css">
+{% block page_header %}
+<section class="content-intro">
+    <div>
+        <p class="content-kicker">NOTES</p>
+        <h1>我的笔记</h1>
+        <p>记录学习心得、文献总结与研究思路，可存入知识库参与 AI 问答。</p>
+    </div>
+    <div class="content-context"><a href="/notes/new" class="btn btn-primary btn-sm"><i class="bi bi-plus-lg me-1"></i>新建笔记</a></div>
+</section>
 {% endblock %}
 
 {% block content %}
-{% from "macros/ui.html" import empty_state, icon, tag_cloud %}
+{% from "macros/ui.html" import empty_state %}
 
-<div class="row">
+<div class="row g-5">
     <div class="col-lg-3">
-        <div class="card border-0 shadow-sm mb-4">
-            <div class="card-body">
-                <h5 class="card-title fw-bold mb-3">
-                    {{ icon('tags', size=6) }}
-                    标签
-                </h5>
-                {{ tag_cloud(all_tags, '/notes', active_tag) }}
-            </div>
+        <p class="section-label">标签</p>
+        {% if all_tags %}
+        <div class="d-flex flex-wrap gap-2">
+            {% for tag in all_tags %}
+            <a href="/notes?tag={{ tag }}" class="chip {% if active_tag == tag %}active{% endif %}">{{ tag }}</a>
+            {% endfor %}
         </div>
-        <a href="/notes/new" class="btn btn-primary w-100">
-            {{ icon('plus-lg', size=6) }}
-            新建笔记
-        </a>
+        {% else %}
+        <p class="empty-copy">暂无标签。给笔记加标签后，这里可以按标签筛选。</p>
+        {% endif %}
     </div>
 
     <div class="col-lg-9">
-        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-            <h2 class="fw-bold mb-0">{{ icon('pencil-square', size=5) }} 我的笔记</h2>
-            <form class="d-flex" method="get" action="/notes" id="note-search-form">
-                <input type="text" name="q" id="note-search-input" class="form-control form-control-sm me-2" placeholder="搜索笔记..." value="{{ query or '' }}" autocomplete="off">
-                <button type="submit" class="btn btn-sm btn-outline-secondary">
-                    {{ icon('search', size=6) }}
-                </button>
-            </form>
-        </div>
+        <form class="d-flex justify-content-end mb-3" method="get" action="/notes" id="note-search-form">
+            <input type="text" name="q" id="note-search-input" class="form-control form-control-sm me-2" style="max-width: 260px;" placeholder="搜索笔记..." value="{{ query or '' }}" autocomplete="off">
+            <button type="submit" class="btn btn-sm btn-outline-secondary">
+                <i class="bi bi-search"></i>
+            </button>
+        </form>
 
         {% if notes %}
-        <div class="list-group" id="notes-list">
+        <div class="info-list" id="notes-list">
             {% for note in notes %}
-            <div class="note-row position-relative">
-            <a href="/notes/{{ note.id }}" class="list-group-item list-group-item-action">
-                <div class="d-flex w-100 justify-content-between align-items-start">
-                    <div class="flex-grow-1">
-                        <h5 class="mb-1 fw-bold">{{ note.title }}</h5>
-                        <p class="mb-1 text-secondary small">
-                            {{ note.content[:120] }}{% if note.content|length > 120 %}...{% endif %}
-                        </p>
-                        {% if note.tags %}
-                        <div class="mt-2">
-                            {% for tag in note.tags %}
-                            <span class="badge bg-secondary">{{ tag }}</span>
-                            {% endfor %}
-                        </div>
-                        {% endif %}
+            <div class="info-row note-row">
+                <div class="row-main">
+                    <h3 class="row-title"><a href="/notes/{{ note.id }}">{{ note.title }}</a></h3>
+                    <p class="row-abstract" style="margin-top: 0;">{{ note.content[:120] }}{% if note.content|length > 120 %}...{% endif %}</p>
+                    {% if note.tags %}
+                    <div class="row-badges mt-2">
+                        {% for tag in note.tags %}
+                        <span class="badge bg-light text-dark border">{{ tag }}</span>
+                        {% endfor %}
                     </div>
-                    <small class="text-muted ms-3 flex-shrink-0">{{ note.updated_at.strftime('%Y-%m-%d') }}</small>
+                    {% endif %}
                 </div>
-            </a>
-            <button type="button" class="note-wiki-save-btn btn btn-sm btn-outline-secondary position-absolute"
-                    style="top:0.6rem;right:0.6rem;" data-note-id="{{ note.id }}"
-                    title="将此笔记存入本方向知识库，可被 AI 问答检索">
-                <i class="bi bi-journal-plus me-1"></i>存知识库
-            </button>
+                <div class="row-actions column">
+                    <button type="button" class="note-wiki-save-btn btn btn-sm btn-outline-secondary"
+                            data-note-id="{{ note.id }}"
+                            title="将此笔记存入本方向知识库，可被 AI 问答检索">
+                        <i class="bi bi-journal-plus me-1"></i>存知识库
+                    </button>
+                    <span class="row-time">{{ note.updated_at.strftime('%Y-%m-%d') }}</span>
+                </div>
             </div>
             {% endfor %}
         </div>
@@ -75,7 +72,6 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.js"></script>
 <script>
 (function() {
     // 笔记实时搜索过滤（仅客户端过滤）
@@ -87,7 +83,7 @@
         
         searchInput.addEventListener('focus', function() {
             if (originalItems.length === 0) {
-                originalItems = Array.from(notesList.querySelectorAll('.list-group-item'));
+                originalItems = Array.from(notesList.querySelectorAll('.note-row'));
             }
         });
         
