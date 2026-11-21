@@ -14,7 +14,7 @@
     <!-- Alpine.js -->
     <script defer src="/static/vendor/alpinejs/cdn.min.js"></script>
 
-    <link rel="stylesheet" href="/static/css/style.css?v=12">
+    <link rel="stylesheet" href="/static/css/style.css?v=14">
     {% block extra_head %}{% endblock %}
 </head>
 <body class="{% if request.url.path.startswith('/chat') %}page-chat{% endif %}">
@@ -195,9 +195,8 @@
             {% block content %}{% endblock %}
         </main>
 
-        <footer>
-            <small>© 2026 {{ app_name }}. All rights reserved.</small>
-        </footer>
+        {# 页脚移除（2026-11-20 用户拍板）：底部 © 声明块占位置且用户明确不要，
+           内容区滚动到末尾即为页面结束，与 AI 问答页的紧凑布局一致。 #}
     </div>
 
     <!-- Bootstrap 5 JS -->

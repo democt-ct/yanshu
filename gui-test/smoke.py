@@ -22,9 +22,10 @@ import time
 sys.path.insert(0, "/app")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import contextlib
+
 import gui_test_common as common
 from gui_test_common import BASE_URL
-
 from playwright.async_api import async_playwright
 
 FAILS: list[str] = []
@@ -209,13 +210,13 @@ async def s_agent_stream(p):
     await p.wait_for_timeout(600)
     st = await p.evaluate("""() => {
         const tok = window.__tok || [];
-        const panel = document.querySelector('#messages .msg-traj');
+        const panel = document.querySelector('#messages .msg-timeline');
         const rows = [...document.querySelectorAll('#messages .chat-message-row')];
         const last = rows[rows.length-1];
         const ansList = [...document.querySelectorAll('#messages .chat-message.assistant-msg .msg-content')];
         const ans = ansList[ansList.length-1] || null;
         return {frames: tok.length, spread: tok.length ? (tok[tok.length-1]-tok[0])/1000 : 0,
-                traj: !!panel, trajText: panel ? (panel.querySelector('summary')||{}).textContent : null,
+                traj: !!panel, trajText: panel ? ((panel.querySelector('.tl-tool')||{}).textContent||'').slice(0,30) : null,
                 above: panel && last ? panel.getBoundingClientRect().top <= last.getBoundingClientRect().top : null,
                 answerLen: ans ? (ans.textContent||'').trim().length : 0};
     }""")
@@ -291,10 +292,8 @@ async def main() -> int:
                 await fn(page)
             except Exception as exc:  # noqa: BLE001 —— 单场景失败不中断整轮
                 check(name, False, f"{type(exc).__name__}: {str(exc)[:100]}")
-                try:
+                with contextlib.suppress(Exception):
                     await page.screenshot(path=str(SHOTS / f"smoke-{name}-error.png"))
-                except Exception:
-                    pass
             print(f"       ({name} {time.perf_counter()-t0:.1f}s)")
         await browser.close()
     total = len(SCENARIOS)

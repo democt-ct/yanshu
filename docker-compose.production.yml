@@ -31,7 +31,8 @@ services:
         condition: service_started
     networks:
       - lab-network
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    # 停机/发布时最多等 5 秒：聊天 SSE 是长连接，默认会一直等，部署会挂住
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*", "--timeout-graceful-shutdown", "5"]
     restart: unless-stopped
 
   celery-worker:

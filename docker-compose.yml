@@ -51,10 +51,10 @@ services:
     networks:
       - lab-network
       - sandbox-net
-    # --timeout-graceful-shutdown：热重载/停机时别无限等长连接。
-    # 聊天 SSE 是长连接，默认会一直等它结束——改代码触发的 reload 就会卡住整个服务，
-    # 表现为页面一直"思考中"、其他请求也超时。5 秒后强制断开，前端自己会续传/重试。
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--timeout-graceful-shutdown", "5"]
+    # 2026-11-20 用户拍板：**关闭热重载**——改代码触发的 reload 会杀掉正在跑的
+    # 智能体任务且兜底落库都来不及执行（用户实测任务跑了 2 分钟被 reload 掐死）。
+    # 改代码后手动 `docker compose restart app` 生效；graceful shutdown 保留 5s。
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]
     restart: unless-stopped
 
   celery-worker:
@@ -227,10 +227,16 @@ services:
       WORKSPACE_RETENTION_DAYS: ${SANDBOX_WORKSPACE_RETENTION_DAYS:-7}
     read_only: true
     tmpfs:
-      - /tmp/sandbox:size=64m,mode=1777
+      - /tmp/sandbox:size=512m,mode=1777
+      # soffice 的 oosplash 固定用 /var/tmp 建通信管道，只读 rootfs 下必须挂
+      # 临时可写目录，否则报 "no valid pipe path found"（2026-11-19 实测）
+      - /var/tmp:size=64m,mode=1777
     volumes:
       - sandbox_workspace:/workspace
-    mem_limit: 512m
+    # LibreOffice 渲染大文档需要共享内存与更多内存（2026-11-19：/dev/shm 默认
+    # 64M 会让 soffice 静默崩溃退出，产物渲染失败）
+    shm_size: 512m
+    mem_limit: 1g
     cpus: 0.5
     pids_limit: 64
     networks:

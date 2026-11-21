@@ -78,6 +78,32 @@ class ArtifactOut(BaseModel):
     content_b64: str
 
 
+class RenderRequest(BaseModel):
+    """文档真实渲染（2026-11-19）：pptx/docx/pdf → 每页 PNG（base64）。
+
+    workspace 与 filename 定位持久工作区里的第一层文件；中文文件名放行。
+    """
+
+    workspace: str = Field(min_length=1, max_length=90)
+    filename: str = Field(min_length=1, max_length=200)
+    width: int = Field(default=1024, ge=480, le=1920)
+
+
+class RenderPage(BaseModel):
+    page: int
+    width: int
+    height: int
+    png_b64: str
+
+
+class RenderResponse(BaseModel):
+    ok: bool
+    total_pages: int = 0
+    pages: list[RenderPage] = []
+    duration_ms: int = 0
+    error: str = ""
+
+
 class ExecuteResponse(BaseModel):
     exit_code: int | None
     timed_out: bool
@@ -151,6 +177,178 @@ def _resolve_workdir(workspace: str | None) -> tuple[Path, bool]:
         return path, True
     WORK_ROOT.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix="run-", dir=str(WORK_ROOT))), False
+
+
+# 可渲染的文档类型 → LibreOffice 转换器行为一致（转换后统一走 PDF）
+_RENDER_EXTS = {".pptx", ".docx", ".pdf", ".xlsx"}
+_RENDER_NAME_BAD = set('/\\:*?"<>|')
+
+
+def _safe_render_name(filename: str) -> bool:
+    name = (filename or "").strip()
+    if not name or len(name) > 200:
+        return False
+    if name in (".", "..") or name.startswith(".") or ".." in name:
+        return False
+    if any(ch in _RENDER_NAME_BAD or ord(ch) < 32 for ch in name):
+        return False
+    return Path(name).suffix.lower() in _RENDER_EXTS
+
+
+def _render_document(
+    workspace: str, filename: str, width: int, timeout_s: float = 120.0
+) -> RenderResponse:
+    """把持久工作区里的文档渲染成逐页 PNG（soffice 转 PDF → pdftoppm 转图）。
+
+    模型"看图"自检与右侧缩略图共用；soffice 用独立 UserInstallation 配置目录，
+    避免并发实例抢同一个 profile 锁。失败返回 ok=False + 可读原因。
+    """
+    started = time.perf_counter()
+    workdir, persistent = _resolve_workdir(workspace)
+    if not persistent:
+        return RenderResponse(ok=False, error="workspace 不合法（需为持久工作区）")
+    if not _safe_render_name(filename):
+        return RenderResponse(ok=False, error="不支持的文件名或类型（仅 pptx/docx/xlsx/pdf）")
+    src = workdir / filename
+    if not src.is_file() or src.stat().st_size <= 0:
+        return RenderResponse(ok=False, error="文件不存在或为空（先用 run_shell 生成并确认路径）")
+
+    tmpdir = Path(tempfile.mkdtemp(prefix="render-", dir="/tmp/sandbox"))
+    try:
+        profile = Path(tempfile.mkdtemp(prefix="soffice-prof-", dir="/tmp/sandbox"))
+        # -env: 必须是 soffice 的第一个参数（否则被忽略 → 只读配置目录报
+        # "no valid pipe path found"）
+        soffice_cmd = [
+            "soffice",
+            f"-env:UserInstallation=file://{profile}",
+            "--headless",
+            "--norestore",
+            "--nolockcheck",
+        ]
+        if src.suffix.lower() != ".pdf":
+            soffice_cmd += [
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(tmpdir),
+                str(src),
+            ]
+            try:
+                conv = subprocess.run(
+                    soffice_cmd,
+                    cwd=str(tmpdir),
+                    capture_output=True,
+                    timeout=min(timeout_s, 90.0),
+                    env=_render_env(),
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return RenderResponse(ok=False, error="文档转换超时（soffice 渲染过慢）")
+            except FileNotFoundError:
+                return RenderResponse(ok=False, error="沙箱缺少 LibreOffice（镜像未更新）")
+            pdf_path = tmpdir / (src.stem + ".pdf")
+            if not pdf_path.is_file():
+                detail = (conv.stderr or conv.stdout or b"")[:300].decode("utf-8", "replace")
+                return RenderResponse(
+                    ok=False, error=f"文档转换失败（{detail.strip() or '未产出 PDF'}）"
+                )
+        else:
+            pdf_path = tmpdir / "input.pdf"
+            pdf_path.write_bytes(src.read_bytes())
+        try:
+            subprocess.run(
+                [
+                    "pdftoppm",
+                    "-png",
+                    "-scale-to-x",
+                    str(width),
+                    "-scale-to-y",
+                    "-1",
+                    str(pdf_path),
+                    str(tmpdir / "page"),
+                ],
+                capture_output=True,
+                timeout=min(timeout_s, 60.0),
+                env=_render_env(),
+                check=False,
+            )
+        except FileNotFoundError:
+            return RenderResponse(ok=False, error="沙箱缺少 poppler-utils（镜像未更新）")
+        pngs = sorted(tmpdir.glob("page-*.png"))
+        pages: list[RenderPage] = []
+        for idx, png in enumerate(pngs, start=1):
+            raw = png.read_bytes()
+            dims = _png_size(raw)
+            pages.append(
+                RenderPage(
+                    page=idx,
+                    width=dims[0],
+                    height=dims[1],
+                    png_b64=base64.b64encode(raw).decode("ascii"),
+                )
+            )
+        if not pages:
+            return RenderResponse(ok=False, error="渲染结果为空（文档可能没有页面）")
+        return RenderResponse(
+            ok=True,
+            total_pages=len(pages),
+            pages=pages,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _render_env() -> dict[str, str]:
+    """soffice 渲染子进程环境：只读 rootfs 下 HOME/XDG 必须指向 tmpfs。
+
+    否则 soffice 报 "no valid pipe path found"（无法创建配置/管道目录）。
+    """
+    base = Path("/tmp/sandbox")
+    home = base / "soffice-home"
+    env = _child_env()
+    for sub in ("soffice-home", ".config", ".cache"):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+    env.update(
+        {
+            "HOME": str(home),
+            "TMPDIR": str(base),  # 只读 rootfs：临时文件必须落 tmpfs
+            "XDG_CONFIG_HOME": str(base / ".config"),
+            "XDG_CACHE_HOME": str(base / ".cache"),
+            "SAL_USE_VCLPLUGIN": "svp",  # headless 软件渲染
+        }
+    )
+    return env
+
+
+def _png_size(raw: bytes) -> tuple[int, int]:
+    """从 PNG 头读宽高（IHDR 位于固定偏移，零依赖）。"""
+    if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+    return 0, 0
+
+
+def list_workspace_files(workspace: str) -> dict:
+    """列出持久工作区第一层的文件（右侧「文件」tab / 模型自查用）。"""
+    workdir, persistent = _resolve_workdir(workspace)
+    if not persistent:
+        return {"ok": False, "error": "workspace 不合法", "files": []}
+    files = []
+    for path in sorted(workdir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        stat = path.stat()
+        files.append(
+            {
+                "name": path.name,
+                "size_bytes": stat.st_size,
+                "mtime": int(stat.st_mtime),
+                "ext": path.suffix.lower().lstrip("."),
+            }
+        )
+        if len(files) >= 100:
+            break
+    return {"ok": True, "files": files}
 
 
 def cleanup_old_workspaces(now: float | None = None) -> int:
@@ -704,6 +902,108 @@ def shell_stream(
         _stream_shell(payload.command, payload.timeout_s, payload.workspace),
         media_type="application/x-ndjson",
         headers=_stream_headers(),
+    )
+
+
+@app.post("/render", response_model=RenderResponse)
+async def render_document(
+    payload: RenderRequest,
+    x_sandbox_token: str = Header(default=""),
+) -> RenderResponse:
+    """文档真实渲染（2026-11-19）：pptx/docx/xlsx/pdf → 逐页 PNG（base64）。
+
+    模型生成 PPT 后可"看到"真实页面做版式自检；右侧产物预览同源。
+    """
+    if not EXPECTED_TOKEN or x_sandbox_token != EXPECTED_TOKEN:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    return await asyncio.to_thread(
+        _render_document, payload.workspace, payload.filename, payload.width
+    )
+
+
+class WorkspaceListRequest(BaseModel):
+    workspace: str = Field(min_length=1, max_length=90)
+
+
+@app.post("/workspace/list")
+async def workspace_list(
+    payload: WorkspaceListRequest,
+    x_sandbox_token: str = Header(default=""),
+) -> dict:
+    """列出持久工作区第一层文件（右侧「文件」tab）。"""
+    if not EXPECTED_TOKEN or x_sandbox_token != EXPECTED_TOKEN:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    return await asyncio.to_thread(list_workspace_files, payload.workspace)
+
+
+class WorkspaceReadRequest(BaseModel):
+    workspace: str = Field(min_length=1, max_length=90)
+    name: str = Field(min_length=1, max_length=200)
+    max_chars: int = Field(default=20000, ge=1000, le=60000)
+
+
+# 文本预览白名单：其余类型只给二进制（图片走 base64）
+_TEXT_PREVIEW_EXTS = {
+    ".txt", ".md", ".py", ".json", ".csv", ".log", ".html", ".css", ".js",
+    ".yaml", ".yml", ".toml", ".xml", ".tex", ".bib",
+}
+_IMAGE_PREVIEW_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
+def _read_workspace_file(workspace: str, name: str, max_chars: int) -> dict:
+    """读持久工作区第一层文件：文本返回内容、图片返回 base64、其他只给元信息。"""
+    workdir, persistent = _resolve_workdir(workspace)
+    if not persistent:
+        return {"ok": False, "error": "workspace 不合法"}
+    if not _safe_render_name(name) and Path(name).suffix.lower() not in (
+        _TEXT_PREVIEW_EXTS | _IMAGE_PREVIEW_EXTS
+    ):
+        return {"ok": False, "error": "文件名不合法"}
+    path = workdir / name
+    if not path.is_file():
+        return {"ok": False, "error": "文件不存在"}
+    stat = path.stat()
+    if stat.st_size <= 0:
+        return {"ok": False, "error": "文件为空"}
+    suffix = path.suffix.lower()
+    if suffix in _IMAGE_PREVIEW_EXTS and stat.st_size <= MAX_ARTIFACT_BYTES:
+        return {
+            "ok": True,
+            "name": name,
+            "size_bytes": stat.st_size,
+            "kind": "image",
+            "b64": base64.b64encode(path.read_bytes()).decode("ascii"),
+        }
+    if suffix in _TEXT_PREVIEW_EXTS or suffix in {".ppt", ".doc", ".xls"}:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        truncated = len(text) > max_chars
+        return {
+            "ok": True,
+            "name": name,
+            "size_bytes": stat.st_size,
+            "kind": "text",
+            "text": text[:max_chars],
+            "truncated": truncated,
+        }
+    return {
+        "ok": True,
+        "name": name,
+        "size_bytes": stat.st_size,
+        "kind": "binary",
+        "error": "该类型不支持内嵌预览",
+    }
+
+
+@app.post("/workspace/read")
+async def workspace_read(
+    payload: WorkspaceReadRequest,
+    x_sandbox_token: str = Header(default=""),
+) -> dict:
+    """读取工作区文件内容（右侧「文件」tab 预览）。"""
+    if not EXPECTED_TOKEN or x_sandbox_token != EXPECTED_TOKEN:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    return await asyncio.to_thread(
+        _read_workspace_file, payload.workspace, payload.name, payload.max_chars
     )
 
 

@@ -2,8 +2,17 @@
 # 与主应用镜像完全隔离（独立依赖、独立文件系统、无数据库访问）。
 FROM python:3.12-slim
 
-RUN sed -i 's|deb.debian.org/debian|mirrors.aliyun.com/debian|g; s|security.debian.org/debian-security|mirrors.aliyun.com/debian-security|g' /etc/apt/sources.list.d/debian.sources \
+RUN sed -i 's|deb.debian.org/debian|mirrors.ustc.edu.cn/debian|g; s|security.debian.org/debian-security|mirrors.ustc.edu.cn/debian-security|g' /etc/apt/sources.list.d/debian.sources \
     && sed -i 's|pypi.org|mirrors.aliyun.com|g' /etc/pip.conf 2>/dev/null || true
+
+# 轻量沙箱（2026-11-20 用户拍板）：不捆绑 LibreOffice——文档视觉渲染降级为
+# 可选增强（/render 端点保留，未装引擎时优雅返回错误；前端回退结构预览）。
+# 产物预览走结构解析（ZCode 式，零重型依赖）。需要真渲染时在此恢复 apt 层：
+#   RUN apt-get update -o Acquire::Retries=5 \
+#     && apt-get install -y --no-install-recommends \
+#         -o Acquire::Retries=5 fonts-wqy-microhei libreoffice-impress poppler-utils \
+#     && rm -rf /var/lib/apt/lists/*
+# （配套：compose 加 /var/tmp tmpfs、shm_size 512m、mem_limit 1g，见 git 历史）
 
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com -r /tmp/requirements.txt \

@@ -776,6 +776,9 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
 /* 确认/询问操作条：贴在输入框上方，永远可见 */
 .chat-theme .chat-confirm-banner {
     max-width: var(--chat-max-width);
+    /* 2026-11-20 用户要求：与输入框同宽（此前被 flex 父容器收缩成内容宽） */
+    width: 100%;
+    box-sizing: border-box;
     margin: 0 auto 0.5rem;
     padding: 0.5rem 0.75rem;
     border: 1px solid #f0c36d;
@@ -816,6 +819,93 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
     color: #a33a2a;
 }
 .chat-theme .chat-confirm-actions .confirm-btn:disabled { opacity: 0.55; cursor: default; }
+
+/* 过程叙述行（2026-11-20）：模型调工具前的说明文字，穿插在工具行之间 */
+.chat-theme .tl-prose {
+    font-size: 0.8rem;
+    color: var(--chat-text-secondary);
+    line-height: 1.55;
+    padding: 0.35rem 0.65rem 0.15rem;
+    border-left: 2px solid transparent;
+}
+.chat-theme .msg-timeline .tl-prose + .tl-tool {
+    margin-top: 0.1rem;
+}
+
+/* 历史执行轨迹折叠组（2026-11-20）：默认一行摘要，点开展开时间线 */
+.chat-theme .history-trajectory {
+    margin: 0.1rem 0 0.35rem;
+    font-size: 0.78rem;
+}
+.chat-theme .history-trajectory > summary {
+    cursor: pointer;
+    list-style: none;
+    color: var(--chat-text-muted);
+    padding: 0.15rem 0.25rem;
+    border-radius: 6px;
+    user-select: none;
+}
+.chat-theme .history-trajectory > summary::-webkit-details-marker { display: none; }
+.chat-theme .history-trajectory > summary::before {
+    content: '▸ ';
+    font-size: 0.7rem;
+    opacity: 0.6;
+}
+.chat-theme .history-trajectory[open] > summary::before { content: '▾ '; }
+.chat-theme .history-trajectory > summary:hover { color: var(--chat-text-secondary); }
+.chat-theme .history-trajectory .history-timeline { margin-top: 0.2rem; }
+
+/* ask 选项（2026-11-20 重做）：与"危险确认"视觉分离——白底描边列表、主色 hover/选中 */
+.chat-theme .chat-confirm-banner.ask-mode {
+    border-color: var(--chat-border);
+    background: var(--chat-surface);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+}
+.chat-theme .chat-confirm-banner.ask-mode .chat-confirm-text {
+    color: var(--chat-text);
+    font-weight: 500;
+    font-size: 0.84rem;
+}
+.chat-theme .ask-options {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-top: 0.15rem;
+    width: 100%;
+}
+.chat-theme .ask-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    width: 100%;
+    text-align: left;
+    border: 1px solid var(--chat-border);
+    background: #fff;
+    border-radius: 8px;
+    padding: 0.48rem 0.7rem;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: var(--chat-text);
+    cursor: pointer;
+    transition: border-color 0.12s ease, background 0.12s ease;
+}
+.chat-theme .ask-option:hover {
+    border-color: var(--chat-primary, #c65d2a);
+    background: #fdf6f1;
+}
+.chat-theme .ask-option:disabled { cursor: default; opacity: 0.55; }
+.chat-theme .ask-option.selected {
+    border-color: var(--chat-primary, #c65d2a);
+    background: #fbeade;
+    color: #7a3a12;
+    font-weight: 500;
+}
+.chat-theme .ask-option .ask-idx {
+    color: var(--chat-text-muted);
+    font-variant-numeric: tabular-nums;
+    flex: none;
+    min-width: 1.1rem;
+}
 
 .chat-theme .chat-input-area {
     padding: 1rem 1rem 1.5rem;
@@ -1564,6 +1654,230 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
     background: #f8f9fa;
     border-radius: 6px;
     padding: 0.6rem;
+}
+
+/* 页面缩略图（2026-11-19）：沙箱真实渲染的逐页预览，ZCode 式 */
+.artifact-thumbs-block { margin: 0.5rem 0 0.8rem; }
+.artifact-thumbs-title { font-size: 0.78rem; font-weight: 600; margin-bottom: 0.2rem; }
+.artifact-thumbs-meta { font-size: 0.72rem; color: #6b7280; margin-bottom: 0.45rem; }
+.artifact-thumbs {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.55rem;
+}
+.artifact-thumb {
+    position: relative;
+    cursor: zoom-in;
+    border: 1px solid var(--chat-border, #e5e7eb);
+    border-radius: 8px;
+    overflow: hidden;
+    background: #fff;
+    transition: box-shadow 0.15s ease;
+}
+.artifact-thumb:hover { box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12); }
+.artifact-thumb img { display: block; width: 100%; height: auto; }
+.artifact-thumb-num {
+    position: absolute;
+    left: 0.35rem;
+    top: 0.3rem;
+    font-size: 0.66rem;
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
+    padding: 0 0.35rem;
+    border-radius: 4px;
+}
+/* 大图查看器：点击缩略图全屏看，←/→ 翻页，Esc 关闭 */
+.artifact-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    background: rgba(0, 0, 0, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.artifact-lightbox img {
+    max-width: 92vw;
+    max-height: 88vh;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+    background: #fff;
+}
+.artifact-lightbox-close,
+.artifact-lightbox-prev,
+.artifact-lightbox-next {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+    border: 0;
+    border-radius: 50%;
+    width: 42px;
+    height: 42px;
+    font-size: 1.15rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.artifact-lightbox-close:hover,
+.artifact-lightbox-prev:hover,
+.artifact-lightbox-next:hover { background: rgba(255, 255, 255, 0.3); }
+.artifact-lightbox-close { top: 1rem; right: 1rem; }
+.artifact-lightbox-prev { left: 1.2rem; top: 50%; transform: translateY(-50%); }
+.artifact-lightbox-next { right: 1.2rem; top: 50%; transform: translateY(-50%); }
+.artifact-lightbox-page {
+    position: absolute;
+    bottom: 1rem;
+    left: 50%;
+    transform: translateX(-50%);
+    color: #e5e7eb;
+    font-size: 0.8rem;
+}
+
+/* 右侧「文件」tab（2026-11-19）：会话工作区文件列表 + 内联预览 */
+.files-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.5rem 0.8rem 0.2rem;
+}
+.files-hint { font-size: 0.7rem; color: #9ca3af; }
+.files-refresh {
+    border: 0;
+    background: transparent;
+    color: #6b7280;
+    cursor: pointer;
+    font-size: 0.85rem;
+}
+.files-refresh:hover { color: #c65d2a; }
+.files-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0.2rem 0.5rem 0.8rem;
+}
+.file-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.35rem 0.4rem;
+    border-radius: 6px;
+}
+.file-row:hover { background: #f5f6f7; }
+.file-icon { font-size: 0.85rem; }
+.file-name {
+    flex: 1;
+    text-align: left;
+    border: 0;
+    background: transparent;
+    font-size: 0.76rem;
+    color: #374151;
+    cursor: pointer;
+    word-break: break-all;
+}
+.file-name:hover { color: #c65d2a; }
+.file-meta { font-size: 0.66rem; color: #9ca3af; white-space: nowrap; }
+.file-thumbs { padding: 0.25rem 0.4rem 0.6rem; }
+.reading-image { max-width: 100%; border-radius: 6px; }
+
+/* 问题三（2026-11-20）：快速模式实时行视觉对齐工作模式时间线——
+   同一套视觉语言（左线 + 状态点 + 展开箭头），容器/类名不动（冒烟与收尾选择器依赖） */
+.chat-theme .chat-live-traj .chat-research-step,
+.chat-theme #messages > .chat-research-step,
+.chat-theme .msg-traj .chat-research-step {
+    border: none;
+    border-left: 2px solid var(--chat-border);
+    border-radius: 0;
+    background: transparent;
+    font-size: 0.8rem;
+    padding-left: 0.5rem;
+    overflow: visible;
+}
+.chat-theme .chat-live-traj .chat-research-step > summary,
+.chat-theme #messages > .chat-research-step > summary,
+.chat-theme .msg-traj .chat-research-step > summary {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.45rem 0.65rem;
+}
+.chat-theme .chat-live-traj .chat-research-step > summary::before,
+.chat-theme #messages > .chat-research-step > summary::before,
+.chat-theme .msg-traj .chat-research-step > summary::before {
+    content: none;
+}
+.chat-theme .chat-live-traj .chat-research-step > summary::after,
+.chat-theme #messages > .chat-research-step > summary::after,
+.chat-theme .msg-traj .chat-research-step > summary::after {
+    content: '▾';
+    margin-left: auto;
+    opacity: 0.45;
+    font-size: 0.68rem;
+    flex: none;
+}
+.chat-theme .chat-live-traj .chat-research-step[open] > summary::after,
+.chat-theme #messages > .chat-research-step[open] > summary::after,
+.chat-theme .msg-traj .chat-research-step[open] > summary::after {
+    content: '▴';
+}
+.chat-theme .chat-live-traj .chat-research-step.done > summary::before,
+.chat-theme .chat-live-traj .chat-research-step.failed > summary::before,
+.chat-theme .chat-live-traj .chat-research-step.degraded > summary::before {
+    content: none;
+}
+
+/* 批次D（2026-11-20）：pptx 形状级近似版式预览 */
+.layout-page {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #fff;
+    border: 1px solid var(--chat-border, #e5e7eb);
+    border-radius: 6px;
+    margin-bottom: 0.55rem;
+    overflow: hidden;
+}
+.layout-page-num {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    font-size: 0.6rem;
+    color: #9ca3af;
+    z-index: 2;
+}
+.layout-block {
+    position: absolute;
+    border-radius: 3px;
+    font-size: 0.58rem;
+    line-height: 1.25;
+    overflow: hidden;
+    padding: 2px 3px;
+}
+.layout-block.text { background: #f3f4f6; border: 1px solid #d1d5db; color: #374151; }
+.layout-block.shape { opacity: 0.85; }
+.layout-block.image { background: #e5e7eb; color: #6b7280; text-align: center; }
+.layout-block.table { background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca; text-align: center; }
+.layout-block.chart { background: #ecfeff; border: 1px solid #a5f3fc; color: #0e7490; text-align: center; }
+
+/* render_preview 工具卡：页面缩略图画廊 */
+.tl-render-gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: 0.4rem;
+    margin-top: 0.4rem;
+}
+.tl-render-thumb {
+    cursor: zoom-in;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #fff;
+}
+.tl-render-thumb:hover { box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12); }
+.tl-render-thumb img { display: block; width: 100%; height: auto; }
+.tl-render-thumb-label {
+    font-size: 0.62rem;
+    color: #6b7280;
+    text-align: center;
+    padding: 0.1rem 0;
 }
 @media (max-width: 768px) {
     .artifact-viewer { width: 100vw; top: 0; }

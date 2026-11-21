@@ -138,6 +138,12 @@ def _render_list(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
                     for part in (
                         paper.get("year") or "",
                         paper.get("venue") or "",
+                        f"中科院{paper.get('cas_zone')}区"
+                        if paper.get("cas_zone")
+                        else "",
+                        f"IF {paper.get('impact_factor')}"
+                        if paper.get("impact_factor")
+                        else "",
                     )
                     if part
                 ),
@@ -168,6 +174,18 @@ def _render_list(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
                 )
             )
         title = f"本地检索 · {len(_items(payload, 'matches'))} 条"
+    elif tool == "search_web":
+        rows = [
+            _item(
+                _pick(row, "title") or "(无标题)",
+                meta="",
+                detail=_pick(row, "snippet"),
+                url=_pick(row, "url"),
+            )
+            for row in _items(payload, "results")[:ITEM_LIMIT]
+            if isinstance(row, dict)
+        ]
+        title = f"网页搜索 · {len(_items(payload, 'results'))} 条"
     else:  # list_documents
         rows = []
         for doc in _items(payload, "documents")[:ITEM_LIMIT]:
@@ -457,9 +475,32 @@ def _render_subagent(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _render_render_preview(payload: dict[str, Any]) -> dict[str, Any]:
+    """render_preview：文档真实渲染的逐页缩略图（工具卡里直接看页面）。"""
+    if not payload.get("ok", True):
+        return {
+            "type": "error",
+            "title": "渲染预览失败",
+            "text": _clip(payload.get("error") or "渲染失败"),
+        }
+    pages = [p for p in _items(payload, "pages") if isinstance(p, dict)]
+    return {
+        "type": "gallery",
+        "title": f"页面渲染 · {payload.get('total_pages') or len(pages)} 页",
+        "items": [
+            {
+                "title": f"第 {int(p.get('page') or 0)} 页",
+                "image_url": str(p.get("url") or ""),
+            }
+            for p in pages[:20]
+        ],
+    }
+
+
 _BUILDERS = {
     "search_knowledge": lambda payload: _render_list("search_knowledge", payload),
     "search_web_papers": lambda payload: _render_list("search_web_papers", payload),
+    "search_web": lambda payload: _render_list("search_web", payload),
     "list_documents": lambda payload: _render_list("list_documents", payload),
     "read_document": _render_document,
     "fetch_web_page": _render_web,
@@ -472,6 +513,8 @@ _BUILDERS = {
     "export_citation": lambda payload: _render_saved("export_citation", payload),
     "read_artifact": _render_artifact,
     "list_artifacts": _render_artifacts_list,
+    "render_preview": _render_render_preview,
+    "manage_custom_tool": lambda payload: _render_meta("manage_custom_tool", payload),
     "job_status": _render_job,
     "load_tools": lambda payload: _render_meta("load_tools", payload),
     "load_skill": lambda payload: _render_meta("load_skill", payload),

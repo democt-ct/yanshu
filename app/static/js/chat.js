@@ -451,7 +451,11 @@ document.addEventListener('DOMContentLoaded', function () {
         if (openPanel !== false) rightPanelEnsureOpen('artifacts');
     }
 
-    // 右侧产物预览：拉取结构 JSON，渲染每页卡片（pptx）或文本预览
+    // 右侧产物预览（2026-11-19 升级）：核心是"页面真实长相"——沙箱 soffice
+    // 渲染逐页缩略图，点开全屏看大图（←/→ 翻页、Esc 关闭）；文字结构作为
+    // 补充与回退。此前只有文字卡片，看不出版式效果。
+    var RENDERABLE_ARTIFACT_EXTS = { pptx: 1, docx: 1, xlsx: 1, pdf: 1 };
+
     function openArtifactViewer(url, filename) {
         var body = document.getElementById('artifact-viewer-body');
         if (!body) return;
@@ -468,10 +472,60 @@ document.addEventListener('DOMContentLoaded', function () {
             dl.textContent = '下载原文件';
             dl.setAttribute('download', filename);
             body.appendChild(dl);
+
+            var ext = (String(filename || '').split('.').pop() || '').toLowerCase();
+            if (RENDERABLE_ARTIFACT_EXTS[ext]) {
+                var thumbsBlock = document.createElement('div');
+                thumbsBlock.className = 'artifact-thumbs-block';
+                var tTitle = document.createElement('div');
+                tTitle.className = 'artifact-thumbs-title';
+                tTitle.textContent = '页面预览';
+                var tMeta = document.createElement('div');
+                tMeta.className = 'artifact-thumbs-meta';
+                tMeta.textContent = '正在渲染页面预览（首次约 10-30 秒）…';
+                var grid = document.createElement('div');
+                grid.className = 'artifact-thumbs';
+                thumbsBlock.appendChild(tTitle);
+                thumbsBlock.appendChild(tMeta);
+                thumbsBlock.appendChild(grid);
+                body.appendChild(thumbsBlock);
+                loadArtifactThumbnails(url, tMeta, grid, filename);
+            }
+
+            if (data.type === 'pptx' && data.layout && data.layout.length) {
+                // 批次D（2026-11-20）：形状级解析 → CSS 重排近似版式
+                var lvMeta = document.createElement('div');
+                lvMeta.className = 'artifact-viewer-meta';
+                lvMeta.textContent = '近似版式 · ' + data.layout.length + ' 页（按形状位置重排）';
+                body.appendChild(lvMeta);
+                data.layout.forEach(function (pg) {
+                    var page = document.createElement('div');
+                    page.className = 'layout-page';
+                    var num = document.createElement('span');
+                    num.className = 'layout-page-num';
+                    num.textContent = 'P' + pg.page;
+                    page.appendChild(num);
+                    (pg.blocks || []).forEach(function (b) {
+                        var blk = document.createElement('div');
+                        blk.className = 'layout-block ' + b.t;
+                        blk.style.left = b.x + '%';
+                        blk.style.top = b.y + '%';
+                        blk.style.width = b.w + '%';
+                        blk.style.height = b.h + '%';
+                        if (b.color) blk.style.background = b.color;
+                        if (b.t === 'image') blk.textContent = '图';
+                        else if (b.t === 'table') blk.textContent = '表格';
+                        else if (b.t === 'chart') blk.textContent = '图表';
+                        else if (b.text) { blk.textContent = b.text; blk.title = b.text; }
+                        page.appendChild(blk);
+                    });
+                    body.appendChild(page);
+                });
+            }
             if (data.type === 'pptx' && data.pages) {
                 var head = document.createElement('div');
                 head.className = 'artifact-viewer-meta';
-                head.textContent = '共 ' + (data.total_pages || data.pages.length) + ' 页';
+                head.textContent = '结构概要 · 共 ' + (data.total_pages || data.pages.length) + ' 页';
                 body.appendChild(head);
                 data.pages.forEach(function (pg) {
                     var card = document.createElement('div');
@@ -503,6 +557,261 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         }).catch(function (e) {
             body.innerHTML = '<div class="artifact-viewer-loading">预览加载失败：' + e.message + '</div>';
+        });
+    }
+
+    // 拉取/触发逐页缩略图；失败只在提示行说明，不影响文字结构
+    function loadArtifactThumbnails(url, metaEl, gridEl, filename) {
+        fetch(url + '/thumbs').then(function (r) {
+            return r.json().then(function (d) { return { ok: r.ok, data: d }; });
+        }).then(function (res) {
+            var data = res.data || {};
+            if (!res.ok || !data.ok) {
+                metaEl.textContent = '页面预览暂不可用：' + (data.error || '渲染失败');
+                return;
+            }
+            var urls = (data.urls || []).map(function (u) { return u.url; });
+            if (!urls.length) {
+                metaEl.textContent = '页面预览为空';
+                return;
+            }
+            metaEl.textContent = '共 ' + (data.total_pages || urls.length) + ' 页 · 点击图片看大图（←/→ 翻页）';
+            urls.forEach(function (u, i) {
+                var wrap = document.createElement('div');
+                wrap.className = 'artifact-thumb';
+                var img = document.createElement('img');
+                img.loading = 'lazy';
+                img.src = u;
+                img.alt = '第 ' + (i + 1) + ' 页';
+                var num = document.createElement('span');
+                num.className = 'artifact-thumb-num';
+                num.textContent = 'P' + (i + 1);
+                wrap.appendChild(img);
+                wrap.appendChild(num);
+                wrap.addEventListener('click', function () {
+                    openArtifactLightbox(urls, i);
+                });
+                gridEl.appendChild(wrap);
+            });
+        }).catch(function (e) {
+            metaEl.textContent = '页面预览加载失败：' + e.message;
+        });
+    }
+
+    var artifactLightboxState = null;
+
+    function openArtifactLightbox(urls, index) {
+        closeArtifactLightbox();
+        var state = { urls: urls, index: index };
+        var box = document.createElement('div');
+        box.className = 'artifact-lightbox';
+        var img = document.createElement('img');
+        var pageInfo = document.createElement('div');
+        pageInfo.className = 'artifact-lightbox-page';
+
+        function render() {
+            img.src = state.urls[state.index];
+            pageInfo.textContent = '第 ' + (state.index + 1) + ' / ' + state.urls.length + ' 页';
+        }
+        var btnClose = document.createElement('button');
+        btnClose.type = 'button';
+        btnClose.className = 'artifact-lightbox-close';
+        btnClose.textContent = '×';
+        btnClose.addEventListener('click', closeArtifactLightbox);
+        var btnPrev = document.createElement('button');
+        btnPrev.type = 'button';
+        btnPrev.className = 'artifact-lightbox-prev';
+        btnPrev.textContent = '‹';
+        btnPrev.addEventListener('click', function () {
+            state.index = (state.index - 1 + state.urls.length) % state.urls.length;
+            render();
+        });
+        var btnNext = document.createElement('button');
+        btnNext.type = 'button';
+        btnNext.className = 'artifact-lightbox-next';
+        btnNext.textContent = '›';
+        btnNext.addEventListener('click', function () {
+            state.index = (state.index + 1) % state.urls.length;
+            render();
+        });
+        box.addEventListener('click', function (e) {
+            if (e.target === box) closeArtifactLightbox();
+        });
+        state.onKey = function (e) {
+            if (e.key === 'Escape') closeArtifactLightbox();
+            else if (e.key === 'ArrowLeft') btnPrev.click();
+            else if (e.key === 'ArrowRight') btnNext.click();
+        };
+        document.addEventListener('keydown', state.onKey);
+
+        box.appendChild(img);
+        box.appendChild(pageInfo);
+        box.appendChild(btnClose);
+        box.appendChild(btnPrev);
+        box.appendChild(btnNext);
+        document.body.appendChild(box);
+        state.box = box;
+        artifactLightboxState = state;
+        render();
+    }
+
+    function closeArtifactLightbox() {
+        var state = artifactLightboxState;
+        if (!state) return;
+        document.removeEventListener('keydown', state.onKey);
+        if (state.box && state.box.parentNode) state.box.parentNode.removeChild(state.box);
+        artifactLightboxState = null;
+    }
+
+    // ===== 右侧「文件」tab（2026-11-19）：会话工作区文件列表 + 点击预览 =====
+    var workspaceFilesLoaded = false;
+    var WORKSPACE_TEXT_EXTS = { md: 1, txt: 1, py: 1, json: 1, csv: 1, log: 1, html: 1, css: 1, js: 1, yaml: 1, yml: 1, toml: 1, xml: 1, tex: 1, bib: 1 };
+    var WORKSPACE_IMAGE_EXTS = { png: 1, jpg: 1, jpeg: 1, gif: 1, webp: 1 };
+    var WORKSPACE_DOC_EXTS = { pptx: 1, docx: 1, xlsx: 1, pdf: 1 };
+
+    function _fmtBytes(n) {
+        n = Number(n || 0);
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+        return (n / 1024 / 1024).toFixed(1) + ' MB';
+    }
+
+    function _fmtTime(ts) {
+        try {
+            var d = new Date(Number(ts) * 1000);
+            return d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0');
+        } catch (e) { return ''; }
+    }
+
+    function loadWorkspaceFiles(force) {
+        var list = document.getElementById('files-list');
+        var empty = document.getElementById('files-empty');
+        if (!list) return;
+        if (workspaceFilesLoaded && !force) return;
+        var cid = getConversationId();
+        if (!cid) {
+            if (empty) {
+                empty.hidden = false;
+                empty.querySelector('.rightbar-empty-title').textContent = '还没有会话';
+                empty.querySelector('.rightbar-empty-hint').textContent = '新建对话并在工作模式生成文件后，这里会列出会话工作区的全部文件。';
+            }
+            return;
+        }
+        list.querySelectorAll('.file-row, .file-thumbs').forEach(function (el) { el.remove(); });
+        if (empty) empty.hidden = true;
+        var loading = document.createElement('div');
+        loading.className = 'artifact-viewer-loading';
+        loading.textContent = '正在读取工作区文件…';
+        list.appendChild(loading);
+        fetch('/chat/conversations/' + encodeURIComponent(cid) + '/workspace-files', {
+            credentials: 'same-origin'
+        }).then(function (r) { return r.json(); }).then(function (data) {
+            loading.remove();
+            workspaceFilesLoaded = true;
+            var files = (data && data.files) || [];
+            if (!files.length) {
+                if (empty) empty.hidden = false;
+                return;
+            }
+            files.forEach(function (f) { list.appendChild(renderWorkspaceFileRow(f, cid)); });
+        }).catch(function (e) {
+            loading.textContent = '读取失败：' + e.message;
+        });
+    }
+
+    function renderWorkspaceFileRow(f, cid) {
+        var ext = String(f.ext || '').toLowerCase();
+        var row = document.createElement('div');
+        row.className = 'file-row';
+        var icon = document.createElement('span');
+        icon.className = 'file-icon';
+        icon.textContent = WORKSPACE_DOC_EXTS[ext] ? '📄' : (WORKSPACE_IMAGE_EXTS[ext] ? '🖼' : '📝');
+        var name = document.createElement('button');
+        name.type = 'button';
+        name.className = 'file-name';
+        name.textContent = f.name;
+        var meta = document.createElement('span');
+        meta.className = 'file-meta';
+        meta.textContent = _fmtBytes(f.size_bytes) + (f.mtime ? ' · ' + _fmtTime(f.mtime) : '');
+        row.appendChild(icon);
+        row.appendChild(name);
+        row.appendChild(meta);
+        name.addEventListener('click', function () { previewWorkspaceFile(f, cid, row); });
+        return row;
+    }
+
+    function previewWorkspaceFile(f, cid, row) {
+        var ext = String(f.ext || '').toLowerCase();
+        var base = '/chat/conversations/' + encodeURIComponent(cid);
+        if (WORKSPACE_TEXT_EXTS[ext]) {
+            openReading({ title: f.name, text: '加载中…' });
+            fetch(base + '/workspace-file?name=' + encodeURIComponent(f.name), { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (!d || !d.ok) throw new Error((d && d.error) || '读取失败');
+                    openReading({ title: f.name + (d.truncated ? '（已截断）' : ''), text: d.text || '' });
+                })
+                .catch(function (e) { openReading({ title: f.name, text: '读取失败：' + e.message }); });
+            return;
+        }
+        if (WORKSPACE_IMAGE_EXTS[ext]) {
+            fetch(base + '/workspace-file?name=' + encodeURIComponent(f.name), { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (!d || !d.ok) throw new Error((d && d.error) || '读取失败');
+                    var mime = ext === 'jpg' || ext === 'jpeg' ? 'jpeg' : ext;
+                    openReading({ title: f.name, image_b64: d.b64 || '', image_mime: mime });
+                })
+                .catch(function (e) { openReading({ title: f.name, text: '图片加载失败：' + e.message }); });
+            return;
+        }
+        if (WORKSPACE_DOC_EXTS[ext]) {
+            // 文档：在该行下方展开真实渲染缩略图（ZCode 式），再点图看大图
+            var existing = row.nextElementSibling;
+            if (existing && existing.classList && existing.classList.contains('file-thumbs')) {
+                existing.remove();
+                return;
+            }
+            var box = document.createElement('div');
+            box.className = 'file-thumbs';
+            box.innerHTML = '<div class="artifact-thumbs-meta">正在渲染页面预览（首次约 10-30 秒）…</div><div class="artifact-thumbs"></div>';
+            row.parentNode.insertBefore(box, row.nextSibling);
+            var meta = box.querySelector('.artifact-thumbs-meta');
+            var grid = box.querySelector('.artifact-thumbs');
+            fetch(base + '/workspace-thumbs?name=' + encodeURIComponent(f.name), { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (!d || !d.ok) throw new Error((d && d.error) || '渲染失败');
+                    var urls = (d.urls || []).map(function (u) { return u.url; });
+                    meta.textContent = '共 ' + (d.total_pages || urls.length) + ' 页 · 点击图片看大图（←/→ 翻页）';
+                    urls.forEach(function (u, i) {
+                        var wrap = document.createElement('div');
+                        wrap.className = 'artifact-thumb';
+                        var img = document.createElement('img');
+                        img.loading = 'lazy';
+                        img.src = u;
+                        img.alt = '第 ' + (i + 1) + ' 页';
+                        var num = document.createElement('span');
+                        num.className = 'artifact-thumb-num';
+                        num.textContent = 'P' + (i + 1);
+                        wrap.appendChild(img);
+                        wrap.appendChild(num);
+                        wrap.addEventListener('click', function () { openArtifactLightbox(urls, i); });
+                        grid.appendChild(wrap);
+                    });
+                })
+                .catch(function (e) { meta.textContent = '页面预览暂不可用：' + e.message; });
+            return;
+        }
+        openReading({ title: f.name, text: '该类型不支持内嵌预览。' });
+    }
+
+    // 文件 tab 刷新按钮
+    var filesRefreshBtn = document.getElementById('files-refresh');
+    if (filesRefreshBtn) {
+        filesRefreshBtn.addEventListener('click', function () {
+            workspaceFilesLoaded = false;
+            loadWorkspaceFiles(true);
         });
     }
 
@@ -836,12 +1145,15 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         var docsPane = document.getElementById('rightbar-pane-docs');
         var artPane = document.getElementById('rightbar-pane-artifacts');
+        var filesPane = document.getElementById('rightbar-pane-files');
         var readPane = document.getElementById('rightbar-pane-reading');
         if (docsPane) docsPane.hidden = name !== 'docs';
         if (artPane) artPane.hidden = name !== 'artifacts';
+        if (filesPane) filesPane.hidden = name !== 'files';
         if (readPane) readPane.hidden = name !== 'reading';
         // 阅读态给更宽的画布；窄列表态保持 280px
         if (rightbar) rightbar.classList.toggle('reading', name === 'reading');
+        if (name === 'files') loadWorkspaceFiles();
     }
 
     function rightPanelOpen() {
@@ -916,6 +1228,14 @@ document.addEventListener('DOMContentLoaded', function () {
             pre.textContent = String(info.text);
             readingBody.innerHTML = '';
             readingBody.appendChild(pre);
+        } else if (info.image_b64) {
+            // 工作区图片文件（右侧「文件」tab 点击）：base64 直接内嵌显示
+            var img = document.createElement('img');
+            img.className = 'reading-image';
+            img.src = 'data:image/' + (info.image_mime || 'png') + ';base64,' + info.image_b64;
+            img.alt = title;
+            readingBody.innerHTML = '';
+            readingBody.appendChild(img);
         } else {
             readingBody.textContent = '没有可显示的正文，点击“原文”查看来源。';
         }
@@ -1384,11 +1704,18 @@ document.addEventListener('DOMContentLoaded', function () {
         box.appendChild(q);
         var optBox = document.createElement('div');
         optBox.className = 'ask-options';
-        (meta.options || []).forEach(function (opt) {
+        (meta.options || []).forEach(function (opt, i) {
             var btn = document.createElement('button');
             btn.type = 'button';
-            btn.className = 'confirm-btn confirm-allow';
-            btn.textContent = opt;
+            btn.className = 'ask-option';
+            var idx0 = document.createElement('span');
+            idx0.className = 'ask-idx';
+            idx0.textContent = (i + 1) + '.';
+            var lab0 = document.createElement('span');
+            lab0.className = 'ask-label';
+            lab0.textContent = opt;
+            btn.appendChild(idx0);
+            btn.appendChild(lab0);
             btn.addEventListener('click', function () {
                 var convId = getConversationId();
                 var reqId = window.activeRequestId || window.lastRequestId;
@@ -1435,6 +1762,8 @@ document.addEventListener('DOMContentLoaded', function () {
         var seq = meta.idx != null ? meta.idx : 0;
         var convId = getConversationId();
         var reqId = window.activeRequestId || window.lastRequestId;
+        banner.classList.toggle('ask-mode', kind !== 'confirm');
+        actionsEl.classList.toggle('ask-options', kind !== 'confirm');
         textEl.textContent = kind === 'confirm'
             ? ('需要你确认执行：' + (meta.args_summary || '在沙箱执行代码'))
             : (info.detail || '请选择下一步');
@@ -1474,14 +1803,44 @@ document.addEventListener('DOMContentLoaded', function () {
                     .catch(function () { return false; });
             });
         } else {
-            (meta.options || []).forEach(function (opt) {
-                addBtn(opt, 'confirm-allow', function (cid, rid, sq) {
-                    return fetch('/chat/conversations/' + cid + '/ask?request_id='
-                        + encodeURIComponent(rid) + '&seq=' + sq
+            // ask 选项（2026-11-20 重做）：不复用危险确认的黄条/绿实心按钮，
+            // 改为产品主色描边的选项列表（序号 + 左对齐 + hover/选中态）
+            banner.classList.add('ask-mode');
+            actionsEl.classList.add('ask-options');
+            (meta.options || []).forEach(function (opt, i) {
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'ask-option';
+                var idx = document.createElement('span');
+                idx.className = 'ask-idx';
+                idx.textContent = (i + 1) + '.';
+                var label = document.createElement('span');
+                label.className = 'ask-label';
+                label.textContent = opt;
+                btn.appendChild(idx);
+                btn.appendChild(label);
+                btn.addEventListener('click', function () {
+                    if (!convId || !reqId) {
+                        textEl.textContent = '连接已结束，请重新提问后再选择';
+                        return;
+                    }
+                    actionsEl.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+                    btn.classList.add('selected');
+                    fetch('/chat/conversations/' + convId + '/ask?request_id='
+                        + encodeURIComponent(reqId) + '&seq=' + seq
                         + '&choice=' + encodeURIComponent(opt),
-                        { method: 'POST' }).then(function (r) { return r.ok; })
-                        .catch(function () { return false; });
+                        { method: 'POST' }).then(function (r) {
+                            if (r.ok) {
+                                banner.hidden = true;
+                            } else {
+                                textEl.textContent = '提交失败（可能已超时），请重新提问';
+                            }
+                        }).catch(function () {
+                            textEl.textContent = '网络错误，请重试';
+                            actionsEl.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+                        });
                 });
+                actionsEl.appendChild(btn);
             });
         }
         banner.hidden = false;
@@ -1992,7 +2351,79 @@ document.addEventListener('DOMContentLoaded', function () {
                     } catch (e) { /* 数据异常时忽略，不影响正文渲染 */ }
                 }
             }
+            if (msg.dataset.draft === 'true' && contentEl) {
+                // 增量落库残留草稿（2026-11-20）：进程被杀时这里的轨迹就是
+                // 用户能找回的全部内容——明确标注未完成，提示可重发继续。
+                contentEl.textContent =
+                    '（上次执行未完成——进程被重启中断，下方保留了已完成步骤的轨迹；重新发送任务可继续。）';
+            }
             wireCopyButton(msg);
+        });
+        // 历史工作模式时间线（2026-11-20）：与实时一致的 msg-timeline 渲染，
+        // 取代旧版收起的 msg-traj 折叠行——刷新前后看到同一个东西。
+        // render 数据塞 data-tool-render 走下方统一填充管线。
+        messages.querySelectorAll('.history-timeline[data-trace-steps]').forEach(function (tl) {
+            if (tl.dataset.built === 'true') return;
+            tl.dataset.built = 'true';
+            var steps = [];
+            try { steps = JSON.parse(tl.getAttribute('data-trace-steps')); } catch (e) { steps = []; }
+            steps.forEach(function (st) {
+                if (st && st.kind === 'prose') {
+                    // 过程叙述行（2026-11-20）：历史里与工具行穿插展示
+                    var proseEl = document.createElement('div');
+                    proseEl.className = 'tl-prose';
+                    proseEl.textContent = st.prose || '';
+                    tl.appendChild(proseEl);
+                    return;
+                }
+                var row = document.createElement('details');
+                row.className = 'tl-tool';
+                row.innerHTML =
+                    '<summary>' +
+                        '<span class="tl-dot' + (st.ok === false ? ' fail' : '') + '"></span>' +
+                        '<span class="tl-name"></span>' +
+                        '<span class="tl-args"></span>' +
+                        '<span class="tl-meta"></span>' +
+                    '</summary>' +
+                    '<div class="tl-body traj-body"></div>';
+                row.querySelector('.tl-name').textContent = st.tool || '';
+                row.querySelector('.tl-args').textContent = st.args_summary || '';
+                var metas = [];
+                if (st.ms != null && st.ms !== '') {
+                    metas.push(st.ms < 1000 ? st.ms + 'ms' : (st.ms / 1000).toFixed(1) + 's');
+                }
+                if (st.result_count != null) metas.push(st.result_count + ' 条');
+                row.querySelector('.tl-meta').textContent = metas.join(' · ');
+                var body = row.querySelector('.tl-body');
+                if (st.render) {
+                    row.setAttribute('data-tool-render', JSON.stringify(st.render));
+                } else if (st.output) {
+                    var term = document.createElement('pre');
+                    term.className = 'traj-term';
+                    term.textContent = st.output;
+                    body.appendChild(term);
+                } else if (st.preview) {
+                    var prev = document.createElement('pre');
+                    prev.className = 'traj-preview';
+                    prev.textContent = st.preview;
+                    body.appendChild(prev);
+                }
+                tl.appendChild(row);
+            });
+            // 2026-11-20：默认折叠成一行（"执行轨迹 · N 步 · X 秒"）——
+            // 15 行铺开会把回答推得太靠下，刷新后视口停在正文、轨迹滚出屏幕，
+            // 体感"轨迹没了"。点开才展开时间线。
+            var wrap = document.createElement('details');
+            wrap.className = 'history-trajectory';
+            var sum = document.createElement('summary');
+            var totalMs = parseInt(tl.getAttribute('data-total-ms') || "", 10);
+            sum.textContent = '执行轨迹 · ' + steps.length + ' 步'
+                + (isNaN(totalMs) ? '' : ' · ' + (Math.round(totalMs / 100) / 10) + ' 秒');
+            wrap.appendChild(sum);
+            tl.parentNode.insertBefore(wrap, tl);
+            wrap.appendChild(tl);
+            // 2026-11-20 用户拍板：不要消息下方的轨迹入口按钮——
+            // 轨迹只保留在正文上方（折叠行）与正文内穿插。
         });
         // 历史工具卡：用服务端定型数据填展开区（与实时同一份 render payload）
         messages.querySelectorAll('[data-tool-render]').forEach(function (el) {
@@ -2466,6 +2897,32 @@ document.addEventListener('DOMContentLoaded', function () {
                 emptyEl.textContent = render.empty;
                 box.appendChild(emptyEl);
             }
+        } else if (type === 'gallery' && (render.items || []).some(function (it) { return it.image_url; })) {
+            // render_preview：渲染页缩略图直接在工具卡里看，点开大图
+            var galUrls = (render.items || []).map(function (it) { return it.image_url; }).filter(Boolean);
+            var gal = document.createElement('div');
+            gal.className = 'tl-render-gallery';
+            var galIdx = 0;
+            (render.items || []).forEach(function (item) {
+                if (!item.image_url) return;
+                var idx = galIdx++;
+                var wrap = document.createElement('div');
+                wrap.className = 'tl-render-thumb';
+                var img = document.createElement('img');
+                img.loading = 'lazy';
+                img.src = item.image_url;
+                img.alt = item.title || '';
+                var label = document.createElement('div');
+                label.className = 'tl-render-thumb-label';
+                label.textContent = item.title || '';
+                wrap.appendChild(img);
+                wrap.appendChild(label);
+                wrap.addEventListener('click', function () {
+                    openArtifactLightbox(galUrls, idx);
+                });
+                gal.appendChild(wrap);
+            });
+            box.appendChild(gal);
         } else if (render.terminal) {
             var term = document.createElement('pre');
             term.className = 'tl-term';
@@ -2522,8 +2979,12 @@ document.addEventListener('DOMContentLoaded', function () {
         var isAsk = stepKey.indexOf('ask:') === 0;
         var isConfirm = stepKey.indexOf('confirm:') === 0;
         if (stepKey.indexOf('round:') === 0) {
-            // 新一轮 LLM 调用开始：只显示"思考中"，不报第几步；计时跟在文字后面
-            tlShowThinking('思考中');
+            // 新一轮 LLM 调用（2026-11-20）：思考**延续**上一段——工具调用才是
+            // 分段边界。此前每轮强制重开思考行，技能调用前后思考被切成碎段，
+            // 观感是"思考过程是断的"。没有进行中的思考行时才新建。
+            if (!agentTimeline || !agentTimeline.currentThinking) {
+                tlShowThinking('思考中');
+            }
             return;
         }
         if (stepKey.indexOf('tool:') !== 0 && !isAsk && !isConfirm) {
@@ -2701,6 +3162,13 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!agentTimeline) return;
         tlFinishThinking();
         tlStopTicker();
+        // ③ 检索卡收尾折叠（2026-11-20 用户反馈）：检索/工具结果卡收尾后
+        // 一律折叠成摘要行（点开才看条目），失败/降级行保持展开可查。
+        agentTimeline.root.querySelectorAll('.tl-tool').forEach(function (row) {
+            if (!row.classList.contains('failed') && !row.classList.contains('degraded')) {
+                row.removeAttribute('open');
+            }
+        });
         if (tlRenderTimer) {
             clearTimeout(tlRenderTimer);
             tlRenderTimer = null;
@@ -3218,7 +3686,6 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         queryInput.value = '';
         queryInput.style.height = 'auto';
-        showTyping();
 
         assistant = null;   // 复用外层共享变量（renderTraceStep 也要读）
         agentTimeline = null;  // 新一轮重新开始时间线
@@ -3230,6 +3697,18 @@ document.addEventListener('DOMContentLoaded', function () {
         var _ctxDetail = document.getElementById('ctx-detail');
         if (_ctxDetail) _ctxDetail.hidden = true;
         resetStreamRenderCache();
+        // 工作模式：时间线立刻建好（必须在上面的 agentTimeline=null 之后，否则会被
+        // 覆盖成第二个气泡）；模型首帧可能要等十几秒，这段空白会让用户以为"轨迹没了"。
+        if (chatMode === 'agent') {
+            try {
+                tlShowThinking('正在思考…');
+            } catch (e) {
+                console.warn('timeline init failed', e);
+                showTyping();
+            }
+        } else {
+            showTyping();
+        }
         var pendingCitations = [];
         var pendingSuggestion = null;
         var pendingRun = null;
@@ -3369,6 +3848,20 @@ document.addEventListener('DOMContentLoaded', function () {
             sendBtn.setAttribute('aria-label', '发送');
             sendBtn.classList.remove('chat-stop-btn');
             hideTyping();
+            // 空时间线清理（2026-11-20）：工作模式在发送时先建了时间线占位，
+            // 若整轮没有任何工具行/文本块（连接失败、被立即拒绝），把空气泡删掉，
+            // 不留下一个只有"思考完成"的空壳。
+            if (
+                agentTimeline &&
+                agentTimeline.root &&
+                !agentTimeline.root.querySelector('.tl-tool, .tl-text, .tl-prose')
+            ) {
+                if (agentTimeline.msgDiv && agentTimeline.msgDiv.parentNode) {
+                    agentTimeline.msgDiv.remove();
+                }
+                if (assistant && assistant.msgDiv === agentTimeline.msgDiv) assistant = null;
+                agentTimeline = null;
+            }
             setStageStatus('准备就绪', false);
             // 上下文用量徽章（2026-11-16）：[RUN] 里带 context_note 时展示；
             // 问答=历史估算（含是否已压缩），Agent=本轮累计 token/轮数
@@ -3648,6 +4141,29 @@ document.addEventListener('DOMContentLoaded', function () {
                     updateActiveTraceDetail(statusText);
                     if (statusText) setStageStatus(statusText, true);
                     if (statusText.indexOf('思考中') >= 0) tlShowThinking(statusText);
+                    return;
+                }
+                if (event.data.startsWith('[PROSE]')) {
+                    // 过程叙述（2026-11-20）：模型调工具前的说明文字，进时间线文本块。
+                    // 整段包 try：这条新链路出任何异常都不能影响后续工具帧的渲染
+                    // （踩过一次语法错误把整个 chat.js 打断的坑）。
+                    try {
+                        var proseText = '';
+                        try {
+                            proseText = JSON.parse(event.data.slice('[PROSE]'.length).trim());
+                        } catch (_) {
+                            proseText = event.data.slice('[PROSE]'.length).trim();
+                        }
+                        if (proseText) {
+                            tlHideThinking();
+                            var proseBlock = tlOpenTextBlock();
+                            proseBlock.raw += proseText + '\n\n';
+                            proseBlock.el.dataset.raw = proseBlock.raw;
+                            tlScheduleRender();
+                        }
+                    } catch (e) {
+                        console.warn('[PROSE] render failed', e);
+                    }
                     return;
                 }
                 if (event.data.startsWith('[THINK]')) {
