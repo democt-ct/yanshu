@@ -1054,3 +1054,13 @@ sendBtn.classList.remove('chat-stop-btn');
 
 **学到的点**：中文检索的瓶颈常常不在“抓不到”，而在“翻译把查询带偏 + 相关性打分只认英文术语”。补中文口径必须同时改查询和打分，只改一处等于没改。
 5. prompt 中必须区分“联网网页资料”和“联网论文证据”，避免模型把网页伪装成论文引用。
+
+---
+
+### ruff 把 alembic 当 first-party：迁移文件 import 要单独分组（2026-11-21）
+
+**问题**：新写的 Alembic 迁移文件按「第三方全放一块」写 import（`import sqlalchemy` 与 `from alembic import op` 同组），pre-commit 的 ruff I001 一直过不了；手排成字母序还错一次（`conversation` < `custom_tool`，字典序 c-o 在 c-u 前）。
+
+**原因**：ruff 的 src 检测把项目根下的 `alembic/` 目录视为 first-party 包，`from alembic import op` 必须与 sqlalchemy 等 third-party 分开成组（参照既有迁移：stdlib → third-party → 空行 → `from alembic import op`）。
+
+**学到的点**：本机没有全局 ruff、容器内 `./app` 只读挂载，修这类问题用 `docker cp` 拷进容器跑 `ruff check --fix` 再拷回；Git Bash 会把 `/tmp` 转成 Windows Temp 路径传进容器（MSYS 路径转换），docker exec 里要用 `//tmp/...` 双斜杠绕过。
