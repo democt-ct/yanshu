@@ -15,6 +15,8 @@ require creating a deck.
 
 For a new task, load the core and matching resources below. Reuse already loaded guidance on follow-ups; load more only when the task needs it.
 
+**Topic-only requests skip paper intake.** If the user gives only a topic (e.g. "做一个目标检测的 PPT") and does not name a paper or say "基于这篇/这些文献", do **not** search the library or the web first. Treat it as a `review` deck: build a 12-15 slide structure from the topic and established field knowledge, label any illustrative number or schematic as such, and generate the real `.pptx` in the first working round. Search only when the user asks for sources/citations, or when a specific claim cannot be supported without one.
+
 ### 1. Load the manifest and the core layer
 
 Read [manifest.yaml](manifest.yaml). It declares the `paper_type` axis, the allowed values, and the file paths each value maps to.
