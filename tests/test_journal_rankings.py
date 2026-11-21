@@ -2,6 +2,8 @@
 
 import csv
 
+import pytest
+
 from app.management.import_journal_rankings import _load_fqb, _load_jcr
 from app.services.journal_ranking_service import (
     is_q1_q2,
@@ -132,3 +134,70 @@ def test_tier_priority_q1q2_first():
     assert _tier_priority("中科院3区") > _tier_priority("中科院4区")
     assert _tier_priority("中科院4区") > _tier_priority(None)
     assert _tier_priority("CCF-A") >= _tier_priority("中科院2区")
+
+
+def _fake_ranking_index() -> dict:
+    return {
+        "advanced materials": {
+            "name": "ADVANCED MATERIALS",
+            "zone": 1,
+            "top": True,
+            "jcr_quartile": "Q1",
+            "impact_factor": 29.1,
+            "category_major": "材料",
+        },
+        "journal of manufacturing systems": {
+            "name": "Journal of Manufacturing Systems",
+            "zone": 1,
+            "top": False,
+            "jcr_quartile": "Q1",
+            "impact_factor": 12.2,
+            "category_major": "工程",
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_annotate_paper_rankings_fills_zone_and_overrides_scraped_if(monkeypatch):
+    """检索结果按刊名补分区/IF；网页抓来的 IF 以本地分区表为准覆盖。"""
+    import time
+
+    from app.services import journal_ranking_service as service
+
+    monkeypatch.setattr(service, "_index_cache", _fake_ranking_index(), raising=False)
+    monkeypatch.setattr(service, "_index_loaded_at", time.monotonic(), raising=False)
+
+    papers = [
+        {"venue": "Advanced Materials", "impact_factor": 54.2},  # 抓取值应被覆盖
+        {"venue": "ADVANCED MATERIALS (print)"},  # 括号差异
+        {"venue": "Journal of Manufacturing Systems: Section A"},  # 冒号副标题
+        {"venue": "Some Unknown Journal"},
+        {"venue": None},
+    ]
+
+    hits = await service.annotate_paper_rankings(None, papers)
+
+    assert hits == 3
+    assert papers[0]["cas_zone"] == 1
+    assert papers[0]["journal_top"] is True
+    assert papers[0]["jcr_quartile"] == "Q1"
+    assert papers[0]["impact_factor"] == 29.1
+    assert papers[1]["cas_zone"] == 1
+    assert papers[2]["cas_zone"] == 1
+    assert "cas_zone" not in papers[3]
+    assert "cas_zone" not in papers[4]
+
+
+@pytest.mark.asyncio
+async def test_annotate_paper_rankings_noop_without_index(monkeypatch):
+    import time
+
+    from app.services import journal_ranking_service as service
+
+    monkeypatch.setattr(service, "_index_cache", {}, raising=False)
+    monkeypatch.setattr(service, "_index_loaded_at", time.monotonic(), raising=False)
+
+    papers = [{"venue": "Advanced Materials"}]
+
+    assert await service.annotate_paper_rankings(None, papers) == 0
+    assert "cas_zone" not in papers[0]

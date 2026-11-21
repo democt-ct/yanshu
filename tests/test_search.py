@@ -85,14 +85,18 @@ async def test_search_papers_mock():
     ), patch(
         "app.services.search_service.search_semantic_scholar",
         new=AsyncMock(return_value=[semantic_duplicate]),
-    ), patch("app.services.search_service.search_crossref", new=AsyncMock(return_value=[])):
+    ), patch("app.services.search_service.search_crossref", new=AsyncMock(return_value=[])), patch(
+        # 2026-11-20：S2 只在配了真实 key 时参与聚合（占位符 key 走匿名限流池）
+        "app.services.academic_sources.effective_semantic_scholar_key",
+        return_value="real-test-key",
+    ):
         results = await search_papers("machine learning", limit=2)
 
     assert results["total"] == 1
     assert results["papers"][0]["sources"] == ["openalex", "semantic_scholar"]
     assert results["papers"][0]["cited_by_count"] == 12
     cache_key = cache.set_json.await_args.args[0]
-    assert "academic:v4:limit2" in cache_key
+    assert "academic:v5:limit2" in cache_key
 
 
 @pytest.mark.asyncio
@@ -541,6 +545,11 @@ class TestSearchCitationButtons:
             "source": "openalex",
             "published_date": "2025-01-01",
             "cited_by_count": 3,
+            # 分区补全后的字段（路由层 annotate_paper_rankings 写入）
+            "cas_zone": 1,
+            "journal_top": True,
+            "jcr_quartile": "Q1",
+            "impact_factor": 9.1,
         }
         annotate_citations([paper])  # 与真实路由行为一致：卡片数据带引用字段
         result = {"papers": [paper], "total": 1, "time_range": "all"}
@@ -564,6 +573,10 @@ class TestSearchCitationButtons:
         assert "@article" in resp.text and "Measurement" in resp.text
         assert "[J]." in resp.text
         assert "data-cite-bibtex=" in resp.text
+        # 期刊分区/IF 徽章（按刊名查本地分区表后展示）
+        assert "中科院1区" in resp.text
+        assert "Q1" in resp.text
+        assert "IF 9.1" in resp.text
         # 复制脚本只绑一次（htmx 多次换入不叠加监听器）
         assert resp.text.count("window.__citeCopyBound = true") == 1
 

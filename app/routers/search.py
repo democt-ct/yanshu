@@ -18,6 +18,7 @@ from app.services import search_service
 from app.services.browser_academic_search_service import get_browser_source_options
 from app.services.citation_export_service import annotate_citations
 from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
+from app.services.journal_ranking_service import annotate_paper_rankings
 from app.templating import templates
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,12 @@ async def _academic_results(
     )
     # 引用格式导出（F1）：给每篇论文补 BibTeX / GB/T 7714 字段（卡片"引用"下拉用）
     annotate_citations(result.get("papers") or [])
+    # 期刊分区/IF 补全：按 venue 查本地分区表（21k+ 刊），与来源无关
+    if db is not None:
+        try:
+            await annotate_paper_rankings(db, result.get("papers") or [])
+        except Exception:
+            logger.warning("补期刊分区失败 q=%s", q[:40], exc_info=True)
     return result
 
 

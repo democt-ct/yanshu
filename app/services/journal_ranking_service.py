@@ -119,6 +119,32 @@ async def ranking_data_available(db: AsyncSession) -> bool:
     return bool(await _load_index(db))
 
 
+def _lookup_venue(
+    index: dict[str, dict[str, Any]], venue: str | None
+) -> dict[str, Any] | None:
+    """在分区索引里按刊名找记录：完整刊名 → 去括号 → 冒号副标题前的主名。
+
+    刊名规范化会先去掉标点，所以"去括号/去副标题"必须在**规范化之前**做，
+    否则括号和冒号早就没了，退路等于不存在。
+    """
+    raw = str(venue or "").strip()
+    if not raw:
+        return None
+    candidates = [raw]
+    if "(" in raw:
+        candidates.append(re.sub(r"\([^)]*\)", " ", raw))
+    if ":" in raw:
+        base = raw.split(":", 1)[0]
+        candidates.append(base)
+        if "(" in base:
+            candidates.append(re.sub(r"\([^)]*\)", " ", base))
+    for candidate in candidates:
+        key = normalize_journal_name(candidate)
+        if key and (hit := index.get(key)):
+            return hit
+    return None
+
+
 async def get_venue_ranking(
     db: AsyncSession, venue: str | None
 ) -> dict[str, Any] | None:
@@ -126,28 +152,41 @@ async def get_venue_ranking(
 
     依次尝试：完整刊名 → 去掉副标题（冒号/破折号后）→ 括号内容去掉后的主名。
     """
-    key = normalize_journal_name(venue)
-    if not key:
-        return None
     index = await _load_index(db)
     if not index:
         return None
-    hit = index.get(key)
-    if hit:
-        return hit
-    # 去掉副标题："journal of x: section a" → "journal of x"
-    base = re.split(r"\s*[:\-–—]\s*", key, maxsplit=1)[0].strip()
-    if base and base != key:
-        hit = index.get(base)
-        if hit:
-            return hit
-    # 去掉括号内容后再试一次（"xxx (print)" → "xxx"）
-    no_paren = _SPACE_RE.sub(" ", re.sub(r"\([^)]*\)", " ", key)).strip()
-    if no_paren and no_paren != key:
-        hit = index.get(no_paren)
-        if hit:
-            return hit
-    return None
+    return _lookup_venue(index, venue)
+
+
+async def annotate_paper_rankings(
+    db: AsyncSession, papers: list[dict[str, Any]]
+) -> int:
+    """按论文 venue 批量补中科院分区、JCR 分区与影响因子（就地修改，返回命中数）。
+
+    检索结果来自多个来源，venue 质量参差；能对上分区表就补，对不上保持空值
+    不猜。网页来源（X-MOL）抓到的 IF 会被本地分区表覆盖——本地表是权威值。
+    """
+    if not papers:
+        return 0
+    index = await _load_index(db)
+    if not index:
+        return 0
+    hits = 0
+    for paper in papers:
+        if not isinstance(paper, dict):
+            continue
+        matched = _lookup_venue(index, paper.get("venue"))
+        if not matched:
+            continue
+        hits += 1
+        if matched.get("zone"):
+            paper["cas_zone"] = matched["zone"]
+        if matched.get("jcr_quartile"):
+            paper["jcr_quartile"] = matched["jcr_quartile"]
+        paper["journal_top"] = bool(matched.get("top"))
+        if matched.get("impact_factor"):
+            paper["impact_factor"] = matched["impact_factor"]
+    return hits
 
 
 def is_q1_q2(ranking: dict[str, Any] | None) -> bool:

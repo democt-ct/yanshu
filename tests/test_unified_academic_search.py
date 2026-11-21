@@ -8,6 +8,8 @@ from app.services.search_service import (
     _merge_academic_papers,
     academic_from_year,
     build_external_academic_links,
+    chinese_search_text,
+    cjk_relevance_score,
     search_academic,
 )
 
@@ -81,6 +83,9 @@ async def test_single_public_source_failure_does_not_block_api_results():
     }
 
     with patch(
+        "app.services.search_service.translate_query_to_english",
+        new=AsyncMock(return_value=["metal surface defect detection"]),
+    ), patch(
         "app.services.search_service.search_papers",
         new=AsyncMock(return_value={"papers": [api_paper]}),
     ), patch(
@@ -183,6 +188,10 @@ async def test_search_academic_sorts_papers_with_missing_publication_date():
         }
     ]
     with patch(
+        # 中文题名走真实 LLM 翻译会让用例随模型可用性抖动：这里固定译法
+        "app.services.search_service.translate_query_to_english",
+        new=AsyncMock(return_value=["metal surface defect detection"]),
+    ), patch(
         "app.services.search_service.search_papers",
         new=AsyncMock(return_value={"papers": papers}),
     ):
@@ -364,3 +373,93 @@ async def test_restricted_navigation_sources_return_status_and_continue_link():
     statuses = {item["id"]: item["status"] for item in result["source_statuses"]}
     assert statuses["cnki"] == "continue_in_source"
     assert any(link["id"] == "cnki" for link in result["external_links"])
+
+
+@pytest.mark.asyncio
+async def test_chinese_query_goes_to_browser_source_in_original_wording():
+    """中文请求：中文库用原话直查，中文结果不被英文术语组过滤掉。"""
+    english_paper = {
+        "source": "openalex",
+        "paper_id": "W-psc",
+        "title": "Stability of Perovskite Solar Cells",
+        "abstract": "Perovskite solar cell stability is studied.",
+        "published_date": "2025",
+        "venue": "Nature Energy",
+    }
+    chinese_paper = {
+        "source": "x_mol",
+        "paper_id": "cn-psc",
+        "title": "钙钛矿太阳能电池的稳定性研究",
+        "abstract": "本文研究钙钛矿太阳能电池的长期稳定性。",
+        "published_date": "2025",
+        "url": "https://doi.org/10.1000/cn-psc",
+    }
+    browser_search = AsyncMock(
+        return_value=BrowserSourceOutcome("x_mol", "searched", [chinese_paper])
+    )
+    with patch(
+        "app.services.search_service.translate_query_to_english",
+        new=AsyncMock(return_value=["perovskite solar cell stability"]),
+    ), patch(
+        "app.services.search_service.search_papers",
+        new=AsyncMock(return_value={"papers": [english_paper]}),
+    ), patch(
+        "app.services.search_service.browser_source_ready",
+        return_value=True,
+    ), patch(
+        "app.services.search_service.search_browser_source",
+        new=browser_search,
+    ):
+        result = await search_academic(
+            "钙钛矿太阳能电池的稳定性",
+            sources=[],
+            only_top_venues=False,
+            limit=5,
+            time_range="all",
+        )
+
+    # 浏览器来源拿到的是中文原话（不是翻译后的英文检索式）
+    assert browser_search.await_args.args[1] == "钙钛矿太阳能电池的稳定性"
+    assert result["browser_query"] == "钙钛矿太阳能电池的稳定性"
+    paper_ids = [paper["paper_id"] for paper in result["papers"]]
+    assert "cn-psc" in paper_ids
+    assert "W-psc" in paper_ids
+
+
+@pytest.mark.asyncio
+async def test_english_query_still_uses_translated_browser_query():
+    browser_search = AsyncMock(
+        return_value=BrowserSourceOutcome("x_mol", "searched", [])
+    )
+    with patch(
+        "app.services.search_service.search_papers",
+        new=AsyncMock(return_value={"papers": []}),
+    ), patch(
+        "app.services.search_service.browser_source_ready",
+        return_value=True,
+    ), patch(
+        "app.services.search_service.search_browser_source",
+        new=browser_search,
+    ):
+        await search_academic(
+            "metal surface defect detection",
+            sources=[],
+            only_top_venues=False,
+            time_range="all",
+        )
+
+    assert browser_search.await_args.args[1] == "metal surface defect detection"
+
+
+def test_cjk_relevance_score_matches_chinese_title():
+    paper = {"title": "钙钛矿太阳能电池的稳定性研究", "abstract": ""}
+    assert cjk_relevance_score(paper, "钙钛矿太阳能电池的稳定性") >= 20
+    assert cjk_relevance_score({"title": "Object detection survey"}, "钙钛矿太阳能电池") == 0
+
+
+def test_chinese_search_text_only_for_chinese_queries():
+    assert chinese_search_text("钙钛矿太阳能电池的稳定性") == "钙钛矿太阳能电池的稳定性"
+    assert chinese_search_text("钙钛矿") == "钙钛矿"
+    assert chinese_search_text("metal surface defect detection") == ""
+    # 中英混排但英文占多：仍走翻译后的检索式
+    assert chinese_search_text("YOLOv8 的改进") == ""

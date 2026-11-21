@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote_plus
@@ -135,7 +136,7 @@ async def search_browser_source(
         return BrowserSourceOutcome(source_id, "cooldown", [])
 
     cache_key = build_search_cache_key(
-        (f"browser:{source_id}:v2:limit{limit}:scope{scope}",), query
+        (f"browser:{source_id}:v3:limit{limit}:scope{scope}",), query
     )
     if not fresh:
         cached = await cache.get_json(cache_key)
@@ -295,22 +296,102 @@ def _normalize_cards(
             continue
         seen_urls.add(url)
         text = str(card.get("text") or "")
-        abstract = text.replace(title, "", 1).strip()[:600]
+        abstract = str(card.get("abstract") or "").strip()
+        if not abstract:
+            abstract = text.replace(title, "", 1).strip()
         papers.append(
             {
                 "source": source_id,
                 "paper_id": hashlib.sha256(f"{source_id}:{url}".encode()).hexdigest()[:32],
                 "title": title,
-                "authors": "",
-                "abstract": abstract,
+                "authors": str(card.get("authors") or ""),
+                "abstract": abstract[:600],
                 "url": url,
                 "published_date": str(card.get("published_date") or ""),
-                "venue": "",
+                "venue": str(card.get("journal") or ""),
+                "impact_factor": card.get("impact_factor"),
                 "cited_by_count": 0,
                 "external_source": True,
             }
         )
     return papers
+
+
+_X_MOL_IF_RE = re.compile(r"\(\s*IF\s*([\d.]+)\s*\)", re.IGNORECASE)
+_X_MOL_DATE_RE = re.compile(r"Pub Date\s*:\s*((?:19|20)\d{2}(?:-\d{2}-\d{2})?)")
+_X_MOL_DOI_RE = re.compile(r"DOI\s*:\s*(\S+)", re.IGNORECASE)
+# 作者名列表：只有人名可能出现的字符（逗号分隔、无句读），用来和摘要区分。
+_AUTHOR_LIST_RE = re.compile(r"^[\s,.\-'\u00c0-\u024fA-Za-z]+$")
+_CJK_RE = re.compile(r"[一-鿿]")
+
+
+def parse_x_mol_card(text: str) -> dict[str, Any]:
+    """从 X-MOL 结果卡片正文解析期刊、影响因子、日期、作者与摘要。
+
+    2026-11 实测卡片正文形如：
+    `Nature Reviews Methods Primers (IF 54.2) Pub Date : 2025-01-01 , DOI:10.1038/xxx 摘要…`
+    期刊和 IF 是 X-MOL 相对结构化来源唯一的增量；解析不出来就留空，不猜。
+    """
+    fields: dict[str, Any] = {}
+    body = (text or "").strip()
+    if not body:
+        return fields
+    if_match = _X_MOL_IF_RE.search(body)
+    if if_match:
+        with contextlib.suppress(ValueError):
+            fields["impact_factor"] = float(if_match.group(1))
+    date_match = _X_MOL_DATE_RE.search(body)
+    if date_match:
+        fields["published_date"] = date_match.group(1)
+
+    # 期刊名：IF 括号之前（没有 IF 时取 Pub Date 之前）的那段。
+    if if_match:
+        head = body[: if_match.start()]
+    elif date_match:
+        head = body[: date_match.start()]
+    else:
+        head = ""
+    head = head.strip(" ,;|·-")
+    if 1 < len(head) <= 120:
+        fields["journal"] = head
+
+    doi_match = _X_MOL_DOI_RE.search(body)
+    if doi_match:
+        fields["doi"] = doi_match.group(1).rstrip(" ,;")
+        rest = body[doi_match.end() :].strip(" ,;")
+        # 卡片正文常在 DOI 后先放一个 OA 角标
+        rest = re.sub(r"^OA\s*", "", rest)
+        # DOI 后面先跟作者名列表（纯人名、逗号分隔），再跟摘要正文。
+        first_cjk = _CJK_RE.search(rest)
+        if first_cjk and first_cjk.start() > 0:
+            authors = rest[: first_cjk.start()].strip(" ,;")
+            if (
+                authors
+                and len(authors) <= 300
+                and (" " in authors or "," in authors)
+                and _AUTHOR_LIST_RE.match(authors)
+            ):
+                fields["authors"] = re.sub(r"\s*,\s*", ", ", authors)
+                rest = rest[first_cjk.start() :]
+        fields["abstract"] = rest.strip(" ,;")
+    return fields
+
+
+def _apply_x_mol_card_fields(raw_cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把卡片正文解析出的期刊/IF/作者/摘要并回原始卡片记录。"""
+    for card in raw_cards:
+        text = str(card.get("text") or "")
+        # 卡片 innerText 以标题开头（实测），先去掉标题再解析，否则期刊名会被标题污染。
+        title = str(card.get("title") or "").strip()
+        if title:
+            position = text.find(title)
+            if 0 <= position <= 200:
+                text = text[position + len(title) :]
+        parsed = parse_x_mol_card(text)
+        for key in ("journal", "impact_factor", "authors", "abstract", "published_date"):
+            if parsed.get(key):
+                card[key] = parsed[key]
+    return raw_cards
 
 
 async def _extract_x_mol_papers(page: Any, *, limit: int) -> list[dict[str, Any]]:
@@ -338,7 +419,7 @@ async def _extract_x_mol_papers(page: Any, *, limit: int) -> list[dict[str, Any]
         """,
         limit,
     )
-    papers = _normalize_cards(raw_cards, source_id="x_mol", limit=limit)
+    papers = _normalize_cards(_apply_x_mol_card_fields(raw_cards), source_id="x_mol", limit=limit)
     if papers:
         return papers
     # 兜底：旧版带 <a href="/paper/..."> 的结果卡片（页面结构回退时不至于全空）
@@ -362,7 +443,7 @@ async def _extract_x_mol_papers(page: Any, *, limit: int) -> list[dict[str, Any]
         """,
         limit,
     )
-    return _normalize_cards(legacy_cards, source_id="x_mol", limit=limit)
+    return _normalize_cards(_apply_x_mol_card_fields(legacy_cards), source_id="x_mol", limit=limit)
 
 
 async def _extract_baidu_xueshu_papers(page: Any, *, limit: int) -> list[dict[str, Any]]:

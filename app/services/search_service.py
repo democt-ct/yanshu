@@ -109,7 +109,7 @@ NAVIGATION_ACADEMIC_SOURCES: dict[str, dict[str, str]] = {
 
 SEARCH_MODES = {"structured", "redirect"}
 ACADEMIC_TIME_RANGES = {"2y", "5y", "all"}
-ACADEMIC_SEARCH_CACHE_VERSION = "v4"
+ACADEMIC_SEARCH_CACHE_VERSION = "v5"
 
 # Backward-compatible alias for templates and callers added before the navigation registry.
 PUBLIC_ACADEMIC_SOURCES = NAVIGATION_ACADEMIC_SOURCES
@@ -581,16 +581,27 @@ async def search_papers(
         prefer_recent=prefer_recent,
         from_publication_year=from_publication_year,
     ), fresh=fresh))
-    ss_task = asyncio.ensure_future(
-        _run_source(
-            "semantic_scholar",
-            search_semantic_scholar(keyword, limit=min(limit + 5, 15)),
-            fresh=fresh,
-            # S2 为补充来源，且无 API Key 时恒被 429；给它比主力来源更短的超时，
-            # 让它快速失败，避免其重试睡眠占满预算拖慢整页。
-            timeout=max(3.0, per_source_budget * 0.6),
+    # Semantic Scholar 只在配了真实 key 时启用（2026-11-20 用户拍板：
+    # 占位符 key 会走匿名限流池恒被 429，白白拖慢整页——无 key 直接跳过）。
+    from app.services.academic_sources import effective_semantic_scholar_key
+
+    if effective_semantic_scholar_key():
+        ss_task = asyncio.ensure_future(
+            _run_source(
+                "semantic_scholar",
+                search_semantic_scholar(keyword, limit=min(limit + 5, 15)),
+                fresh=fresh,
+                timeout=max(3.0, per_source_budget * 0.6),
+            )
         )
-    )
+    else:
+
+        async def _skip_s2() -> list:
+            return []
+
+        ss_task = asyncio.ensure_future(
+            _run_source("semantic_scholar", _skip_s2(), fresh=fresh, timeout=2.0)
+        )
     crossref_task = asyncio.ensure_future(_run_source("crossref", search_crossref(keyword, limit=limit), fresh=fresh))
 
     # 页面级硬截止：即使某来源的 wait_for 因故未及时返回，整页也不会超过预算。
@@ -1235,6 +1246,62 @@ def _query_terms(queries: list[str]) -> list[tuple[str, ...]]:
     return groups
 
 
+_CJK_RUN_RE = re.compile(r"[一-鿿]{2,}")
+
+
+def chinese_search_text(query: str) -> str:
+    """取出可用于中文库直查的中文原话；非中文请求返回空串。
+
+    中文库（X-MOL 等）对中文原词最敏感：先经 LLM 翻成英文再查，中文期刊
+    基本搜不到。这里只在"中文为主"时才用原话直查，英文/中英混排仍走翻译
+    后的检索式，避免把"YOLOv8 的改进"这类句子丢给中文库。
+    """
+    text = (query or "").strip()
+    if not text:
+        return ""
+    cjk = len(re.findall(r"[一-鿿]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+    if cjk < 2 or cjk < latin:
+        return ""
+    return text[:80]
+
+
+def _cjk_bigrams(text: str) -> set[str]:
+    """连续汉字切段后取二字组，作为中文标题/摘要的相关性判据。"""
+    grams: set[str] = set()
+    for run in _CJK_RUN_RE.findall(text or ""):
+        grams.update(run[index : index + 2] for index in range(len(run) - 1))
+    return grams
+
+
+def cjk_relevance_score(paper: dict[str, Any], chinese_query: str) -> int:
+    """中文查询对中文论文的相关性打分（与英文术语组打分同量纲）。
+
+    与 score_paper_relevance 的"术语组必须全部命中"不同，中文没有分词器：
+    先看整句是否出现在标题里，再退到二字组覆盖率。分数刻意压在英文标题
+    完全命中的档位附近，让中文原词搜到的论文能进结果，而不是被英文结果挤掉。
+    """
+    phrase = re.sub(r"\s+", "", chinese_query or "")
+    if len(phrase) < 2:
+        return 0
+    title = re.sub(r"\s+", "", paper.get("title") or "")
+    abstract = paper.get("abstract") or paper.get("snippet") or ""
+    if phrase in title:
+        return 20 + min(len(phrase), 8)
+    query_grams = _cjk_bigrams(phrase)
+    if not query_grams:
+        return 0
+    title_coverage = len(query_grams & _cjk_bigrams(title)) / len(query_grams)
+    if title_coverage >= 0.75:
+        return 15
+    if title_coverage >= 0.5:
+        return 10
+    combined = _cjk_bigrams(f"{title} {abstract}")
+    if len(query_grams & combined) / len(query_grams) >= 0.75:
+        return 10
+    return 0
+
+
 def top_text_relevance(texts: list[str], query: str) -> int:
     """一组文本（本地分块/摘要）对查询的 top1 相关性分（PLAN 阶段 3.2）。
 
@@ -1791,7 +1858,7 @@ def _merge_academic_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]
             paper.get("weak_source")
         )
         # 优先保留有摘要、期刊、引用量的结构化记录。
-        for field in ("abstract", "authors", "venue", "published_date", "doi"):
+        for field in ("abstract", "authors", "venue", "published_date", "doi", "impact_factor"):
             if not current.get(field) and paper.get(field):
                 current[field] = paper[field]
         current_url = canonical_publication_url(current)
@@ -1810,12 +1877,18 @@ def _filter_and_score_academic_papers(
     papers: list[dict[str, Any]],
     query_groups: list[tuple[str, ...]],
     from_year: int | None,
+    chinese_query: str = "",
 ) -> list[dict[str, Any]]:
     """Merge, time-filter, and strictly score candidates for the final result list."""
     relevant: list[dict[str, Any]] = []
     merged_papers = _filter_papers_by_from_year(_merge_academic_papers(papers), from_year)
     for paper in merged_papers:
         relevance = score_paper_relevance(paper, query_groups)
+        # 中文原词检索：英文术语组打不到中文标题，用中文重合度补一档，
+        # 否则 X-MOL 里的中文论文会被全量过滤掉。中文分只加分不改门槛——
+        # 翻译失败（没有英文术语组）时仍保持"不过滤"的旧降级行为。
+        if relevance <= 0 and chinese_query:
+            relevance = cjk_relevance_score(paper, chinese_query)
         if query_groups and relevance <= 0:
             continue
         paper["relevance_score"] = relevance or paper.get("relevance_score", 1)
@@ -1888,6 +1961,10 @@ async def search_academic(
         extract_search_keywords(query),
     )
     academic_query = queries[0]
+    # 中文请求：中文库用原话直查（翻译后的英文检索式在 X-MOL 上几乎召不回
+    # 中文期刊），同时把中文原话喂给相关性打分，避免中文结果被英文术语过滤掉。
+    chinese_query = chinese_search_text(query)
+    browser_query = chinese_query or academic_query
     await _notify_progress(progress, "检索式已生成，开始并行检索各来源…")
 
     selected_sources = set(NAVIGATION_ACADEMIC_SOURCES if sources is None else sources)
@@ -1944,7 +2021,7 @@ async def search_academic(
                 asyncio.wait_for(
                     search_browser_source(
                         browser_source or "",
-                        academic_query,
+                        browser_query,
                         limit=min(limit, 8),
                         fresh=fresh,
                         storage_state=storage_state,
@@ -2044,7 +2121,9 @@ async def search_academic(
     await _notify_progress(
         progress, f"共 {len(all_papers)} 条候选，正在筛选排序…"
     )
-    relevant = _filter_and_score_academic_papers(all_papers, query_groups, from_year)
+    relevant = _filter_and_score_academic_papers(
+        all_papers, query_groups, from_year, chinese_query
+    )
 
     for source_id, source in NAVIGATION_ACADEMIC_SOURCES.items():
         if source_id not in selected_sources or any(item["id"] == source_id for item in source_statuses):
@@ -2094,6 +2173,7 @@ async def search_academic(
         "search_mode": search_mode,
         "time_range": time_range,
         "browser_source": browser_source if browser_active else None,
+        "browser_query": browser_query,
         "source_contribution": source_contribution,
     }
 
