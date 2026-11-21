@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -1326,7 +1327,7 @@ def _collect_agent_stream(**kwargs) -> list[str]:
     recorder = PipelineRecorder(user_id=uuid4(), kind="agent", input_summary="测试")
 
     async def _collect() -> list[str]:
-        user = SimpleNamespace(id=uuid4(), research_direction="object_detection")
+        user = SimpleNamespace(id=uuid4(), research_direction="object_detection", role="user")
         chunks = []
         async for chunk in chat_router._agent_event_stream(
             conversation_id=uuid4(),
@@ -1388,8 +1389,13 @@ def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
     steps_frame = json.loads(steps_lines[0][len("data: [STEPS] "):])
     assert any(s["stage"] == "search_web_papers" for s in steps_frame["steps"])
 
-    # 循环参数：白名单六工具（含 run_code）+ 预算来自 settings
-    assert calls["run_kwargs"]["tool_names"] == CHAT_AGENT_TOOLS
+    # 循环参数：内置工具全部在列 + 预算来自 settings；额外项只允许
+    # 动态注入的自定义/MCP 工具（库里有演示数据时 tests 不误报）
+    run_tools = calls["run_kwargs"]["tool_names"]
+    assert set(CHAT_AGENT_TOOLS) <= set(run_tools)
+    assert all(n in CHAT_AGENT_TOOLS for n in run_tools) is False or all(
+        n.startswith(("custom_", "mcp_")) for n in set(run_tools) - set(CHAT_AGENT_TOOLS)
+    )
     assert "run_code" in calls["run_kwargs"]["tool_names"]
     assert calls["run_kwargs"]["system_prompt"] == CHAT_AGENT_SYSTEM_PROMPT
 
@@ -1466,7 +1472,7 @@ def test_agent_stream_stop_signal_interrupts(monkeypatch):
     calls = _agent_test_env(monkeypatch, run_impl=never_ending)
 
     async def _collect_stopped() -> list[str]:
-        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        user = SimpleNamespace(id=uuid4(), research_direction=None, role="user")
         chunks = []
         async for chunk in chat_router._agent_event_stream(
             conversation_id=uuid4(),
@@ -1545,7 +1551,7 @@ def test_agent_stop_keeps_partial_steps_and_citations(monkeypatch):
         return state["n"] > 1
 
     async def _collect_stopped() -> list[str]:
-        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        user = SimpleNamespace(id=uuid4(), research_direction=None, role="user")
         chunks = []
         async for chunk in chat_router._agent_event_stream(
             conversation_id=uuid4(),
@@ -1610,7 +1616,7 @@ def test_agent_mode_routes_from_qa_stream(monkeypatch):
     recorder = MagicMock()
 
     async def _run():
-        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        user = SimpleNamespace(id=uuid4(), research_direction=None, role="user")
         async for _ in chat_router._qa_event_stream_inner(
             request=MagicMock(),
             conversation_id=uuid4(),
@@ -1669,7 +1675,7 @@ def test_skill_routes_to_agent_from_qa_stream(monkeypatch):
     recorder = MagicMock()
 
     async def _run():
-        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        user = SimpleNamespace(id=uuid4(), research_direction=None, role="user")
         async for _ in chat_router._qa_event_stream_inner(
             request=MagicMock(),
             conversation_id=uuid4(),
@@ -1718,7 +1724,7 @@ def test_regenerate_supersedes_previous_answer(monkeypatch):
     recorder = MagicMock()
 
     async def _run():
-        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        user = SimpleNamespace(id=uuid4(), research_direction=None, role="user")
         async for _ in chat_router._qa_event_stream_inner(
             request=MagicMock(),
             conversation_id=conv_id,
@@ -1826,7 +1832,7 @@ def _run_qa_inner(monkeypatch, recorder):
     from app.routers import chat as chat_router
 
     async def _collect() -> list[str]:
-        user = SimpleNamespace(id=uuid4(), research_direction="object_detection")
+        user = SimpleNamespace(id=uuid4(), research_direction="object_detection", role="user")
         chunks = []
         async for chunk in chat_router._qa_event_stream_inner(
             request=MagicMock(),
@@ -2101,7 +2107,7 @@ def test_agent_stream_uses_skill_hint_for_model_keeps_raw_for_storage(monkeypatc
 
     async def _collect():
         from types import SimpleNamespace
-        user = SimpleNamespace(id=uuid4(), research_direction=None)
+        user = SimpleNamespace(id=uuid4(), research_direction=None, role="user")
         chunks = []
         async for chunk in chat_router._agent_event_stream(
             conversation_id=uuid4(),
@@ -2213,3 +2219,208 @@ def test_agent_stream_injects_workflow_prompt(monkeypatch):
         if line.startswith("data: [TRACE] ")
     ]
     assert any(frame.get("step") == "workflow" for frame in trace_frames)
+
+
+# ---------------------------------------------------------------------------
+# 「不检索，直接做」指令拦截 + 断点续跑（2026-11-19）
+# ---------------------------------------------------------------------------
+
+
+def test_agent_stream_blocks_retrieval_on_explicit_directive(monkeypatch):
+    """用户明说不检索：工具集收走检索类，时间线亮说明帧，系统提示同步。"""
+    calls = _agent_test_env(monkeypatch)
+    chunks = _collect_agent_stream(
+        query="按主题直接做：目标检测技术综述 PPT，15 页左右，中文。"
+        "不需要检索文献，直接用 python-pptx 写脚本生成 .pptx 文件。"
+    )
+
+    tool_names = calls["run_kwargs"]["tool_names"]
+    for blocked in (
+        "search_knowledge",
+        "search_web_papers",
+        "read_document",
+        "list_documents",
+        "spawn_subagent",
+    ):
+        assert blocked not in tool_names
+    # 生成类工具保留：仍能写脚本、读技能、列产物
+    for keep in ("run_code", "run_shell", "load_skill", "list_artifacts"):
+        assert keep in tool_names
+    # 白名单边界同步收走（load_tools 不能再展开检索工具）
+    assert calls["run_kwargs"]["allowed_tools"] == set(tool_names)
+
+    trace_frames = [
+        json.loads(line[len("data: [TRACE] "):])
+        for chunk in chunks
+        for line in chunk.splitlines()
+        if line.startswith("data: [TRACE] ")
+    ]
+    block_frames = [f for f in trace_frames if f.get("step") == "no_retrieval"]
+    assert block_frames and "跳过文献检索" in block_frames[0]["detail"]
+
+    assert "不检索文献" in calls["run_kwargs"]["system_prompt"]
+
+
+def test_agent_stream_keeps_retrieval_without_directive(monkeypatch):
+    """无否定指令的同类任务（直接做综述 PPT）不拦：检索工具完整保留。"""
+    calls = _agent_test_env(monkeypatch)
+    _collect_agent_stream(query="按主题直接做：目标检测技术综述 PPT，15 页左右，中文。")
+
+    tool_names = calls["run_kwargs"]["tool_names"]
+    assert "search_web_papers" in tool_names
+    assert "search_knowledge" in tool_names
+    assert "spawn_subagent" in tool_names
+
+
+def test_persist_aborted_agent_turn_archives_progress(monkeypatch):
+    """断线兜底落库：已精读成果整理成进度摘要进 meta，正文提示可续跑。"""
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+
+    persisted: dict = {}
+
+    class _FakeResult:
+        def scalars(self):
+            return self
+
+        def first(self):
+            return None
+
+    class _FakeSession:
+        def __init__(self):
+            self.added = []
+
+        def add(self, obj):
+            if getattr(obj, "id", None) is None:
+                obj.id = uuid4()
+            self.added.append(obj)
+
+        async def execute(self, stmt):
+            return _FakeResult()
+
+        async def commit(self):
+            pass
+
+        async def refresh(self, obj):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def fake_add_message(db, conversation_id, role, text, **kwargs):
+        persisted["role"] = role
+        persisted["text"] = text
+        persisted["meta"] = kwargs.get("meta") or {}
+        return SimpleNamespace(id=uuid4())
+
+    monkeypatch.setattr(chat_router, "AsyncSessionLocal", _FakeSession)
+    monkeypatch.setattr(chat_router, "add_message", fake_add_message)
+
+    def _run():
+        return asyncio.run(
+            chat_router._persist_aborted_agent_turn(
+                conversation_id=uuid4(),
+                request_id="req-x",
+                text="",
+                steps=[{"tool": "read_document", "status": "ok"}],
+                citations=[],
+                trace=[],
+                started=time.perf_counter(),
+                run_info={},
+                recorder=None,
+                tool_results=[
+                    {
+                        "tool": "read_document",
+                        "result": {
+                            "found": True,
+                            "document_id": "d-1",
+                            "title": "SurfDETR",
+                            "full_text": "PCB 缺陷检测。",
+                            "chars": 10,
+                        },
+                    }
+                ],
+            )
+        )
+
+    _run()
+
+    assert persisted["role"] == "assistant"
+    meta = persisted["meta"]
+    assert meta["stopped_reason"] == "disconnected"
+    assert "《SurfDETR》" in meta["progress_summary"]
+    assert "从存档继续" in persisted["text"]
+
+
+def test_persist_aborted_agent_turn_without_results_skips_summary(monkeypatch):
+    """断线时什么都没产出：不留空消息、不写进度摘要字段。"""
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+
+    persisted: dict = {}
+
+    class _FakeResult:
+        def scalars(self):
+            return self
+
+        def first(self):
+            return None
+
+    class _FakeSession:
+        def __init__(self):
+            self.added = []
+
+        def add(self, obj):
+            if getattr(obj, "id", None) is None:
+                obj.id = uuid4()
+            self.added.append(obj)
+
+        async def execute(self, stmt):
+            return _FakeResult()
+
+        async def commit(self):
+            pass
+
+        async def refresh(self, obj):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def fake_add_message(db, conversation_id, role, text, **kwargs):
+        persisted["text"] = text
+        persisted["meta"] = kwargs.get("meta") or {}
+        return SimpleNamespace(id=uuid4())
+
+    monkeypatch.setattr(chat_router, "AsyncSessionLocal", _FakeSession)
+    monkeypatch.setattr(chat_router, "add_message", fake_add_message)
+
+    def _run():
+        return asyncio.run(
+            chat_router._persist_aborted_agent_turn(
+                conversation_id=uuid4(),
+                request_id="req-x",
+                text="",
+                steps=[{"tool": "search_web_papers", "status": "failed"}],
+                citations=[],
+                trace=[],
+                started=time.perf_counter(),
+                run_info={},
+                recorder=None,
+                tool_results=[],
+            )
+        )
+
+    _run()
+
+    # 有步骤但没有可复用成果：正常落库，meta 里没有 progress_summary 键
+    assert "progress_summary" not in persisted["meta"]
+    assert "从存档继续" not in persisted["text"]

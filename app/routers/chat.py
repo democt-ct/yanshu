@@ -28,7 +28,13 @@ from fastapi import (
     WebSocket,
     status,
 )
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,8 +50,12 @@ from app.services import document_service, tool_cache_service
 from app.services.agent_context import build_user_snapshot
 from app.services.agent_escalation import should_escalate_to_agent
 from app.services.agent_loop import AgentLoopResult, run_agent_loop
-from app.services.agent_preflight import preflight_clarification
-from app.services.agent_tools import ToolContext
+from app.services.agent_preflight import (
+    RETRIEVAL_TOOLS_TO_BLOCK,
+    no_retrieval_directive,
+    preflight_clarification,
+)
+from app.services.agent_tools import ToolContext, is_safe_artifact_filename
 from app.services.cache_service import build_qa_cache_key, get_search_cache
 from app.services.confirm_signal_service import get_confirm_signal_service
 from app.services.conversation_service import (
@@ -228,6 +238,9 @@ from app.services.chat_helpers import (  # noqa: F401,E402 —— 从 routers.ch
     _sse_research_event,
     _trace_event,
     _truncate_messages,
+    build_agent_progress_summary,
+    inject_progress_summaries,
+    resume_ledger_note,
     summarize_agent_tool_results,
 )
 from app.services.chat_memory_service import assemble_previous_messages  # noqa: E402
@@ -294,7 +307,8 @@ def _compact_trace_steps(meta: dict | None) -> list[dict]:
         step_key = str(frame.get("step") or "")
         is_tool = step_key.startswith("tool:")
         is_qa_phase = step_key in _QA_TRACE_STEP_LABELS
-        if not (is_tool or is_qa_phase):
+        is_prose = step_key.startswith("prose:")
+        if not (is_tool or is_qa_phase or is_prose):
             continue
         if frame.get("status") not in ("ok", "failed", "degraded"):
             continue
@@ -323,6 +337,18 @@ def _compact_trace_steps(meta: dict | None) -> list[dict]:
                     "output": str(info.get("output_tail") or "")[-800:],
                     # 展示定型（1A）：历史与实时共用同一份结构
                     "render": info.get("render") or None,
+                }
+            )
+        elif step_key.startswith("prose:"):
+            steps.append(
+                {
+                    "kind": "prose",
+                    "prose": str(frame.get("detail") or "")[:500],
+                    "tool": "过程",
+                    "args_summary": "",
+                    "ms": None,
+                    "result_count": None,
+                    "ok": True,
                 }
             )
         else:
@@ -1167,7 +1193,7 @@ def _agent_query_with_skill(
     prefix = f"{context_prefix}\n\n" if context_prefix else ""
     return prefix + (
         f"【已指定技能 {skill}】技能方法论已加载如下，严格按其执行完成下面的任务；"
-        f"回答中不要复述技能加载或工具调用过程，不要使用 emoji，直接给出结果。"
+        f"回答中不要复述技能加载或工具调用过程，直接给出结果。"
         f"需要更多细节可用 read_skill_file 读取（已列出清单）。\n\n"
         f"=== 技能方法论 ===\n{router_text}\n=== 方法论结束 ===\n\n任务：{task}"
     )
@@ -1585,6 +1611,76 @@ async def _deep_research_event_stream(
         yield "data: [DONE]\n\n"
 
 
+async def _upsert_draft_message(
+    *,
+    conversation_id: UUID,
+    request_id: str,
+    steps: list[dict[str, Any]],
+) -> None:
+    """增量落库（2026-11-20）：每完成一步就 upsert 一条"执行中"草稿消息。
+
+    把已完成（ok/failed）的工具步骤转成统一 trace 帧格式写进 meta.trace，
+    历史渲染与实时共用同一份数据结构。进程任何死法（reload/重启/kill）
+    都至少保住已执行步骤的轨迹；正常收尾时由 _persist_agent_message 原地
+    转正，不产生第二条消息。
+    """
+    from app.models.message import Message
+
+    draft_trace: list[dict[str, Any]] = []
+    done = 0
+    for s in steps or []:
+        status = str(s.get("status") or "")
+        if status not in ("ok", "failed"):
+            continue
+        done += 1
+        draft_trace.append(
+            {
+                "phase": "agent",
+                "step": f"tool:{s.get('idx') or len(draft_trace) + 1}",
+                "status": status,
+                "meta": {
+                    "tool": str(s.get("tool") or ""),
+                    "args_summary": str(s.get("args_summary") or ""),
+                    "ms": s.get("elapsed_ms"),
+                    "result_count": s.get("result_count"),
+                    "result_preview": str(s.get("result_preview") or "")[:240],
+                    "render": s.get("render") or None,
+                },
+            }
+        )
+    if not draft_trace:
+        return
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                select(Message)
+                .where(
+                    Message.request_id == request_id,
+                    Message.conversation_id == conversation_id,
+                    Message.role == "assistant",
+                )
+                .order_by(Message.created_at.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+        if row is None:
+            db.add(
+                Message(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=f"（执行中…已完成 {done} 步，下方轨迹实时更新）",
+                    request_id=request_id,
+                    meta={"mode": "agent", "draft": True, "trace": draft_trace},
+                )
+            )
+        elif (row.meta or {}).get("draft"):
+            meta = dict(row.meta or {})
+            meta["trace"] = draft_trace
+            row.content = f"（执行中…已完成 {done} 步，下方轨迹实时更新）"
+            row.meta = meta
+        await db.commit()
+
+
 async def _persist_agent_message(
     *,
     conversation_id: UUID,
@@ -1593,17 +1689,62 @@ async def _persist_agent_message(
     meta: dict[str, Any],
     citations: list[dict[str, Any]] | None = None,
 ) -> Any:
-    """智能体最终答案落库（独立会话，与流式生成解耦）。"""
+    """智能体最终答案落库（独立会话，与流式生成解耦）。
+
+    增量落库（2026-11-20）：若本请求已存在"执行中"草稿消息，则原地转正
+    （更新正文/meta、去掉 draft 标记），不再插入第二条——刷新前后同一条
+    消息从"执行中"变为最终回答；进程被杀时草稿仍在，轨迹不丢。
+    """
+    from app.models.message import Message
+
     async with AsyncSessionLocal() as db:
-        return await add_message(
-            db,
-            conversation_id,
-            "assistant",
-            text,
-            citations=citations,
-            request_id=request_id,
-            meta=meta,
+        draft = (
+            await db.execute(
+                select(Message)
+                .where(
+                    Message.request_id == request_id,
+                    Message.conversation_id == conversation_id,
+                    Message.role == "assistant",
+                )
+                .order_by(Message.created_at.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+        if draft is None:
+            return await add_message(
+                db,
+                conversation_id,
+                "assistant",
+                text,
+                citations=citations,
+                request_id=request_id,
+                meta=meta,
+            )
+        # 草稿转正：合并旧 meta（保留 trace 等），写入最终内容
+        old_meta = dict(draft.meta or {})
+        old_meta.pop("draft", None)
+        old_meta.update(meta or {})
+        draft.content = text
+        draft.citations = list(citations) if citations else []
+        draft.meta = old_meta
+        await db.commit()
+        await db.refresh(draft)
+        # 产物登记回填（与 add_message 同逻辑）
+        from sqlalchemy import update as _update
+
+        from app.models.artifact import Artifact
+
+        await db.execute(
+            _update(Artifact)
+            .where(
+                Artifact.request_id == request_id,
+                Artifact.conversation_id == conversation_id,
+                Artifact.message_id.is_(None),
+            )
+            .values(message_id=draft.id)
         )
+        await db.commit()
+        return draft
 
 
 async def _persist_aborted_agent_turn(
@@ -1612,22 +1753,28 @@ async def _persist_aborted_agent_turn(
     request_id: str,
     text: str,
     steps: list[dict[str, Any]],
-    citations: list[dict[str, Any]],
+    citations: list[dict[str, Any]] | None = None,
     trace: list[dict[str, Any]],
     started: float,
     run_info: dict[str, Any],
     recorder: Any | None = None,
+    tool_results: list[dict[str, Any]] | None = None,
 ) -> None:
     """断线取消后的兜底落库：保住已流出的正文、工具步骤与引用，观测标成停止。
 
     客户端断开时生成器被取消，正常收尾（落库/观测）不会执行；不补这一步，
     用户刷新回来整轮答案消失，qa_runs 还会被记成"已完成"。
+    断点续跑（2026-11-19）：已获得的工具成果同时整理成进度摘要存 meta，
+    下一轮装配注入——重发消息从存档继续，不再从头检索。
     """
     body = (text or "").strip()
     if not body and not steps:
         return  # 什么都没产出，不留空消息
+    progress_summary = build_agent_progress_summary(tool_results)
     body = body or "（回答生成已中断，未产出正文。）"
     body += "\n\n（连接已断开，生成已停止。）"
+    if progress_summary:
+        body += "\n（中断前的进度已存档，重新发送任务可从存档继续，不必从头检索。）"
     await _persist_agent_message(
         conversation_id=conversation_id,
         text=body,
@@ -1651,6 +1798,7 @@ async def _persist_aborted_agent_turn(
             ],
             "stopped_reason": "disconnected",
             "total_ms": int((time.perf_counter() - started) * 1000),
+            **({"progress_summary": progress_summary} if progress_summary else {}),
         },
         citations=citations or None,
     )
@@ -1859,10 +2007,20 @@ async def _build_agent_context(
             prev = prev[:-1]
         if not prev:
             return [], ""
-        assembled = await assemble_previous_messages(
-            conversation_id,
-            [{"id": m.id, "role": m.role, "content": m.content} for m in prev],
+        # 断点续跑：中断/停止轮的 meta 里若存了进度摘要，注入到发给模型的
+        # 历史正文（前端消息正文不变）——上一轮已精读的成果直接可见。
+        enriched = inject_progress_summaries(
+            [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "content": m.content,
+                    "meta": (m.meta if isinstance(m.meta, dict) else {}) or {},
+                }
+                for m in prev
+            ]
         )
+        assembled = await assemble_previous_messages(conversation_id, enriched)
         turns = [
             {"role": str(m.get("role")), "content": str(m.get("content"))}
             for m in assembled
@@ -1871,10 +2029,41 @@ async def _build_agent_context(
         memory = "\n\n".join(
             m["content"] for m in assembled if m.get("role") == "system"
         )
+        # 跨轮续跑（P2）：用户说「继续」时，把上一轮检索过的关键词带进系统提示，
+        # 避免从零重搜同一批词。新话题不注入（旧词会被误当成约束）。
+        last_assistant = next(
+            (m for m in reversed(prev) if str(m.role) == "assistant"), None
+        )
+        ledger_note = resume_ledger_note(
+            query, getattr(last_assistant, "meta", None) if last_assistant else None
+        )
+        if ledger_note:
+            memory = f"{memory}\n\n{ledger_note}".strip()
         return turns, memory
     except Exception:
         logger.warning("agent context assembly failed", exc_info=True)
         return [], ""
+
+
+def _make_abort_check(request: Request | None):
+    """构造 agent_loop 的断连探测回调（2026-11-20）。
+
+    客户端断开后 uvicorn 的 receive 通道关闭，request.is_disconnected()
+    变为 True——循环在每轮开始时探测一次。粒度粗于逐 token（尊重既有
+    注释：不在 token 循环里轮询，避免首 token 前误判），但足以在分钟级
+    长工具之后感知断开并停止烧 token。无 request（评测等非会话入口）
+    返回 None。
+    """
+    if request is None:
+        return None
+
+    async def _check() -> bool:
+        try:
+            return bool(await request.is_disconnected())
+        except Exception:  # noqa: BLE001 —— 探测失败按"未断开"处理
+            return False
+
+    return _check
 
 
 async def _agent_event_stream(
@@ -1891,6 +2080,7 @@ async def _agent_event_stream(
     skill: str | None = None,
     preset: ModePreset | None = None,
     document_ids: list[UUID] | None = None,
+    request: Request | None = None,
 ) -> AsyncGenerator[str, None]:
     """智能体 SSE 编排：agent_loop 自主调工具，工具步骤实时下发，最终答案
     以普通 token 流输出；落库与观测骨架与 deep 分支同构。
@@ -1931,6 +2121,26 @@ async def _agent_event_stream(
         else settings.agent_max_rounds
     )
     preset_tools = list(mode_preset.tools)
+    # 自定义 / MCP 工具注入（2026-11-20）：管理员配置的外部工具实时注册并
+    # 拼进白名单（不改代码扩展智能体）；失败不拖垮主流程。
+    ext_tool_names: list[str] = []
+    try:
+        async with AsyncSessionLocal() as ext_db:
+            from app.services import custom_tool_service, mcp_client_service
+
+            ext_tool_names = await custom_tool_service.ensure_registered(
+                ext_db, current_user.id
+            )
+            ext_tool_names += await mcp_client_service.ensure_registered(ext_db)
+    except Exception:
+        logger.warning("自定义/MCP 工具注入失败", exc_info=True)
+    preset_tools.extend(ext_tool_names)
+    # 「不检索，直接做」指令拦截（2026-11-19）：用户明确说不要检索/联网时，
+    # 从本轮工具集（白名单边界）收走检索类工具，模型只能直接生成——
+    # 只拦显式否定句式，普通"直接做综述"不拦（见 agent_preflight）。
+    block_retrieval = no_retrieval_directive(query)
+    if block_retrieval:
+        preset_tools = [t for t in preset_tools if t not in RETRIEVAL_TOOLS_TO_BLOCK]
     # 渐进式披露：高频工具常驻；低频/重型工具走目录 + load_tools，
     # 展开过的按会话缓存，下一条消息直接可见（白名单仍是外层边界）。
     if len(preset_tools) <= 8:
@@ -1947,6 +2157,10 @@ async def _agent_event_stream(
         for name in sorted(cached_tools & set(preset_tools)):
             if name not in initial_tool_names:
                 initial_tool_names.append(name)
+        # 自定义/MCP 工具常驻 schema（数量少，需要模型直接看见能力）
+        initial_tool_names.extend(
+            n for n in ext_tool_names if n not in initial_tool_names
+        )
 
     yield "data: [START]\n\n"
     # 模式行：执行过程首行（自动升级时展示切换原因，不混入回答正文）
@@ -1962,6 +2176,20 @@ async def _agent_event_stream(
     )
     if mode_frame:
         yield mode_frame
+    # 拦截说明帧：让用户看到指令被执行（收走了哪些工具），可随时用新消息推翻
+    if block_retrieval:
+        block_frame = _trace_event(
+            trace,
+            {
+                "phase": "agent",
+                "step": "no_retrieval",
+                "status": "ok",
+                "detail": "已按你的要求跳过文献检索（检索/精读/派子智能体已收起），直接生成",
+            },
+            trace_enabled,
+        )
+        if block_frame:
+            yield block_frame
     # 工作流（斜杠 /精读 或自然语言命中）：流程提示词随后并入系统提示
     workflow = match_workflow(query)
     workflow_query = strip_workflow_prefix(query, workflow) if workflow else query
@@ -2054,6 +2282,16 @@ async def _agent_event_stream(
         if attachment_note:
             local_system_prompt = f"{local_system_prompt}\n\n{attachment_note}"
 
+        # 「不检索，直接做」：配合工具收走，提示词同步说明——模型没有检索工具
+        # 可用时不会再试图规划检索，直接基于快照/历史存档/自身知识生成。
+        if block_retrieval:
+            local_system_prompt = (
+                f"{local_system_prompt}\n\n"
+                "用户本轮明确要求不检索文献：直接进入生成流程，用任务文本附带的"
+                "上下文、历史存档与你的领域知识完成任务；缺少的数据在产物中"
+                "如实标注，不要试图检索。"
+            )
+
         # 用户知识库快照（2026-11-18）：不进系统提示词（保住稳定前缀与 prompt 缓存），
         # 作为本轮用户消息的前置上下文注入，措辞注明"截至本轮开始"；失败不影响主流程。
         snapshot_text = ""
@@ -2142,7 +2380,24 @@ async def _agent_event_stream(
 
         seen_steps: dict[int, str] = {}
 
+        draft_state = {"done": 0}
+
         async def on_step(steps: list[dict[str, Any]]) -> None:
+            # 增量落库（2026-11-20）：完成步骤数变化时 upsert 草稿；
+            # 失败静默——写库问题绝不影响主流程
+            done_now = sum(
+                1 for s in steps if str(s.get("status")) in ("ok", "failed")
+            )
+            if done_now != draft_state["done"]:
+                draft_state["done"] = done_now
+                try:
+                    await _upsert_draft_message(
+                        conversation_id=conversation_id,
+                        request_id=effective_request_id,
+                        steps=steps,
+                    )
+                except Exception:
+                    logger.warning("draft upsert failed", exc_info=True)
             for step in steps:
                 step_idx = int(step.get("idx") or 0)
                 step_sig = (
@@ -2192,6 +2447,28 @@ async def _agent_event_stream(
         # 收工具/降级解释（1D3）：循环检测、零结果熔断、预算见底时给用户一句
         # 可见说明，避免"模型突然不检索了"看起来像卡住。
         notice_count = {"n": 0}
+
+        prose_count = {"n": 0}
+
+        async def on_prose(text: str) -> None:
+            """过程叙述（2026-11-20）：实时进度 + trace 帧（历史穿插）。"""
+            prose_count["n"] += 1
+            queue.put_nowait(
+                "data: [PROSE] " + json.dumps(text, ensure_ascii=False) + "\n\n"
+            )
+            frame = _trace_event(
+                trace,
+                {
+                    "phase": "agent",
+                    "step": f"prose:{prose_count['n']}",
+                    "status": "ok",
+                    "detail": str(text or "")[:500],
+                    "meta": {"kind": "prose"},
+                },
+                trace_enabled,
+            )
+            if frame:
+                queue.put_nowait(frame)
 
         async def on_notice(text: str) -> None:
             notice_count["n"] += 1
@@ -2391,6 +2668,8 @@ async def _agent_event_stream(
                 # 产物登记（2A）：把本次 run_code/run_shell 产物挂到会话与请求
                 conversation_id=conversation_id,
                 request_id=effective_request_id,
+                # 工具管理（2026-11-20）：AI 对话式接入工具仅限管理员
+                user_role=current_user.role,
             )
             # 最终回答实时流式下发（2026-11-15 修复"不是流式 SSE"）：
             # agent_loop 的流式 LLM 每收到一个 token 就推进队列，前端边收边渲染；
@@ -2434,6 +2713,7 @@ async def _agent_event_stream(
                     on_step=on_step,
                     on_round=on_round,
                     on_notice=on_notice,
+                    on_prose=on_prose,
                     before_tool=before_tool,
                     confirm_tools={"run_code", "run_shell"},
                     pause_tracker=pause_tracker,
@@ -2441,6 +2721,7 @@ async def _agent_event_stream(
                     interactive_tools={"ask_user": ask_user_hook},
                     on_token=_on_token,
                     on_reasoning=_on_reasoning,
+                    check_aborted=_make_abort_check(request),
                     result_out=partial_result,
                 )
             )
@@ -2526,12 +2807,39 @@ async def _agent_event_stream(
 
         final_text = (result.final_text if result else "") or ""
         streamed_text = "".join(streamed_parts)
-        if stopped:
+        # 断点续跑摘要：停止/断线轮已获得的成果（精读要点、子智能体结论、
+        # 已产出文件）存进 meta，下一轮装配时注入模型上下文——重发可接着干。
+        progress_summary = build_agent_progress_summary(
+            result.tool_results if result else None
+        )
+        resume_hint = (
+            "中断前的进度已存档，重新发送任务可从存档继续，不必从头检索。"
+            if progress_summary
+            else ""
+        )
+        client_gone = (
+            result is not None and getattr(result, "stopped_reason", None) == "disconnected"
+        )
+        if client_gone:
+            # 断连感知（2026-11-20）：循环自主探测到客户端断开而退出（非生成器
+            # 取消）。走与手动停止一致的存档收尾，用户回来重发可从存档继续。
+            done_count = sum(1 for s in agent_steps if s.get("status") == "ok")
+            final_text = (
+                f"检测到连接已断开，任务已自动暂停。本次共执行 {len(agent_steps)} 步工具调用"
+                f"（成功 {done_count} 步），已获取的资料已存档。"
+            )
+            if resume_hint:
+                final_text = f"{final_text}{resume_hint}"
+            if streamed_text:
+                final_text = streamed_text + "\n\n" + final_text
+        elif stopped:
             done_count = sum(1 for s in agent_steps if s.get("status") == "ok")
             final_text = (
                 f"已按停止键中断。本次共执行 {len(agent_steps)} 步工具调用"
                 f"（成功 {done_count} 步），已获取的资料未生成结论。"
             )
+            if resume_hint:
+                final_text = f"{final_text}{resume_hint}"
             if streamed_text:
                 # 中断前已实时显示的部分保留，停止说明接在后面
                 final_text = streamed_text + "\n\n" + final_text
@@ -2541,6 +2849,8 @@ async def _agent_event_stream(
                 + (f"（模型服务异常：{llm_error}）" if llm_error else "")
                 + "。已执行的工具步骤见上方时间线，可稍后重试。"
             )
+            if progress_summary:
+                final_text = f"{final_text}{resume_hint}"
             run_info["error_stage"] = "generation"
 
         # 引用卡：智能体工具结果 → 引用区 + 右侧资料栏（与深度研究同一通路）
@@ -2659,7 +2969,7 @@ async def _agent_event_stream(
         run_info["generate_ms"] = (
             _llm_ms if _llm_ms > 0 else int((time.perf_counter() - started) * 1000)
         )
-        status = STATUS_STOPPED if stopped else (
+        status = STATUS_STOPPED if (stopped or client_gone) else (
             STATUS_FAILED if run_info.get("error_stage") else STATUS_COMPLETED
         )
         meta = {
@@ -2691,6 +3001,22 @@ async def _agent_event_stream(
             meta["rounds_used"] = result.rounds_used
             if result.disabled_tools:
                 meta["disabled_tools"] = result.disabled_tools
+            # 回合台账（P0-1）：实际执行次数 / 被拒次数 / 触发过的收工具原因。
+            # 「继续」时据此告诉模型哪些已经搜过（P2 消费），观测页也可展示。
+            if result.turn_state:
+                meta["turn_state"] = result.turn_state
+        # 正常完成 = 未被停止/未断连且循环产出了最终结论；只有未正常完成的轮才需要存档
+        finished_normally = (
+            not stopped
+            and not client_gone
+            and result is not None
+            and bool((result.final_text or "").strip())
+            and getattr(result, "stopped_reason", None) != "disconnected"
+        )
+        if progress_summary and not finished_normally:
+            # 断点续跑：未正常产出结论（停止/断线/模型失败）但已有成果时的进度存档；
+            # 正常完成的轮次结论就在正文里，不存档也不注入。
+            meta["progress_summary"] = progress_summary
         if artifacts:
             meta["artifacts"] = artifacts
         message = await _persist_agent_message(
@@ -2758,6 +3084,7 @@ async def _agent_event_stream(
                     started=started,
                     run_info=run_info,
                     recorder=recorder,
+                    tool_results=partial_result.tool_results,
                 )
             )
         except asyncio.CancelledError:
@@ -2960,6 +3287,7 @@ async def _qa_event_stream_inner(
             effective_request_id=effective_request_id,
             skip_user_message=skip_user_message,
             stop_signal=stop_signal,
+            request=request,
             recorder=recorder,
             trace_enabled=trace_enabled,
             skill=skill,
@@ -3022,6 +3350,7 @@ async def _qa_event_stream_inner(
                 effective_request_id=effective_request_id,
                 skip_user_message=True,
                 stop_signal=stop_signal,
+                request=request,
                 recorder=recorder,
                 trace_enabled=trace_enabled,
                 skill=skill,
@@ -3047,6 +3376,7 @@ async def _qa_event_stream_inner(
                     effective_request_id=effective_request_id,
                     skip_user_message=True,
                     stop_signal=stop_signal,
+                    request=request,
                     recorder=recorder,
                     trace_enabled=trace_enabled,
                     skill=skill,
@@ -3348,6 +3678,7 @@ async def _qa_event_stream_inner(
                 effective_request_id=effective_request_id,
                 skip_user_message=True,  # 用户消息已在问答分支保存
                 stop_signal=stop_signal,
+                request=request,
                 recorder=recorder,
                 trace_enabled=trace_enabled,
                 intro_detail=(
@@ -4346,3 +4677,143 @@ async def chat_upload_document(
         },
     )
 
+
+
+# ---------------------------------------------------------------------------
+# 会话工作区文件（2026-11-19）：右侧「文件」tab——ZCode 式文件列表与预览。
+# 沙箱持久工作区按 <user>/<conversation> 保存模型生成过的全部文件；这里列出、
+# 预览（文本/图片）与真实渲染（pptx 等文档）。
+# ---------------------------------------------------------------------------
+
+
+def _workspace_of(current_user: User, conversation_id: UUID) -> str:
+    return f"{current_user.id}/{conversation_id}"
+
+
+@router.get("/conversations/{conversation_id}/workspace-files")
+async def list_conversation_workspace_files(
+    conversation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    """列出会话工作区第一层文件（右侧「文件」tab 的数据源）。"""
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    from app.services.artifact_render_service import workspace_files
+
+    data = await workspace_files(_workspace_of(current_user, conversation_id))
+    return JSONResponse(data)
+
+
+@router.get("/conversations/{conversation_id}/workspace-file")
+async def read_conversation_workspace_file(
+    conversation_id: UUID,
+    name: str = Query(..., min_length=1, max_length=200),
+    max_chars: int = Query(20000, ge=1000, le=60000),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    """读取工作区文件内容：文本返回正文、图片返回 base64。"""
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    if not is_safe_artifact_filename(name):
+        raise HTTPException(status_code=404, detail="文件不存在")
+    from app.services.artifact_render_service import read_workspace_file
+
+    data = await read_workspace_file(
+        _workspace_of(current_user, conversation_id), name, max_chars=max_chars
+    )
+    return JSONResponse(data)
+
+
+@router.get("/conversations/{conversation_id}/workspace-thumbs")
+async def conversation_workspace_thumbs(
+    conversation_id: UUID,
+    name: str = Query(..., min_length=1, max_length=200),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    """工作区文档（pptx/docx/xlsx/pdf）逐页缩略图（懒渲染，文件 tab 预览）。"""
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    if not is_safe_artifact_filename(name):
+        raise HTTPException(status_code=404, detail="文件不存在")
+    ext = "." + (name.rsplit(".", 1)[-1].lower() if "." in name else "")
+    if ext not in {".pptx", ".docx", ".xlsx", ".pdf"}:
+        return JSONResponse({"ok": False, "error": "该类型不支持页面渲染"})
+    from app.services.artifact_render_service import (
+        render_document_pages,
+        workspace_files,
+        workspace_thumb_dir,
+    )
+
+    listing = await workspace_files(_workspace_of(current_user, conversation_id))
+    entry = next(
+        (f for f in (listing.get("files") or []) if str(f.get("name")) == name),
+        None,
+    )
+    if entry is None:
+        return JSONResponse({"ok": False, "error": "文件不存在（可能已被清理）"})
+    cache_dir = workspace_thumb_dir(
+        current_user.id, conversation_id, name, int(entry.get("mtime") or 0)
+    )
+    result = await render_document_pages(
+        workspace=_workspace_of(current_user, conversation_id),
+        filename=name,
+        cache_dir=cache_dir,
+    )
+    if not result.get("ok"):
+        return JSONResponse({"ok": False, "error": str(result.get("error") or "渲染失败")})
+    base = f"/chat/conversations/{conversation_id}/workspace-thumb"
+    urls = [
+        {"page": int(p["page"]), "url": f"{base}?name={name}&page={int(p['page'])}"}
+        for p in result["pages"]
+    ]
+    return JSONResponse(
+        {
+            "ok": True,
+            "total_pages": int(result.get("total_pages") or len(urls)),
+            "cached": bool(result.get("cached")),
+            "urls": urls,
+        }
+    )
+
+
+@router.get("/conversations/{conversation_id}/workspace-thumb")
+async def conversation_workspace_thumb_png(
+    conversation_id: UUID,
+    name: str = Query(..., min_length=1, max_length=200),
+    page: int = Query(1, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """已缓存的单页缩略图（先调 workspace-thumbs 触发渲染）。"""
+    conversation = await get_conversation(db, conversation_id, current_user.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    if not is_safe_artifact_filename(name):
+        raise HTTPException(status_code=404, detail="文件不存在")
+    from app.services.artifact_render_service import (
+        cached_thumbs,
+        workspace_files,
+        workspace_thumb_dir,
+    )
+
+    listing = await workspace_files(_workspace_of(current_user, conversation_id))
+    entry = next(
+        (f for f in (listing.get("files") or []) if str(f.get("name")) == name),
+        None,
+    )
+    if entry is None:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    cache_dir = workspace_thumb_dir(
+        current_user.id, conversation_id, name, int(entry.get("mtime") or 0)
+    )
+    pages = cached_thumbs(cache_dir)
+    target = next((p for p in pages if int(p.stem[1:] or 0) == page), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="缩略图未生成")
+    return FileResponse(target, media_type="image/png")

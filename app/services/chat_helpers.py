@@ -472,3 +472,172 @@ def _evidence_all_metadata_only(
     if not web_papers:
         return False
     return not any(str(p.get("abstract") or "").strip() for p in web_papers)
+
+
+# ---------------------------------------------------------------------------
+# 断点续跑（2026-11-19）：中断/停止轮的成果摘要 + 下一轮装配注入。
+# 背景：智能体被断线或手动停止后，落库正文只有一句"已中断"，之前已精读的
+# 文献要点、子智能体结论全部丢失——用户重发等于从头再跑 8 分钟。
+# ---------------------------------------------------------------------------
+
+# 摘要总量上限：够模型直接续写，不至于挤占新一轮上下文预算
+_PROGRESS_SUMMARY_MAX_CHARS = 3000
+# 每篇已精读文献带入的开头片段：摘要/引言通常在最前，足够续写引用
+_PROGRESS_DOC_HEAD_CHARS = 400
+
+# 「继续上一轮」类指令（P2）：只有这类话才把上一轮台账注入，避免旧关键词
+# 污染新话题。
+_CONTINUATION_RE = _re.compile(
+    r"(继续|接着|往下|续写|接着做|继续上面|继续之前|继续刚才|从存档继续|continue)",
+    _re.IGNORECASE,
+)
+
+
+def resume_ledger_note(query: str, last_meta: Any) -> str | None:
+    """上一轮已检索过的关键词提示（P2）：让「继续」不必从零重搜。
+
+    只在用户明确说「继续/接着…」且上一条助手消息带 `turn_state` 时返回；
+    新话题返回 None——把旧关键词当成这轮的约束比漏注入更糟。
+    """
+    if not isinstance(last_meta, dict) or not _CONTINUATION_RE.search(query or ""):
+        return None
+    ledger = last_meta.get("turn_state")
+    if not isinstance(ledger, dict):
+        return None
+    searched = [
+        str(term) for term in (ledger.get("searched_queries") or []) if str(term).strip()
+    ]
+    if not searched:
+        return None
+    try:
+        evidence = int(ledger.get("evidence_total") or 0)
+    except (TypeError, ValueError):
+        evidence = 0
+    return (
+        f"上一轮已经检索过的关键词（不要重复检索；已有证据 {evidence} 条）："
+        + "、".join(searched[-8:])
+    )
+
+
+def build_agent_progress_summary(
+    tool_results: list[dict[str, Any]] | None,
+) -> str | None:
+    """把中断轮已获得的工具结果整理成给下一轮模型看的进度摘要。
+
+    只收"可直接复用的成果"：已精读文献（标题/ID/开头片段）、子智能体结论、
+    检索发现的文献清单、已产出文件。返回 None 表示没有可复用内容（不落库）。
+    """
+    read_docs: list[tuple[str, str, int, str]] = []  # (title, document_id, chars, head)
+    seen_docs: set[str] = set()
+    subagent_notes: list[str] = []
+    web_titles: list[str] = []
+    seen_web: set[str] = set()
+    local_titles: list[str] = []
+    seen_local: set[str] = set()
+    artifact_files: list[str] = []
+    seen_artifacts: set[str] = set()
+
+    for item in tool_results or []:
+        if not isinstance(item, dict):
+            continue
+        payload = item.get("result")
+        if not isinstance(payload, dict):
+            continue
+        tool = str(item.get("tool") or "")
+        if tool == "read_document" and payload.get("found"):
+            doc_id = str(payload.get("document_id") or "")
+            if not doc_id or doc_id in seen_docs:
+                continue  # 同篇重复精读（含缓存命中）只记一次
+            seen_docs.add(doc_id)
+            head = str(payload.get("full_text") or "").strip()
+            read_docs.append(
+                (
+                    str(payload.get("title") or "未知文献"),
+                    doc_id,
+                    int(payload.get("chars") or len(head)),
+                    head[:_PROGRESS_DOC_HEAD_CHARS],
+                )
+            )
+        elif tool == "spawn_subagent":
+            label = str(payload.get("title") or "子任务")
+            summary = str(payload.get("summary") or "").strip()
+            if summary and "没有给出结论" not in summary:
+                subagent_notes.append(f"【{label}】{summary[:800]}")
+        elif tool == "search_web_papers":
+            for paper in payload.get("papers") or []:
+                if not isinstance(paper, dict):
+                    continue
+                title = str(paper.get("title") or "").strip()
+                url = str(paper.get("url") or "").strip()
+                key = title.lower() or url
+                if not key or key in seen_web:
+                    continue
+                seen_web.add(key)
+                web_titles.append(f"- {title}" + (f"（{url}）" if url else ""))
+        elif tool == "search_knowledge":
+            for match in payload.get("matches") or []:
+                if not isinstance(match, dict) or match.get("type") != "chunk":
+                    continue
+                title = str(match.get("doc_title") or "").strip()
+                if not title or title in seen_local:
+                    continue
+                seen_local.add(title)
+                local_titles.append(f"- 《{title}》")
+        elif tool in ("run_code", "run_shell"):
+            for art in payload.get("artifacts") or []:
+                if not isinstance(art, dict):
+                    continue
+                name = str(art.get("filename") or "").strip()
+                if not name or name in seen_artifacts:
+                    continue
+                seen_artifacts.add(name)
+                artifact_files.append(f"- {name}（可用 list_artifacts / read_artifact 读回）")
+
+    sections: list[str] = []
+    if read_docs:
+        lines = [
+            f"- 《{title}》（document_id={doc_id}，已读 {chars} 字）开头：{head}"
+            for title, doc_id, chars, head in read_docs
+        ]
+        sections.append("已精读的文献（要点可直接引用）：\n" + "\n".join(lines))
+    if subagent_notes:
+        sections.append("子智能体已完成的结论：\n" + "\n".join(subagent_notes))
+    if local_titles:
+        sections.append("本地库检索命中的文献：\n" + "\n".join(local_titles[:10]))
+    if web_titles:
+        sections.append("联网检索发现的论文：\n" + "\n".join(web_titles[:10]))
+    if artifact_files:
+        sections.append("已生成的文件：\n" + "\n".join(artifact_files))
+    if not sections:
+        return None
+
+    summary = "\n\n".join(sections)
+    if len(summary) > _PROGRESS_SUMMARY_MAX_CHARS:
+        summary = summary[:_PROGRESS_SUMMARY_MAX_CHARS] + "\n…（超长截断）"
+    return summary
+
+
+# 注入摘要时加在消息 content 里的标记头：模型一眼认出这是上一轮的存档
+_PROGRESS_INJECT_HEADER = "[上一轮中断前进度存档｜以下成果已完成，直接复用，不必重新检索或精读]"
+
+
+def inject_progress_summaries(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """装配历史消息时，把最近一条带进度存档的中断消息补上摘要正文。
+
+    输入元素形如 {id, role, content, meta}；只处理最近一条
+    meta.progress_summary 非空的 assistant 消息（更早的中断存档随轮次变旧，
+    交给既有压缩机制归并）。返回新列表，不修改入参。
+    """
+    enriched = [dict(m) for m in messages]
+    for m in reversed(enriched):
+        meta = m.get("meta") if isinstance(m.get("meta"), dict) else {}
+        summary = str(meta.get("progress_summary") or "").strip()
+        if m.get("role") == "assistant" and summary:
+            m["content"] = (
+                f"{str(m.get('content') or '').rstrip()}\n\n"
+                f"{_PROGRESS_INJECT_HEADER}\n{summary}"
+            )
+            break
+    return enriched

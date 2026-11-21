@@ -158,10 +158,10 @@ def test_tool_message_small_payload_passes_through():
 
 
 def test_tool_message_oversized_payload_degrades_with_notice():
-    """超限结果必须以合法 JSON 降级，且显式告知模型被截断。"""
+    """超限结果必须以合法 JSON 降级，且保留头尾两段、显式告知被截断。"""
     from app.services.agent_loop import TOOL_MESSAGE_MAX_CHARS, _tool_message_content
 
-    big = {"full_text": "x" * (TOOL_MESSAGE_MAX_CHARS * 2)}
+    big = {"full_text": "A" * (TOOL_MESSAGE_MAX_CHARS * 2) + "TAIL_MARK"}
     text = _tool_message_content(big)
 
     assert len(text) <= TOOL_MESSAGE_MAX_CHARS
@@ -169,7 +169,9 @@ def test_tool_message_oversized_payload_degrades_with_notice():
     assert parsed["truncated"] is True
     assert parsed["original_chars"] > TOOL_MESSAGE_MAX_CHARS
     assert "截断" in parsed["notice"]
-    assert parsed["preview"].startswith('{"full_text"')
+    assert parsed["head"].startswith('{"full_text"')
+    # 尾部必须保留：结论/数字/链接常在末尾（旧实现只留开头，模型以为没拿到）
+    assert "TAIL_MARK" in parsed["tail"]
 
 
 # ---------------------------------------------------------------------------
@@ -900,7 +902,11 @@ async def test_context_messages_prepended_as_prior_turns():
 
 @pytest.mark.asyncio
 async def test_loop_caps_local_knowledge_searches_at_five():
-    """本地知识库检索单任务硬上限 5 次：超出的调用不执行、结构化拒绝。"""
+    """本地知识库检索单任务硬上限 5 次：超出的调用不执行、结构化拒绝。
+
+    检索结果必须有内容：零结果会先触发零结果熔断（2 轮），那是另一条护栏。
+    本用例要验的是"执行 5 次后收回工具"，所以每轮给 1 条命中。
+    """
     ctx = _ctx()
     executed = []
 
@@ -914,7 +920,7 @@ async def test_loop_caps_local_knowledge_searches_at_five():
 
     async def fake_retrieve(*args, **kwargs):
         executed.append(1)
-        return [], []
+        return ["chunk"], []
 
     with (
         patch("app.services.agent_loop.chat_complete", new=fake_chat),
@@ -935,15 +941,17 @@ async def test_loop_caps_local_knowledge_searches_at_five():
 
 @pytest.mark.asyncio
 async def test_loop_caps_web_fetches_and_reclaims_tool():
-    """抓取网页单任务硬上限 24 次：超限后工具被收回，模型只能基于已有信息作答。"""
+    """同域名抓取熔断（2026-11-20）：同一域名最多 3 次，超出拒绝并提示换来源。
+
+    历史背景：原规则是单任务 24 次总量上限，实测模型会连续抓同站 10+ 个
+    页面（不同 URL 绕过同参检测、解析全部失败），域名级熔断更早止损。
+    """
     ctx = _ctx()
     executed = []
-    payloads = []
 
     async def fake_chat(messages, tools=None, max_tokens=4096, **kwargs):
-        payloads.append([t["function"]["name"] for t in (tools or [])])
         done = sum(1 for m in messages if m.get("role") == "tool")
-        if done >= 27:
+        if done >= 6:
             return _llm_message("基于已抓取内容作答")
         return _llm_message(
             calls=[_tool_call(f"c{done}", "fetch_web_page", {"url": f"https://example.com/{done}"})]
@@ -965,14 +973,12 @@ async def test_loop_caps_web_fetches_and_reclaims_tool():
             tool_names=["fetch_web_page"], max_rounds=40,
         )
 
-    assert len(executed) == 24  # 只有前 24 次真正执行
+    assert len(executed) == 3  # 同域名只执行前 3 次
     assert any(
-        m.get("role") == "tool" and "上限 24" in str(m.get("content"))
+        m.get("role") == "tool" and "同一域名" in str(m.get("content"))
         for m in result.messages
     )
     assert "fetch_web_page" in result.disabled_tools
-    # 超限后的轮次里，工具定义已被收回（不再出现在 payload）
-    assert "fetch_web_page" not in payloads[-1]
     assert result.stopped_reason == "final_answer"
 
 

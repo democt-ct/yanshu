@@ -1,7 +1,6 @@
 """Agent 路由：运行入口 + 沙箱产物访问（均仅本人可用）。"""
 
 import logging
-import re
 from pathlib import Path
 from uuid import UUID
 
@@ -15,13 +14,20 @@ from app.dependencies import get_current_user
 from app.models.user import User
 from app.schemas.agent import AgentRunRequest, AgentRunResponse
 from app.services.agent_loop import run_agent_loop
-from app.services.agent_tools import AGENT_SYSTEM_PROMPT, ToolContext
+from app.services.agent_tools import (
+    AGENT_SYSTEM_PROMPT,
+    RUN_ID_RE,
+    ToolContext,
+    is_safe_artifact_filename,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 
-SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+# 产物路径段校验：run_id 是系统生成的 hex；文件名允许中文等 Unicode
+# （规则与登记入口同源 is_safe_artifact_filename——2026-11-19 前两处都
+# 只认 ASCII，中文产物登记被静默丢弃、下载永远 404）。
 INLINE_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -86,7 +92,7 @@ async def preview_artifact(
     """产物结构预览（右侧面板用）：pptx 每页标题+要点；文本类开头内容。本人可见。"""
     if current_user.id != user_id:
         raise HTTPException(status_code=404, detail="文件不存在")
-    if not SAFE_NAME.match(run_id) or not SAFE_NAME.match(filename) or ".." in filename:
+    if not RUN_ID_RE.match(run_id) or not is_safe_artifact_filename(filename):
         raise HTTPException(status_code=404, detail="文件不存在")
     path = (
         Path(get_settings().upload_dir)
@@ -102,6 +108,126 @@ async def preview_artifact(
     return JSONResponse(extract_artifact_structure(path))
 
 
+# 可真实渲染预览的文档类型（沙箱 soffice）
+RENDERABLE_EXTS = {".pptx", ".docx", ".xlsx", ".pdf"}
+
+
+async def _artifact_row(db: AsyncSession, user_id: UUID, run_id: str, filename: str):
+    """按登记表定位产物行（拿 conversation_id 推导沙箱工作区）。"""
+    from sqlalchemy import select
+
+    from app.models.artifact import Artifact
+
+    return (
+        await db.execute(
+            select(Artifact).where(
+                Artifact.user_id == user_id,
+                Artifact.run_id == run_id,
+                Artifact.filename == filename,
+            )
+        )
+    ).scalars().first()
+
+
+@router.get("/artifacts/{user_id}/{run_id}/{filename}/thumbs")
+async def artifact_thumbs(
+    user_id: UUID,
+    run_id: str,
+    filename: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    """文档产物逐页缩略图（懒渲染）：首次调用让沙箱 soffice 渲染并缓存。
+
+    右侧产物格用；失败返回 ok=false + 原因（前端回退到文字结构预览）。
+    """
+    if current_user.id != user_id:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    if not RUN_ID_RE.match(run_id) or not is_safe_artifact_filename(filename):
+        raise HTTPException(status_code=404, detail="文件不存在")
+    path = (
+        Path(get_settings().upload_dir)
+        / "sandbox"
+        / str(user_id)
+        / run_id
+        / filename
+    )
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    if path.suffix.lower() not in RENDERABLE_EXTS:
+        return JSONResponse({"ok": False, "error": "该类型不支持页面渲染"})
+
+    row = await _artifact_row(db, user_id, run_id, filename)
+    if row is None or row.conversation_id is None:
+        return JSONResponse({"ok": False, "error": "产物未关联会话，无法定位沙箱工作区"})
+
+    from app.services.artifact_render_service import (
+        render_cache_dir,
+        render_document_pages,
+    )
+
+    cache_dir = render_cache_dir(
+        user_id, run_id, filename, mtime=path.stat().st_mtime
+    )
+    result = await render_document_pages(
+        workspace=f"{user_id}/{row.conversation_id}",
+        filename=filename,
+        cache_dir=cache_dir,
+    )
+    if not result.get("ok"):
+        return JSONResponse({"ok": False, "error": str(result.get("error") or "渲染失败")})
+    base = f"/agent/artifacts/{user_id}/{run_id}/"
+    urls = [
+        {"page": int(p["page"]), "url": f"{base}{filename}/thumbs/{int(p['page'])}.png"}
+        for p in result["pages"]
+    ]
+    return JSONResponse(
+        {
+            "ok": True,
+            "total_pages": int(result.get("total_pages") or len(urls)),
+            "cached": bool(result.get("cached")),
+            "urls": urls,
+        }
+    )
+
+
+@router.get("/artifacts/{user_id}/{run_id}/{filename}/thumbs/{page}.png")
+async def artifact_thumb_png(
+    user_id: UUID,
+    run_id: str,
+    filename: str,
+    page: int,
+    current_user: User = Depends(get_current_user),
+) -> FileResponse:
+    """已缓存的单页缩略图（先调 /thumbs 触发渲染）。"""
+    if current_user.id != user_id:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    if not RUN_ID_RE.match(run_id) or not is_safe_artifact_filename(filename):
+        raise HTTPException(status_code=404, detail="文件不存在")
+    if page < 1 or page > 200:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    path = (
+        Path(get_settings().upload_dir)
+        / "sandbox"
+        / str(user_id)
+        / run_id
+        / filename
+    )
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    from app.services.artifact_render_service import cached_thumbs, render_cache_dir
+
+    cache_dir = render_cache_dir(
+        user_id, run_id, filename, mtime=path.stat().st_mtime
+    )
+    pages = cached_thumbs(cache_dir)
+    target = next((p for p in pages if int(p.stem[1:] or 0) == page), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="缩略图未生成（先请求 /thumbs）")
+    return FileResponse(target, media_type="image/png")
+
+
 @router.get("/artifacts/{user_id}/{run_id}/{filename}")
 async def get_artifact(
     user_id: UUID,
@@ -112,7 +238,7 @@ async def get_artifact(
 ) -> FileResponse:
     if current_user.id != user_id:
         raise HTTPException(status_code=404, detail="文件不存在")
-    if not SAFE_NAME.match(run_id) or not SAFE_NAME.match(filename) or ".." in filename:
+    if not RUN_ID_RE.match(run_id) or not is_safe_artifact_filename(filename):
         raise HTTPException(status_code=404, detail="文件不存在")
 
     path = (

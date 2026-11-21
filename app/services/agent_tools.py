@@ -44,7 +44,26 @@ DEFAULT_TOOL_TIMEOUT = 45.0
 # run_code：沙箱外层超时略高于沙箱内超时上限（30s），留传输余量
 RUN_CODE_TOOL_TIMEOUT = 60.0
 MAX_CODE_CHARS = 60000
-SAFE_ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+# 产物文件名安全规则：允许 Unicode 字母数字（模型给中文产物起名是常态），
+# 拒绝路径分隔符/Windows 非法字符/控制字符。2026-11-19 前只认 ASCII，
+# 中文名产物（如"目标检测技术综述.pptx"）在登记入口被静默丢弃，
+# 消息里永远不出现下载卡——用户实测 PPT 任务暴露。
+SAFE_ARTIFACT_NAME = re.compile(r"^[\w.\-()（）\[\]【】 ]{1,150}$", re.UNICODE)
+# run_id（登记 URL 中的目录段）：系统生成的 12 位 hex，不放宽
+RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+
+
+def is_safe_artifact_filename(name: str) -> bool:
+    """产物文件名安全判定（登记/下载共用）：允许中文等 Unicode 文件名。
+
+    首字符必须是字母数字（挡住纯标点/空格开头），".." 路径穿越显式拒绝。
+    """
+    return (
+        bool(name)
+        and bool(SAFE_ARTIFACT_NAME.match(name))
+        and name[0].isalnum()
+        and ".." not in name
+    )
 
 # save_note 正文的长度上限：模型可能把整篇文献全文塞进一条笔记。
 MAX_NOTE_CHARS = 20000
@@ -85,20 +104,53 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     "\n修改已生成的产物：先用 list_artifacts 找到它（默认本会话，传 scope=all 可跨会话），"
     "再用 read_artifact 读回上一版结构；只改用户点名的部分，"
     "其余保持原样；不确定用户想怎么改时先问。"
+    "\n\n生成 PPT 的设计规范（交付质量红线）："
+    "\n- 配色用三角色模型：背景色（占 60-70%）+ 主色 + 一个强调色，全片复用同一组；"
+    "颜色从主题/领域派生（如医疗用青绿、工业用深蓝），禁止无脑默认蓝。"
+    "首尾页深色背景、内容页浅色（三明治结构）；深浅页文字都用高对比。"
+    "\n- 每页一个视觉焦点：超大数字、图表或图示，其余元素从属；正文内容左对齐，"
+    "只有标题可居中；标题与正文对比要大（标题 36pt 级别）。"
+    "\n- 版式在栏目、时间线、对比、大数字间轮换；卡片网格最多 1/5 的页数且不连续。"
+    "全片用一个间距常量（0.3 英寸或 0.5 英寸）统一留白。"
+    "\n- 禁止（AI 生成感来源）：标题下装饰下划线、色条/边条/侧边彩条（含页眉页脚横带）、"
+    "奶油色/米色默认底色（用纯白或品牌色）、楷体行楷等艺术字体、Light/Thin 中文字重。"
+    "卡片区分用浅色底或阴影，不用边条。"
+    "\n- 中文字体命名用户机器上真有的：微软雅黑/等线（Windows）、苹方（macOS），"
+    "思源黑体只作备胎不作为唯一命名；正文不小于 12pt；中文文本框宽度比英文加约 15%。"
+    "\n- 交付前清理：不留“汇报人：____”“日期：____”占位下划线（填真实信息或整行省略），"
+    "不留 xxx/TODO/lorem/待填 等占位文本。"
+    "\n\nPPT 交付前自检（两档）：优先调 render_preview(filename) 渲染成图片再用 "
+    "analyze_image 逐页检查（溢出/重叠/留白/字号/配色），发现问题改脚本重新生成再确认；"
+    "若 render_preview 返回失败（环境未启用渲染引擎），改为写一段 python-pptx 检查脚本："
+    "逐页估算文本高度与形状框对比（溢出）、两两包围盒求交（重叠）、形状越出画布（越界），"
+    "真实命中就修脚本重新生成。两种方式都没跑检查的文件不要交付。"
     "\n回答中不要复述工具调用与技能加载过程（用户在执行过程面板已可见），"
     "回答的第一段先用一到两句话给出结论（不超过 80 字），再分段展开细节；"
     "每段控制在 4 行以内、段落之间空行分隔，不要写成一大段墙文。"
-    "不要使用 emoji；直接给出结果与结论。"
-    "\n\n检索策略按任务类型区分："
-    "\n- 综述/调研类：多轮检索（换关键词、换来源），去重筛选后再总结；"
-    "只查一次不要下“文献很少”的结论，结尾给出来源标题与链接。"
-    "\n- 生成类任务（思维导图/PPT/报告/方案等）：先用领域知识搭好整体结构，"
-    "再做少量针对性检索补充；检索总数控制在 3 次以内，优先 search_web_papers"
-    "（外部文献），本地库 search_knowledge 只用于需要用户自己文献里的事实/数据，"
-    "不要为每个分支反复搜本地库。"
-    "\n- 连续两次检索没有带来新信息时，停止检索，直接基于已有信息作答。"
+    "直接给出结果与结论。"
+    "\n\n过程可见性（2026-11-20）：每次调用工具前，先用一句话说明你接下来要做什么"
+    "（不超过 40 字，如“我先检索本地库里关于 X 的文献”），让用户看到实时进度；"
+    "不要一声不吭连续调工具。工具失败时同理说一句接下来怎么办。"
+    "\n\n检索工具的选型、一次能传几个关键词、上限多少，都写在工具说明里（"
+    "search_web = 时效/公共知识；search_knowledge = 用户自己的文献；"
+    "search_web_papers = 找论文/综述），按说明用即可。三条规则："
+    "\n- 换同义词或多角度时，放进同一次调用的 queries 数组，不要逐条重试；"
+    "\n- 本轮还有几次检索、已经拿到多少证据、哪些词搜过，每轮会有一行状态提示，按它决定是否继续；"
+    "\n- 检索失败或结果不足时如实告诉用户，不要为了“更全”反复换词硬刷。"
     "\n\n用户明确要求“先问我/让我选/不要直接做”时，必须先调用 ask_user 让用户选择，"
     "不得自行假设参数直接开工。"
+    "\n管理员让你接入外部工具时用 manage_custom_tool，按以下自然语言流程（用户"
+    "只会说需求，不会报技术参数，由你负责补全设计）："
+    "\n1. 理解需求：用户说“想查天气”“接一下实验室预约系统”即视为接入请求；"
+    "先判断四要素是否齐全——接口地址、请求方法、参数及含义、鉴权方式。"
+    "\n2. 信息不全时用 ask_user 一次性问全缺项（给示例格式，如"
+    "“接口地址？鉴权方式（Bearer token / 无）？”），不要一项一项反复追问。"
+    "\n3. 用户给了 API 文档链接或 Swagger/OpenAPI 地址时，先 fetch_web_page 读文档，"
+    "自动提取四要素并设计参数 schema，然后复述你的设计请用户确认。"
+    "\n4. 四要素齐全后复述配置摘要（名字/方法/地址/参数/鉴权）并确认，再 create 落库。"
+    "\n5. 落库后告知“下一条消息即可使用”；请求头里的密钥已存服务端（界面只显掩码），提醒用户知悉。"
+    "\n工具按账号绑定：任何人接入的工具默认只有自己能用（管理员可在设置页装"
+    "全员可见的全局工具）。普通用户要求接入工具时同样按上述流程办理。"
     "\n输出 Markdown 表格时必须表头列数与数据行一致（需要序号列就在表头写“序号”），"
     "否则表格无法渲染。"
     "\n\nrun_code / run_shell 在会话持久工作区执行：当前目录保留本会话生成过的文件"
@@ -129,6 +181,7 @@ CHAT_AGENT_SYSTEM_PROMPT = (
 CORE_AGENT_TOOLS = (
     # 高频工具常驻完整 schema（不走目录）
     "search_knowledge",
+    "search_web",
     "search_web_papers",
     "read_document",
     "list_documents",
@@ -150,6 +203,8 @@ TOOL_CATALOG = {
     "analyze_image": "看图（图片/图表理解）",
     "export_citation": "导出引用（BibTeX / GB-T 7714）",
     "read_artifact": "读回已生成产物的结构",
+    "render_preview": "文档真实渲染成逐页图片（版式自检）",
+    "manage_custom_tool": "管理自定义工具（接入/启停/删除，仅管理员）",
     "save_to_library": "把检索到的论文存入知识库",
     "move_documents": "把文献归到知识库",
 }
@@ -170,6 +225,7 @@ def tool_catalog_text() -> str:
 # 失败原因，循环继续，不影响其他工具）
 CHAT_AGENT_TOOLS = [
     "search_knowledge",
+    "search_web",
     "list_documents",
     "search_web_papers",
     "read_document",
@@ -181,6 +237,8 @@ CHAT_AGENT_TOOLS = [
     "export_citation",
     "read_artifact",
     "list_artifacts",
+    "render_preview",
+    "manage_custom_tool",
     "job_status",
     "save_to_library",
     "move_documents",
@@ -196,6 +254,7 @@ CHAT_AGENT_TOOLS = [
 # 写操作仍归主智能体串行执行，避免并发改同一份数据。
 SUBAGENT_TOOLS = (
     "search_knowledge",
+    "search_web",
     "list_documents",
     "search_web_papers",
     "read_document",
@@ -226,6 +285,7 @@ TOOL_LABELS: dict[str, str] = {
     "search_knowledge": "检索知识库",
     "list_documents": "列出文献",
     "search_web_papers": "联网搜论文",
+    "search_web": "网页搜索",
     "read_document": "精读文献",
     "save_note": "保存笔记",
     "run_code": "执行代码",
@@ -242,6 +302,8 @@ TOOL_LABELS: dict[str, str] = {
     "load_tools": "加载工具",
     "spawn_subagent": "派子智能体",
     "list_artifacts": "列历史产物",
+    "render_preview": "渲染预览",
+    "manage_custom_tool": "管理工具",
     "job_status": "查后台任务",
 }
 
@@ -256,6 +318,9 @@ class ToolSpec:
     handler: Callable[..., Awaitable[Any]]
     timeout: float = DEFAULT_TOOL_TIMEOUT
     required: list[str] = field(default_factory=list)
+    # True 时 handler 收 (ctx, args_dict) 而不是 **kwargs 展开——参数名由
+    # 外部 schema 决定的自定义/MCP 工具用，避免与 Python 关键字冲突
+    pass_args_as_dict: bool = False
     # 只读工具标记为幂等：瞬时失败（超时/网络抖动）可在工具层快速重试一次；
     # 有副作用的工具（写库/跑代码）绝不自动重试，交给模型决定。
     idempotent: bool = True
@@ -281,6 +346,8 @@ class ToolContext:
     # 子智能体：主循环注入的共享状态（并行/总数/Token 预算），以及子任务进度
     # 回调（父工具卡里显示"子任务 1/2 · 检索中"）。
     subagent_state: dict[str, Any] | None = None
+    # 用户角色（2026-11-20）：工具管理（AI 对话式接入工具）仅限管理员
+    user_role: str | None = None
     nested: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None
     # 产物登记（2A）：会话/请求 ID 用于把本次产物挂到对话，供 list_artifacts
     # 跨轮查找与删会话级联清理；非会话入口（/agent/run）允许为空。
@@ -348,11 +415,14 @@ def summarize_item(item: Any) -> dict[str, Any]:
 
 
 def summarize_paper(paper: dict[str, Any]) -> dict[str, Any]:
-    """把学术搜索结果精简为标题/年份/来源/摘要/链接。"""
+    """把学术搜索结果精简为标题/年份/来源/摘要/链接（带分区与影响因子）。"""
     return {
         "title": _clip(paper.get("title"), 200),
         "year": paper.get("year"),
         "venue": paper.get("venue") or paper.get("source"),
+        "cas_zone": paper.get("cas_zone"),
+        "jcr_quartile": paper.get("jcr_quartile"),
+        "impact_factor": paper.get("impact_factor"),
         "abstract": _clip(paper.get("abstract"), MAX_ABSTRACT_CHARS),
         "url": paper.get("url"),
     }
@@ -363,55 +433,181 @@ def summarize_paper(paper: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# 多 query 检索（P0-2）
+# ---------------------------------------------------------------------------
+# 一次工具调用可以带多条检索词：「换 7 个说法搜 7 次」是循环的主因，而 DSH 的
+# web_search 就是 queries 数组（去重 → 并发 → 轮询合并 → 按上限截断）。三个
+# 检索工具按同样的形状改造：同一批词只执行一次、结果合并去重、条数按工具的
+# limit 截断，模型不需要靠多轮试错来"凑"结果。
+MAX_QUERIES_PER_CALL: dict[str, int] = {
+    "search_knowledge": 5,
+    "search_web_papers": 3,
+    "search_web": 5,
+}
+
+
+def merge_query_terms(
+    query: Any, queries: Any, *, cap: int, min_chars: int = 1
+) -> list[str]:
+    """把 `query` / `queries` 合成去重后的检索词（保序、单条≤500 字）。
+
+    完全相同的词（忽略大小写与首尾空白）只保留第一次出现；短于 min_chars 的
+    词丢弃（网页搜索要求 ≥2 字，本地/学术检索保留 1 字以兼容既有行为）。
+    上限由工具自己声明。
+    """
+    raw: list[str] = []
+    if isinstance(queries, (list, tuple)):
+        raw.extend(str(item) for item in queries)
+    if query:
+        raw.append(str(query))
+    merged: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = item.strip()[:500]
+        key = text.casefold()
+        if not text or len(text) < min_chars or key in seen:
+            continue
+        seen.add(key)
+        merged.append(text)
+    return merged[:cap]
+
+
+def round_robin_merge(
+    groups: list[list[Any]], *, limit: int, key_fn: Callable[[Any], str]
+) -> list[Any]:
+    """按轮询合并多组结果（各来源第一条优先，再第二轮），按 key 去重。
+
+    轮询而非拼接：多关键词检索时每个词都该有机会进前几条，否则第一个词就把
+    名额占满，等于没搜其他词。
+    """
+    merged: list[Any] = []
+    seen: set[str] = set()
+    index = 0
+    while len(merged) < limit and any(index < len(group) for group in groups):
+        for group in groups:
+            if index >= len(group):
+                continue
+            item = group[index]
+            key = key_fn(item)
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            merged.append(item)
+            if len(merged) >= limit:
+                break
+        index += 1
+    return merged
+
+
+def item_identity(item: Any) -> str:
+    """本地检索结果的去重键：chunk 用「文献 id + 块号」，wiki 用 slug。"""
+    module = type(item).__module__
+    name = type(item).__name__
+    if name == "DocumentChunk" or "document_chunk" in module:
+        return f"chunk:{getattr(item, 'document_id', '')}:{getattr(item, 'chunk_index', '')}"
+    if name == "WikiPage" or "wiki_page" in module:
+        return f"wiki:{getattr(item, 'slug', '') or getattr(item, 'title', '')}"
+    return f"other:{str(item)[:80]}"
+
+
+def paper_identity(paper: dict[str, Any]) -> str:
+    """学术结果的去重键：DOI / URL / 标题三选一（小写）。"""
+    for key in ("doi", "url", "title"):
+        value = str(paper.get(key) or "").strip().lower()
+        if value:
+            return f"{key}:{value}"
+    return ""
+
+
 async def _search_knowledge(
     ctx: ToolContext,
-    query: str,
+    query: str | None = None,
+    queries: list[str] | None = None,
     top_k: int = 8,
     research_direction: str | None = None,
 ) -> dict[str, Any]:
-    """检索实验室知识库（本地文献分块 + Wiki 页面）。
+    """检索实验室知识库（本地文献分块 + Wiki 页面），支持一次多词。
 
     F3：命中研究画像实体的结果做软加权（最多前移 3 位，不过滤）。
     不自动扩写检索词：实测扩写会把黄金片段挤出前六，加权只调顺序。
+
+    本地检索共享同一个 AsyncSession，不能并发（会触发现有连接竞态），
+    因此按词顺序执行：单次 15-30ms，5 个词通常不到 150ms，比多开连接安全。
     """
-    query = _clip(query, 500)
+    terms = merge_query_terms(
+        query, queries, cap=MAX_QUERIES_PER_CALL["search_knowledge"]
+    )
+    if not terms:
+        return {
+            "ok": False,
+            "error": "query 不能为空：query 或 queries 至少给一个",
+        }
     top_k = max(1, min(int(top_k), 20))
     # 画像查询失败不影响检索本身（fail-open）
     try:
         profile = await kg_service.get_profile(ctx.db, ctx.user_id)
-        terms = kg_service.profile_terms(profile)
+        profile_terms = kg_service.profile_terms(profile)
     except Exception:
         logger.warning("kg profile lookup failed; skip weighting", exc_info=True)
-        terms = []
-    items, web_papers = await retrieve_context(
-        ctx.db,
-        query,
-        ctx.user_id,
-        top_k=top_k,
-        research_direction=research_direction or ctx.research_direction,
-        include_web=False,
-        include_wiki=True,
-    )
-    items = kg_service.boost_items(items, terms)
+        profile_terms = []
+
+    merged: list[Any] = []
+    seen: set[str] = set()
+    web_paper_count = 0
+    for index, term in enumerate(terms, 1):
+        if len(terms) > 1:
+            await _report(ctx, f"正在检索本地库 {index}/{len(terms)}：{term[:24]}")
+        items, web_papers = await retrieve_context(
+            ctx.db,
+            term,
+            ctx.user_id,
+            top_k=top_k,
+            research_direction=research_direction or ctx.research_direction,
+            include_web=False,
+            include_wiki=True,
+        )
+        web_paper_count += len(web_papers)
+        for item in kg_service.boost_items(items, profile_terms):
+            key = item_identity(item)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(item)
+
     return {
-        "query": query,
-        "matches": [summarize_item(item) for item in items],
-        "web_paper_count": len(web_papers),
+        "query": terms[0],
+        "queries": terms,
+        "matches": [summarize_item(item) for item in merged[:top_k]],
+        "web_paper_count": web_paper_count,
     }
+
 
 
 async def _search_web_papers(
     ctx: ToolContext,
-    query: str,
+    query: str | None = None,
+    queries: list[str] | None = None,
     limit: int = 8,
     time_range: str = "2y",
 ) -> dict[str, Any]:
-    """联网检索公开学术论文（全量结果，不做顶刊过滤）。
+    """联网检索公开学术论文（全量结果，不做顶刊过滤），支持一次多词。
 
     检索质量对模型透明：返回来源贡献与不可用来源列表，模型据此判断
-    证据是否充分，而不是把"来源缺位"误读成"该主题文献稀少"。
+    证据是否充足，而不是把"来源缺位"误读成"该主题文献稀少"。
+
+    多词时并发上限 2（学术源有节流），且**只有第一个词访问浏览器源**——
+    一次提问最多打一次用户绑定的 X-MOL 账号，避免多词并发把账号打到限流。
     """
-    query = _clip(query, 500)
+    terms = merge_query_terms(
+        query, queries, cap=MAX_QUERIES_PER_CALL["search_web_papers"]
+    )
+    if not terms:
+        return {
+            "ok": False,
+            "error": "query 不能为空：query 或 queries 至少给一个",
+        }
     limit = max(1, min(int(limit), 20))
     storage_state: dict[str, Any] | None = None
     try:
@@ -423,31 +619,85 @@ async def _search_web_papers(
             "加载 X-MOL 登录态失败 user=%s", ctx.user_id, exc_info=True
         )
     await _report(ctx, "正在准备检索…")
-    result = await search_academic(
-        query,
-        limit,
-        time_range=time_range,
-        only_top_venues=False,
-        storage_state=storage_state,
-        user_id=ctx.user_id,
-        progress=ctx.progress,
+    semaphore = asyncio.Semaphore(2)
+
+    async def _one(index: int, term: str) -> dict[str, Any]:
+        async with semaphore:
+            if len(terms) > 1:
+                await _report(
+                    ctx, f"正在检索外部文献 {index}/{len(terms)}：{term[:24]}"
+                )
+            return await search_academic(
+                term,
+                limit,
+                time_range=time_range,
+                only_top_venues=False,
+                storage_state=storage_state,
+                user_id=ctx.user_id,
+                progress=ctx.progress if len(terms) > 1 else None,
+                browser_source="x_mol" if index == 1 else None,
+            )
+
+    outcomes = await asyncio.gather(
+        *(_one(index, term) for index, term in enumerate(terms, 1)),
+        return_exceptions=True,
     )
-    papers = result.get("papers") or []
+    groups: list[list[dict[str, Any]]] = []
+    contributions: dict[str, int] = {}
+    unavailable: list[dict[str, Any]] = []
+    expired: list[str] = []
+    failed_terms = 0
     noisy = {"continue_in_source", "not_selected", "not_needed", "not_configured"}
-    unavailable = [
-        {"id": s["id"], "status": s["status"]}
-        for s in result.get("source_statuses") or []
-        if s.get("status") not in noisy and s.get("status") != "searched"
-    ]
-    expired = [
-        s["id"]
-        for s in result.get("source_statuses") or []
-        if s.get("auth_expired")
-    ]
+    seen_unavailable: set[str] = set()
+    for outcome in outcomes:
+        if isinstance(outcome, Exception):
+            failed_terms += 1
+            logger.warning(
+                "学术检索某个关键词失败 user=%s error=%s",
+                ctx.user_id,
+                type(outcome).__name__,
+            )
+            continue
+        groups.append(list(outcome.get("papers") or []))
+        for key, value in (outcome.get("source_contribution") or {}).items():
+            try:
+                contributions[str(key)] = contributions.get(str(key), 0) + int(
+                    value or 0
+                )
+            except (TypeError, ValueError):
+                continue
+        for status in outcome.get("source_statuses") or []:
+            if status.get("auth_expired") and status.get("id") not in expired:
+                expired.append(str(status.get("id") or ""))
+            if (
+                status.get("status") not in noisy
+                and status.get("status") != "searched"
+                and status.get("id") not in seen_unavailable
+            ):
+                seen_unavailable.add(str(status.get("id") or ""))
+                unavailable.append(
+                    {"id": status.get("id"), "status": status.get("status")}
+                )
+
+    if not groups:
+        return {
+            "ok": False,
+            "error": "联网检索失败：所有来源均不可用，请稍后重试或改用本地库检索",
+            "queries": terms,
+        }
+    papers = round_robin_merge(groups, limit=limit, key_fn=paper_identity)
+    # 期刊分区/IF：按 venue 查本地分区表（与来源无关；对不上就留空）
+    try:
+        from app.services.journal_ranking_service import annotate_paper_rankings
+
+        await annotate_paper_rankings(ctx.db, papers)
+    except Exception:
+        logger.warning("联网检索补期刊分区失败 user=%s", ctx.user_id, exc_info=True)
     payload: dict[str, Any] = {
-        "query": query,
+        "query": terms[0],
+        "queries": terms,
         "papers": [summarize_paper(p) for p in papers],
-        "source_contribution": result.get("source_contribution") or {},
+        "source_contribution": contributions,
     }
     if expired:
         payload["auth_expired"] = expired
@@ -458,9 +708,11 @@ async def _search_web_papers(
     elif unavailable:
         payload["unavailable_sources"] = unavailable
         payload["quality_note"] = (
-            "部分检索来源当前不可用，结果可能偏少；如证据不足请考虑"
-            "换检索词或用 search_knowledge 查本地库，不要默认结论为'文献很少'。"
+            "部分检索来源当前不可用（来源问题，不代表该主题文献稀少）；"
+            "结果偏少时如实说明，或改用 search_knowledge 查本地库。"
         )
+    if failed_terms:
+        payload["failed_queries"] = failed_terms
     return payload
 
 
@@ -743,8 +995,98 @@ async def _ask_user(
     }
 
 
+def _parse_pptx_layout(zf: Any, slide_names: list[str], max_pages: int) -> list[dict[str, Any]]:
+    """解析每页形状布局（批次D，2026-11-20）：近似版式预览的数据源。
+
+    零依赖：ElementTree 读 slide XML，位置从 xfrm（EMU）归一化为页面百分比。
+    分类：text（有文字的形状）/ image（图片）/ table / chart（graphicFrame）/
+    shape（无文字色块，提取填充色）。供前端 CSS 重排"页面长相"。
+    """
+    import xml.etree.ElementTree as ET
+
+    ns_a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    ns_p = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+
+    # 幻灯片画布尺寸（EMU）：presentation.xml sldSz
+    cx, cy = 12192000.0, 6858000.0  # 默认 16:9
+    try:
+        pres = ET.fromstring(zf.read("ppt/presentation.xml"))
+        sld_sz = pres.find(f"{ns_p}sldSz")
+        if sld_sz is not None:
+            cx = float(sld_sz.get("cx") or cx)
+            cy = float(sld_sz.get("cy") or cy)
+    except Exception:  # noqa: BLE001 —— 尺寸读不到用默认
+        pass
+
+    def _pct(v: float, total: float) -> float:
+        return round(v / total * 100.0, 1) if total else 0.0
+
+    def _first_color(el: Any) -> str:
+        for node in el.iter():
+            if node.tag.endswith("}srgbClr"):
+                val = node.get("val") or ""
+                if val:
+                    return f"#{val}"
+        return ""
+
+    layouts: list[dict[str, Any]] = []
+    for name in slide_names[:max_pages]:
+        blocks: list[dict[str, Any]] = []
+        try:
+            root = ET.fromstring(zf.read(name))
+        except Exception:  # noqa: BLE001 —— 坏页跳过
+            layouts.append({"page": len(layouts) + 1, "blocks": []})
+            continue
+        sp_tree = root.find(f"{ns_p}cSld/{ns_p}spTree")
+        if sp_tree is None:
+            layouts.append({"page": len(layouts) + 1, "blocks": []})
+            continue
+        for shape in list(sp_tree):
+            tag = shape.tag.rsplit("}", 1)[-1]
+            kind = None
+            if tag == "sp":
+                texts = [t.text.strip() for t in shape.iter(f"{ns_a}t") if t.text and t.text.strip()]
+                kind = "text" if texts else "shape"
+            elif tag == "pic":
+                kind = "image"
+            elif tag == "graphicFrame":
+                gd = shape.find(f".//{ns_a}graphicData")
+                uri = gd.get("uri") if gd is not None else ""
+                kind = "chart" if "chart" in uri else "table"
+            else:
+                continue  # 组合形状/连接线等不入近似版式
+            # graphicFrame 的 xfrm 在 p 命名空间；sp/pic 在 a 命名空间
+            xfrm = shape.find(f".//{ns_p}xfrm") if tag == "graphicFrame" else shape.find(f".//{ns_a}xfrm")
+            off = xfrm.find(f"{ns_a}off") if xfrm is not None else None
+            ext = xfrm.find(f"{ns_a}ext") if xfrm is not None else None
+            if off is None or ext is None:
+                continue
+            x = _pct(float(off.get("x") or 0), cx)
+            y = _pct(float(off.get("y") or 0), cy)
+            w = _pct(float(ext.get("cx") or 0), cx)
+            h = _pct(float(ext.get("cy") or 0), cy)
+            if w <= 0 or h <= 0 or w > 105 or h > 105:
+                continue  # 离屏/无效形状不画
+            block: dict[str, Any] = {"t": kind, "x": x, "y": y, "w": w, "h": h}
+            if kind == "text":
+                texts = [t.text.strip() for t in shape.iter(f"{ns_a}t") if t.text and t.text.strip()]
+                block["text"] = " ".join(texts)[:60]
+            if kind in ("text", "shape"):
+                # 填充色对标题条/色块都有意义（前端重排用它着色）
+                color = _first_color(shape.find(f"{ns_p}spPr") or shape)
+                if color:
+                    block["color"] = color
+            blocks.append(block)
+        layouts.append({"page": len(layouts) + 1, "blocks": blocks})
+    return layouts
+
+
 def extract_artifact_structure(path: Path, max_pages: int = 20) -> dict[str, Any]:
-    """产物结构解析（预览面板/read_artifact 共用；零新依赖：pptx 即 zip+xml）。"""
+    """产物结构解析（预览面板/read_artifact 共用；零新依赖：pptx 即 zip+xml）。
+
+    批次D（2026-11-20）：新增 layout（每页形状的百分比布局），供前端重排
+    近似版式——比纯文字列表更接近页面真实长相。
+    """
     suffix = path.suffix.lower()
     if suffix == ".pptx":
         import re as _re2
@@ -752,12 +1094,14 @@ def extract_artifact_structure(path: Path, max_pages: int = 20) -> dict[str, Any
 
         pages: list[dict[str, Any]] = []
         total = 0
+        layout: list[dict[str, Any]] = []
         with zipfile.ZipFile(path) as zf:
             slide_names = [
                 n for n in zf.namelist() if _re2.fullmatch(r"ppt/slides/slide\d+\.xml", n)
             ]
             total = len(slide_names)
             slide_names.sort(key=lambda n: int(_re2.search(r"(\d+)", n).group(1)))
+            layout = _parse_pptx_layout(zf, slide_names, max_pages)
             for name in slide_names[:max_pages]:
                 xml = zf.read(name).decode("utf-8", "ignore")
                 texts = [t.strip() for t in _re2.findall(r"<a:t>([^<]*)</a:t>", xml) if t.strip()]
@@ -773,6 +1117,7 @@ def extract_artifact_structure(path: Path, max_pages: int = 20) -> dict[str, Any
             "type": "pptx",
             "total_pages": total,
             "pages": pages,
+            "layout": layout,
         }
     # 文本类产物：前 4000 字符预览
     text = path.read_text(encoding="utf-8", errors="ignore")[:4000]
@@ -806,10 +1151,8 @@ async def _read_artifact(ctx: ToolContext, url: str) -> dict[str, Any]:
     if row is not None:
         path = Path(settings.upload_dir) / row.storage_path
     else:
-        # 兼容旧数据：URL 路径即落盘路径
-        if not SAFE_ARTIFACT_NAME.match(parts[3]) or not SAFE_ARTIFACT_NAME.match(
-            parts[4]
-        ):
+        # 兼容旧数据：URL 路径即落盘路径（parts[3]=run_id parts[4]=文件名）
+        if not RUN_ID_RE.match(parts[3]) or not is_safe_artifact_filename(parts[4]):
             return {"found": False, "error": "路径不合法"}
         path = Path(settings.upload_dir) / "sandbox" / parts[2] / parts[3] / parts[4]
 
@@ -879,7 +1222,10 @@ async def _save_artifacts(
     run_dir = Path(settings.upload_dir) / "sandbox" / str(ctx.user_id) / run_id
     for item in artifacts:
         filename = str(item.get("filename") or "")
-        if not SAFE_ARTIFACT_NAME.match(filename) or ".." in filename:
+        if not is_safe_artifact_filename(filename):
+            logger.warning(
+                "artifact filename rejected user=%s filename=%r", ctx.user_id, filename
+            )
             continue
         raw = base64.b64decode(item.get("content_b64") or "")
         if not raw:
@@ -1196,6 +1542,85 @@ async def _run_shell(
     return await _exec_result(ctx, data, timeout_s, "命令")
 
 
+async def _search_web(
+    ctx: ToolContext,
+    query: str | None = None,
+    queries: list[str] | None = None,
+    limit: int = 6,
+    time_range: str | None = None,
+) -> dict[str, Any]:
+    """通用网页搜索（SearXNG 自建实例）：时效/公共知识类问题用，支持一次多词。
+
+    与学术工具的分工（2026-11-20）：找论文/学术综述用 search_web_papers；
+    用户自己文献里的内容用 search_knowledge；新闻/产品/通用概念/最新动态
+    这类公共时效知识用本工具。一次返回标题+摘要+链接，够用就作答。
+    """
+    terms = merge_query_terms(query, queries, cap=MAX_QUERIES_PER_CALL["search_web"], min_chars=2)
+    if not terms:
+        return {
+            "ok": False,
+            "error": "query 不能为空：query 或 queries 至少给一个（至少 2 个字）",
+        }
+    from app.services.search_service import search_searxng
+
+    per_query = max(3, min(int(limit or 6), 8))
+    semaphore = asyncio.Semaphore(3)
+
+    async def _one(index: int, term: str) -> list[dict[str, Any]]:
+        async with semaphore:
+            if len(terms) > 1:
+                await _report(ctx, f"正在搜索网页 {index}/{len(terms)}：{term[:24]}")
+            return await search_searxng(term, limit=per_query, time_range=time_range)
+
+    groups = await asyncio.gather(
+        *(_one(index, term) for index, term in enumerate(terms, 1)),
+        return_exceptions=True,
+    )
+    rows: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for group in groups:
+        if isinstance(group, Exception):
+            logger.warning(
+                "网页搜索某个关键词失败 user=%s error=%s",
+                ctx.user_id,
+                type(group).__name__,
+            )
+            continue
+        for row in group:
+            url = str(row.get("url") or "").strip()
+            key = url or str(row.get("title") or "").strip()
+            if key and key in seen_urls:
+                continue
+            if key:
+                seen_urls.add(key)
+            rows.append(row)
+            if len(rows) >= per_query:
+                break
+        if len(rows) >= per_query:
+            break
+
+    if not rows:
+        return {
+            "ok": False,
+            "error": "没有搜到网页结果（SearXNG 无返回）。如实告知用户检索失败，不要反复换词重试。",
+            "results": [],
+            "queries": terms,
+        }
+    return {
+        "ok": True,
+        "count": len(rows),
+        "queries": terms,
+        "results": [
+            {
+                "title": str(r.get("title") or "")[:200],
+                "url": str(r.get("url") or ""),
+                "snippet": str(r.get("snippet") or "")[:400],
+            }
+            for r in rows
+        ],
+    }
+
+
 async def _fetch_web_page(
     ctx: ToolContext, url: str, max_chars: int = 6000
 ) -> dict[str, Any]:
@@ -1278,6 +1703,20 @@ async def _fetch_web_page(
         )
         text = _re.sub(r"<[^>]+>", " ", text)
         text = _re.sub(r"\s+", " ", text).strip()
+    # 质量门槛（2026-11-20 用户实测）：JS 渲染/反爬页面解析出来只有导航碎片
+    # 甚至空串，此前仍返回 ok=True → 模型以为拿到了内容、不断换词重抓形成
+    # 循环。低于 160 字符视为提取失败，明确告诉模型换来源或如实说明。
+    if len(text.strip()) < 160:
+        return {
+            "ok": False,
+            "url": url,
+            "final_url": current,
+            "status": status_code,
+            "error": (
+                f"页面正文提取失败（只取到 {len(text.strip())} 字符，通常是 JS 渲染"
+                "或反爬页面）。不要重复抓同一页面：换一个来源链接，或基于已有信息作答。"
+            ),
+        }
 
     title = ""
     match = _re.search(r"<title[^>]*>([\s\S]*?)</title>", html, _re.I)
@@ -1683,7 +2122,76 @@ async def _spawn_subagent(
         "rounds": result.rounds_used,
         "stopped_reason": result.stopped_reason,
         "used_tokens": used_tokens,
+        # 子智能体的检索台账回传父级（P2）：父循环据此避免重复搜同样的关键词。
+        # 只回关键词清单，不回原始结果，避免把子任务上下文塞进父上下文。
+        "searched_queries": list(
+            (result.turn_state or {}).get("searched_queries") or []
+        )[:12],
         "artifacts": artifacts[:5],
+    }
+
+
+async def _render_preview(
+    ctx: ToolContext, filename: str, width: int = 1280
+) -> dict[str, Any]:
+    """真实渲染文档每一页为 PNG，供模型"看图"自检版式（2026-11-19）。
+
+    生成 PPT 后调用：沙箱 soffice 把文件转成逐页图片，返回每页的图片 URL；
+    接着用 analyze_image 逐页检查文字溢出/重叠/遮挡/留白，发现问题改脚本
+    重新生成——不再盲写版式。预览图不登记为产物（只作检查素材）。
+    """
+    settings = get_settings()
+    if not settings.sandbox_token:
+        return {"ok": False, "error": "代码沙箱未配置，无法渲染"}
+    workspace = _sandbox_workspace(ctx)
+    if not workspace:
+        return {"ok": False, "error": "仅会话工作区（聊天工作模式）支持渲染"}
+    try:
+        data = await _sandbox_once(
+            "/render",
+            {
+                "workspace": workspace,
+                "filename": filename,
+                "width": max(640, min(int(width), 1600)),
+            },
+            timeout_s=150,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning("agent_tool render_preview error=%s", exc)
+        return {"ok": False, "error": "渲染服务不可达（沙箱未启动或镜像未更新）"}
+    if not data.get("ok"):
+        return {"ok": False, "error": str(data.get("error") or "渲染失败")}
+
+    run_id = uuid.uuid4().hex[:12]
+    run_dir = Path(settings.upload_dir) / "sandbox" / str(ctx.user_id) / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    pages: list[dict[str, Any]] = []
+    for item in data.get("pages") or []:
+        page_no = int(item.get("page") or 0)
+        if page_no <= 0:
+            continue
+        raw = base64.b64decode(item.get("png_b64") or "")
+        if not raw:
+            continue
+        name = f"preview-p{page_no}.png"
+        (run_dir / name).write_bytes(raw)
+        pages.append(
+            {
+                "page": page_no,
+                "url": f"/agent/artifacts/{ctx.user_id}/{run_id}/{name}",
+            }
+        )
+    if not pages:
+        return {"ok": False, "error": "渲染结果为空"}
+    return {
+        "ok": True,
+        "total_pages": len(pages),
+        "pages": pages,
+        "note": (
+            "用 analyze_image(artifact_url=<每页 url>, question='检查版式：文字溢出边界/"
+            "重叠遮挡/留白失衡/配色对比/字号是否过小') 逐页检查；发现问题改脚本重新"
+            "生成，再渲染确认一次。交付前必须看过每一页。"
+        ),
     }
 
 
@@ -1693,14 +2201,22 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         description=(
             "检索实验室私有知识库：本地文献全文分块与 Wiki 页面。"
             "回答论文内容、实验室沉淀知识相关问题时优先使用。"
+            "一次可以在 queries 里传多个关键词（最多 5 个）：换同义词、多角度"
+            "请放进同一次调用，本工具会去重后一起检索并合并结果；"
+            "不要为换个说法而反复单独调用。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "检索问题或关键词"},
+                "query": {"type": "string", "description": "单个检索问题或关键词（与 queries 二选一）"},
+                "queries": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "一次检索多个关键词（最多 5 个，自动去重合并）",
+                },
                 "top_k": {
                     "type": "integer",
-                    "description": "返回条数上限，默认 8，最大 20",
+                    "description": "合并后的返回条数上限，默认 8，最大 20",
                 },
                 "research_direction": {
                     "type": "string",
@@ -1709,7 +2225,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             },
         },
         handler=_search_knowledge,
-        required=["query"],
+        required=[],
         timeout=20.0,
     ),
     "search_web_papers": ToolSpec(
@@ -1718,12 +2234,19 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             "联网检索公开学术论文，返回全量结果（不做顶刊过滤）。"
             "返回值含来源贡献与不可用来源提示：来源不可用时结果偏少，"
             "不要把'检索结果少'直接当成'该主题文献稀少'。"
+            "一次可以在 queries 里传多个检索词（最多 3 个，自动去重合并）；"
+            "换同义词或多角度请一次传进来，不要逐条单独重试。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "学术检索词"},
-                "limit": {"type": "integer", "description": "返回篇数，默认 8"},
+                "query": {"type": "string", "description": "单个学术检索词（与 queries 二选一）"},
+                "queries": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "一次检索多个学术关键词（最多 3 个，自动去重合并）",
+                },
+                "limit": {"type": "integer", "description": "合并后返回篇数，默认 8"},
                 "time_range": {
                     "type": "string",
                     "enum": ["all", "2y", "5y"],
@@ -1732,7 +2255,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             },
         },
         handler=_search_web_papers,
-        required=["query"],
+        required=[],
         timeout=30.0,
     ),
     "save_note": ToolSpec(
@@ -1762,6 +2285,36 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         },
         handler=_list_documents,
         timeout=15.0,
+    ),
+    "search_web": ToolSpec(
+        name="search_web",
+        description=(
+            "通用网页搜索（时效/公共知识首选）：新闻、产品、通用概念、最新动态、"
+            "教程资料等外部信息。返回标题+摘要+链接，够用就作答。"
+            "一次可以在 queries 里传多个搜索词（最多 5 个，自动去重合并）；"
+            "换同义词请放进同一次调用，不要逐条重试。"
+            "找论文/学术综述用 search_web_papers；用户自己文献内容用 search_knowledge。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "单个搜索词（与 queries 二选一）"},
+                "queries": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "一次搜索多个词（最多 5 个，自动去重合并）",
+                },
+                "limit": {"type": "integer", "description": "合并后结果条数 3-8，默认 6"},
+                "time_range": {
+                    "type": "string",
+                    "enum": ["day", "month", "year"],
+                    "description": "时间过滤（可选）：只要最近一天/一月/一年",
+                },
+            },
+        },
+        handler=_search_web,
+        timeout=20.0,
+        idempotent=True,
     ),
     "read_document": ToolSpec(
         name="read_document",
@@ -1913,6 +2466,30 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=_read_artifact,
         required=["url"],
         timeout=15.0,
+    ),
+    "render_preview": ToolSpec(
+        name="render_preview",
+        description=(
+            "把工作区里的文档（pptx/docx/xlsx/pdf）真实渲染成逐页图片，"
+            "返回每页图片 URL。生成/修改 PPT 后必须调用它，再用 analyze_image "
+            "逐页检查版式（文字溢出/重叠/留白/字号），确认无误再交付。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "filename": {
+                    "type": "string",
+                    "description": "工作区里的文件名（如 目标检测技术综述.pptx）",
+                },
+                "width": {
+                    "type": "integer",
+                    "description": "渲染宽度像素，默认 1280，范围 640-1600",
+                },
+            },
+        },
+        handler=_render_preview,
+        required=["filename"],
+        timeout=160.0,
     ),
     "list_artifacts": ToolSpec(
         name="list_artifacts",
@@ -2134,6 +2711,19 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
 }
 
 
+def _register_manage_tool() -> None:
+    """把 AI 对话式工具管理注册进注册表（延迟到字典定义之后，规避循环引用）。"""
+    try:
+        from app.services.custom_tool_service import manage_tool_spec
+
+        TOOL_REGISTRY["manage_custom_tool"] = manage_tool_spec()
+    except Exception:  # noqa: BLE001 —— 注册失败不影响其余工具
+        logger.warning("manage_custom_tool 注册失败", exc_info=True)
+
+
+_register_manage_tool()
+
+
 def get_tool(name: str) -> ToolSpec | None:
     return TOOL_REGISTRY.get(name)
 
@@ -2195,7 +2785,14 @@ async def execute_tool(
     attempts = 2 if spec.idempotent else 1
     for attempt in range(1, attempts + 1):
         try:
-            result = await asyncio.wait_for(spec.handler(ctx, **args), timeout=spec.timeout)
+            if spec.pass_args_as_dict:
+                result = await asyncio.wait_for(
+                    spec.handler(ctx, args), timeout=spec.timeout
+                )
+            else:
+                result = await asyncio.wait_for(
+                    spec.handler(ctx, **args), timeout=spec.timeout
+                )
             elapsed = (time.perf_counter() - started) * 1000
             logger.info(
                 "agent_tool name=%s user=%s status=ok elapsed_ms=%.0f%s",

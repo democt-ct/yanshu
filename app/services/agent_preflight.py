@@ -36,6 +36,19 @@ _TRAILING_PUNCT = "?？。.!！~～,，;；:： \t"
 # 指代类问题超过该长度时通常自带足够信息（"这篇文章的损失函数为什么用 focal loss"）
 _MAX_PRONOUN_QUERY_CHARS = 12
 
+# 「不检索，直接做」类显式指令（2026-11-19）：用户明确说不要检索/联网时，
+# 入口收走检索类工具，模型只能直接生成——此前提示词拦不住，实测 8 分钟任务
+# 里模型仍在反复检索（用户原话"不需要检索文献，直接用 python-pptx 写脚本生成"）。
+# 只认显式否定（不需要/不用/不要/无需/别/先别/不 + 检索/搜索/查资料等，
+# 动词后允许"了"这类完成态后缀，"别搜了"也要命中）；
+# "直接生成"这类无否定词的说法不拦（"直接做个综述"可能恰恰要检索，误伤更贵）。
+_NO_RETRIEVAL_RE = re.compile(
+    r"(?:不需要|不用|不要|无需|先别|别|不)"
+    r"[要去先再进行]{0,2}"
+    r"(?:检索|搜索|搜|查|找|联网|调研)"
+    r"了?"
+)
+
 
 def preflight_clarification(
     query: str,
@@ -71,3 +84,26 @@ def preflight_clarification(
         return "你提到的指代对象目前没有上文，能说明具体是哪篇文献或哪个方法吗？"
 
     return None
+
+
+# 「不检索，直接做」命中后要从本轮工具集收走的检索类工具。
+# fetch_web_page / analyze_image 不算检索（用户主动给链接/图片时仍可用）；
+# spawn_subagent 的子任务全是检索精读，一并收走。
+RETRIEVAL_TOOLS_TO_BLOCK = frozenset(
+    {
+        "search_knowledge",
+        "search_web_papers",
+        "read_document",
+        "list_documents",
+        "spawn_subagent",
+    }
+)
+
+
+def no_retrieval_directive(query: str) -> bool:
+    """用户是否明确要求本轮不检索（"不需要检索文献，直接生成"类指令）。
+
+    纯函数、零 IO；命中后调用方收走 RETRIEVAL_TOOLS_TO_BLOCK 并在时间线
+    亮一行说明，用户看得到、下一轮不延续（工具只在单轮请求内收走）。
+    """
+    return bool(_NO_RETRIEVAL_RE.search(query or ""))

@@ -58,3 +58,47 @@ def test_pronoun_with_history_passes() -> None:
 def test_empty_query_passes() -> None:
     assert _ask("") is None
     assert _ask("   ") is None
+
+
+# ---------------------------------------------------------------------------
+# 「不检索，直接做」指令拦截（2026-11-19）
+# ---------------------------------------------------------------------------
+
+from app.services.agent_preflight import (  # noqa: E402
+    RETRIEVAL_TOOLS_TO_BLOCK,
+    no_retrieval_directive,
+)
+
+
+def test_no_retrieval_directive_hits_explicit_negation() -> None:
+    # 用户实际踩过的原话：明确说不检索、要求直接生成
+    assert no_retrieval_directive("不需要检索文献，直接用 python-pptx 写脚本生成")
+    assert no_retrieval_directive("不用检索，直接做")
+    assert no_retrieval_directive("不要联网搜索，直接给我结果")
+    assert no_retrieval_directive("无需查资料，基于已有内容写")
+    assert no_retrieval_directive("先别检索，直接生成")
+    assert no_retrieval_directive("别搜了，直接写脚本")
+
+
+def test_no_retrieval_directive_passes_normal_queries() -> None:
+    # 普通检索需求、生成类任务不拦（"直接做综述"可能恰恰要检索）
+    assert not no_retrieval_directive("帮我检索目标检测的最新文献")
+    assert not no_retrieval_directive("直接做：目标检测技术综述 PPT，15 页")
+    assert not no_retrieval_directive("搜索一下 PCB 缺陷检测的方法")
+    assert not no_retrieval_directive("做一个文献调研报告")
+    assert not no_retrieval_directive("")
+    assert not no_retrieval_directive("你好")
+
+
+def test_retrieval_blocklist_covers_search_and_read_tools() -> None:
+    # 收走的工具 = 本地/联网检索 + 精读 + 文献列表 + 子智能体（全是检索精读）；
+    # 抓网页/看图不算检索（用户主动给链接图片仍可用）
+    assert frozenset(
+        {
+            "search_knowledge",
+            "search_web_papers",
+            "read_document",
+            "list_documents",
+            "spawn_subagent",
+        }
+    ) == RETRIEVAL_TOOLS_TO_BLOCK

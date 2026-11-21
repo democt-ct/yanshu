@@ -124,20 +124,32 @@ class TestToolResultPruning:
         msgs = [
             {"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 2000}
             for i in range(10)
-        ]  # 20000 字 < 30000
+        ]  # 20000 字 < 60000
         assert _prune_old_tool_results(msgs) == 0
         assert all(len(m["content"]) == 2000 for m in msgs)
 
     def test_above_threshold_prunes_old_keeps_recent(self):
         msgs = [
-            {"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 4000}
+            {"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 10000}
             for i in range(10)
-        ]  # 40000 字 > 30000
+        ]  # 100000 字 > 60000
         pruned = _prune_old_tool_results(msgs)
-        assert pruned == 4  # 10 - 保留的 6
+        assert pruned == 2  # 10 - 保留的 8
         assert "[早期工具结果已裁剪" in msgs[0]["content"]
-        assert len(msgs[0]["content"]) < 600
+        # 头 4000 + 尾 1000 + 标记：远小于原文 10000
+        assert 4000 < len(msgs[0]["content"]) < 6000
         assert msgs[0]["tool_call_id"] == "c0"  # 配对字段保留
-        assert len(msgs[-1]["content"]) == 4000  # 最近 6 条不动
+        assert len(msgs[-1]["content"]) == 10000  # 最近 8 条不动
         # 幂等：再剪一次无变化
         assert _prune_old_tool_results(msgs) == 0
+
+    def test_pruned_result_keeps_tail(self):
+        """尾部（结论/数字/链接）必须保留：旧实现只留开头 400 字。"""
+        content = "HEAD" + "x" * 20000 + "TAIL_LINK"
+        msgs = [
+            {"role": "tool", "tool_call_id": f"c{i}", "content": content}
+            for i in range(10)
+        ]
+        _prune_old_tool_results(msgs)
+        assert msgs[0]["content"].startswith("HEAD")
+        assert msgs[0]["content"].endswith("TAIL_LINK")

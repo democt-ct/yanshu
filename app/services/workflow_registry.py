@@ -40,7 +40,7 @@ DEEP_READ_CARD = WorkflowSpec(
         "2) 只用 list_documents / read_document（全文最多读一次）；不要联网检索、不要用 search_knowledge、不要加载技能；若库里没有匹配文献，直接说明并结束，不要反复搜索。\n"
         "3) 每节 3-5 条要点，保留原文的方法名与关键数值；原文没写的写“原文未提及”，不要编造。\n"
         "4) 最后一句话总评（是否值得复现/借鉴）。\n"
-        "5) 不要复述工具调用过程，不要使用 emoji。"
+        "5) 不要复述工具调用过程。"
         "6) 若全文不可读，退而用 search_knowledge 按文献标题检索其片段，基于片段输出并在小节标题后标注（基于片段）；确实没有片段就直说，不要编造。\n"
     ),
     tool_names=("list_documents", "read_document", "search_knowledge", "save_note"),

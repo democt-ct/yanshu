@@ -79,8 +79,9 @@ def _no_artifact_registry(monkeypatch):
 def test_to_openai_tools_schema_shape():
     tools = to_openai_tools()
     names = {t["function"]["name"] for t in tools}
-    assert names == {
+    builtin = {
         "search_knowledge",
+        "search_web",
         "search_web_papers",
         "save_note",
         "list_documents",
@@ -92,6 +93,8 @@ def test_to_openai_tools_schema_shape():
         "export_citation",
         "read_artifact",
         "list_artifacts",
+        "render_preview",
+        "manage_custom_tool",
         "job_status",
         "save_to_library",
         "move_documents",
@@ -101,6 +104,12 @@ def test_to_openai_tools_schema_shape():
         "read_skill_file",
         "spawn_subagent",
     }
+    # 动态注入（自定义/MCP 工具）会在运行期注册进同一注册表：内置全在即可，
+    # 额外项只允许 custom_/mcp_ 前缀（演示数据或前序测试注册的真库工具）
+    assert builtin <= names
+    assert all(
+        n.startswith(("custom_", "mcp_")) for n in names - builtin
+    ), f"意外工具：{names - builtin}"
     for tool in tools:
         assert tool["type"] == "function"
         fn = tool["function"]
@@ -154,6 +163,7 @@ async def test_execute_tool_captures_handler_exception():
             "timeout": 5.0,
             "required": ["title"],
             "idempotent": False,
+            "pass_args_as_dict": False,
         })()},
     ):
         out = await execute_tool("boom", {"title": "x"}, _ctx())
@@ -176,6 +186,7 @@ async def test_execute_tool_timeout_is_captured():
             "timeout": 0.05,
             "required": ["title"],
             "idempotent": False,
+            "pass_args_as_dict": False,
         })()},
     ):
         out = await execute_tool("slow", {"title": "x"}, _ctx())
@@ -633,7 +644,9 @@ async def test_search_web_papers_reports_quality_context():
     result = out["result"]
     assert result["source_contribution"] == {"openalex": 1}
     assert result["unavailable_sources"] == [{"id": "semantic_scholar", "status": "cooldown"}]
-    assert "不要" in result["quality_note"]
+    # 文案只说事实（来源问题 ≠ 文献稀少），不再劝模型"换检索词"——那与
+    # 循环止损的策略相反（2026-11-20 P1-2）。
+    assert "不代表该主题文献稀少" in result["quality_note"]
     # agent 工具用全量口径（不做顶刊过滤）
     assert mock_search.call_args.kwargs.get("only_top_venues") is False
 
@@ -873,7 +886,8 @@ async def test_fetch_web_page_extracts_text(monkeypatch):
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))
         ],
     )
-    html = "<html><head><title>示例页</title></head><body><p>正文内容在这里。</p></body></html>"
+    body_text = "正文内容在这里。" * 40  # 超过 160 字符质量门槛（2026-11-20）
+    html = f"<html><head><title>示例页</title></head><body><p>{body_text}</p></body></html>"
     resp = MagicMock()
     resp.status_code = 200
     resp.text = html
