@@ -42,3 +42,4 @@ duckduckgo_search==7.5.1
 markdown==3.7
 defusedxml==0.7.1
 playwright==1.55.0
+mcp>=2.0

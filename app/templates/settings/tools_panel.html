@@ -1,0 +1,190 @@
+{# 工具集成面板：自定义 HTTP 工具 + MCP server 管理（管理员可操作，普通用户只读） #}
+{% set is_admin = user and user.role == "admin" %}
+{% if error %}<div class="alert alert-danger py-2 small mb-2">{{ error }}</div>{% endif %}
+{% if notice %}<div class="alert alert-success py-2 small mb-2">{{ notice }}</div>{% endif %}
+
+<div class="tool-panel">
+  {# ---------- 自定义 HTTP 工具 ---------- #}
+  <div class="tool-section-title"><i class="bi bi-plug me-2"></i>自定义 HTTP 工具
+    <span class="text-muted small ms-2">把任意 HTTP 接口接入工作模式；配置即时生效，无需重启</span>
+  </div>
+  {% for t in tools %}
+  <div class="tool-card {% if not t.enabled %}tool-disabled{% endif %}">
+    <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
+      <div>
+        <span class="tool-name">{{ t.label or t.name }}</span>
+        <code class="tool-code">{{ t.name }}</code>
+        <span class="badge {% if t.enabled %}text-bg-success{% else %}text-bg-secondary{% endif %}">
+          {{ '启用' if t.enabled else '停用' }}
+        </span>
+      </div>
+      {% if is_admin %}
+      <div class="d-flex gap-1">
+        <button class="btn btn-sm btn-outline-primary" hx-post="/settings/custom-tools/{{ t.id }}/test"
+                hx-target="#tool-test-result" hx-swap="innerHTML">测试</button>
+        <form hx-post="/settings/custom-tools/{{ t.id }}/toggle" hx-target="#tools-panel" hx-swap="innerHTML" class="m-0">
+          <button class="btn btn-sm btn-outline-secondary">{{ '停用' if t.enabled else '启用' }}</button>
+        </form>
+        <form hx-post="/settings/custom-tools/{{ t.id }}/delete" hx-target="#tools-panel" hx-swap="innerHTML"
+              hx-confirm="确认删除工具 {{ t.name }}？" class="m-0">
+          <button class="btn btn-sm btn-outline-danger">删除</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+    <div class="tool-meta">
+      {{ t.method }} {{ t.endpoint_url }} · 超时 {{ t.timeout_s }}s
+      {% if t.headers %} · 鉴权头 {{ t.headers | length }} 个{% endif %}
+    </div>
+    {% if t.description %}<div class="tool-desc">{{ t.description }}</div>{% endif %}
+  </div>
+  {% else %}
+  <div class="tool-empty">还没有自定义工具。把内部系统的 API、n8n/Dify 工作流、第三方服务等接进来，智能体就能直接调用。</div>
+  {% endfor %}
+
+  {# ---------- MCP server ---------- #}
+  <div class="tool-section-title mt-3"><i class="bi bi-diagram-3 me-2"></i>MCP Server
+    <span class="text-muted small ms-2">接入远程 MCP server（Streamable HTTP / SSE），自动发现其工具</span>
+  </div>
+  {% for s in servers %}
+  <div class="tool-card {% if not s.enabled %}tool-disabled{% endif %}">
+    <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
+      <div>
+        <span class="tool-name">{{ s.label or s.name }}</span>
+        <code class="tool-code">{{ s.name }}</code>
+        <span class="badge {% if s.enabled %}text-bg-success{% else %}text-bg-secondary{% endif %}">
+          {{ '启用' if s.enabled else '停用' }}
+        </span>
+      </div>
+      {% if is_admin %}
+      <div class="d-flex gap-1">
+        <button class="btn btn-sm btn-outline-primary" hx-post="/settings/mcp-servers/{{ s.id }}/test"
+                hx-target="#tool-test-result" hx-swap="innerHTML">测试</button>
+        <form hx-post="/settings/mcp-servers/{{ s.id }}/toggle" hx-target="#tools-panel" hx-swap="innerHTML" class="m-0">
+          <button class="btn btn-sm btn-outline-secondary">{{ '停用' if s.enabled else '启用' }}</button>
+        </form>
+        <form hx-post="/settings/mcp-servers/{{ s.id }}/delete" hx-target="#tools-panel" hx-swap="innerHTML"
+              hx-confirm="确认删除 MCP server {{ s.name }}？" class="m-0">
+          <button class="btn btn-sm btn-outline-danger">删除</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+    <div class="tool-meta">{{ s.endpoint_url }} · 超时 {{ s.timeout_s }}s</div>
+  </div>
+  {% else %}
+  <div class="tool-empty">还没有 MCP server。接入标准 MCP 端点后，其全部工具自动进入智能体工具清单。</div>
+  {% endfor %}
+
+  <div id="tool-test-result" class="mt-2"></div>
+
+  {% if is_admin %}
+  <div class="accordion accordion-flush mt-2" id="toolAddForms">
+    <div class="accordion-item">
+      <h2 class="accordion-header">
+        <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#addCustomTool">
+          <i class="bi bi-plus-lg me-2"></i>添加自定义 HTTP 工具
+        </button>
+      </h2>
+      <div id="addCustomTool" class="accordion-collapse collapse" data-bs-parent="#toolAddForms">
+        <div class="accordion-body">
+          <form hx-post="/settings/custom-tools" hx-target="#tools-panel" hx-swap="innerHTML" class="tool-form">
+            <div class="row g-2">
+              <div class="col-md-4">
+                <label class="form-label small mb-1">名称（自动加 custom_ 前缀）</label>
+                <input name="name_raw" class="form-control form-control-sm" placeholder="例如 weather-query" required>
+              </div>
+              <div class="col-md-4">
+                <label class="form-label small mb-1">展示名</label>
+                <input name="label" class="form-control form-control-sm" placeholder="例如 天气查询">
+              </div>
+              <div class="col-md-4">
+                <label class="form-label small mb-1">方法</label>
+                <select name="method" class="form-select form-select-sm">
+                  <option value="POST">POST（推荐，JSON body）</option>
+                  <option value="GET">GET（query 传参）</option>
+                </select>
+              </div>
+              <div class="col-12">
+                <label class="form-label small mb-1">接口地址</label>
+                <input name="endpoint_url" class="form-control form-control-sm" placeholder="https://api.example.com/tool" required>
+              </div>
+              <div class="col-12">
+                <label class="form-label small mb-1">描述（给模型看的说明：什么时候用、参数含义）</label>
+                <textarea name="description" class="form-control form-control-sm" rows="2"
+                  placeholder="查询指定城市的实时天气。参数 city 为中文城市名。"></textarea>
+              </div>
+              <div class="col-md-6">
+                <label class="form-label small mb-1">请求头 JSON（鉴权等；value 会脱敏显示）</label>
+                <textarea name="headers_json" class="form-control form-control-sm font-monospace" rows="3"
+                  placeholder='{"Authorization": "Bearer xxx"}'>{}</textarea>
+              </div>
+              <div class="col-md-6">
+                <label class="form-label small mb-1">参数 Schema JSON（function calling 约定）</label>
+                <textarea name="parameters_json" class="form-control form-control-sm font-monospace" rows="3"
+                  placeholder='{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}'>{}</textarea>
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small mb-1">超时（秒）</label>
+                <input name="timeout_s" type="number" min="1" max="120" value="30" class="form-control form-control-sm">
+              </div>
+            </div>
+            <button class="btn btn-sm btn-primary mt-2"><i class="bi bi-check-lg me-1"></i>添加工具</button>
+          </form>
+        </div>
+      </div>
+    </div>
+    <div class="accordion-item">
+      <h2 class="accordion-header">
+        <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#addMcpServer">
+          <i class="bi bi-plus-lg me-2"></i>添加 MCP Server
+        </button>
+      </h2>
+      <div id="addMcpServer" class="accordion-collapse collapse" data-bs-parent="#toolAddForms">
+        <div class="accordion-body">
+          <form hx-post="/settings/mcp-servers" hx-target="#tools-panel" hx-swap="innerHTML" class="tool-form">
+            <div class="row g-2">
+              <div class="col-md-5">
+                <label class="form-label small mb-1">名称（自动加 mcp- 前缀）</label>
+                <input name="name_raw" class="form-control form-control-sm" placeholder="例如 github" required>
+              </div>
+              <div class="col-md-7">
+                <label class="form-label small mb-1">展示名</label>
+                <input name="label" class="form-control form-control-sm" placeholder="例如 GitHub 工具集">
+              </div>
+              <div class="col-12">
+                <label class="form-label small mb-1">端点 URL（Streamable HTTP 或 SSE）</label>
+                <input name="endpoint_url" class="form-control form-control-sm font-monospace"
+                  placeholder="https://mcp.example.com/mcp" required>
+              </div>
+              <div class="col-md-8">
+                <label class="form-label small mb-1">请求头 JSON（鉴权等）</label>
+                <textarea name="headers_json" class="form-control form-control-sm font-monospace" rows="2"
+                  placeholder='{"Authorization": "Bearer xxx"}'>{}</textarea>
+              </div>
+              <div class="col-md-4">
+                <label class="form-label small mb-1">超时（秒）</label>
+                <input name="timeout_s" type="number" min="1" max="300" value="60" class="form-control form-control-sm">
+              </div>
+            </div>
+            <button class="btn btn-sm btn-primary mt-2"><i class="bi bi-check-lg me-1"></i>添加 Server</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% else %}
+  <div class="text-muted small mt-2">工具配置仅管理员可操作。</div>
+  {% endif %}
+</div>
+
+<style>
+  .tool-section-title { font-weight: 600; font-size: .9rem; margin-bottom: .5rem; }
+  .tool-card { border: 1px solid var(--bs-border-color); border-radius: 8px; padding: .6rem .8rem; margin-bottom: .5rem; }
+  .tool-disabled { opacity: .55; }
+  .tool-name { font-weight: 600; font-size: .88rem; margin-right: .4rem; }
+  .tool-code { font-size: .72rem; color: var(--bs-secondary-color); margin-right: .4rem; }
+  .tool-meta { font-size: .74rem; color: var(--bs-secondary-color); margin-top: .25rem; word-break: break-all; }
+  .tool-desc { font-size: .76rem; color: var(--bs-body-color); margin-top: .25rem; white-space: pre-wrap; }
+  .tool-empty { font-size: .78rem; color: var(--bs-secondary-color); padding: .6rem .2rem; }
+</style>

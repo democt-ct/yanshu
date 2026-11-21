@@ -17,6 +17,7 @@ from app.models.base import BaseModel  # noqa: F401
 from app.models.blackboard import BlackboardEntry  # noqa: F401
 from app.models.bookmark import PaperBookmark  # noqa: F401
 from app.models.conversation import Conversation  # noqa: F401
+from app.models.custom_tool import CustomTool, McpServer  # noqa: F401
 from app.models.document import Document  # noqa: F401
 from app.models.document_chunk import DocumentChunk  # noqa: F401
 from app.models.document_share import DocumentShare  # noqa: F401

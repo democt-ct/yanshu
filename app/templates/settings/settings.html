@@ -51,24 +51,39 @@
 {% endblock %}
 
 {% block page_header %}
-<div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+<section class="content-intro">
     <div>
-        <h1 class="h4 mb-1"><i class="bi bi-gear me-2"></i>系统设置</h1>
-        <p class="text-muted small mb-0">
-            模型档案对所有用户可见；{% if user and user.role == "admin" %}你是管理员，可切换与测试。{% else %}切换仅管理员可操作。{% endif %}
-        </p>
+        <p class="content-kicker">SETTINGS</p>
+        <h1>系统设置</h1>
+        <p>模型档案对所有用户可见；{% if user and user.role == "admin" %}你是管理员，可切换与测试。{% else %}切换仅管理员可操作。{% endif %}</p>
     </div>
-</div>
+</section>
 {% endblock %}
 
 {% block content %}
-<div class="card">
-    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-        <span><i class="bi bi-cpu me-2"></i>模型档案</span>
-        <span class="text-muted small">档案来自 .env 的 LLM_PROFILE_*；key 不进界面、不进数据库；切换即时生效，无需重启</span>
-    </div>
-    <div class="card-body">
+<div class="settings-sheet">
+    <section class="settings-form">
+        <div class="settings-heading">
+            <div>
+                <p class="section-label">MODELS</p>
+                <h2>模型档案</h2>
+                <p>档案来自 .env 的 LLM_PROFILE_*；key 不进界面、不进数据库；切换即时生效，无需重启。</p>
+            </div>
+        </div>
         {% include "settings/llm_panel.html" %}
-    </div>
+    </section>
+
+    <section class="settings-form">
+        <div class="settings-heading">
+            <div>
+                <p class="section-label">TOOLS</p>
+                <h2>工具集成</h2>
+                <p>自定义 HTTP 工具与 MCP server 对工作模式即时生效；配置仅管理员可改。</p>
+            </div>
+        </div>
+        <div id="tools-panel">
+            {% include "settings/tools_panel.html" %}
+        </div>
+    </section>
 </div>
 {% endblock %}

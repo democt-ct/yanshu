@@ -331,6 +331,9 @@ class Settings(BaseSettings):
     agent_summary_reserve_s: float = Field(default=75.0, alias="AGENT_SUMMARY_RESERVE_S")
     # 连续 N 轮检索均无新证据 → 收走检索工具，要求基于已有信息作答（防"瞎搜 5 分钟"）
     agent_no_progress_limit: int = Field(default=2, alias="AGENT_NO_PROGRESS_LIMIT")
+    # 任务级检索次数池（P0-3）：一次问答内所有检索工具（本地/论文/网页）共享的
+    # 总次数上限；0 = 不限制。用完一起收回，逼模型基于已有资料作答。
+    agent_search_pool: int = Field(default=6, alias="AGENT_SEARCH_POOL")
     # 全循环 prompt+completion 合计上限：到量收工具只许作答，防单次任务烧穿
     agent_total_token_budget: int = Field(
         default=400_000, alias="AGENT_TOTAL_TOKEN_BUDGET"

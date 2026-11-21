@@ -6,6 +6,7 @@ from app.models.blackboard import BlackboardEntry
 from app.models.bookmark import PaperBookmark
 from app.models.chat_profile import ChatProfile
 from app.models.conversation import Conversation
+from app.models.custom_tool import CustomTool, McpServer  # noqa: F401 —— re-export
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.models.document_share import DocumentShare
