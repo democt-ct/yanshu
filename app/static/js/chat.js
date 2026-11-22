@@ -24,6 +24,38 @@ document.addEventListener('DOMContentLoaded', function () {
     const stageText = document.getElementById('stage-text');
     const attachBtn = document.getElementById('attach-btn');
     const fileInput = document.getElementById('file-input');
+    // 权限开关（2026-11-22）：变更前确认（默认，改你东西的动作先弹确认条）/ 全部权限；
+    // 选择存本地，随每次提问以 confirm_gate 参数带给后端。快速问答/工作模式通用显示。
+    const confirmGateBtn = document.getElementById('confirm-gate-btn');
+    const confirmGateIcon = document.getElementById('confirm-gate-icon');
+    const confirmGateLabel = document.getElementById('confirm-gate-label');
+    var confirmGateOn = (localStorage.getItem('chatConfirmGate') || '1') !== '0';
+
+    function syncConfirmGateUI() {
+        if (!confirmGateBtn) return;
+        if (confirmGateOn) {
+            confirmGateLabel.textContent = '变更前确认';
+            confirmGateIcon.className = 'bi bi-shield-check';
+            confirmGateBtn.title = '当前：改你东西的动作先经你确认。点击切换为全部权限（不再询问）';
+            confirmGateBtn.classList.remove('all-perms');
+        } else {
+            confirmGateLabel.textContent = '全部权限';
+            confirmGateIcon.className = 'bi bi-unlock';
+            confirmGateBtn.title = '当前：全部权限，动作直接执行不询问。点击切回变更前确认';
+            confirmGateBtn.classList.add('all-perms');
+        }
+    }
+    if (confirmGateBtn) {
+        confirmGateBtn.addEventListener('click', function () {
+            confirmGateOn = !confirmGateOn;
+            try { localStorage.setItem('chatConfirmGate', confirmGateOn ? '1' : '0'); } catch (e) { /* 私密模式忽略 */ }
+            syncConfirmGateUI();
+            showToast(confirmGateOn
+                ? '已切换：变更前确认（入库/归类/跑代码先问你）'
+                : '已切换：全部权限（动作直接执行，不再询问）', 'info');
+        });
+        syncConfirmGateUI();
+    }
     const uploadProgress = document.getElementById('upload-progress');
     const uploadProgressText = document.getElementById('upload-progress-text');
     const modeCapsule = document.getElementById('mode-capsule');
@@ -1582,6 +1614,10 @@ document.addEventListener('DOMContentLoaded', function () {
     function renderTraceStep(info) {
         // 智能体模式：走时间线（工具卡按发生顺序插在叙述之间）
         if ((info.phase || '') === 'agent') {
+            // 工作流桥接（F3）：记住本轮 run id，停止键联动取消后台运行
+            if (info.meta && info.meta.workflow_run_id) {
+                window.activeFlowRunId = String(info.meta.workflow_run_id);
+            }
             tlRenderToolCard(info);
             return;
         }
@@ -2011,7 +2047,7 @@ document.addEventListener('DOMContentLoaded', function () {
     slashMenu.className = 'slash-menu';
     slashMenu.hidden = true;
     document.body.appendChild(slashMenu);
-    var slashState = { open: false, items: [], active: 0, catalog: null, workflows: null };
+    var slashState = { open: false, items: [], active: 0, catalog: null, workflows: null, flows: null };
 
     function slashBuildItems(filter) {
         var items = MODE_PRESET_LIST.map(function (p) {
@@ -2025,6 +2061,17 @@ document.addEventListener('DOMContentLoaded', function () {
                 value: w.name,
             });
         });
+        // DAG 流程（F3 桥接）：工作模式里可选工作流/多智能体，选中插入 /命令
+        if (chatMode === 'agent') {
+            (slashState.flows || []).forEach(function (f) {
+                items.push({
+                    type: 'flow',
+                    name: f.name,
+                    label: f.title || f.label || '流程',
+                    value: f.name,
+                });
+            });
+        }
         (slashState.catalog || []).forEach(function (c) {
             items.push({
                 type: 'skill',
@@ -2045,8 +2092,9 @@ document.addEventListener('DOMContentLoaded', function () {
             fetch('/chat/skills').then(function (r) { return r.json(); }).then(function (data) {
                 slashState.catalog = data.skills || [];
                 slashState.workflows = data.workflows || [];
+                slashState.flows = data.flows || [];
                 if (slashState.open) slashRender(filter);
-            }).catch(function () { slashState.catalog = []; slashState.workflows = []; });
+            }).catch(function () { slashState.catalog = []; slashState.workflows = []; slashState.flows = []; });
         }
         slashState.open = true;
         slashRender(filter);
@@ -2066,7 +2114,7 @@ document.addEventListener('DOMContentLoaded', function () {
             var item = document.createElement('div');
             item.className = 'slash-item' + (i === slashState.active ? ' active' : '');
             var icon = document.createElement('i');
-            icon.className = it.type === 'cmd' ? 'bi bi-shuffle' : (it.type === 'workflow' ? 'bi bi-diagram-3' : 'bi bi-lightbulb');
+            icon.className = it.type === 'cmd' ? 'bi bi-shuffle' : (it.type === 'workflow' ? 'bi bi-diagram-3' : (it.type === 'flow' ? 'bi bi-diagram-2' : 'bi bi-lightbulb'));
             item.appendChild(icon);
             var txt = document.createElement('span');
             txt.className = 'slash-item-label';
@@ -2329,6 +2377,50 @@ document.addEventListener('DOMContentLoaded', function () {
         if (text && text.length <= 80) first.classList.add('answer-lead');
     }
 
+    // 上下文用量徽章（2026-11-16）：[RUN] 里带 context_note 时展示；
+    // 问答=历史估算（含是否已压缩），Agent=本轮累计 token/轮数。
+    // 2026-11-22 抽成函数：[RUN] 帧一到就更新（此前等 [DONE]，停止/异常轮徽章会缺）
+    function updateCtxBadge(run) {
+        var ctxBadgeEl = document.getElementById('ctx-badge');
+        var ctxRowEl = document.getElementById('chat-ctx-row');
+        var ctxDetailEl = document.getElementById('ctx-detail');
+        if (!ctxBadgeEl || !ctxRowEl || !run || !run.context_note) return;
+        ctxBadgeEl.textContent = run.context_note;
+        ctxRowEl.hidden = false;
+        if (!ctxDetailEl) return;
+        var ctxLines = [];
+        if (run.context_tokens) {
+            ctxLines.push('上下文估算：≈' + Math.round(run.context_tokens) + ' token');
+        }
+        if (run.system_prompt_tokens) {
+            ctxLines.push('系统提示：≈' + Math.round(run.system_prompt_tokens) + ' token');
+        }
+        if (run.tool_schema_tokens) {
+            ctxLines.push('工具定义：≈' + Math.round(run.tool_schema_tokens) + ' token（随请求另发）');
+        }
+        if (run.history_tokens) {
+            ctxLines.push('历史与检索：≈' + Math.round(run.history_tokens) + ' token');
+        }
+        if (run.rounds) ctxLines.push('工具轮数：' + run.rounds);
+        if (run.prompt_tokens || run.completion_tokens) {
+            ctxLines.push('本轮用量：输入 ' + (run.prompt_tokens || 0)
+                + ' / 输出 ' + (run.completion_tokens || 0));
+        }
+        var ctxHits = [];
+        if (run.chunks_count) ctxHits.push('分块 ' + run.chunks_count);
+        if (run.wiki_count) ctxHits.push('卡片 ' + run.wiki_count);
+        if (run.web_papers_count) ctxHits.push('论文 ' + run.web_papers_count);
+        if (ctxHits.length) ctxLines.push('命中：' + ctxHits.join(' · '));
+        if (run.total_ms) {
+            ctxLines.push('耗时：' + (run.total_ms / 1000).toFixed(1) + 's');
+        }
+        ctxDetailEl.innerHTML = ctxLines.map(function (line) {
+            return '<div>' + escapeHtml(line) + '</div>';
+        }).join('');
+        ctxDetailEl.hidden = true;
+        ctxBadgeEl.setAttribute('aria-expanded', 'false');
+    }
+
     function renderHistory() {
         messages.querySelectorAll('.chat-message').forEach(function (msg) {
             if (msg.dataset.rendered === 'true') return;
@@ -2440,11 +2532,38 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         updateWelcomeState();
 
-        // 历史会话加载后，把最后一条 AI 回答的引用同步到右侧资料栏
+        // 历史引用联动右栏（2026-11-21）：引用块挂了 data-citations（完整 JSON 含
+        // document_id）——点击任意一轮的"参考来源"，右栏切换显示那一轮并可点开阅读；
+        // 页面加载默认显示最后一轮的来源。旧消息没有 data 属性时退回 DOM 反解析。
         var assistantMsgs = messages.querySelectorAll('.chat-message.assistant-msg');
+        messages.querySelectorAll('.citation-block[data-citations]').forEach(function (block) {
+            if (block.dataset.citationsReady === 'true') return;
+            block.dataset.citationsReady = 'true';
+            var summary = block.querySelector('.src-label');
+            if (summary) {
+                summary.classList.add('src-label-link');
+                summary.title = '点击在右侧查看该轮来源';
+                summary.addEventListener('click', function () {
+                    var parsed = null;
+                    try {
+                        parsed = JSON.parse(block.getAttribute('data-citations'));
+                    } catch (e) { /* 旧数据损坏时退回反解析 */ }
+                    renderRightbar(parsed && parsed.length ? parsed : parseCitationsFromMsg(block.closest('.chat-message')));
+                });
+            }
+        });
         if (assistantMsgs.length > 0) {
             var lastAssistant = assistantMsgs[assistantMsgs.length - 1];
-            renderRightbar(parseCitationsFromMsg(lastAssistant));
+            var lastBlock = lastAssistant.querySelector('.citation-block[data-citations]');
+            var lastCitations = null;
+            if (lastBlock) {
+                try { lastCitations = JSON.parse(lastBlock.getAttribute('data-citations')); } catch (e) { lastCitations = null; }
+            }
+            renderRightbar(
+                lastCitations && lastCitations.length
+                    ? lastCitations
+                    : parseCitationsFromMsg(lastAssistant)
+            );
         }
     }
 
@@ -2985,6 +3104,12 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!agentTimeline || !agentTimeline.currentThinking) {
                 tlShowThinking('思考中');
             }
+            return;
+        }
+        if (stepKey.indexOf('prose:') === 0) {
+            // 过程叙述（2026-11-21 修复重复渲染）：[PROSE] 帧已进时间线文本块，
+            // 这条 trace 帧只为历史落库保留（meta.trace → 刷新后 .tl-prose），
+            // 实时路径不能再渲染一遍灰字，否则同一句话出两次。
             return;
         }
         if (stepKey.indexOf('tool:') !== 0 && !isAsk && !isConfirm) {
@@ -3623,6 +3748,11 @@ document.addEventListener('DOMContentLoaded', function () {
             if (activeRequestId && activeConversationId) {
                 sendBtn.disabled = true;
                 setStageStatus('正在停止生成...', true);
+                if (window.activeFlowRunId) {
+                    // 工作流轮次（F3）：停止键同时取消后台 run，别让它白烧预算
+                    fetch('/workflows/runs/' + window.activeFlowRunId + '/cancel', { method: 'POST' })
+                        .catch(function () { /* 运行详情页可手动取消 */ });
+                }
                 fetch('/chat/conversations/' + activeConversationId + '/stop?request_id=' + encodeURIComponent(activeRequestId), {
                     method: 'POST'
                 }).then(function (resp) {
@@ -3865,48 +3995,10 @@ document.addEventListener('DOMContentLoaded', function () {
             setStageStatus('准备就绪', false);
             // 上下文用量徽章（2026-11-16）：[RUN] 里带 context_note 时展示；
             // 问答=历史估算（含是否已压缩），Agent=本轮累计 token/轮数
-            var ctxBadgeEl = document.getElementById('ctx-badge');
-            var ctxRowEl = document.getElementById('chat-ctx-row');
-            var ctxDetailEl = document.getElementById('ctx-detail');
-            if (ctxBadgeEl && ctxRowEl && pendingRun && pendingRun.context_note) {
-                ctxBadgeEl.textContent = pendingRun.context_note;
-                ctxRowEl.hidden = false;
-                if (ctxDetailEl) {
-                    var ctxLines = [];
-                    if (pendingRun.context_tokens) {
-                        ctxLines.push('上下文估算：≈' + Math.round(pendingRun.context_tokens) + ' token');
-                    }
-                    if (pendingRun.system_prompt_tokens) {
-                        ctxLines.push('系统提示：≈' + Math.round(pendingRun.system_prompt_tokens) + ' token');
-                    }
-                    if (pendingRun.tool_schema_tokens) {
-                        ctxLines.push('工具定义：≈' + Math.round(pendingRun.tool_schema_tokens) + ' token（随请求另发）');
-                    }
-                    if (pendingRun.history_tokens) {
-                        ctxLines.push('历史与检索：≈' + Math.round(pendingRun.history_tokens) + ' token');
-                    }
-                    if (pendingRun.rounds) ctxLines.push('工具轮数：' + pendingRun.rounds);
-                    if (pendingRun.prompt_tokens || pendingRun.completion_tokens) {
-                        ctxLines.push('本轮用量：输入 ' + (pendingRun.prompt_tokens || 0)
-                            + ' / 输出 ' + (pendingRun.completion_tokens || 0));
-                    }
-                    var ctxHits = [];
-                    if (pendingRun.chunks_count) ctxHits.push('分块 ' + pendingRun.chunks_count);
-                    if (pendingRun.wiki_count) ctxHits.push('卡片 ' + pendingRun.wiki_count);
-                    if (pendingRun.web_papers_count) ctxHits.push('论文 ' + pendingRun.web_papers_count);
-                    if (ctxHits.length) ctxLines.push('命中：' + ctxHits.join(' · '));
-                    if (pendingRun.total_ms) {
-                        ctxLines.push('耗时：' + (pendingRun.total_ms / 1000).toFixed(1) + 's');
-                    }
-                    ctxDetailEl.innerHTML = ctxLines.map(function (line) {
-                        return '<div>' + escapeHtml(line) + '</div>';
-                    }).join('');
-                    ctxDetailEl.hidden = true;
-                    ctxBadgeEl.setAttribute('aria-expanded', 'false');
-                }
-            }
+            updateCtxBadge(pendingRun);
             window.activeEventSource = null;
             window.activeRequestId = null;
+            window.activeFlowRunId = null;
             window.stopRequested = false;
             window.preSSEActive = false;
             tlStopTickerIfIdle();
@@ -4049,6 +4141,8 @@ document.addEventListener('DOMContentLoaded', function () {
                         console.error('解析运行指标失败:', e);
                         pendingRun = null;
                     }
+                    // 指标一到就刷徽章（2026-11-22）：此前等 [DONE]，停止/异常轮徽章缺失
+                    updateCtxBadge(pendingRun);
                     return;
                 }
                 if (event.data.startsWith('[STEPS]')) {
@@ -4248,7 +4342,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     retryTimeoutId = setTimeout(function () {
                         retryTimeoutId = null;
                         var retryRequestId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-                        var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true' + '&mode=' + chatMode + '&trace=1' + skillParam;
+                        var retryUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(retryRequestId) + '&skip_user_message=true' + '&mode=' + chatMode + '&trace=1' + '&confirm_gate=' + (confirmGateOn ? '1' : '0') + skillParam;
                         retryUrl = appendDocumentIdParams(retryUrl);
                         createEventSource(retryUrl, retryRequestId);
                     }, Math.min(2000 * retryCount, 6000));
@@ -4278,7 +4372,7 @@ document.addEventListener('DOMContentLoaded', function () {
         // 重新生成：后端先把上一条回答标记废弃，再生成新答案
         var regenerateParam = window.regenerateOnce ? '&regenerate=1' : '';
         window.regenerateOnce = false;
-        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1' + skillParam + skipParam + regenerateParam;
+        var initialUrl = '/chat/conversations/' + conversationId + '/stream?query=' + encodeURIComponent(query) + '&include_web=' + includeWeb + '&request_id=' + encodeURIComponent(requestId) + '&mode=' + chatMode + '&trace=1' + '&confirm_gate=' + (confirmGateOn ? '1' : '0') + skillParam + skipParam + regenerateParam;
         // 若问答区绑定了临时文档，附上 document_ids 参数，让后端精准检索这篇文献
         initialUrl = appendDocumentIdParams(initialUrl);
 
@@ -4400,7 +4494,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function showAttachedBadge(fileName, docStatus) {
         if (!attachedDocBadge) return;
-        if (attachedDocName) attachedDocName.textContent = fileName;
+        // 多附件时显示计数（document_ids 数组天然支持多篇，逐个拼 URL 参数）
+        var ids = window.attachedDocumentIds || [];
+        var label = ids.length > 1
+            ? (ids.length + ' 篇附件（' + fileName + ' 等）')
+            : fileName;
+        if (attachedDocName) attachedDocName.textContent = label;
         updateAttachedStatus(docStatus);
         attachedDocBadge.style.display = 'flex';
     }
@@ -4480,76 +4579,119 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    // 桌面拖拽 + 多文件上传（2026-11-21）：点 📎 与拖进输入区走同一条上传管线
+    async function uploadChatFiles(fileList) {
+        var files = Array.prototype.slice.call(fileList || []);
+        if (!files.length) return;
+        var MAX_MB = 50;
+        files = files.filter(function (file) {
+            if (file.size > MAX_MB * 1024 * 1024) {
+                showToast(file.name + ' 超过 ' + MAX_MB + 'MB 限制，已跳过', 'error');
+                return false;
+            }
+            return true;
+        });
+        if (!files.length) return;
+
+        // 确保有会话（上传前需要 conversation_id）
+        var convId;
+        try {
+            convId = await ensureConversation(files[0].name);
+        } catch (_) {
+            return; // ensureConversation 内部已 showToast
+        }
+
+        attachBtn.disabled = true;
+        if (uploadProgress) uploadProgress.classList.add('visible');
+
+        for (var i = 0; i < files.length; i++) {
+            var file = files[i];
+            if (uploadProgressText) {
+                uploadProgressText.textContent = '正在上传 ' + file.name
+                    + (files.length > 1 ? '（' + (i + 1) + '/' + files.length + '）' : '') + '…';
+            }
+            var formData = new FormData();
+            formData.append('file', file);
+            try {
+                var resp = await fetch('/chat/conversations/' + convId + '/upload', {
+                    method: 'POST',
+                    body: formData,
+                });
+                if (!resp.ok) {
+                    var errText = '';
+                    try { var errJson = await resp.json(); errText = errJson.detail || ''; } catch (_) {}
+                    showToast('「' + file.name + '」上传失败：' + (errText || resp.status), 'error');
+                    continue;
+                }
+                var data = await resp.json();
+                window.attachedDocumentIds = window.attachedDocumentIds || [];
+                if (window.attachedDocumentIds.indexOf(data.document_id) < 0) {
+                    window.attachedDocumentIds.push(data.document_id);
+                }
+                window.attachedDocumentId = data.document_id;
+                window.attachedDocumentName = data.file_name;
+                showAttachedBadge(data.file_name, data.status);
+                if (data.status !== 'completed' && data.status !== 'failed') {
+                    startPollDocStatus(data.document_id);
+                }
+                showToast('「' + data.file_name + '」上传成功，可以提问了', 'success');
+            } catch (err) {
+                showToast('「' + file.name + '」上传失败：' + err.message, 'error');
+            }
+        }
+
+        // 上传后恢复发送按钮（ensureConversation 内部曾将其禁用）
+        attachBtn.disabled = false;
+        if (uploadProgress) uploadProgress.classList.remove('visible');
+        sendBtn.disabled = false;
+        sendBtn.textContent = '↑';
+        sendBtn.title = '发送';
+        sendBtn.setAttribute('aria-label', '发送');
+        sendBtn.classList.remove('chat-stop-btn');
+    }
+
     if (attachBtn && fileInput) {
         attachBtn.addEventListener('click', function () {
             fileInput.click();
         });
 
-        fileInput.addEventListener('change', async function () {
+        fileInput.addEventListener('change', function () {
             if (!this.files || !this.files.length) return;
-            var file = this.files[0];
+            var files = this.files;
             this.value = ''; // 重置，允许重复选同一文件
+            uploadChatFiles(files);
+        });
+    }
 
-            var MAX_MB = 50;
-            if (file.size > MAX_MB * 1024 * 1024) {
-                showToast('文件大小超过 ' + MAX_MB + 'MB 限制', 'error');
-                return;
-            }
-
-            // 确保有会话（上传前需要 conversation_id）
-            var convId;
-            try {
-                convId = await ensureConversation(file.name);
-            } catch (_) {
-                return; // ensureConversation 内部已 showToast
-            }
-
-            // 显示上传进度
-            attachBtn.disabled = true;
-            if (uploadProgress) uploadProgress.classList.add('visible');
-            if (uploadProgressText) uploadProgressText.textContent = '正在上传 ' + file.name + '…';
-
-            var formData = new FormData();
-            formData.append('file', file);
-
-            try {
-                // 上传到会话专属端点，返回 JSON {document_id, file_name, status}
-                var resp = await fetch('/chat/conversations/' + convId + '/upload', {
-                    method: 'POST',
-                    body: formData,
-                });
-
-                if (resp.ok) {
-                    var data = await resp.json();
-                    window.attachedDocumentIds = window.attachedDocumentIds || [];
-                    if (window.attachedDocumentIds.indexOf(data.document_id) < 0) {
-                        window.attachedDocumentIds.push(data.document_id);
-                    }
-                    window.attachedDocumentId = data.document_id;
-                    window.attachedDocumentName = data.file_name;
-                    showAttachedBadge(data.file_name, data.status);
-                    // 上传成功后重置发送按钮（ensureConversation 内部将其禁用，需手动恢复）
-                    sendBtn.disabled = false;
-                    sendBtn.textContent = '↑';
-                    sendBtn.title = '发送';
-                    sendBtn.setAttribute('aria-label', '发送');
-                    sendBtn.classList.remove('chat-stop-btn');
-                    // 若后端已返回 completed 无需轮询；若仍是 pending 则轮询
-                    if (data.status !== 'completed' && data.status !== 'failed') {
-                        startPollDocStatus(data.document_id);
-                    }
-                    showToast('「' + data.file_name + '」上传成功，可以提问了', 'success');
-                } else {
-                    var errText = '';
-                    try { var errJson = await resp.json(); errText = errJson.detail || ''; } catch (_) {}
-                    showToast('上传失败：' + (errText || resp.status), 'error');
-                }
-            } catch (err) {
-                showToast('上传失败：' + err.message, 'error');
-            } finally {
-                attachBtn.disabled = false;
-                if (uploadProgress) uploadProgress.classList.remove('visible');
+    // 拖拽：文件拖进输入区即上传（drop 事件从 dataTransfer 拿 File 列表）
+    var chatInputArea = document.querySelector('.chat-input-area');
+    if (chatInputArea) {
+        ['dragenter', 'dragover'].forEach(function (evt) {
+            chatInputArea.addEventListener(evt, function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                chatInputArea.classList.add('drag-over');
+            });
+        });
+        chatInputArea.addEventListener('dragleave', function (e) {
+            // 只在真正离开输入区（进入子元素不算）时取消高亮
+            if (e.relatedTarget && chatInputArea.contains(e.relatedTarget)) return;
+            chatInputArea.classList.remove('drag-over');
+        });
+        chatInputArea.addEventListener('drop', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            chatInputArea.classList.remove('drag-over');
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+                uploadChatFiles(e.dataTransfer.files);
             }
         });
     }
+    // 兜底：拖到输入区以外的地方松手时，别让浏览器直接打开文件
+    ['dragover', 'drop'].forEach(function (evt) {
+        window.addEventListener(evt, function (e) {
+            if (e.target && e.target.closest && e.target.closest('.chat-input-area')) return;
+            e.preventDefault();
+        });
+    });
 });

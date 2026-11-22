@@ -35,21 +35,7 @@
             {{ app_name }}
         </a>
 
-        <!-- 全局搜索框（桌面端显示） -->
-        {% if user is defined and user %}
-        <div class="d-none d-md-flex mx-auto" style="max-width: 400px; width: 100%;">
-            <form action="/search" method="get" class="w-100">
-                <div class="input-group input-group-sm">
-                    <span class="input-group-text bg-white border-end-0" style="border-radius: 2rem 0 0 2rem; background: #fff; border-color: #e8ddd0;">
-                        <i class="bi bi-search text-muted"></i>
-                    </span>
-                    <input type="text" name="q" class="form-control border-start-0" placeholder="搜索论文... (Ctrl+K)"
-                           style="border-radius: 0 2rem 2rem 0; font-size: 0.875rem; border-color: #e8ddd0;"
-                           value="{{ request.query_params.get('q', '') }}">
-                </div>
-            </form>
-        </div>
-        {% endif %}
+        <!-- 全局搜索框已按用户要求移除（2026-11-21）：文献检索走侧边栏「学术搜索」页 -->
 
         <div class="nav-user">
             {% if user is defined and user %}
@@ -83,9 +69,9 @@
         <!-- 智能问答 -->
         <div class="sidebar-section">
             <div class="sidebar-section-title">智能问答</div>
-            <a href="/chat" class="sidebar-link {% if request.url.path.startswith('/chat') %}active{% endif %}" data-title="AI 智能问答">
+            <a href="/chat" class="sidebar-link {% if request.url.path.startswith('/chat') %}active{% endif %}" data-title="研枢问答">
                 <span class="sidebar-icon"><i class="bi bi-chat-dots"></i></span>
-                <span class="sidebar-text">AI 智能问答</span>
+                <span class="sidebar-text">研枢问答</span>
             </a>
 
             <a href="/search" class="sidebar-link {% if request.url.path.startswith('/search') %}active{% endif %}" data-title="学术搜索">
@@ -99,14 +85,6 @@
             <a href="/library" class="sidebar-link {% if request.url.path.startswith('/library') %}active{% endif %}" data-title="文献库洞察">
                 <span class="sidebar-icon"><i class="bi bi-lightbulb"></i></span>
                 <span class="sidebar-text">文献库洞察</span>
-            </a>
-            <a href="/workflows" class="sidebar-link {% if request.url.path.startswith('/workflows') %}active{% endif %}" data-title="工作流">
-                <span class="sidebar-icon"><i class="bi bi-diagram-3"></i></span>
-                <span class="sidebar-text">工作流</span>
-            </a>
-            <a href="/agents" class="sidebar-link {% if request.url.path.startswith('/agents') %}active{% endif %}" data-title="多智能体">
-                <span class="sidebar-icon"><i class="bi bi-people"></i></span>
-                <span class="sidebar-text">多智能体</span>
             </a>
             <a href="/knowledge-graph" class="sidebar-link {% if request.url.path.startswith('/knowledge-graph') %}active{% endif %}" data-title="知识图谱">
                 <span class="sidebar-icon"><i class="bi bi-share"></i></span>
@@ -201,7 +179,7 @@
 
     <!-- Bootstrap 5 JS -->
     <script src="/static/vendor/bootstrap/bootstrap.bundle.min.js"></script>
-    <script src="/static/js/app.js?v=8"></script>
+    <script src="/static/js/app.js?v=9"></script>
     {% block extra_js %}{% endblock %}
 </body>
 </html>

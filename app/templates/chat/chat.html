@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}AI 智能问答 - {{ app_name }}{% endblock %}
+{% block title %}研枢问答 - {{ app_name }}{% endblock %}
 
 {% block extra_head %}
 <link rel="stylesheet" href="/static/vendor/highlight.js/github.min.css">
@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=70">
+    <link rel="stylesheet" href="/static/css/chat.css?v=72">
 
 {% endblock %}
 
@@ -114,8 +114,13 @@
                     <div class="chat-confirm-actions" id="chat-confirm-actions"></div>
                 </div>
                 <input type="file" id="file-input" accept=".pdf,.docx,.txt" style="display:none">
-                <!-- 输入框上方唯一一行：模式胶囊在左、附加文档按钮在右 -->
+                <!-- 输入框上方唯一一行：权限开关 + 模式胶囊在左、附加文档按钮在右 -->
                 <div class="chat-input-toolbar">
+                    <button type="button" class="confirm-gate-btn" id="confirm-gate-btn"
+                            title="切换：AI 改你东西的动作（代码/命令/入库/归类）是否先经你确认">
+                        <i class="bi bi-shield-check" id="confirm-gate-icon"></i>
+                        <span id="confirm-gate-label">变更前确认</span>
+                    </button>
                     <div class="mode-capsule" id="mode-capsule">
                         <button type="button" class="mode-capsule-btn" id="mode-capsule-btn"
                                 aria-haspopup="menu" aria-expanded="false"
@@ -164,9 +169,9 @@
                 <div class="chat-upload-progress" id="upload-progress">
                     <i class="bi bi-arrow-repeat spin-icon"></i> <span id="upload-progress-text">正在上传...</span>
                 </div>
-                <div class="chat-stage-status" id="chat-stage-status">
-                    <span class="stage-dot"></span><span class="stage-text" id="stage-text">准备就绪</span>
-                </div>
+                <!-- 阶段状态条已按用户要求移除（2026-11-21）：执行步骤只在时间线里看，
+                     输入框下方只保留上下文容量徽章；JS 的 setStageStatus 调用点保留
+                     （元素缺失时自动空操作，随时可恢复） -->
                 {% if last_run %}
                 <div class="chat-ctx-row" id="chat-ctx-row">
                     <button type="button" class="ctx-badge" id="ctx-badge"
@@ -273,5 +278,5 @@
 
 {% block extra_js %}
 <script>window.__MODE_PRESETS = {{ mode_presets | tojson }};</script>
-<script src="/static/js/chat.js?v=137"></script>
+<script src="/static/js/chat.js?v=141"></script>
 {% endblock %}

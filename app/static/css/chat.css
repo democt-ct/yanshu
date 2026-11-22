@@ -913,6 +913,12 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
     border-top: 1px solid var(--chat-border);
     flex-shrink: 0;
 }
+/* 桌面文件拖进输入区（2026-11-21）：悬停高亮提示可松手 */
+.chat-theme .chat-input-area.drag-over {
+    outline: 2px dashed var(--chat-accent, #7c5cd6);
+    outline-offset: -4px;
+    background: rgba(124, 92, 214, 0.06);
+}
 .chat-theme .chat-input-box {
     display: flex;
     align-items: flex-end;
@@ -1198,6 +1204,14 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
     letter-spacing: 0.5px;
     margin-bottom: 0.3rem;
 }
+/* 历史引用联动右栏（2026-11-21）：带 data-citations 的来源块标签可点击 */
+.chat-theme .src-label.src-label-link {
+    cursor: pointer;
+}
+.chat-theme .src-label.src-label-link:hover {
+    color: var(--chat-accent, #7c5cd6);
+    text-decoration: underline;
+}
 .chat-theme .citation-list { list-style: none; margin: 0; padding: 0; }
 .chat-theme .citation-list li.src-item {
     display: flex;
@@ -1319,6 +1333,30 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
     margin: 0 auto 0.45rem;
 }
 .chat-theme .mode-capsule { position: relative; }
+/* 权限开关（2026-11-22）：变更前确认/全部权限两档；样式随模式胶囊，全部权限态用警示色 */
+.chat-theme .confirm-gate-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    border: 1px solid var(--chat-border);
+    border-radius: 999px;
+    padding: 0.28rem 0.7rem;
+    font-size: 0.75rem;
+    color: var(--chat-text-secondary);
+    background: transparent;
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s;
+}
+.chat-theme .confirm-gate-btn:hover {
+    color: var(--chat-text-primary);
+    border-color: var(--chat-text-secondary);
+}
+.chat-theme .confirm-gate-btn.all-perms {
+    color: #b5651d;
+    border-color: #b5651d;
+}
+.chat-theme .chat-input-toolbar { gap: 0.4rem; }
+
 .chat-theme .mode-capsule-btn {
     display: inline-flex;
     align-items: center;

@@ -99,7 +99,10 @@
             </details>
             {% endif %}
             {% if message.role == 'assistant' and message.citations %}
-            <div class="citation-block msg-sources">
+            {# data-citations 携完整 JSON（含 document_id）：历史右栏联动与"点击阅读"靠它（对照 data-artifacts）。
+               属性必须单引号包裹：tojson 会把字符串内的单引号转义成 \u0027，双引号原样保留——
+               双引号包裹会被 JSON 内的引号截断（实测浏览器属性值只剩 "[{"）。 #}
+            <div class="citation-block msg-sources" data-citations='{{ message.citations | tojson }}'>
                 <span class="src-label">参考来源</span>
                 <ul class="citation-list src-list">
                     {% for citation in message.citations %}

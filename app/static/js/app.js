@@ -68,17 +68,6 @@ document.addEventListener("DOMContentLoaded", function () {
             if (sidebarToggle) sidebarToggle.click();
         }
 
-        // Ctrl+K 或 Cmd+K 聚焦搜索
-        if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-            e.preventDefault();
-            const searchInput = document.querySelector('input[name="q"]');
-            if (searchInput) {
-                searchInput.focus();
-            } else {
-                window.location.href = '/search';
-            }
-        }
-
         // ? 显示快捷键帮助
         if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
             const activeElement = document.activeElement;
@@ -232,10 +221,6 @@ function createShortcutsPanel() {
             <div class="shortcut-item">
                 <span>切换侧边栏</span>
                 <kbd>Ctrl</kbd> + <kbd>B</kbd>
-            </div>
-            <div class="shortcut-item">
-                <span>聚焦搜索</span>
-                <kbd>Ctrl</kbd> + <kbd>K</kbd>
             </div>
             <div class="shortcut-item">
                 <span>显示快捷键帮助</span>
