@@ -2320,8 +2320,11 @@ def test_persist_aborted_agent_turn_archives_progress(monkeypatch):
         persisted["meta"] = kwargs.get("meta") or {}
         return SimpleNamespace(id=uuid4())
 
-    monkeypatch.setattr(chat_router, "AsyncSessionLocal", _FakeSession)
-    monkeypatch.setattr(chat_router, "add_message", fake_add_message)
+    # 拆分批 1：_persist_aborted_agent_turn 已迁 chat_builders，patch 目标跟过去
+    from app.services import chat_builders
+
+    monkeypatch.setattr(chat_builders, "AsyncSessionLocal", _FakeSession)
+    monkeypatch.setattr(chat_builders, "add_message", fake_add_message)
 
     def _run():
         return asyncio.run(
@@ -2403,8 +2406,11 @@ def test_persist_aborted_agent_turn_without_results_skips_summary(monkeypatch):
         persisted["meta"] = kwargs.get("meta") or {}
         return SimpleNamespace(id=uuid4())
 
-    monkeypatch.setattr(chat_router, "AsyncSessionLocal", _FakeSession)
-    monkeypatch.setattr(chat_router, "add_message", fake_add_message)
+    # 拆分批 1：_persist_aborted_agent_turn 已迁 chat_builders，patch 目标跟过去
+    from app.services import chat_builders
+
+    monkeypatch.setattr(chat_builders, "AsyncSessionLocal", _FakeSession)
+    monkeypatch.setattr(chat_builders, "add_message", fake_add_message)
 
     def _run():
         return asyncio.run(
