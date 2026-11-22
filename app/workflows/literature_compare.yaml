@@ -6,6 +6,7 @@
 key: literature_compare
 name: 文献对比
 description: 规划对比维度 → 定位库内文献 → 逐篇精读抽证据 → 人工确认 → 输出带来源的对比表
+command: 文献对比
 triggers:
   - 文献对比
   - 对比这几篇
@@ -66,6 +67,7 @@ nodes:
   - id: write
     type: llm
     label: 生成对比表
+    final: true
     depends_on: [approve]
     timeout_s: 120
     prompt: |

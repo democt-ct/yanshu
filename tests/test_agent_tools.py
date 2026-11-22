@@ -754,6 +754,12 @@ async def test_save_to_library_creates_doc_and_chunk(monkeypatch):
     def fake_session():
         return FakeDB()
 
+    async def _fake_embed(texts):
+        return [[0.5] * 1024 for _ in texts]
+
+    monkeypatch.setattr(
+        "app.services.embedding_service.embed_texts", _fake_embed
+    )
     monkeypatch.setattr(agent_tools, "AsyncSessionLocal", fake_session)
 
     outcome = await agent_tools.execute_tool(
@@ -770,6 +776,8 @@ async def test_save_to_library_creates_doc_and_chunk(monkeypatch):
     assert docs[0].doi == "10.1/new"
     assert len(chunks) == 1
     assert "新论文X" in chunks[0].content and "摘要内容" in chunks[0].content
+    # 向量必须带上（非空约束 + 向量检索可命中；2026-11-21 修复前恒为 NULL 必炸）
+    assert chunks[0].embedding == [0.5] * 1024
 
     # 去重：同 DOI 已存在 → saved=False
     class ExistsScalars:
@@ -965,3 +973,209 @@ def test_agent_artifacts_collects_shell_outputs():
     )
     assert len(collected) == 1
     assert collected[0]["filename"] == "files.txt"
+
+
+def test_summarize_item_chunk_includes_similarity_score():
+    """向量通道 chunk 挂了 similarity → 序列化带 score；关键词通道没有 → 无 score 键。"""
+
+    class DocumentChunk:
+        def __init__(self, similarity=None):
+            self.document_id = "doc-1"
+            self.chunk_index = 0
+            self.content = "正文"
+            self.chunk_metadata = {"doc_title": "论文A"}
+            if similarity is not None:
+                self.similarity = similarity
+
+    with_score = summarize_item(DocumentChunk(similarity=0.6234))
+    assert with_score["score"] == 0.623
+    assert with_score["doc_title"] == "论文A"
+
+    without_score = summarize_item(DocumentChunk())
+    assert "score" not in without_score
+
+
+def test_chat_agent_prompt_has_self_frame_and_retrieval_discipline():
+    """守护测试：系统提示词必须带自我框架与类级检索纪律（防误删回归到误检索）。"""
+    from app.services.agent_tools import CHAT_AGENT_SYSTEM_PROMPT
+
+    prompt = CHAT_AGENT_SYSTEM_PROMPT
+    assert "你运行在实验室知识管理系统内" in prompt
+    assert "关于本系统自身功能的问题" in prompt and "不要为此检索文献库" in prompt
+    assert "检索纪律" in prompt
+    assert "不要检索本地库" in prompt
+    assert "直接回答，不调用检索工具" in prompt
+    assert "宁可搜一次确认" in prompt
+    # 技能纪律（2026-11-22）：点名未安装技能时先上网找方法论，不许静默换内置
+    assert "点名某个具体技能名" in prompt
+    assert "不要静默改用内置技能" in prompt
+
+
+@pytest.mark.asyncio
+async def test_save_to_library_embedding_failure_no_half_record(monkeypatch):
+    """嵌入失败：如实报嵌入错误、不写任何 Document/Chunk。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services import agent_tools
+
+    added = []
+
+    class FakeScalars:
+        def first(self):
+            return None
+
+    class FakeResult:
+        def scalars(self):
+            return FakeScalars()
+
+    class FakeDB:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def execute(self, stmt):
+            return FakeResult()
+
+        def add(self, obj):
+            added.append(obj)
+
+        async def flush(self):
+            pass
+
+        async def commit(self):
+            pass
+
+    async def _broken_embed(texts):
+        raise RuntimeError("ollama down")
+
+    monkeypatch.setattr(
+        "app.services.embedding_service.embed_texts", _broken_embed
+    )
+    monkeypatch.setattr(agent_tools, "AsyncSessionLocal", lambda: FakeDB())
+
+    outcome = await agent_tools.execute_tool(
+        "save_to_library",
+        {"title": "嵌入失败论文", "abstract": "摘要"},
+        SimpleNamespace(user_id=uuid4()),
+    )
+    # execute_tool 包装语义：工具执行成功 → outcome.ok=True，业务失败在 result 里
+    assert outcome["ok"] is True
+    assert outcome["result"]["ok"] is False
+    assert "嵌入服务" in outcome["result"]["error"]
+    assert added == []  # 不写半条记录
+
+
+@pytest.mark.asyncio
+async def test_move_documents_promotes_temporary_attachments(monkeypatch):
+    """附件转正：临时文档翻正式标记、进解析队列、promoted 计数。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services import agent_tools, library_service
+
+    ctx = MagicMock()
+    ctx.user_id = uuid4()
+    doc_id = uuid4()
+    temp_doc = SimpleNamespace(
+        id=doc_id,
+        is_temporary=True,
+        library_id=None,
+        status="completed",
+        processing_step="completed",
+    )
+    db = MagicMock()
+    db.execute = AsyncMock(
+        return_value=SimpleNamespace(
+            scalars=lambda: SimpleNamespace(all=lambda: [temp_doc])
+        )
+    )
+    db.commit = AsyncMock()
+    ctx.db = db
+
+    lib = SimpleNamespace(id=uuid4(), name="Agent 工程")
+    monkeypatch.setattr(
+        library_service, "get_library", AsyncMock(return_value=lib)
+    )
+    monkeypatch.setattr(
+        library_service, "list_libraries", AsyncMock(return_value=[lib])
+    )
+    delay_mock = MagicMock()
+    monkeypatch.setattr(
+        "app.tasks.document_tasks.process_document",
+        SimpleNamespace(delay=delay_mock),
+    )
+
+    result = await agent_tools._move_documents(ctx, [str(doc_id)], "Agent 工程")
+
+    assert result["ok"] is True
+    assert result["promoted"] == 1
+    assert "正在解析" in result["message"]
+    assert temp_doc.is_temporary is False  # 转正
+    assert temp_doc.library_id == lib.id
+    assert temp_doc.status == "pending"  # 等解析管线重处理
+    assert delay_mock.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_move_documents_mixed_temp_and_permanent(monkeypatch):
+    """混合批次：附件转正 + 正式文献走原归类路径。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services import agent_tools, library_service
+
+    ctx = MagicMock()
+    ctx.user_id = uuid4()
+    temp_doc = SimpleNamespace(id=uuid4(), is_temporary=True, library_id=None,
+                               status="completed", processing_step="completed")
+    perm_doc = SimpleNamespace(id=uuid4(), is_temporary=False, library_id=None,
+                               status="completed", processing_step="completed")
+    db = MagicMock()
+    db.execute = AsyncMock(
+        return_value=SimpleNamespace(
+            scalars=lambda: SimpleNamespace(all=lambda: [temp_doc, perm_doc])
+        )
+    )
+    db.commit = AsyncMock()
+    ctx.db = db
+
+    lib = SimpleNamespace(id=uuid4(), name="目标检测")
+    monkeypatch.setattr(
+        library_service, "get_library", AsyncMock(return_value=lib)
+    )
+    monkeypatch.setattr(
+        library_service, "list_libraries", AsyncMock(return_value=[lib])
+    )
+    monkeypatch.setattr(
+        library_service, "assign_documents", AsyncMock(return_value=1)
+    )
+    delay_mock = MagicMock()
+    monkeypatch.setattr(
+        "app.tasks.document_tasks.process_document",
+        SimpleNamespace(delay=delay_mock),
+    )
+
+    result = await agent_tools._move_documents(
+        ctx, [str(temp_doc.id), str(perm_doc.id)], "目标检测"
+    )
+    assert result["moved"] == 1 and result["promoted"] == 1
+
+
+@pytest.mark.asyncio
+async def test_load_skill_unknown_returns_guidance():
+    """点名未安装技能：返回未找到 + 已装清单 + 上网找方法论的引导。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services.agent_tools import execute_tool
+
+    outcome = await execute_tool(
+        "load_skill", {"name": "ppt-master"}, SimpleNamespace(user_id=uuid4())
+    )
+    result = outcome.get("result") or outcome
+    assert result.get("found") is False
+    assert result.get("installed_skills"), "应附带已安装技能清单"
+    assert "search_web" in result.get("hint", "")

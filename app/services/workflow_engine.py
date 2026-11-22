@@ -93,6 +93,8 @@ class NodeSpec:
     role: str = ""
     blackboard_kind: str = ""
     token_share: float = 0.0
+    # 聊天桥接（F3）：标记最终输出节点（正文取该节点的 text）
+    final: bool = False
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,8 @@ class WorkflowDefinition:
     token_budget: int
     nodes: tuple[NodeSpec, ...]
     order: tuple[str, ...]
+    # 聊天桥接（F3）：斜杠命令词（不带 /），如"综述"；空表示不进聊天目录
+    command: str = ""
 
     @property
     def node_map(self) -> dict[str, NodeSpec]:
@@ -113,6 +117,17 @@ class WorkflowDefinition:
     @property
     def ordered_nodes(self) -> list[NodeSpec]:
         return [self.node_map[node_id] for node_id in self.order]
+
+    @property
+    def final_node_id(self) -> str | None:
+        """最终输出节点：显式 final 标记优先，否则取拓扑序最后一个非 confirm 节点。"""
+        for node in self.ordered_nodes:
+            if node.final:
+                return node.id
+        for node in reversed(self.ordered_nodes):
+            if node.type != "confirm":
+                return node.id
+        return None
 
 
 def _as_float(value: Any, default: float) -> float:
@@ -191,6 +206,7 @@ def parse_definition(data: dict[str, Any], *, source: str = "<inline>") -> Workf
                 role=str(raw.get("role") or "").strip(),
                 blackboard_kind=str(raw.get("writes") or "").strip(),
                 token_share=max(0.0, _as_float(raw.get("token_share"), 0.0)),
+                final=bool(raw.get("final") or False),
             )
         )
 
@@ -213,6 +229,7 @@ def parse_definition(data: dict[str, Any], *, source: str = "<inline>") -> Workf
         token_budget=max(1000, _as_int(data.get("token_budget"), DEFAULT_TOKEN_BUDGET)),
         nodes=tuple(nodes),
         order=tuple(order),
+        command=str(data.get("command") or "").strip(),
     )
 
 

@@ -145,6 +145,14 @@ class Settings(BaseSettings):
     rag_wiki_similarity_threshold: float = Field(
         default=0.35, alias="RAG_WIKI_SIMILARITY_THRESHOLD"
     )
+    # 引用区相关性门槛（agent 工作模式）：search_knowledge 的 chunk 命中按向量
+    # 相似度逐条过滤，低于此值不进参考来源——低分命中只是"查询足迹"（agent 顺路
+    # 看一眼本地库），不是答案依据。默认 0.62 按实测校准：bge-m3 下跨域查询的
+    # chunk 相似度 ≤0.604、同域相关 ≥0.620（2026-11-21 本库实测）；换 embedding
+    # 模型需重新校准。0 或负数关闭过滤。关键词通道命中无分数，不受影响。
+    rag_citation_similarity_threshold: float = Field(
+        default=0.62, alias="RAG_CITATION_SIMILARITY_THRESHOLD"
+    )
     rag_context_max_items: int = Field(default=6, alias="RAG_CONTEXT_MAX_ITEMS")
     rag_context_max_chars: int = Field(default=12000, alias="RAG_CONTEXT_MAX_CHARS")
     rag_context_chunk_max_chars: int = Field(default=1600, alias="RAG_CONTEXT_CHUNK_MAX_CHARS")
@@ -326,6 +334,11 @@ class Settings(BaseSettings):
     agent_chat_budget_s: float = Field(default=0.0, alias="AGENT_CHAT_BUDGET_S")
     # 聊天页工作模式 token 预算：0 = 不限制（防空转靠轮次/无进展/重复调用拦截）
     agent_chat_token_budget: int = Field(default=0, alias="AGENT_CHAT_TOKEN_BUDGET")
+    # 切走再回问答页：TTL 内自动接着最近一次会话聊（2026-11-22 用户拍板 24h），
+    # 超时才开空白新会话；侧边栏"新建对话"始终可用。0 = 关闭该行为。
+    chat_last_conversation_ttl_h: int = Field(
+        default=24, alias="CHAT_LAST_CONVERSATION_TTL_H"
+    )
     # 预算见底前为"总结作答"预留的时间上限；实际取 min(该值, 预算*35%)，
     # 小预算任务自动缩小，避免第一轮就把工具全部收走。
     agent_summary_reserve_s: float = Field(default=75.0, alias="AGENT_SUMMARY_RESERVE_S")

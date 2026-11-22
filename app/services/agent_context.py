@@ -31,7 +31,11 @@ async def build_user_snapshot(db: AsyncSession, user_id: UUID) -> str:
 
     lib_rows = (
         await db.execute(
-            select(KnowledgeLibrary.name, func.count(Document.id))
+            select(
+                KnowledgeLibrary.name,
+                KnowledgeLibrary.description,
+                func.count(Document.id),
+            )
             .outerjoin(
                 Document,
                 and_(
@@ -41,7 +45,7 @@ async def build_user_snapshot(db: AsyncSession, user_id: UUID) -> str:
                 ),
             )
             .where(KnowledgeLibrary.user_id == user_id)
-            .group_by(KnowledgeLibrary.id, KnowledgeLibrary.name)
+            .group_by(KnowledgeLibrary.id, KnowledgeLibrary.name, KnowledgeLibrary.description)
             .order_by(KnowledgeLibrary.name)
         )
     ).all()
@@ -56,8 +60,14 @@ async def build_user_snapshot(db: AsyncSession, user_id: UUID) -> str:
     ).scalar() or 0
 
     if lib_rows or unclassified:
+        # 库描述是建库时填的主题说明（如"PCB 缺陷检测"）：模型据此判断问题与
+        # 库的相关性，决定要不要搜本地库。描述为空省略；截 20 字防快照膨胀。
+        def _lib_label(name: str, description: str | None, count: int) -> str:
+            desc = _clip(description, 20)
+            return f"{name}（{count} 篇，{desc}）" if desc else f"{name}（{count} 篇）"
+
         libs = (
-            "、".join(f"{name}（{count} 篇）" for name, count in lib_rows)
+            "、".join(_lib_label(name, desc, count) for name, desc, count in lib_rows)
             or "（尚未建库）"
         )
         lines.append(f"- 知识库：{libs}；未分类 {unclassified} 篇")
@@ -73,7 +83,7 @@ async def build_user_snapshot(db: AsyncSession, user_id: UUID) -> str:
     ).all()
     if recent:
         items = "｜".join(f"{_clip(title)}（{lib or '未分类'}）" for title, lib in recent)
-        total_docs = sum(count for _, count in lib_rows) + unclassified
+        total_docs = sum(count for _, _, count in lib_rows) + unclassified
         lines.append(f"- 最近 {len(recent)} 篇（共 {total_docs} 篇）：{items}")
 
     note_rows = (

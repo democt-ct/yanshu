@@ -7,6 +7,7 @@
 key: multi_agent_review
 name: 多智能体综述
 description: Planner→Retriever→Reader→Writer→Critic 五角色协作，Critic 自检后修订一次
+command: 综述
 triggers:
   - 多智能体综述
   - 写个综述
@@ -111,6 +112,7 @@ nodes:
     type: agent
     role: writer
     writes: final
+    final: true
     label: 修订一次
     depends_on: [critic]
     timeout_s: 300

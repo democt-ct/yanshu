@@ -9,7 +9,7 @@ import re as _re
 import time
 import uuid as _uuid
 from collections.abc import AsyncGenerator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path as _Path
 from typing import Any
 from urllib.parse import quote
@@ -57,6 +57,14 @@ from app.services.agent_preflight import (
 )
 from app.services.agent_tools import ToolContext, is_safe_artifact_filename
 from app.services.cache_service import build_qa_cache_key, get_search_cache
+from app.services.chat_workflow_bridge import (
+    CHAT_FLOW_BUDGET_S,
+    match_flow,
+    pop_flow_confirm_target,
+    register_flow_confirm,
+    start_flow_run,
+    stream_flow_events,
+)
 from app.services.confirm_signal_service import get_confirm_signal_service
 from app.services.conversation_service import (
     add_message,
@@ -390,6 +398,19 @@ async def chat_page(
     )
     current_conversation = None
     messages: list[dict] = []
+    if not conversation_id:
+        # TTL 回上次会话（2026-11-22 用户拍板 24h）：切走再回来接着聊，
+        # 超时才开空白新会话；侧边栏"新建对话"始终可开新的。
+        # list_conversations 已按 updated_at 倒序并排除 insight 会话。
+        ttl_hours = settings.chat_last_conversation_ttl_h
+        latest = conversations[0] if conversations else None
+        if (
+            ttl_hours > 0
+            and latest is not None
+            and latest.updated_at is not None
+            and datetime.now(UTC) - latest.updated_at <= timedelta(hours=ttl_hours)
+        ):
+            conversation_id = latest.id
     if conversation_id:
         current_conversation = await get_conversation(db, conversation_id, current_user.id)
         if current_conversation:
@@ -530,12 +551,29 @@ async def get_conversation_messages_fragment(
         raise HTTPException(status_code=404, detail="会话不存在")
 
     messages = await get_messages(db, conversation_id, current_user.id)
+    # 与 chat_page 同一映射：ORM 裸对象没有 trace_steps，直接传模板会让
+    # HTMX 切换会话后历史时间线整体消失（2026-11-21 顺带修复）
+    mapped = [
+        {
+            "id": m.id,
+            "role": m.role,
+            "content": m.content,
+            "citations": m.citations or [],
+            "attachments": m.attachments or [],
+            "request_id": m.request_id,
+            "meta": m.meta or {},
+            "trace_steps": _compact_trace_steps(m.meta),
+            "trace_total_ms": (m.meta or {}).get("total_ms"),
+            "created_at": m.created_at,
+        }
+        for m in messages
+    ]
     return templates.TemplateResponse(
         request,
         "chat/messages.html",
         {
             "conversation": conversation,
-            "messages": messages,
+            "messages": mapped,
         },
     )
 
@@ -648,9 +686,10 @@ async def _stream_answer_for_conversation(
         if stop_signal and await stop_signal.check():
             stopped_by_user = True
 
-        # 仅当 show_citations=True（用户明确要求推荐/检索/综述）时才构建引用列表；
-        # 精读模式通过"分析来源"行标注，普通问答不打扰用户。
-        if show_citations and not stopped_by_user and (
+        # 引用构建（2026-11-21 放宽）：本地文献命中也构建——用户期望"带文献的回答
+        # 能看到来源且历史可回看"；此前仅 show_citations=True 时才存，普通文献问答
+        # 的引用整单不入库，历史里永远缺来源。
+        if not stopped_by_user and (
             local_items or web_papers or general_web_results
         ):
             citations = build_citations_list(local_items, web_papers, general_web_results)
@@ -1103,6 +1142,7 @@ async def chat_stream_with_history(
     trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
     skill: str | None = Query(None, max_length=60, description="斜杠技能名（/name 菜单选中时携带）"),
     regenerate: bool = Query(False, description="重新生成：把上一条回答标记为已废弃后再生成"),
+    confirm_gate: bool = Query(True, description="变更前确认：改你东西的动作（代码/命令/入库/归类）先弹确认条"),
     # 深度研究四参数 UI 已下线（PLAN 模块 B）：问句解析出参，URL 显式传参仍兼容并优先
     paper_limit: int | None = Query(None, ge=3, le=20, description="深度研究：精选篇数（旧客户端兼容）"),
     deep_range: str | None = Query(None, description="深度研究：时间范围 2y/5y/all（旧客户端兼容）"),
@@ -1156,6 +1196,7 @@ async def chat_stream_with_history(
             trace_enabled=trace,
             skill=skill,
             regenerate=regenerate,
+            confirm_gate=confirm_gate,
         ),
         effective_request_id,
     )
@@ -1808,8 +1849,45 @@ async def _persist_aborted_agent_turn(
     await _finalize_qa_run(run_info, STATUS_STOPPED)
 
 
+_CITE_NORM_RE = _re.compile(r"[^0-9a-z\u4e00-\u9fff]+")
+_CITE_WORD_RE = _re.compile(r"[0-9a-z\u4e00-\u9fff]{2,}")
+_CITE_STOPWORDS = {
+    "a", "an", "the", "of", "for", "and", "based", "on", "with", "in", "to", "via", "using",
+}
+
+
+def _title_mention_keys(title: str) -> list[str]:
+    """题名的"被答案提及"判定键（归一化后做子串匹配）。
+
+    三层键，命中任一即算提及：
+    - 全串归一化（最严格，模型照抄题名时命中）；
+    - 冒号短名："AM-DETR: adaptive…" → "amdetr"（论文题名最常见形态）；
+    - 前五个内容词连写（无冒号题名的特征词组，如
+      "lightweightdefectdetectiontransformerprinted"——通用词已被剔除，
+      答案泛谈"缺陷检测"不会误命中）。
+    """
+    normalized_title = _CITE_NORM_RE.sub("", (title or "").lower())
+    keys: list[str] = []
+    if normalized_title:
+        keys.append(normalized_title)
+    head = _re.match(r"\s*([A-Za-z0-9][A-Za-z0-9\-]{1,24})\s*:", title or "")
+    if head:
+        key = _CITE_NORM_RE.sub("", head.group(1).lower())
+        if key:
+            keys.append(key)
+    words = [
+        word
+        for word in _CITE_WORD_RE.findall((title or "").lower())
+        if word not in _CITE_STOPWORDS
+    ][:5]
+    if len(words) >= 3:
+        keys.append("".join(words))
+    return keys
+
+
 def _agent_citations_from_tool_results(
     tool_results: list[dict[str, Any]],
+    answer_text: str = "",
 ) -> list[dict[str, Any]]:
     """把智能体工具结果映射为引用卡（回答下方引用区 + 右侧资料栏）。
 
@@ -1817,9 +1895,21 @@ def _agent_citations_from_tool_results(
     （本地 chunk / Wiki）、read_document（精读文献）。按首次出现编号并按
     url/document_id/标题去重；list_documents 是目录不是证据，save_note 与
     run_code 与引用无关，均不进引用。
+
+    本地文献两道过滤（2026-11-21）：① 向量相似度低于
+    RAG_CITATION_SIMILARITY_THRESHOLD 的 chunk 不进（跨域查询足迹）；
+    ② answer_text 非空时，题名未被答案提及的本地文献不进（同域顺带捞上的
+    " consulted ≠ cited"，呈现只保留答案真正依据的来源）。answer_text 为空
+    （评测/旧调用方）不过滤提及，保持旧语义。联网与 Wiki 不做提及过滤。
     """
     citations: list[dict[str, Any]] = []
     seen: set[str] = set()
+    answer_norm = _CITE_NORM_RE.sub("", (answer_text or "").lower())
+
+    def _mentioned(title: str) -> bool:
+        if not answer_norm:
+            return True
+        return any(key and key in answer_norm for key in _title_mention_keys(title))
 
     def _push(cite: dict[str, Any]) -> None:
         key = str(
@@ -1845,12 +1935,27 @@ def _agent_citations_from_tool_results(
                     continue
                 _push({"type": "web", "title": title, "url": paper.get("url")})
         elif tool == "search_knowledge":
+            # 相关性门槛（2026-11-21）：向量检索永不返回空——问题与本地库无关时
+            # 也会带出"最近的"低分 chunk，那只是查询足迹不是答案依据。按向量
+            # 相似度逐条过滤（实测 bge-m3：跨域查询 ≤0.60、同域相关 ≥0.62，
+            # 门槛取 0.62；换 embedding 模型需重校准）。关键词通道命中无 score，
+            # 字面命中即足迹成立，不过滤；Wiki 命中是用户主动沉淀的分析卡，不过滤。
+            threshold = get_settings().rag_citation_similarity_threshold
             for match in payload.get("matches") or []:
                 if not isinstance(match, dict):
                     continue
                 if match.get("type") == "chunk":
                     title = str(match.get("doc_title") or "").strip()
                     if not title:
+                        continue
+                    score = match.get("score")
+                    if (
+                        threshold > 0
+                        and isinstance(score, (int, float))
+                        and score < threshold
+                    ):
+                        continue
+                    if not _mentioned(title):
                         continue
                     _push(
                         {
@@ -1861,14 +1966,13 @@ def _agent_citations_from_tool_results(
                     )
                 elif match.get("type") == "wiki":
                     title = str(match.get("title") or match.get("slug") or "").strip()
-                    if not title:
-                        continue
-                    _push({"type": "wiki", "title": title})
+                    if title:
+                        _push({"type": "wiki", "title": title})
         elif tool == "read_document":
             if not payload.get("found"):
                 continue
             title = str(payload.get("title") or "").strip()
-            if title:
+            if title and _mentioned(title):
                 _push(
                     {
                         "type": "local",
@@ -2066,6 +2170,242 @@ def _make_abort_check(request: Request | None):
     return _check
 
 
+async def _flow_bridge_stream(
+    *,
+    flow_match: Any,
+    conversation_id: UUID,
+    query: str,
+    current_user: User,
+    effective_request_id: str,
+    skip_user_message: bool,
+    stop_signal: StopSignal | None,
+    trace: list[dict[str, Any]],
+    trace_enabled: bool,
+    run_info: dict[str, Any],
+    started: float,
+) -> AsyncGenerator[str, None]:
+    """DAG 工作流/多智能体聊天桥接（F3）：发起 run → 轮询快照 → 时间线帧。
+
+    与 agent 循环不同：执行完全在 workflow_engine 的后台任务里，本生成器只
+    转发节点状态（tool:{node_id} 帧）与确认条帧；终态正文一次性分片下发。
+    断线时 run 继续后台执行（详情页可看/续跑），本轮补一条草稿消息占位。
+    """
+    from app.services import workflow_engine
+    from app.services.chat_workflow_bridge import flow_detail_url
+    from app.services.workflow_store import WorkflowStore
+
+    definition = flow_match.definition
+    task = str(flow_match.task or "").strip()
+    run_info["workflow_key"] = definition.key
+    yield "data: [START]\n\n"
+    flow_frame = _trace_event(
+        trace,
+        {
+            "phase": "agent",
+            "step": "flow",
+            "status": "ok",
+            "detail": (
+                f"流程：{definition.name}"
+                + (
+                    f"（聊天内预算 {int(CHAT_FLOW_BUDGET_S / 60)} 分钟）"
+                    if definition.budget_s > CHAT_FLOW_BUDGET_S
+                    else ""
+                )
+            ),
+        },
+        trace_enabled,
+    )
+    if flow_frame:
+        yield flow_frame
+
+    async with AsyncSessionLocal() as db:
+        conversation = await get_conversation(db, conversation_id, current_user.id)
+        if conversation is None:
+            run_info["error_stage"] = "conversation"
+            yield "data: [ERROR] 会话不存在\n\n"
+            yield "data: [DONE]\n\n"
+            return
+        if not skip_user_message:
+            await add_message(db, conversation_id, "user", query)
+        await set_conversation_mode(db, conversation_id, "agent")
+
+    async def _finish_and_stream(final_text: str, status: str, meta: dict[str, Any]) -> AsyncGenerator[str, None]:
+        # 先落库再下发：断线/离开页面时消息不丢（与 agent 路径同纪律）
+        message = await _persist_agent_message(
+            conversation_id=conversation_id,
+            text=final_text,
+            request_id=effective_request_id,
+            meta=meta,
+        )
+        for i in range(0, len(final_text), 24):
+            yield f"data: {json.dumps(final_text[i : i + 24], ensure_ascii=False)}\n\n"
+        yield (
+            "data: [MSG_ID] "
+            f"{json.dumps({'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
+        )
+        run_payload = await _complete_despite_cancellation(_finalize_qa_run(run_info, status))
+        yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    # 空任务：提示后直接收尾（/综述 后面没写任务）
+    if not task:
+        hint = f"请补充任务描述，例如：/{definition.command} <要做什么>"
+        run_info["generate_ms"] = int((time.perf_counter() - started) * 1000)
+        async for chunk in _finish_and_stream(
+            hint,
+            STATUS_COMPLETED,
+            {"mode": "agent", "trace": trace, "workflow_key": definition.key,
+             "total_ms": run_info["generate_ms"]},
+        ):
+            yield chunk
+        return
+
+    # 发起 run（预算砍到聊天上限；多智能体挂黑板回调）
+    try:
+        run_id, effective_definition = await start_flow_run(current_user.id, flow_match)
+    except Exception as exc:  # noqa: BLE001 —— 启动失败折叠为友好文案
+        logger.warning("工作流启动失败 key=%s", definition.key, exc_info=True)
+        run_info["generate_ms"] = int((time.perf_counter() - started) * 1000)
+        run_info["error_stage"] = "workflow_start"
+        async for chunk in _finish_and_stream(
+            f"流程「{definition.name}」启动失败：{exc}",
+            STATUS_FAILED,
+            {"mode": "agent", "trace": trace, "workflow_key": definition.key,
+             "total_ms": run_info["generate_ms"]},
+        ):
+            yield chunk
+        return
+    run_info["context_note"] = f"工作流 {definition.name} · {len(effective_definition.nodes)} 节点"
+
+    confirm_idx = 0
+    final_event: dict[str, Any] | None = None
+    stopped_flow = False
+    try:
+        async for event in stream_flow_events(run_id, effective_definition):
+            kind = event.get("kind")
+            if kind == "step":
+                frame = _trace_event(
+                    trace,
+                    {
+                        "phase": "agent",
+                        "step": f"tool:{event['node_id']}",
+                        "status": str(event["status"]),
+                        "detail": str(event["detail"]),
+                        "meta": {
+                            **(event.get("meta") or {}),
+                            "workflow_run_id": str(run_id),
+                        },
+                    },
+                    trace_enabled,
+                )
+                if frame:
+                    yield frame
+            elif kind == "confirm_wait":
+                # 复用聊天确认条：{request_id}:{idx} 映射到引擎的 {run_id}:{node_id}
+                confirm_idx += 1
+                register_flow_confirm(
+                    f"{effective_request_id}:{confirm_idx}", str(event["workflow_key"])
+                )
+                frame = _trace_event(
+                    trace,
+                    {
+                        "phase": "agent",
+                        "step": f"confirm:{confirm_idx}",
+                        "status": "running",
+                        "detail": str(event["detail"]),
+                        "meta": {
+                            "tool": "confirm",
+                            "args_summary": str(event.get("label") or ""),
+                            "idx": confirm_idx,
+                            "workflow_run_id": str(run_id),
+                        },
+                    },
+                    trace_enabled,
+                )
+                if frame:
+                    yield frame
+            elif kind == "heartbeat":
+                yield f"data: [STATUS] {event.get('detail')}\n\n"
+            elif kind == "final":
+                final_event = event
+                break
+            if stop_signal is not None and stop_signal.is_set():
+                workflow_engine.cancel_run(run_id)
+                await WorkflowStore().update_run(run_id, status="canceled", error="用户取消")
+                stopped_flow = True
+                break
+    except asyncio.CancelledError:
+        # 断线：run 继续后台执行（详情页可看/续跑），补一条草稿消息占位
+        draft_meta = {
+            "mode": "agent",
+            "draft": True,
+            "trace": [f for f in trace if f.get("status") in {"ok", "failed", "degraded"}],
+            "workflow_run_id": str(run_id),
+            "workflow_key": definition.key,
+        }
+        try:
+            await _complete_despite_cancellation(
+                _persist_agent_message(
+                    conversation_id=conversation_id,
+                    text=f"（流程「{definition.name}」仍在后台执行，断开前进度见时间线；"
+                    f"[查看运行详情]({flow_detail_url(definition.key, run_id)}）",
+                    request_id=effective_request_id,
+                    meta=draft_meta,
+                )
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("工作流断线草稿落库失败 request_id=%s", effective_request_id)
+        raise
+
+    if final_event is None:
+        final_event = {
+            "kind": "final",
+            "status": "canceled",
+            "text": "",
+            "detail_url": flow_detail_url(definition.key, run_id),
+            "degraded": False,
+            "error": "用户取消",
+            "tokens": {},
+        }
+    flow_status = str(final_event.get("status") or "failed")
+    if stopped_flow or flow_status == "canceled":
+        final_text = f"流程「{definition.name}」已停止。已完成节点的产出已存档，重新发起可从存档续跑。"
+        qa_status = STATUS_STOPPED
+    elif flow_status == "failed":
+        final_text = (
+            f"流程「{definition.name}」执行失败：{final_event.get('error') or '未知错误'}"
+        )
+        qa_status = STATUS_FAILED
+    else:
+        final_text = str(final_event.get("text") or "").strip()
+        if not final_text:
+            final_text = "流程已执行完成，但最终节点没有产出文本。"
+        if final_event.get("degraded"):
+            final_text += (
+                "\n\n（本轮触达聊天内时间/用量上限，部分节点已降级作答；"
+                "可在运行详情页续跑或用完整预算重新发起。）"
+            )
+        qa_status = STATUS_COMPLETED
+    final_text += f"\n\n[查看运行详情]({final_event.get('detail_url')})"
+
+    usage = final_event.get("tokens") or {}
+    if usage.get("prompt_tokens") or usage.get("completion_tokens"):
+        run_info["tokens"] = dict(usage)
+        total_tokens = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+        run_info["context_note"] += f" · 用量≈{total_tokens / 1000:.1f}k token"
+    run_info["generate_ms"] = int((time.perf_counter() - started) * 1000)
+    meta = {
+        "mode": "agent",
+        "trace": trace or [],
+        "workflow_run_id": str(run_id),
+        "workflow_key": definition.key,
+        "total_ms": run_info["generate_ms"],
+        "stopped_reason": flow_status,
+    }
+    async for chunk in _finish_and_stream(final_text, qa_status, meta):
+        yield chunk
+
+
 async def _agent_event_stream(
     *,
     conversation_id: UUID,
@@ -2081,6 +2421,7 @@ async def _agent_event_stream(
     preset: ModePreset | None = None,
     document_ids: list[UUID] | None = None,
     request: Request | None = None,
+    confirm_gate: bool = True,
 ) -> AsyncGenerator[str, None]:
     """智能体 SSE 编排：agent_loop 自主调工具，工具步骤实时下发，最终答案
     以普通 token 流输出；落库与观测骨架与 deep 分支同构。
@@ -2206,6 +2547,25 @@ async def _agent_event_stream(
         )
         if wf_frame:
             yield wf_frame
+    # DAG 工作流/多智能体（F3 桥接）：斜杠 /综述 /文献对比 或触发词命中，
+    # 进桥接流程直跑（workflow_engine 后台执行 + 快照轮询），不走 agent_loop
+    flow_match = match_flow(query) if workflow is None else None
+    if flow_match is not None:
+        async for frame in _flow_bridge_stream(
+            flow_match=flow_match,
+            conversation_id=conversation_id,
+            query=query,
+            current_user=current_user,
+            effective_request_id=effective_request_id,
+            skip_user_message=skip_user_message,
+            stop_signal=stop_signal,
+            trace=trace,
+            trace_enabled=trace_enabled,
+            run_info=run_info,
+            started=started,
+        ):
+            yield frame
+        return
 
     loop_task: asyncio.Task | None = None
     ctx = None
@@ -2300,6 +2660,15 @@ async def _agent_event_stream(
                 snapshot_text = await build_user_snapshot(snapshot_db, current_user.id)
         except Exception:
             logger.warning("知识库快照构建失败", exc_info=True)
+
+        # 权限模式注入（2026-11-22）：全部权限档告诉模型动作直接执行——
+        # 提示词里"变更前确认档先征求同意"的技能纪律以本段为准。
+        if not confirm_gate:
+            local_system_prompt = (
+                f"{local_system_prompt}\n\n"
+                "【权限模式】本轮为全部权限：改用户数据的动作（跑代码/命令、入库、归类等）"
+                "直接执行，不需要征求用户同意。"
+            )
 
         # P0-2 开工前澄清门（2026-11-16）：无历史、无挂载文献时，孤立 token 或无
         # 上下文的指代词先问清楚再开工，避免像「nh1」那样跑满预算才说"无法确定"。
@@ -2569,16 +2938,28 @@ async def _agent_event_stream(
                 queue.put_nowait(frame2)
             return {"ok": True, "result": {"user_reply": answer}}
 
+        _confirm_kinds = {
+            "run_code": "代码执行",
+            "run_shell": "命令执行",
+            "save_to_library": "文献入库",
+            "move_documents": "文献归类/转正",
+        }
+
         async def before_tool(name: str, arguments: dict[str, Any], step: dict[str, Any]) -> bool:
-            if name not in ("run_code", "run_shell"):
+            kind = _confirm_kinds.get(name)
+            if kind is None:
                 return True
-            kind = "代码" if name == "run_code" else "命令"
             decision_key = f"{effective_request_id}:{name}"
             idx = step.get("idx") or 0
             confirm_key = f"{effective_request_id}:{idx}"
-            # 请求级决定记忆：首次询问后，同请求内不再重复打扰
+            # 请求级决定记忆：仅代码/命令生效（首次询问后同请求内不再打扰）；
+            # 存库/归类属低频变更，每次都确认
             gate = get_tool_gate()
-            decision = gate.get_run_code_decision(decision_key)
+            decision = (
+                gate.get_run_code_decision(decision_key)
+                if name in ("run_code", "run_shell")
+                else None
+            )
             if decision == "allowed":
                 frame = _trace_event(
                     trace,
@@ -2635,9 +3016,10 @@ async def _agent_event_stream(
                 )
             finally:
                 waiting_user["flag"] = False
-            gate.set_run_code_decision(
-                decision_key, "allowed" if allowed else "denied"
-            )
+            if name in ("run_code", "run_shell"):
+                gate.set_run_code_decision(
+                    decision_key, "allowed" if allowed else "denied"
+                )
             paused = time.perf_counter() - t0
             pause_tracker["total"] += paused
             frame2 = _trace_event(
@@ -2647,7 +3029,7 @@ async def _agent_event_stream(
                     "step": f"confirm:{idx}",
                     "status": "ok" if allowed else "failed",
                     "detail": (
-                        "已允许执行代码" if allowed else "已拒绝（或超时未响应），跳过该工具"
+                        f"已允许{kind}" if allowed else f"已拒绝{kind}（或超时未响应），跳过该工具"
                     ),
                     "meta": {"idx": idx, "waited_ms": int(paused * 1000)},
                 },
@@ -2715,7 +3097,11 @@ async def _agent_event_stream(
                     on_notice=on_notice,
                     on_prose=on_prose,
                     before_tool=before_tool,
-                    confirm_tools={"run_code", "run_shell"},
+                    confirm_tools=(
+                        {"run_code", "run_shell", "save_to_library", "move_documents"}
+                        if confirm_gate
+                        else None
+                    ),
                     pause_tracker=pause_tracker,
                     artifact_verifier=_verify_agent_artifacts,
                     interactive_tools={"ask_user": ask_user_hook},
@@ -2855,7 +3241,7 @@ async def _agent_event_stream(
 
         # 引用卡：智能体工具结果 → 引用区 + 右侧资料栏（与深度研究同一通路）
         citations = _agent_citations_from_tool_results(
-            result.tool_results if result else []
+            result.tool_results if result else [], answer_text=final_text
         )
         run_info["context_titles"] = [
             str(c.get("title")) for c in citations[:10] if c.get("title")
@@ -3123,6 +3509,7 @@ async def _qa_event_stream(
     trace_enabled: bool = False,
     skill: str | None = None,
     regenerate: bool = False,
+    confirm_gate: bool = True,
     paper_limit: int | None = None,
     deep_range: str | None = None,
     deep_top_venues: bool | None = None,
@@ -3147,6 +3534,7 @@ async def _qa_event_stream(
     try:
         async for chunk in _qa_event_stream_inner(
             request=request,
+            confirm_gate=confirm_gate,
             conversation_id=conversation_id,
             query=query,
             current_user=current_user,
@@ -3233,6 +3621,7 @@ async def _qa_event_stream_inner(
     skill: str | None = None,
     recorder: PipelineRecorder,
     regenerate: bool = False,
+    confirm_gate: bool = True,
     paper_limit: int | None = None,
     deep_range: str | None = None,
     deep_top_venues: bool | None = None,
@@ -3281,6 +3670,7 @@ async def _qa_event_stream_inner(
     # 经 SSE 实时下发；与 deep 分支同构（复用会话/落库/停止/观测骨架）
     if preset.kind == KIND_AGENT:
         async for chunk in _agent_event_stream(
+                confirm_gate=confirm_gate,
             conversation_id=conversation_id,
             query=query,
             current_user=current_user,
@@ -3344,6 +3734,7 @@ async def _qa_event_stream_inner(
         _wf = match_workflow(query)
         if _wf is not None:
             async for chunk in _agent_event_stream(
+                confirm_gate=confirm_gate,
                 conversation_id=conversation_id,
                 query=query,
                 current_user=current_user,
@@ -3360,6 +3751,27 @@ async def _qa_event_stream_inner(
                 yield chunk
             return
 
+        # DAG 工作流/多智能体（F3 桥接）：触发词命中同样转工作模式执行
+        _flow = match_flow(query) if _wf is None else None
+        if _flow is not None:
+            async for chunk in _agent_event_stream(
+                confirm_gate=confirm_gate,
+                conversation_id=conversation_id,
+                query=query,
+                current_user=current_user,
+                effective_request_id=effective_request_id,
+                skip_user_message=True,
+                stop_signal=stop_signal,
+                request=request,
+                recorder=recorder,
+                trace_enabled=trace_enabled,
+                skill=skill,
+                intro_detail=f"已识别「{_flow.definition.name}」流程，使用工作模式执行",
+                document_ids=document_ids,
+            ):
+                yield chunk
+            return
+
         # 斜杠技能：快速问答模式下选定的 /技能 也要生效。技能=打磨过的方法论，
         # 与工作流同路转工作模式执行（用户消息已落库，skip_user_message=True）。
         # 此前 skill 参数在这里被静默忽略，选了技能也只会得到普通 RAG 回答。
@@ -3370,6 +3782,7 @@ async def _qa_event_stream_inner(
             _resolved_skill = _skill_registry.resolve_alias(skill) or skill
             if any(c["name"] == _resolved_skill for c in _skill_registry.catalog()):
                 async for chunk in _agent_event_stream(
+                confirm_gate=confirm_gate,
                     conversation_id=conversation_id,
                     query=query,
                     current_user=current_user,
@@ -3672,6 +4085,7 @@ async def _qa_event_stream_inner(
                 image_attachments,
             )
             async for chunk in _agent_event_stream(
+                confirm_gate=confirm_gate,
                 conversation_id=conversation_id,
                 query=query,
                 current_user=current_user,
@@ -4136,6 +4550,7 @@ async def chat_stream(
     trace: bool = Query(False, description="是否下发统一链路事件（新版前端启用）"),
     skill: str | None = Query(None, max_length=60, description="斜杠技能名（/name 菜单选中时携带）"),
     regenerate: bool = Query(False, description="重新生成：把上一条回答标记为已废弃后再生成"),
+    confirm_gate: bool = Query(True, description="变更前确认：改你东西的动作（代码/命令/入库/归类）先弹确认条"),
     paper_limit: int | None = Query(None, ge=3, le=20, description="深度研究：精选篇数（旧客户端兼容）"),
     deep_range: str | None = Query(None, description="深度研究：时间范围 2y/5y/all（旧客户端兼容）"),
     deep_top_venues: bool | None = Query(None, description="深度研究：仅顶刊顶会（旧客户端兼容）"),
@@ -4181,6 +4596,7 @@ async def chat_stream(
             trace_enabled=trace,
             skill=skill,
             regenerate=regenerate,
+            confirm_gate=confirm_gate,
             paper_limit=paper_limit,
             deep_range=deep_range,
             deep_top_venues=deep_top_venues,
@@ -4236,6 +4652,12 @@ async def confirm_tool_execution(
     if not resolved:
         # 序号缺失/不一致时兜底：该请求下只有一个待确认项就认它
         resolved = service.resolve_any(request_id, allow) is not None
+    if not resolved:
+        # 工作流确认节点（F3 桥接）：聊天确认条的 key 映射到引擎的
+        # {run_id}:{node_id}，转发 resolve 让后台 run 继续/失败
+        flow_target = pop_flow_confirm_target(f"{request_id}:{seq}")
+        if flow_target is not None:
+            resolved = service.resolve(flow_target, allow)
     if not resolved:
         raise HTTPException(status_code=404, detail="未找到对应的确认请求或已处理")
     logger.info(
@@ -4472,12 +4894,14 @@ async def answer_ask_user(
 async def list_agent_skills(
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    """斜杠菜单数据源：已安装技能目录 + workflow 目录。"""
+    """斜杠菜单数据源：已安装技能目录 + workflow 目录 + DAG 流程目录。"""
+    from app.services.chat_workflow_bridge import flow_catalog
     from app.services.skill_registry import get_skill_registry
 
     return {
         "skills": get_skill_registry().catalog(),
         "workflows": workflow_catalog(),
+        "flows": flow_catalog(),
     }
 
 

@@ -1232,7 +1232,7 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
                 await kwargs["on_step"]([running])
                 await kwargs["on_step"](steps)
             return result or AgentLoopResult(
-                final_text="结论：小目标检测常用 COCO 与 VisDrone。",
+                final_text="结论：小目标检测常用 COCO 与 VisDrone；库内 LGP-DETR 论文也命中。",
                 steps=steps,
                 rounds_used=1,
                 stopped_reason="final_answer",
@@ -1971,7 +1971,10 @@ def test_agent_stream_emits_confirm_frames_and_pause(monkeypatch):
         # 模拟循环内确认流程：拒绝 → 工具失败步
         assert await kwargs["before_tool"]("run_code", {"code": "x"}, steps_running) is False
         assert kwargs.get("pause_tracker") is not None
-        assert kwargs.get("confirm_tools") == {"run_code", "run_shell"}
+        # 变更前确认档（默认）：代码/命令/入库/归类都在确认清单里
+        assert kwargs.get("confirm_tools") == {
+            "run_code", "run_shell", "save_to_library", "move_documents",
+        }
         done_step = {**steps_running, "status": "failed", "ok": False, "elapsed_ms": 0}
         if kwargs.get("on_step"):
             await kwargs["on_step"]([done_step])
@@ -2424,3 +2427,237 @@ def test_persist_aborted_agent_turn_without_results_skips_summary(monkeypatch):
     # 有步骤但没有可复用成果：正常落库，meta 里没有 progress_summary 键
     assert "progress_summary" not in persisted["meta"]
     assert "从存档继续" not in persisted["text"]
+
+
+class TestFlowBridgeRouter:
+    """工作流桥接（F3）：确认端点转发到引擎确认节点 + 斜杠目录带流程。"""
+
+    @pytest.mark.asyncio
+    async def test_confirm_endpoint_forwards_flow_mapping(
+        self, authenticated_client, mock_user
+    ):
+        from types import SimpleNamespace
+
+        from app.routers import chat as chat_router
+        from app.services.chat_workflow_bridge import register_flow_confirm
+        from app.services.confirm_signal_service import get_confirm_signal_service
+
+        workflow_key = "wf-run-1:approve"
+        chat_key = "req-flow-1:1"
+        register_flow_confirm(chat_key, workflow_key)
+        service = get_confirm_signal_service()
+        # 预置等待事件（不跨线程 await，只验证 resolve 落到工作流 key 上）
+        service._events[workflow_key] = asyncio.Event()
+        try:
+            with patch.object(
+                chat_router,
+                "get_conversation",
+                new_callable=AsyncMock,
+                return_value=SimpleNamespace(id=uuid4()),
+            ), patch(
+                "app.services.rate_limit_service.check_stop_rate_limit",
+                new_callable=AsyncMock,
+            ):
+                response = authenticated_client.post(
+                    f"/chat/conversations/{uuid4()}/confirm"
+                    "?request_id=req-flow-1&seq=1&allow=true"
+                )
+            assert response.status_code == 204
+            assert service._results.get(workflow_key) is True
+            # 映射被弹出：重复确认不再转发
+            assert chat_router.pop_flow_confirm_target(chat_key) is None
+        finally:
+            service._events.pop(workflow_key, None)
+            service._results.pop(workflow_key, None)
+
+    @pytest.mark.asyncio
+    async def test_skills_endpoint_includes_flows(self, authenticated_client):
+        response = authenticated_client.get("/chat/skills")
+        assert response.status_code == 200
+        data = response.json()
+        flows = data.get("flows") or []
+        names = {f["name"] for f in flows}
+        assert {"综述", "文献对比"} <= names
+        assert all(f["kind"] == "flow" for f in flows)
+
+
+def test_agent_citations_drop_low_relevance_chunks(monkeypatch):
+    """引用区相关性门槛：低分 chunk（查询足迹）不进引用；高分/无分数（关键词通道）/wiki 保留。
+
+    分数带按 bge-m3 本库实测校准（2026-11-21）：跨域 ≤0.604、同域 ≥0.620。
+    """
+    from app.config import get_settings
+    from app.routers.chat import _agent_citations_from_tool_results
+
+    monkeypatch.setattr(get_settings(), "rag_citation_similarity_threshold", 0.62)
+    citations = _agent_citations_from_tool_results(
+        [
+            {"tool": "search_knowledge", "result": {"matches": [
+                # 当初事故的真实分数带：AI 前沿问题带出的 PCB 文档
+                {"type": "chunk", "doc_title": "低分跨域文献(工业缺陷检测)",
+                 "document_id": "11111111-1111-1111-1111-111111111111", "score": 0.588},
+                {"type": "chunk", "doc_title": "低分跨域文献(自蒸馏网络)",
+                 "document_id": "55555555-5555-5555-5555-555555555555", "score": 0.566},
+                {"type": "chunk", "doc_title": "高分同域文献",
+                 "document_id": "22222222-2222-2222-2222-222222222222", "score": 0.705},
+                {"type": "chunk", "doc_title": "关键词命中无分数",
+                 "document_id": "33333333-3333-3333-3333-333333333333"},
+                {"type": "wiki", "title": "实验记录卡"},
+            ]}},
+        ]
+    )
+    assert [c["type"] for c in citations] == ["local", "local", "wiki"]
+    assert citations[0]["title"] == "高分同域文献"
+    assert citations[1]["title"] == "关键词命中无分数"
+    assert [c["number"] for c in citations] == [1, 2, 3]  # 编号保持连续
+
+
+def test_agent_citations_threshold_zero_disables_filter(monkeypatch):
+    """门槛设 0 = 关闭过滤（保持旧的查询足迹语义）。"""
+    from app.config import get_settings
+    from app.routers.chat import _agent_citations_from_tool_results
+
+    monkeypatch.setattr(get_settings(), "rag_citation_similarity_threshold", 0)
+    citations = _agent_citations_from_tool_results(
+        [
+            {"tool": "search_knowledge", "result": {"matches": [
+                {"type": "chunk", "doc_title": "低分也保留",
+                 "document_id": "44444444-4444-4444-4444-444444444444", "score": 0.2},
+            ]}},
+        ]
+    )
+    assert [c["title"] for c in citations] == ["低分也保留"]
+
+
+def test_agent_citations_mention_filter_keeps_used_sources():
+    """本地文献引用必须被答案提及：冒号短名/全串/特征词组命中保留，未提及剔除。"""
+    from app.routers.chat import _agent_citations_from_tool_results
+
+    answer = (
+        "AM-DETR 就在你的库中。核心模块如下……与 SurfDETR 相比……"
+        "**SurfDETR** 在 PCBDATASET 上……"
+    )
+    citations = _agent_citations_from_tool_results(
+        [
+            {"tool": "search_knowledge", "result": {"matches": [
+                {"type": "chunk",
+                 "doc_title": "AM-DETR: adaptive multi-granularity detection transformer for PCB defect detection",
+                 "document_id": "11111111-1111-1111-1111-111111111111", "score": 0.690},
+                {"type": "chunk",
+                 "doc_title": "SurfDETR: PCB Defect Detection Based on Surface Texture-Aware Attention",
+                 "document_id": "22222222-2222-2222-2222-222222222222", "score": 0.652},
+                # 同域高分但答案从未提及 → 剔除
+                {"type": "chunk",
+                 "doc_title": "A lightweight defect detection transformer for printed circuit boards",
+                 "document_id": "33333333-3333-3333-3333-333333333333", "score": 0.635},
+            ]}},
+            {"tool": "read_document", "result": {
+                "found": True,
+                "title": "AM-DETR: adaptive multi-granularity detection transformer for PCB defect detection",
+                "document_id": "11111111-1111-1111-1111-111111111111",  # 与 chunk 去重
+            }},
+            {"tool": "read_document", "result": {
+                "found": True,
+                "title": "Defect detection of printed circuit board based on adaptive key-points",
+                "document_id": "44444444-4444-4444-4444-444444444444",  # 未提及 → 剔除
+            }},
+        ],
+        answer_text=answer,
+    )
+    assert [c["title"] for c in citations] == [
+        "AM-DETR: adaptive multi-granularity detection transformer for PCB defect detection",
+        "SurfDETR: PCB Defect Detection Based on Surface Texture-Aware Attention",
+    ]
+    assert [c["number"] for c in citations] == [1, 2]
+
+
+def test_agent_citations_no_answer_keeps_legacy_semantics():
+    """answer_text 为空（评测/旧调用方）：不做提及过滤，保持旧语义。"""
+    from app.routers.chat import _agent_citations_from_tool_results
+
+    citations = _agent_citations_from_tool_results(
+        [
+            {"tool": "search_knowledge", "result": {"matches": [
+                {"type": "chunk", "doc_title": "从未提及的文献",
+                 "document_id": "11111111-1111-1111-1111-111111111111", "score": 0.7},
+            ]}},
+        ],
+        answer_text="",
+    )
+    assert [c["title"] for c in citations] == ["从未提及的文献"]
+
+
+class TestChatPageTtlReopen:
+    """切走再回问答页：TTL 内自动接上最近会话（2026-11-22 用户拍板 24h）。"""
+
+    @pytest.mark.asyncio
+    async def test_recent_conversation_reopened(self, authenticated_client, monkeypatch):
+        from datetime import UTC, datetime
+        from types import SimpleNamespace
+
+        from app.routers import chat as chat_router
+
+        conv_id = uuid4()
+        conv = SimpleNamespace(
+            id=conv_id,
+            title="上次会话",
+            mode="agent",
+            updated_at=datetime.now(UTC),
+            document_ids=[],
+        )
+        captured = {}
+
+        def _capture_template(request, template, context):
+            captured["context"] = context
+            return HTMLResponse(content="ok", status_code=200)
+
+        with patch("app.routers.chat.list_conversations", new_callable=AsyncMock, return_value=[conv]), \
+             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
+             patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=conv), \
+             patch.object(chat_router, "templates") as mock_templates:
+            mock_templates.TemplateResponse.side_effect = _capture_template
+            response = authenticated_client.get("/chat")
+            assert response.status_code == 200
+            assert captured["context"]["current_conversation"] is conv
+            assert captured["context"]["messages"] == []
+
+    @pytest.mark.asyncio
+    async def test_expired_conversation_not_reopened(self, authenticated_client):
+        from datetime import UTC, datetime, timedelta
+        from types import SimpleNamespace
+
+        conv = SimpleNamespace(
+            id=uuid4(),
+            title="两天前的会话",
+            mode="agent",
+            updated_at=datetime.now(UTC) - timedelta(hours=48),
+            document_ids=[],
+        )
+        captured = {}
+
+        def _capture_template(request, template, context):
+            captured["context"] = context
+            return HTMLResponse(content="ok", status_code=200)
+
+        with patch("app.routers.chat.list_conversations", new_callable=AsyncMock, return_value=[conv]), \
+             patch("app.routers.chat.templates") as mock_templates:
+            mock_templates.TemplateResponse.side_effect = _capture_template
+            response = authenticated_client.get("/chat")
+            assert response.status_code == 200
+            assert captured["context"]["current_conversation"] is None
+
+
+def test_agent_stream_all_permissions_disables_confirm(monkeypatch):
+    """全部权限档（confirm_gate=False）：confirm_tools 为 None，动作直接执行。"""
+    from app.services.agent_loop import AgentLoopResult
+
+    captured = {}
+
+    async def run_capture(ctx, **kwargs):
+        captured["confirm_tools"] = kwargs.get("confirm_tools")
+        return AgentLoopResult(final_text="完成。", steps=[], rounds_used=1,
+                               stopped_reason="final_answer")
+
+    _agent_test_env(monkeypatch, run_impl=run_capture)
+    _collect_agent_stream(confirm_gate=False)
+    assert captured["confirm_tools"] is None

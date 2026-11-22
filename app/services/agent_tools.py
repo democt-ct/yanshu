@@ -95,12 +95,23 @@ AGENT_SYSTEM_PROMPT = (
 # 聊天场景在通用提示词上追加面向会话用户的表达要求
 CHAT_AGENT_SYSTEM_PROMPT = (
     AGENT_SYSTEM_PROMPT
-    + "\n回答直接面向提问的用户：用中文、结构清晰、先给结论；"
+    + "\n自我框架（2026-11-21）：你运行在实验室知识管理系统内——你看到的检索、精读、"
+    "产物、协作等工具就是本系统的能力接口，任务文本开头的快照就是用户知识库的现状。"
+    "用户问『工作流是什么』『怎么导出引用』这类关于本系统自身功能的问题时，"
+    "基于你对工具与快照的理解直接回答：文献库里没有本系统的说明书，"
+    "不要为此检索文献库或联网。"
+    "\n回答直接面向提问的用户：用中文、结构清晰、先给结论；"
     "用到的来源在结尾以列表形式给出标题与链接。"
     "\n\n科研任务（做PPT/检索策略/引文/精读/审稿/写作/润色/图表/统计等）开工前，"
     "先用 load_skill 加载对应技能（工具说明里有完整清单与触发时机），按技能方法论执行；"
     "技能是经过打磨的专家工作流，优先于你自己拟的草稿方案——不要凭记忆套固定页数、"
     "固定脚本或固定结构。"
+    "\n用户点名某个具体技能名（如『用 ppt-master 做』）而它不在已装清单时：先 load_skill "
+    "确认；未找到就按工具返回的引导处理——公开技能先用 search_web 搜它的方法论来执行"
+    "并在开头声明来源，确实找不到才明说未安装并给用户选择（内置相似技能须声明）；"
+    "不要静默改用内置技能后事后才声明。（2026-11-22）"
+    "\n『变更前确认』档（默认）下：从网上找到的技能方法论在正式执行前，先征求用户同意——"
+    "说明你打算按谁的什么方法做什么，同意后开工；『全部权限』档下直接执行（见权限模式说明）。"
     "\n修改已生成的产物：先用 list_artifacts 找到它（默认本会话，传 scope=all 可跨会话），"
     "再用 read_artifact 读回上一版结构；只改用户点名的部分，"
     "其余保持原样；不确定用户想怎么改时先问。"
@@ -137,6 +148,13 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     "\n- 换同义词或多角度时，放进同一次调用的 queries 数组，不要逐条重试；"
     "\n- 本轮还有几次检索、已经拿到多少证据、哪些词搜过，每轮会有一行状态提示，按它决定是否继续；"
     "\n- 检索失败或结果不足时如实告诉用户，不要为了“更全”反复换词硬刷。"
+    "\n\n检索纪律（2026-11-21，先看快照再动手）：任务文本开头的快照已列出用户"
+    "知识库的库名与篇数——先据此判断问题与库的相关性。"
+    "\n- 与库主题无关的通用或前沿问题：不要检索本地库；需要外部事实时用联网检索；"
+    "\n- 无需证据支撑的简单问题（定义、常识、闲聊）：直接回答，不调用检索工具；"
+    "\n- 库内问题才用 search_knowledge / 精读；"
+    "\n- 拿不准相关性时宁可搜一次确认，不要漏——但搜过发现不相关就收手，"
+    "不要再换词重复搜。"
     "\n\n用户明确要求“先问我/让我选/不要直接做”时，必须先调用 ask_user 让用户选择，"
     "不得自行假设参数直接开工。"
     "\n管理员让你接入外部工具时用 manage_custom_tool，按以下自然语言流程（用户"
@@ -397,13 +415,20 @@ def summarize_item(item: Any) -> dict[str, Any]:
     name = type(item).__name__
     if name == "DocumentChunk" or "document_chunk" in module:
         meta = getattr(item, "chunk_metadata", None) or {}
-        return {
+        payload = {
             "type": "chunk",
             "document_id": str(getattr(item, "document_id", "") or ""),
             "doc_title": _clip(meta.get("doc_title"), 200) or "(untitled)",
             "chunk_index": getattr(item, "chunk_index", None),
             "content": _clip(getattr(item, "content", ""), MAX_TEXT_CHARS),
         }
+        # 向量通道附带的相关性（retrieve_chunks 挂在对象上，关键词通道没有）：
+        # 引用构造按它过滤弱相关命中，模型也能据此判断"这条到底值不值得信"
+        similarity = getattr(item, "similarity", None)
+        if similarity is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                payload["score"] = round(float(similarity), 3)
+        return payload
     if name == "WikiPage" or "wiki_page" in module:
         return {
             "type": "wiki",
@@ -761,10 +786,57 @@ async def _move_documents(
             }
         target_library_id = found.id
 
-    moved = await library_service.assign_documents(
-        ctx.db, ctx.user_id, ids, target_library_id
-    )
-    return {"ok": True, "moved": moved, "library": name or "未分类"}
+    # 附件转正（2026-11-21）：临时附件此前被 assign_documents 的
+    # is_temporary 过滤挡掉（moved:0）。现在按临时/正式分流：
+    # 附件先翻正式标记再走解析管线补分块与向量；正式文献维持原路径。
+    from sqlalchemy import select as _select
+
+    from app.models.document import Document as _Document
+
+    rows = (
+        await ctx.db.execute(
+            _select(_Document).where(
+                _Document.id.in_(ids), _Document.user_id == ctx.user_id
+            )
+        )
+    ).scalars().all()
+    temp_docs = [doc for doc in rows if doc.is_temporary]
+    permanent_ids = [doc.id for doc in rows if not doc.is_temporary]
+
+    promoted = 0
+    if temp_docs:
+        for doc in temp_docs:
+            doc.is_temporary = False
+            doc.library_id = target_library_id
+            doc.status = "pending"
+            doc.processing_step = None
+            promoted += 1
+        await ctx.db.commit()
+        # 转正后必须补分块与向量（附件上传时跳过了 chunk/embedding）
+        try:
+            from app.tasks.document_tasks import process_document
+
+            for doc in temp_docs:
+                process_document.delay(str(doc.id))
+        except Exception:  # noqa: BLE001 —— 转正已生效，解析投递失败留给文献页重试
+            logger.warning("附件转正后投递解析任务失败", exc_info=True)
+
+    moved = 0
+    if permanent_ids:
+        moved = await library_service.assign_documents(
+            ctx.db, ctx.user_id, permanent_ids, target_library_id
+        )
+    result: dict[str, Any] = {
+        "ok": True,
+        "moved": moved,
+        "library": name or "未分类",
+    }
+    if promoted:
+        result["promoted"] = promoted
+        result["message"] = (
+            f"{promoted} 篇对话附件已转正入库，正在解析（完成后可被检索）"
+        )
+    return result
 
 
 async def _save_note(
@@ -900,8 +972,9 @@ async def _save_to_library(
 ) -> dict[str, Any]:
     """把一篇论文按元数据建档进用户个人库（回路批次3，用户确认后调用）。
 
-    仅元数据+摘要合成 1 个 chunk（立即可被本地检索命中）；不含正文文件，
-    后续可补 PDF。visibility=personal：不进方向共享池、不走审核。
+    仅元数据+摘要合成 1 个 chunk（先算语义指纹再入库——embedding 列非空约束，
+    2026-11-21 修复：此前漏算向量导致建档必炸"数据库暂时不可用"）；不含正文
+    文件，后续可补 PDF。visibility=personal：不进方向共享池、不走审核。
     """
     from sqlalchemy import select
 
@@ -926,6 +999,32 @@ async def _save_to_library(
                 "document_id": str(existing.id),
                 "message": "库内已存在同篇文献，未重复建档",
             }
+        # 合成检索 chunk 内容：标题/作者/年份/期刊/摘要 → 向量+关键词双通道可命中
+        meta_lines = [f"标题：{title}"]
+        if authors.strip():
+            meta_lines.append(f"作者：{authors.strip()}")
+        if year:
+            meta_lines.append(f"年份：{year}")
+        if venue.strip():
+            meta_lines.append(f"期刊：{venue.strip()}")
+        if doi.strip():
+            meta_lines.append(f"DOI：{doi.strip()}")
+        if abstract.strip():
+            meta_lines.append(f"摘要：{abstract.strip()[:1500]}")
+        content = "\n".join(meta_lines)
+        # 先算语义指纹再写库：embedding 列非空，漏算必炸；嵌入失败不写半条记录
+        try:
+            from app.services.embedding_service import embed_texts
+
+            embedding = (await embed_texts([content]))[0]
+        except Exception as embed_exc:  # noqa: BLE001 —— 嵌入失败单独报，别混成数据库问题
+            logger.warning(
+                "save_to_library embedding failed user=%s: %s", ctx.user_id, embed_exc
+            )
+            return {
+                "ok": False,
+                "error": "嵌入服务暂时不可用，未能入库；请稍后重试，或改用「保存笔记」兜底",
+            }
         doc = Document(
             user_id=ctx.user_id,
             title=title,
@@ -944,23 +1043,12 @@ async def _save_to_library(
         )
         db.add(doc)
         await db.flush()
-        # 合成检索 chunk：标题/作者/年份/期刊/摘要 → RAG 立即可命中
-        meta_lines = [f"标题：{title}"]
-        if authors.strip():
-            meta_lines.append(f"作者：{authors.strip()}")
-        if year:
-            meta_lines.append(f"年份：{year}")
-        if venue.strip():
-            meta_lines.append(f"期刊：{venue.strip()}")
-        if doi.strip():
-            meta_lines.append(f"DOI：{doi.strip()}")
-        if abstract.strip():
-            meta_lines.append(f"摘要：{abstract.strip()[:1500]}")
         db.add(
             DocumentChunk(
                 document_id=doc.id,
                 chunk_index=0,
-                content="\n".join(meta_lines),
+                content=content,
+                embedding=embedding,
                 chunk_metadata={"doc_title": title, "source": "agent_saved_metadata"},
             )
         )
@@ -1916,6 +2004,16 @@ async def _load_skill(ctx: ToolContext, name: str) -> dict[str, Any]:
 
     loaded = get_skill_registry().load_with_core(name)
     if not loaded.get("found"):
+        # 未找到引导（2026-11-22）：点名未安装技能时别静默换内置——
+        # 给模型已装清单与正确路径（上网搜方法论 / 明说未装让用户选）
+        catalog = get_skill_registry().catalog()
+        loaded["installed_skills"] = [c["name"] for c in catalog]
+        loaded["hint"] = (
+            f"技能 {name} 未安装。可选路径：① 若它可能公开存在（社区技能/开源方法论），"
+            "先用 search_web 搜『技能名 + 方法论/使用说明』，找到就按其执行并在开头声明来源；"
+            "② 确实找不到时明确告知用户未安装，并给选择（用内置相似技能须声明 / 换方式），"
+            "不要静默替换。已安装技能：见 installed_skills。"
+        )
         return loaded
 
     parts = [loaded.get("adaptation", ""), loaded.get("content", "")]
@@ -2204,6 +2302,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             "一次可以在 queries 里传多个关键词（最多 5 个）：换同义词、多角度"
             "请放进同一次调用，本工具会去重后一起检索并合并结果；"
             "不要为换个说法而反复单独调用。"
+            "chunk 命中带 score（与查询的向量相似度，0-1）：低分命中可能只是跨域弱相关，"
+            "作答依据优先取高分项，低分项不要硬扯进答案。"
         ),
         parameters={
             "type": "object",
@@ -2542,6 +2642,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         name="move_documents",
         description=(
             "把本人文献归到某个知识库，或从库里移出（library 传空串 = 移回未分类）。"
+            "本轮对话上传的附件也能归类：会自动转正入库并解析（完成后可被检索）。"
             "只在用户明确要求整理/归类文献时调用；不要为了“看起来完成了”而调用。"
             "知识库名以本轮任务文本开头的「用户知识库快照」为准；库不存在且用户没要求新建时不要擅自建库。"
         ),
