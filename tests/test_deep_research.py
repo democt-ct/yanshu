@@ -450,8 +450,6 @@ def _parse_sse_events(chunks: list[str]) -> list[tuple[str, Any]]:
 
 def _stub_deep_env(monkeypatch, *, plan: dict[str, Any]) -> dict[str, Any]:
     """打桩深度研究分支的全部外呼：DB 会话、检索、筛选、撰写、落库。"""
-    from app.routers import chat as chat_router
-
     calls: dict[str, Any] = {"retrieve_kwargs": None, "screen_kwargs": None, "write_mode": None}
     compressed = {
         "context_text": "[1] 证据",
@@ -494,22 +492,25 @@ def _stub_deep_env(monkeypatch, *, plan: dict[str, Any]) -> dict[str, Any]:
         calls["persist_meta"] = kwargs.get("meta")
         return SimpleNamespace(id=uuid4())
 
-    monkeypatch.setattr(chat_router, "get_conversation", AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[])))
-    monkeypatch.setattr(chat_router, "add_message", AsyncMock())
-    monkeypatch.setattr(chat_router, "set_conversation_mode", AsyncMock())
-    monkeypatch.setattr(chat_router, "plan_research", AsyncMock(return_value=plan))
-    monkeypatch.setattr(chat_router, "retrieve_evidence", fake_retrieve)
-    monkeypatch.setattr(chat_router, "screen_papers", fake_screen)
-    monkeypatch.setattr(chat_router, "compress_evidence", MagicMock(return_value=compressed))
-    monkeypatch.setattr(chat_router, "stream_report", fake_stream_report)
-    monkeypatch.setattr(chat_router, "_persist_deep_research_message", fake_persist)
+    # 拆分批 2：deep 流迁至 chat_deep_research_stream，patch 目标跟过去
+    from app.services import chat_deep_research_stream as deep_stream
+
+    monkeypatch.setattr(deep_stream, "get_conversation", AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[])))
+    monkeypatch.setattr(deep_stream, "add_message", AsyncMock())
+    monkeypatch.setattr(deep_stream, "set_conversation_mode", AsyncMock())
+    monkeypatch.setattr(deep_stream, "plan_research", AsyncMock(return_value=plan))
+    monkeypatch.setattr(deep_stream, "retrieve_evidence", fake_retrieve)
+    monkeypatch.setattr(deep_stream, "screen_papers", fake_screen)
+    monkeypatch.setattr(deep_stream, "compress_evidence", MagicMock(return_value=compressed))
+    monkeypatch.setattr(deep_stream, "stream_report", fake_stream_report)
+    monkeypatch.setattr(deep_stream, "_persist_deep_research_message", fake_persist)
     finalize_calls: dict = {}
 
     async def fake_finalize(run_info, status, error=None):
         finalize_calls["run_info"] = run_info
         return {"run_id": "x"}
 
-    monkeypatch.setattr(chat_router, "_finalize_qa_run", fake_finalize)
+    monkeypatch.setattr(deep_stream, "_finalize_qa_run", fake_finalize)
     calls["finalize"] = finalize_calls
     return calls
 

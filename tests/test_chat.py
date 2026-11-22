@@ -1295,25 +1295,36 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
         calls["persist_kwargs"] = kwargs
         return SimpleNamespace(id=uuid4())
 
-    monkeypatch.setattr(chat_router, "get_conversation", AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[])))
-    monkeypatch.setattr(chat_router, "add_message", AsyncMock())
-    monkeypatch.setattr(
-        chat_router,
-        "set_conversation_mode",
-        AsyncMock(side_effect=lambda db, cid, mode: calls.__setitem__("mode", mode)),
-    )
-    monkeypatch.setattr(
-        chat_router, "_build_agent_context", AsyncMock(return_value=([], ""))
-    )
-    monkeypatch.setattr(chat_router, "run_agent_loop", run_impl or default_run)
-    monkeypatch.setattr(chat_router, "_persist_agent_message", fake_persist)
+    # 拆分批 3：agent 流迁至 chat_agent_stream——共享名同时镜像到两个命名空间
+    # （chat_router 供 QA/路由路径，chat_agent_stream 供 agent 流自身；
+    #   run_agent_loop/set_conversation_mode 已从 chat.py 移除，只在新模块打）
+    from app.services import chat_agent_stream, chat_builders
+
+    get_conversation_mock = AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[]))
+    add_message_mock = AsyncMock()
+    set_mode_mock = AsyncMock(side_effect=lambda db, cid, mode: calls.__setitem__("mode", mode))
+    build_ctx_mock = AsyncMock(return_value=([], ""))
+    persist_mock = fake_persist
+
+    for name, mock in (
+        ("get_conversation", get_conversation_mock),
+        ("add_message", add_message_mock),
+        ("_persist_agent_message", persist_mock),
+        ("_build_agent_context", build_ctx_mock),
+    ):
+        monkeypatch.setattr(chat_router, name, mock)
+        monkeypatch.setattr(chat_agent_stream, name, mock)
+    monkeypatch.setattr(chat_builders, "_persist_agent_message", persist_mock)
+    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_impl or default_run)
+    monkeypatch.setattr(chat_agent_stream, "set_conversation_mode", set_mode_mock)
     finalize_calls: dict = {}
 
     async def fake_finalize(run_info, status, error=None):
         finalize_calls["run_info"] = run_info
         return {"run_id": "x"}
 
-    monkeypatch.setattr(chat_router, "_finalize_qa_run", fake_finalize)
+    for target in (chat_router, chat_agent_stream):
+        monkeypatch.setattr(target, "_finalize_qa_run", fake_finalize)
     calls["finalize"] = finalize_calls
     return calls
 
@@ -1983,8 +1994,9 @@ def test_agent_stream_emits_confirm_frames_and_pause(monkeypatch):
             steps=[done_step], rounds_used=1, stopped_reason="final_answer",
         )
 
-    from app.routers import chat as chat_router
-    monkeypatch.setattr(chat_router, "run_agent_loop", run_with_confirm)
+    from app.services import chat_agent_stream
+
+    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_with_confirm)
 
     # before_tool 内部走真实 ConfirmSignalService（直接拒绝路径：无 resolve 即超时？
     # 不——桩里 before_tool 是 fake，不走服务。服务等待逻辑已有独立单测。）
@@ -2023,8 +2035,9 @@ def test_agent_usage_recorded_in_meta(monkeypatch):
             usage={"prompt_tokens": 500, "completion_tokens": 120},
         )
 
-    from app.routers import chat as chat_router
-    monkeypatch.setattr(chat_router, "run_agent_loop", run_with_usage)
+    from app.services import chat_agent_stream
+
+    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_with_usage)
     _collect_agent_stream()
     assert calls["finalize"]["run_info"]["tokens"] == {
         "prompt_tokens": 500, "completion_tokens": 120
@@ -2060,8 +2073,9 @@ def test_agent_stream_ask_frames_timeout_degraded(monkeypatch):
             rounds_used=1, stopped_reason="final_answer",
         )
 
-    from app.routers import chat as chat_router
-    monkeypatch.setattr(chat_router, "run_agent_loop", run_with_ask)
+    from app.services import chat_agent_stream
+
+    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_with_ask)
     chunks = _collect_agent_stream()
     trace_frames = [
         json.loads(line[len("data: [TRACE] "):])
@@ -2106,7 +2120,9 @@ def test_agent_stream_uses_skill_hint_for_model_keeps_raw_for_storage(monkeypatc
         seen["user_message"] = kwargs["user_message"]
         return AgentLoopResult(final_text="ok", steps=[], rounds_used=1, stopped_reason="final_answer")
 
-    monkeypatch.setattr(chat_router, "run_agent_loop", run_capture)
+    from app.services import chat_agent_stream
+
+    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_capture)
 
     async def _collect():
         from types import SimpleNamespace
