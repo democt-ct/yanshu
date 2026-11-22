@@ -1,5 +1,12 @@
 # 项目修改日志
 
+## 2026-11-21 feat：学术搜索统一呈现——结构化 + 绑定登录态外部来源合并展示
+
+- **背景**：用户提出"学术搜索可以将结构化以及外部结合到一起（外部 = 已绑定网站带登录态的）"。核查：后端 `search_academic` 早已并行检索 OpenAlex/S2/Crossref + X-MOL（带本人登录态）并合并去重，缺的是页面呈现——搜索页仍留"结构化检索 / 外部跳转检索"两张模式卡片，来源徽章裸显原始 id（如 x_mol），看不出外部参与、看不出结果来自你的账号。
+- **改动**：① 搜索页删除模式单选卡片（后端 `search_mode=redirect` 分支与 JSON API 保留兼容），只剩一种统一检索，副标题同步；② 表单新增"外部来源"绑定状态行三态：已绑定（✓ X-MOL 已绑定 · 检索时自动使用你的账号）/ 登录态已过期 / 未绑定，后两态带 `/auth/profile` 去绑定入口；③ 跳转排精简为 5 站（Google Scholar/知网/万方/WOS/ScienceDirect），导航站与已在统一检索直出的来源移除（router 过滤，模板不动）；④ 带本人登录态的浏览器结果打 `authed` 标：`search_browser_source` 注入成功即打标（随用户 scope 缓存持久，命中路径幂等补标兼容旧缓存），`_merge_academic_papers` 合并分支 OR 累积防丢；⑤ 结果卡来源徽章走 id→中文名映射（router `_source_labels()`），authed 结果加"你的账号"徽章；x_mol 状态带 `auth_expired` 时结果区提示"登录态已失效 → 重新绑定"（有结果/空结果两分支）。
+- **验证**：受影响模块 pytest **80 passed**（新增 10：合并 authed 2 + 搜索页三态渲染 3 + 结果卡徽章/失效提示 2 + 浏览器打标 3；其中缓存命中用例首跑把冷却键 mock 命中了，改为按调用序返回后通过）；ruff 全绿；容器 restart 后 GUI 冒烟 `gui-test/_probe_unified_search.py` **ALL PASS**——无模式卡片、绑定行三态之一、跳转排保留 5 站、真实检索 10 条结果徽章全为中文名（OpenAlex/中科院1区/顶刊等）无原始 id。
+- **遗留观察**：搜索按钮 console 报 `#search-indicator returned no matches` 为**改动前已有**——点搜索时 JS 重写按钮 innerHTML（文字换"停止"）把按钮内的指示器节点销毁了，htmx 找不到才报错；本次未碰任何 hx-* 属性，按"不顺手扩大改动"未修，需要时单独处理。
+
 ## 2026-11-20 fix：工作模式时间线「点发送就出现」+ 模板误改恢复
 
 - **现象**：用户反馈"任务执行中整条时间线都不出现（连工具行都没有）"。
@@ -3793,3 +3800,61 @@ pytest
 - **验证**：新增 8 项测试（解析/脱敏/权限门禁/切换落库+单例生效/未知档案 400/连通测试不泄 key/指针失效回退），全量 **1103 passed / 1 skipped**（唯一失败 `test_pubmed_disabled_by_default` 单独跑能过，是另一窗口在途改动的顺序耦合，与本批无关）；ruff 对本批文件全过（`chat.py` 的 lint 报错属另一窗口在途批次）；迁移已跑、`app_settings` 建表；HTTP 实测匿名 `/settings` 401、登录页「一键体验」按钮在、health 200。
 - **注意**：修订号初版撞了已有迁移（`b7c8d9e0f1a2_add_library_shares`），已换 `c0d1e2f3a4b5`；`.env.example` 的档案示例暂缓（该文件被另一窗口在途批次占用），合流后补。
 - **同日补充（用户拍板）**：设置页改为全员可见（只读）——非管理员不渲染操作按钮，POST 端点恒为 require_admin（403 兜底）；入口挪到侧栏「概览」区。本机库此前无任何管理员，已将 `3130701400@qq.com` 升级为 admin（唯一）。
+
+---
+
+## 2026-11-21 工作流/多智能体收进聊天工作模式，撤侧边栏独立入口
+
+用户拍板：侧边栏不再显示「工作流」「多智能体」，能力收进工作模式——斜杠命令或自然语言触发后聊天时间线直跑（触发方式=斜杠+自然语言，聊天内预算上限 10 分钟，均为当日二选一拍板）。
+
+- **撤入口**：`base.html` 删两条导航；`/workflows`、`/agents` 页面保留可直连（运行历史/详情/取消/续跑/页面级人工确认不受影响）。
+- **定义扩展**：YAML 顶层可声明 `command`（综述 / 文献对比），节点可标 `final: true`（引擎 `NodeSpec.final` + `WorkflowDefinition.final_node_id`，无标记兜底拓扑序最后一个非 confirm 节点）。
+- **新桥接服务** `app/services/chat_workflow_bridge.py`：`match_flow`（斜杠精确 + triggers 子串，与精读卡注册表互不接管）、`start_flow_run`（预算超 600s 用 `dataclasses.replace` 砍到上限，多智能体挂黑板回调；input 同时带 task/query 两个 key 适配两套模板）、`stream_flow_events`（0.8s 轮询快照 → 节点状态 diff 事件，10s 心跳）、确认 key 映射（聊天确认条 `{request_id}:{idx}` → 引擎 `{run_id}:{node_id}`，终态回收）。
+- **聊天接入** `chat.py`：agent 流在精读卡匹配点后加桥接分支 `_flow_bridge_stream`（不走 run_agent_loop；用户消息照常落库、终态正文一次性分片下发、先落库再下发、meta 带 workflow_run_id/workflow_key）；QA 流命中触发词自动切工作模式（沿用精读卡先例）；确认端点加 `wf` 映射转发；`/chat/skills` 返回加 `flows`。
+- **前端** `chat.js v138`：斜杠菜单加流程类目（仅工作模式显示，bi-diagram-2 图标，选中插入 `/综述 `）；`window.activeFlowRunId` 随帧记录，停止键联动 POST `/workflows/runs/{id}/cancel`。
+- **体验语义**：节点进度上时间线（tool:{node_id} 复用工具行渲染）；文献对比确认节点弹聊天确认条（前端零改动）；完成正文=最终稿 + 运行详情页链接（多智能体→/agents 详情页，其余→/workflows）；降级（600s 超限）正文附说明；断线 run 继续后台跑、补草稿消息占位，详情页可看/续跑。
+- **验证**：新增 tests/test_workflow_bridge.py 18 项（匹配/目录/final 兜底/预算覆盖与不覆盖/确认映射/事件流五场景）+ test_chat.py 2 项（确认转发 204、flows 目录）+ 引擎 final 字段既有 18 项不受影响；受影响模块全绿后全量 **1293 passed / 1 skipped**，ruff 全过；容器 restart 后 GUI 冒烟 `gui-test/gui_test_flow_menu.py` **ALL PASS**（侧边栏撤除/页面直连/聊天模式无流程条目且精读卡健在/工作模式出现两条流程并可插入命令/flows 目录）。
+- **踩坑记录**：GUI 冒烟两次伪 FAIL——斜杠菜单模式条目同步渲染、目录异步 fetch（要 wait_for_function 等"精读"文本）；技能标签"综述流水线"含"综述"字样，断言须按行前缀。
+- **未做/边界**：run_workflow 模型工具（用户选了斜杠+自然语言，未做模型自主调用）；SSE 断线后聊天消息不落库终稿（草稿占位，run 结果在详情页）；旧页面仅撤入口未改造。
+- **同日 UI 调整二（用户拍板）**：顶部导航全局搜索框整体移除（文献检索统一走侧边栏「学术搜索」页）：base.html 删表单、app.js v9 删 Ctrl+K 快捷键与帮助面板条目、搜索页空态文案去掉 Ctrl+K 提示。探针 gui-test/_probe_topbar_search.py ALL PASS（导航无搜索框、用户菜单健在、学术搜索页检索输入框仍在）。/search 页与侧边栏入口不受影响。
+- **同日改进三（用户质疑"针对性优化"后重新设计）**：建立 agent 先验层，治"不该搜而搜"。方法论定界：**数据不手写**（库信息走快照实时查、能力信息复用模型本就可见的工具 schema，零维护；手写清单会过时），**只有自我框架与类级行为准则进系统提示词**（agent 的正当构成，非题级补丁）。实现：①CHAT_AGENT_SYSTEM_PROMPT 加"自我框架"段（你运行在本系统内、工具即能力接口、系统自问直接答不检索）与"检索纪律"段（先看快照判断相关性；无关不搜本地；简单问题直答；拿不准可搜一次，搜过不相关就收手）；②快照知识库条目 `名称（N 篇）` → `名称（N 篇，描述）`（建库时填的主题说明，截 20 字空则省略）——建库/改库自动反映。澄清事实：save_note 笔记不进检索语料（notes 表不在检索链路），可搜的是文献分块+Wiki 分析卡，产物也不进；此前"笔记进检索库"的说法有误。测试 +2（快照描述格式/截断、提示词守护），流式 mock 与快照断言同步更新，全量 **1300 passed / 1 skipped**，ruff 全过，重启生效。
+- **同日改进二（用户实测反馈拍板）**：跨域门槛拦不住同域足迹——问"AM-DETR"时，向量检索把同域的 lightweight/key-points/adaptive frequency 三篇也带进引用区（分数 0.635 ≥ 0.62 门槛；答案实际提及 AM-DETR 9 次、SurfDETR 4 次、其余 0 次）。补第二道过滤：**本地文献引用必须被答案提及**——`_agent_citations_from_tool_results` 增加 answer_text 参数，题名按三层键（全串归一化 / 冒号短名 "AM-DETR: …"→"amdetr" / 前五个内容词连写）在答案中做子串匹配，未提及不进引用；联网与 Wiki 不受影响；answer_text 为空（评测/旧调用方）保持旧语义。顺带清理了上一批编辑遗留的重复 wiki elif 死分支。测试 +2、流式 mock 答案同步提及题名，全量 **1298 passed / 1 skipped**，ruff 全过，重启生效。已知取舍：答案只用代词不点题名时会误杀该来源（宁可少显示不显示足迹）；历史消息不追溯清洗（要做需另跑脚本）。
+- **同日 UI 调整（用户拍板）**：输入框下方的阶段状态条（#chat-stage-status）整体移除——执行步骤只在时间线里看，该区域只保留上下文容量徽章与底部说明。JS 的 setStageStatus 调用点（14 处）保留不动（函数自带空值保护，元素缺失即空操作，随时可恢复）；上传进度条不受影响。探针 gui-test/_probe_stage_status.py ALL PASS（状态条已删/徽章与相邻元素健在）。chat.js 零改动，无需版本号。
+- **同日改进（用户实测反馈拍板）**：参考来源混入无关本地文献——agent 问"AI 前沿"时顺路调 search_knowledge 看本地库，向量检索永不返回空，低分 chunk（PCB 文档）全进了引用区（实测该轮正文 0 个引用标记、引用区 16 条）。修复：引用构造加相关性门槛——chunk 命中的向量相似度低于 `RAG_CITATION_SIMILARITY_THRESHOLD`（默认 0.62）不进引用；关键词通道命中无 score 不过滤（字面命中即足迹成立）、Wiki 不过滤。**校准是实测的**：summarize_item 此前丢弃了 retrieve_chunks 已挂在对象上的 similarity，现透传为 payload.score（模型也能据此判断依据强弱）；本库 bge-m3 实测跨域查询 chunk ≤0.604、同域 ≥0.620（探针 gui-test/_probe_similarity_threshold.py），0.62 取在间隔内，换 embedding 模型需重校。测试 +3（summarize_item 带分、门槛过滤带实测分数带、0 关闭过滤），全量 **1296 passed / 1 skipped**，ruff 全过。遗留：文档标题被期刊名污染（如"Journal of Intelligent Manufacturing"单独成条）是入库解析问题，另案处理。
+- **同日修复（用户实测反馈）**：工作模式时间线过程叙述渲染两遍——后端 on_prose 对每段叙述发 `[PROSE]`（实时文本块）+ `[TRACE] prose:N`（只为 meta.trace 落库）两种帧，前端把 trace 帧也当普通提示渲染成灰字。修复：tlRenderToolCard 对 `prose:` 前缀直接 return（实时跳过，历史 `.tl-prose` 路径不变），chat.js v139。node --check 过；真实 agent 轮待用户下次运行确认。
+
+---
+
+## 2026-11-22 功能修复批：存库崩溃根因 + 附件转正 + 引用跨轮持久化 + 桌面拖拽
+
+用户连续报四个实测问题，逐一查实根因后修复（chat.py 拆分方案搁置，功能优先）：
+
+- **存库连续报"数据库暂时不可用"**（agent 著录建档连挂 4 次）：根因 `DocumentChunk.embedding` 列非空约束 vs `_save_to_library` 合成分块没算向量——该路径从未成功过且报错文案误导。修复：入库前先调 embed_texts 算向量（顺带修好"存进去也搜不到"，向量通道可命中）；嵌入失败单独报"嵌入服务暂不可用"且不写半条记录。实测：建档成功、检索 0.832 命中、探针数据已清理。
+- **附件归类 moved:0**：assign_documents 过滤临时文档，聊天附件天然被排除。修复：_move_documents 按临时/正式分流——附件翻 is_temporary=False + 赋库 + 投递 process_document 管线补分块向量，返回 promoted 计数与"正在解析"提示；正式文献维持原路径。
+- **引用跨轮感知丢失**：数据都在（message.citations），断在前端三处——右栏只绑最后一轮、历史引用无 data 属性（DOM 反解析丢 document_id 点不开）、QA 门控把普通文献问答的引用整单不存。修复：messages.html 引用块挂 data-citations（**属性必须单引号包裹**——tojson 只转义单引号保留双引号，双引号包裹实测被截断成 "[{"）；chat.js 历史引用块点击联动右栏（完整 document_id 可点开阅读），加载默认最后一轮；QA 模式本地命中也构建引用入库；顺带修 fragment 路由少传 trace_steps 的相邻 bug（HTMX 切会话时间线丢失）。
+- **桌面文件拖进对话框**：composer dragover/drop 高亮 + 复用📎上传管线（多文件顺序上传、徽章显示"N 篇附件"）；窗口级兜底防浏览器直接打开拖出的文件。
+- **验证**：+5 测试（save_to_library 嵌入断言/嵌入失败不写半条/附件转正/混合批次），全量 **1313 passed / 1 skipped**，ruff 全过，重启生效；GUI 探针 `_probe_drag_and_citations.py` ALL PASS（拖拽高亮+上传+徽章、历史引用含 document_id、点击联动右栏），存库探针实测建档+检索 0.832 命中。探针踩坑入档：sync Playwright 线程内 SQLAlchemy async 池化连接跨循环必炸"Event loop is closed"——DB 播种/清理用 asyncpg 直连；Jinja tojson 属性转义实测单引号方案唯一可行。
+- **待用户复测**：当时连续失败的著录建档场景。chat.py 拆分、标题污染治本、联网引用过滤仍挂账待排。
+
+---
+
+## 2026-11-22 体验批：切回问答接上次会话 + 改名研枢问答 + 技能点名纪律
+
+三项均经用户选项拍板（改名三选一/TTL 三选一/技能策略二选一）：
+
+- **TTL 回上次会话**：/chat 不带 conversation_id 时，若最近会话的 updated_at 在 `CHAT_LAST_CONVERSATION_TTL_H`（默认 24h，0=关闭）内则自动接上；超时才开空白新会话，侧边栏"新建对话"始终可用。实现复用 list_conversations 的 updated_at 倒序（insight 已排除），零新查询通道。
+- **改名**：侧边栏与页面标题"AI 智能问答" → "研枢问答"（用户三选一拍板）。
+- **技能点名纪律**：实测"用 ppt-master 做 PPT"暴露静默降级——agent 先装内置 nature-paper2ppt、load_skill(ppt-master) 未找到后直接按内置做、事后才声明。修复两件：①CHAT_AGENT_SYSTEM_PROMPT 加技能纪律段（点名未安装技能 → load_skill 确认 → 公开技能先 search_web 搜其方法论执行并声明来源 → 确实找不到才明说并给选择，禁止静默替换）；②load_skill 未找到时返回 installed_skills 清单 + 引导 hint（原样只回 found=False 没有任何指引）。
+- **验证**：+3 测试（TTL 重开/TTL 过期不重开/load_skill 引导），守护测试补技能纪律短语，全量 **1316 passed / 1 skipped**，ruff 全过，重启生效。设计说明：ppt-master 属社区技能，本次按拍板走"上网搜方法论执行"；真正的"网上装技能"（下载落盘+注册）工程量大，未排期。
+
+---
+
+## 2026-11-22 权限两档开关 + 上下文徽章加固
+
+用户拍板（变更前确认默认/网上技能执行先确认/两模式通用）：
+
+- **权限开关**：输入框工具行新增"变更前确认/全部权限"两档按钮（模式胶囊旁），选择存 localStorage 并随每次提问以 `confirm_gate` 参数带给后端；快速问答/工作模式通用显示（QA 无变更类工具，实际生效在工作模式）。
+- **确认门扩容**：`confirm_tools` 从写死 {run_code, run_shell} 改为按开关决定——变更前确认档 = {run_code, run_shell, save_to_library, move_documents}（新增文献入库、归类/转正两道门）；全部权限档 = None 直行。before_tool 泛化：确认文案按工具名区分（代码执行/命令执行/文献入库/文献归类转正），请求级记忆仅对代码/命令生效（存库/归类低频，每次确认）。
+- **全部权限档的模型侧信号**：confirm_gate=False 时系统提示词追加"【权限模式】本轮为全部权限：改用户数据的动作直接执行不需要征求同意"——提示词里"网上技能方法论执行前先征求同意"的纪律以本段为准。
+- **上下文徽章**：核查发现机制完整（[RUN] 帧带 context_note、[DONE] 时更新、qa_runs 数据在）——用户感知"没有"最可能是浏览器跑着重启前的旧脚本；加固两处：徽章更新抽成 updateCtxBadge 并在 [RUN] 帧到达时即时调用（此前等 [DONE]）。核查后确认停止路径本就发 [RUN]，后端零改动。
+- **验证**：+2 流级测试（默认档确认清单含四工具/全部权限档 confirm_tools=None）、守护测试沿用；全量 **1316 passed / 1 skipped**，ruff 全过，重启生效；GUI 探针 `_probe_confirm_gate.py` ALL PASS（默认档/切换/持久化/切回）。
