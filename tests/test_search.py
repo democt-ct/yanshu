@@ -618,3 +618,190 @@ async def test_semantic_scholar_without_key_fails_fast_without_retry():
     assert client.get.await_count == 1
     assert sleep_calls == []
     assert excinfo.value.is_rate_limit is True
+
+
+# ---------------------------------------------------------------------------
+# 结构化 + 绑定登录态外部来源统一呈现（authed 标记与页面呈现）
+# ---------------------------------------------------------------------------
+
+
+class TestMergeAuthedFlag:
+    def test_merge_keeps_authed_from_later_source(self):
+        """OpenAlex 先出现、X-MOL（本人登录态）后合并：authed 不丢。"""
+        openalex = {
+            "source": "openalex",
+            "paper_id": "w1",
+            "title": "Same Paper Title Here",
+            "doi": "10.1/same",
+            "venue": "Nature",
+            "cited_by_count": 5,
+        }
+        xmol = {
+            "source": "x_mol",
+            "paper_id": "xm1",
+            "title": "Same Paper Title Here",
+            "doi": "10.1/same",
+            "authed": True,
+        }
+        merged = _merge_academic_papers([openalex, xmol])
+        assert len(merged) == 1
+        assert merged[0]["authed"] is True
+        assert "x_mol" in merged[0]["sources"]
+
+    def test_merge_without_authed_stays_unmarked(self):
+        a = {"source": "openalex", "paper_id": "w2", "title": "Another Title", "doi": "10.1/x"}
+        merged = _merge_academic_papers([a])
+        assert "authed" not in merged[0]
+
+
+class TestUnifiedSearchPage:
+    """搜索页统一呈现：模式卡片下线、绑定状态三态、精简跳转排。"""
+
+    def _user(self):
+        from uuid import UUID
+
+        from app.models.user import User
+
+        user = MagicMock(spec=User)
+        user.id = UUID("550e8400-e29b-41d4-a716-446655440011")
+        user.email = "search@example.com"
+        user.role = "student"
+        user.research_direction = None
+        return user
+
+    def _client(self):
+        from fastapi.testclient import TestClient
+
+        from app.dependencies import get_current_user
+        from app.main import app
+
+        user = self._user()
+
+        async def _mock_user():
+            return user
+
+        app.dependency_overrides[get_current_user] = _mock_user
+        self.app = app
+        return TestClient(app)
+
+    def test_search_page_renders_bound_state(self):
+        client = self._client()
+        try:
+            with patch(
+                "app.routers.search.get_binding_status",
+                new=AsyncMock(
+                    return_value={"source": "xmol", "bound": True, "status": "active", "bound_at": None}
+                ),
+            ):
+                resp = client.get("/search")
+        finally:
+            self.app.dependency_overrides.clear()
+
+        assert resp.status_code == 200
+        # 统一检索：模式单选卡片下线
+        assert 'name="search_mode"' not in resp.text
+        assert "检索方式" not in resp.text
+        # 绑定状态可见
+        assert "X-MOL 已绑定" in resp.text
+        assert "检索时自动使用你的账号" in resp.text
+        # 跳转排精简：知网保留、导航站与已直接检索的来源不再出现
+        assert "中国知网" in resp.text
+        assert "学术导航" not in resp.text
+        assert ">OpenAlex</" not in resp.text
+
+    def test_search_page_renders_unbound_state(self):
+        client = self._client()
+        try:
+            with patch(
+                "app.routers.search.get_binding_status",
+                new=AsyncMock(
+                    return_value={"source": "xmol", "bound": False, "status": None, "bound_at": None}
+                ),
+            ):
+                resp = client.get("/search")
+        finally:
+            self.app.dependency_overrides.clear()
+
+        assert resp.status_code == 200
+        assert "X-MOL 未绑定" in resp.text
+        assert "去绑定" in resp.text
+
+    def test_search_page_survives_binding_status_failure(self):
+        client = self._client()
+        try:
+            with patch(
+                "app.routers.search.get_binding_status",
+                new=AsyncMock(side_effect=RuntimeError("db down")),
+            ):
+                resp = client.get("/search")
+        finally:
+            self.app.dependency_overrides.clear()
+
+        assert resp.status_code == 200
+        assert "X-MOL 未绑定" in resp.text
+
+    def _htmx_results(self, paper_extra: dict, source_statuses: list[dict] | None = None):
+        from app.services.citation_export_service import annotate_citations
+
+        paper = {
+            "paper_id": "p9",
+            "title": "Unified search rendering check paper",
+            "authors": "Zhang San",
+            "venue": "Measurement",
+            "url": "https://example.com/p9",
+            "abstract": "摘要",
+            "source": "x_mol",
+            "published_date": "2025-01-01",
+            "cited_by_count": 1,
+        }
+        paper.update(paper_extra)
+        annotate_citations([paper])
+        other = {
+            "paper_id": "p10",
+            "title": "Semantic scholar only record",
+            "authors": "Li Si",
+            "url": "https://example.com/p10",
+            "abstract": "abstract text",
+            "source": "semantic_scholar",
+            "published_date": "2025-02-01",
+            "cited_by_count": 2,
+        }
+        annotate_citations([other])
+        result = {
+            "papers": [paper, other],
+            "total": 2,
+            "time_range": "2y",
+            "source_statuses": source_statuses or [],
+        }
+
+        client = self._client()
+        try:
+            with patch(
+                "app.routers.search._academic_results", new=AsyncMock(return_value=result)
+            ), patch(
+                "app.routers.search._bookmarked_ids", new=AsyncMock(return_value=set())
+            ):
+                resp = client.get("/search/htmx?q=unified")
+        finally:
+            self.app.dependency_overrides.clear()
+        return resp
+
+    def test_htmx_results_show_source_labels_and_authed_badge(self):
+        resp = self._htmx_results({"authed": True})
+        assert resp.status_code == 200
+        # 来源徽章显示中文名，不再裸露原始 id
+        assert ">X-MOL</span>" in resp.text
+        assert ">Semantic Scholar</span>" in resp.text
+        # 本人登录态检索的来源带"你的账号"标记
+        assert "你的账号" in resp.text
+
+    def test_htmx_results_show_rebind_hint_when_auth_expired(self):
+        resp = self._htmx_results(
+            {},
+            source_statuses=[
+                {"id": "x_mol", "label": "X-MOL", "status": "login_required", "auth_expired": True}
+            ],
+        )
+        assert resp.status_code == 200
+        assert "登录态已失效" in resp.text
+        assert "/auth/profile" in resp.text

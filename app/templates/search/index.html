@@ -29,7 +29,7 @@
                 {{ icon('search', size=1) }}
             </div>
             <h2 class="fw-bold mb-2">学术搜索</h2>
-            <p class="text-muted">整合学术 API、公开网页来源与顶刊顶会质量筛选</p>
+            <p class="text-muted">一次检索同时覆盖学术 API 与已绑定的外部网站（X-MOL），结果合并去重，支持顶刊顶会筛选</p>
         </div>
 
         <!-- 搜索表单 -->
@@ -74,28 +74,25 @@
                     <label class="btn btn-outline-primary" for="time-range-all">全部</label>
                 </div>
             </div>
-            <div class="mt-3">
-                <div class="small text-muted mb-2">检索方式</div>
-                <div class="d-flex flex-wrap gap-2">
-                    <label class="search-mode-choice p-3">
-                        <span class="d-flex align-items-start gap-2">
-                            <input class="form-check-input mt-1" type="radio" name="search_mode" value="structured" checked>
-                            <span>
-                                <strong class="d-block text-dark">结构化检索</strong>
-                                <span class="small text-muted">系统整理 OpenAlex 与 Semantic Scholar 的可收藏论文结果。</span>
-                            </span>
-                        </span>
-                    </label>
-                    <label class="search-mode-choice p-3">
-                        <span class="d-flex align-items-start gap-2">
-                            <input class="form-check-input mt-1" type="radio" name="search_mode" value="redirect">
-                            <span>
-                                <strong class="d-block text-dark">外部跳转检索</strong>
-                                <span class="small text-muted">将同一查询直接带到 Google Scholar、Crossref、知网等来源。</span>
-                            </span>
-                        </span>
-                    </label>
-                </div>
+            <div class="mt-3 d-flex flex-wrap align-items-center gap-2 small">
+                <span class="text-muted me-1">外部来源：</span>
+                {% if xmol_auth.bound and xmol_auth.status == 'active' %}
+                <span class="badge rounded-pill bg-success-subtle text-success-emphasis border border-success-subtle">
+                    <i class="bi bi-check-lg me-1"></i>X-MOL 已绑定
+                </span>
+                <span class="text-muted">检索时自动使用你的账号，结果与学术 API 合并去重。</span>
+                {% elif xmol_auth.bound %}
+                <span class="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle">
+                    <i class="bi bi-exclamation-triangle me-1"></i>X-MOL 登录态已过期
+                </span>
+                <a href="/auth/profile" class="text-decoration-none">去重新绑定 →</a>
+                {% else %}
+                <span class="badge rounded-pill bg-light text-muted border">
+                    <i class="bi bi-plug me-1"></i>X-MOL 未绑定
+                </span>
+                <span class="text-muted">绑定后检索会带上你的账号，中文期刊结果更全。</span>
+                <a href="/auth/profile" class="text-decoration-none">去绑定 →</a>
+                {% endif %}
             </div>
             <div class="d-flex flex-wrap align-items-center gap-2 mt-3 small">
                 <span class="text-muted me-1">外部跳转：</span>
@@ -131,7 +128,7 @@
         </div>
 
         <div id="search-results">
-            {{ empty_state('search', '输入关键词开始搜索', '支持搜索论文标题、作者、摘要等，按 Ctrl+K 快速聚焦搜索') }}
+            {{ empty_state('search', '输入关键词开始搜索', '支持搜索论文标题、作者、摘要等') }}
         </div>
     </div>
 </div>

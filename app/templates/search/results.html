@@ -55,6 +55,11 @@
 </div>
 {% endif %}
 {% endif %}
+{% if xmol_auth_expired %}
+<div class="alert alert-warning small py-2 mb-3">
+    <i class="bi bi-shield-exclamation me-2"></i>X-MOL 登录态已失效，本次结果来自公开页与学术 API。<a href="/auth/profile" class="ms-1">重新绑定</a>
+</div>
+{% endif %}
 {% if top_venue_fallback %}
 <div class="alert alert-light border small py-2 mb-2">
     <i class="bi bi-info-circle me-2 text-primary"></i>未找到<strong>顶刊顶会</strong>结果，已为你展示其余相关论文。取消勾选「仅顶刊顶会」可查看全部。
@@ -110,7 +115,10 @@
                     {% else %}
                     {{ paper.title }}
                     {% endif %}
-                    <span class="badge bg-secondary ms-1">{{ paper.source }}</span>
+                    <span class="badge bg-secondary ms-1">{{ (source_labels or {}).get(paper.source, paper.source) }}</span>
+                    {% if paper.authed %}
+                    <span class="badge bg-success-subtle text-success-emphasis border border-success-subtle ms-1" title="通过你绑定的 X-MOL 账号检索获得">你的账号</span>
+                    {% endif %}
                     {% if paper.sources and paper.sources|length > 1 %}
                     <span class="badge bg-light text-dark border ms-1">{{ paper.sources|length }} 个来源</span>
                     {% endif %}
@@ -253,6 +261,11 @@
     <i class="bi bi-info-circle me-2 text-muted"></i>部分来源暂时不可用，已展示其余来源的检索结果；稍后重试可补全。
 </div>
 {% endif %}
+{% endif %}
+{% if xmol_auth_expired %}
+<div class="alert alert-warning small py-2 mb-3">
+    <i class="bi bi-shield-exclamation me-2"></i>X-MOL 登录态已失效，本次结果来自公开页与学术 API。<a href="/auth/profile" class="ms-1">重新绑定</a>
+</div>
 {% endif %}
 {% if error %}
 <div class="alert alert-warning small py-2">{{ error }}</div>

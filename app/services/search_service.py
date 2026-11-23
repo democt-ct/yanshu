@@ -1857,6 +1857,9 @@ def _merge_academic_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]
         current["weak_source"] = bool(current.get("weak_source")) and bool(
             paper.get("weak_source")
         )
+        # 任一命中记录来自本人登录态检索（authed）即保留标记，供前端展示"你的账号"。
+        if paper.get("authed"):
+            current["authed"] = True
         # 优先保留有摘要、期刊、引用量的结构化记录。
         for field in ("abstract", "authors", "venue", "published_date", "doi", "impact_factor"):
             if not current.get(field) and paper.get(field):

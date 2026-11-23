@@ -169,3 +169,61 @@ async def test_rag_retrieve_web_papers_forwards_auth_context():
 
     assert academic.call_args.kwargs["storage_state"] == STATE
     assert academic.call_args.kwargs["user_id"] == user_id
+
+
+# ---------------------------------------------------------------------------
+# 统一呈现：带本人登录态的浏览器结果打 authed 标（页面显示"你的账号"）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_browser_source_marks_authed_papers_when_state_injected():
+    papers = [{"source": "x_mol", "paper_id": "a1", "title": "Authed result paper title"}]
+    cache = MagicMock()
+    cache.get_json = AsyncMock(return_value=None)
+    cache.set_json = AsyncMock()
+    fetch = AsyncMock(return_value=BrowserSourceOutcome("x_mol", "searched", papers))
+    with patch.object(bss, "get_search_cache", return_value=cache), patch.object(
+        bss, "_run_browser_fetch", new=fetch
+    ):
+        outcome = await bss.search_browser_source(
+            "x_mol", "query", limit=5, storage_state=STATE, cache_scope="u:user-a"
+        )
+
+    assert outcome.papers[0]["authed"] is True
+    # 标记随结果一起写入用户 scope 缓存
+    cached_arg = cache.set_json.await_args.args[1]
+    assert cached_arg[0]["authed"] is True
+
+
+@pytest.mark.asyncio
+async def test_browser_source_anon_results_not_marked_authed():
+    papers = [{"source": "x_mol", "paper_id": "a2", "title": "Anonymous result paper title"}]
+    cache = MagicMock()
+    cache.get_json = AsyncMock(return_value=None)
+    cache.set_json = AsyncMock()
+    fetch = AsyncMock(return_value=BrowserSourceOutcome("x_mol", "searched", papers))
+    with patch.object(bss, "get_search_cache", return_value=cache), patch.object(
+        bss, "_run_browser_fetch", new=fetch
+    ):
+        outcome = await bss.search_browser_source("x_mol", "query", limit=5)
+
+    assert "authed" not in outcome.papers[0]
+
+
+@pytest.mark.asyncio
+async def test_browser_source_cache_hit_marks_authed_for_user_scope():
+    """升级前的旧用户缓存条目没有 authed 标：命中时幂等补标。"""
+    cached = [{"source": "x_mol", "paper_id": "a3", "title": "Cached result paper title"}]
+    cache = MagicMock()
+    # 依次响应：冷却键检查（未冷却）→ 结果缓存命中
+    cache.get_json = AsyncMock(side_effect=[None, cached])
+    with patch.object(bss, "get_search_cache", return_value=cache), patch.object(
+        bss, "_run_browser_fetch", new=AsyncMock()
+    ) as fetch:
+        outcome = await bss.search_browser_source(
+            "x_mol", "query", limit=5, storage_state=STATE, cache_scope="u:user-a"
+        )
+
+    assert outcome.papers[0]["authed"] is True
+    fetch.assert_not_awaited()

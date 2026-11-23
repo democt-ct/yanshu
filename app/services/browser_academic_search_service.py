@@ -135,18 +135,29 @@ async def search_browser_source(
     if not fresh and await cache.get_json(cooldown_key):
         return BrowserSourceOutcome(source_id, "cooldown", [])
 
+    # 带本人登录态检索成功的结果打 authed 标：合并去重后仍保留，前端据此展示
+    # "你的账号"。缓存键已按 scope 隔离，标记随结果一起进缓存，命中路径幂等补标
+    # 兼容升级前的旧缓存条目。
+    authed = isinstance(storage_state, dict) and isinstance(storage_state.get("cookies"), list)
+
     cache_key = build_search_cache_key(
         (f"browser:{source_id}:v3:limit{limit}:scope{scope}",), query
     )
     if not fresh:
         cached = await cache.get_json(cache_key)
         if isinstance(cached, list):
+            if authed:
+                for paper in cached:
+                    paper["authed"] = True
             return BrowserSourceOutcome(source_id, "searched", cached)
 
     outcome = await _run_browser_fetch(
         source_id, spec, query, limit=limit, storage_state=storage_state
     )
     if outcome.status == "searched":
+        if authed and outcome.papers:
+            for paper in outcome.papers:
+                paper["authed"] = True
         ttl = (
             settings.search_cache_ttl_seconds
             if outcome.papers

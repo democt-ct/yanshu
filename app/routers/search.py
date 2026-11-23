@@ -17,12 +17,36 @@ from app.schemas.search import BookmarkCreate
 from app.services import search_service
 from app.services.browser_academic_search_service import get_browser_source_options
 from app.services.citation_export_service import annotate_citations
-from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
+from app.services.external_auth_service import SOURCE_XMOL, get_binding_status, load_storage_state
 from app.services.journal_ranking_service import annotate_paper_rankings
 from app.templating import templates
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/search", tags=["search"])
+
+# 统一检索已直接出结果的来源（OpenAlex/Crossref/X-MOL 等）不再放跳转排；
+# 只留需要人工登录官网、系统暂不直接检索的平台。
+EXTERNAL_JUMP_SOURCE_IDS = frozenset(
+    {"google_scholar", "cnki", "wanfang", "web_of_science", "sciencedirect"}
+)
+
+
+def _source_labels() -> dict[str, str]:
+    """结果卡来源徽章的 id → 中文名映射（结构化 API + 浏览器来源）。"""
+    labels = {
+        source_id: spec["label"]
+        for source_id, spec in search_service.NAVIGATION_ACADEMIC_SOURCES.items()
+    }
+    labels.update(
+        {
+            "semantic_scholar": "Semantic Scholar",
+            "arxiv": "arXiv",
+            "searxng": "SearXNG",
+            "duckduckgo": "DuckDuckGo",
+        }
+    )
+    labels.update({opt["id"]: opt["label"] for opt in get_browser_source_options()})
+    return labels
 
 
 async def _bookmarked_ids(db: AsyncSession, user_id: object) -> set[str]:
@@ -34,16 +58,29 @@ async def _bookmarked_ids(db: AsyncSession, user_id: object) -> set[str]:
 async def search_page(
     request: Request,
     direction: str | None = Query(default=None),  # 兼容旧链接，已忽略
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """统一学术搜索页面（领域无关）。"""
+    """统一学术搜索页面：结构化来源与绑定登录态的外部来源一体化。"""
+    try:
+        xmol_auth = await get_binding_status(
+            db, user_id=current_user.id, source=SOURCE_XMOL
+        )
+    except Exception:
+        logger.warning("读取 X-MOL 绑定状态失败 user=%s", current_user.id, exc_info=True)
+        xmol_auth = {"source": SOURCE_XMOL, "bound": False, "status": None, "bound_at": None}
     return templates.TemplateResponse(
         request,
         "search/index.html",
         {
             "user": current_user,
             "top_venues": TOP_VENUES,
-            "source_registry": search_service.get_navigation_source_registry(),
+            "source_registry": [
+                source
+                for source in search_service.get_navigation_source_registry()
+                if source["id"] in EXTERNAL_JUMP_SOURCE_IDS
+            ],
+            "xmol_auth": xmol_auth,
             "hot_searches": get_random_hot_searches("general", count=6),
         },
     )
@@ -159,6 +196,11 @@ async def search_htmx(
             "time_range": results.get("time_range", time_range),
             "browser_source": effective_browser_source or "",
             "browser_sources": get_browser_source_options(),
+            "source_labels": _source_labels(),
+            "xmol_auth_expired": any(
+                bool(status.get("auth_expired"))
+                for status in results.get("source_statuses", [])
+            ),
             "fresh": fresh,
             "error": results.get("error"),
             "bookmarked_ids": await _bookmarked_ids(db, current_user.id),
@@ -213,6 +255,7 @@ async def top_search_htmx(
             "source_statuses": results.get("source_statuses", []),
             "only_top_venues": True,
             "time_range": results.get("time_range", "2y"),
+            "source_labels": _source_labels(),
             "error": results.get("error"),
             "bookmarked_ids": await _bookmarked_ids(db, current_user.id),
             "user": current_user,
