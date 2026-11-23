@@ -3858,3 +3858,17 @@ pytest
 - **全部权限档的模型侧信号**：confirm_gate=False 时系统提示词追加"【权限模式】本轮为全部权限：改用户数据的动作直接执行不需要征求同意"——提示词里"网上技能方法论执行前先征求同意"的纪律以本段为准。
 - **上下文徽章**：核查发现机制完整（[RUN] 帧带 context_note、[DONE] 时更新、qa_runs 数据在）——用户感知"没有"最可能是浏览器跑着重启前的旧脚本；加固两处：徽章更新抽成 updateCtxBadge 并在 [RUN] 帧到达时即时调用（此前等 [DONE]）。核查后确认停止路径本就发 [RUN]，后端零改动。
 - **验证**：+2 流级测试（默认档确认清单含四工具/全部权限档 confirm_tools=None）、守护测试沿用；全量 **1316 passed / 1 skipped**，ruff 全过，重启生效；GUI 探针 `_probe_confirm_gate.py` ALL PASS（默认档/切换/持久化/切回）。
+
+---
+
+## 2026-11-22 chat.py 架构拆分（批 0-3，批 4 缓做）
+
+用户拍板启动系统健康改造。执行前先清积压（此前 26 文件未提交混两窗口）：
+
+- **批 0 积压提交**：分 3 笔落库（后端功能 a217ef3 / 前端 a5e19fa / 日志 ad145f4），只含本批文件；另一窗口的 search 7 文件原样未动（search/index.html 混两窗口改动，整文件让渡给 search 批次）。期间发现 Docker Desktop 整个停了（网站短暂不可用）——拉起后容器自启恢复。
+- **批 1 构造层** → chat_builders.py（621 行）：轨迹压缩/运行徽章/agent 落库三件套/引用构造（两层过滤）/产物轨迹负载。160d36b
+- **批 2 deep 流簇** → chat_deep_research_stream.py（400 行）：deep 管线编排四阶段。1d89b69
+- **批 3 agent 流簇** → chat_agent_stream.py（1506 行）：_agent_event_stream/_flow_bridge_stream/_build_agent_context 等。1d89b69
+- **结果**：chat.py 5173 → 2821 行（-45%），全部 1317 测试绿，重启后 health 200。测试 patch 目标随迁（deep 10 名、agent 流 6 名双命名空间镜像）。
+- **踩坑**：①搬运脚本变量遮蔽（block 被导入块片段覆盖）导致新模块一度只有残片——从批 0 提交的 git show 恢复重建；②测试孤儿导入（chat_router 不再被引用）被 pre-commit ruff 拦截三次才清干净；③pre-commit 的 ruff 与 lint.sh 容器 ruff 检查文件集不同（staged vs 全部），两处都要绿。
+- **批 4（QA 流簇 927 行迁出）缓做**：QA 测试是 patch 重灾区（chat_router 命名空间 60+ 处），迁移测试面远大于前三批，且 chat.py 已达标——单独排期。agent_tools 包化同理。
