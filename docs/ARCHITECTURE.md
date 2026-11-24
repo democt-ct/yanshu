@@ -1,8 +1,10 @@
-# 实验室管理系统 — 项目架构文档
+# 研枢 — 系统架构文档
 
-> **版本：** v0.2
+> **版本：** v1.0
 > **技术栈：** FastAPI + Jinja2 + HTMX · Bootstrap 5 + Alpine.js + EasyMDE · PostgreSQL + pgvector · Redis + Celery · Docker
-> **最后更新：** 2026-07-01
+> **最后更新：** 2026-11-23
+>
+> **说明：** 本文描述当前实现；逐次变更与验证记录见 `PROJECT_LOG.md`，可复用的技术决策与排障结论见 `docs/LEARNING.md`。
 
 ---
 
@@ -28,26 +30,27 @@
 
 "研究"能力现在由两条管线承担，不再有第三套并行实现：
 
-- **深度研究（chat 内置剧本）**：`deep_research_service` 五阶段——规划（LLM 产 3 个互补查询）→ 并行检索（本地 + 学术源，时间范围由参数控制）→ **文献筛选（PLAN 阶段 5.2：年份/期刊级别硬过滤 + 批量 LLM 判摘要，一次调用判全部候选，返回前 N 篇与匹配理由；LLM 不可用时按年份回退）** → 证据压缩（筛选命中的论文带筛选依据进入上下文与引用）→ 流式撰写（数据集调研模式额外要求输出数据集清单表格）。深度参数（篇数 3–20/时间范围/仅顶刊/主题综述|数据集调研）由前端深度模式参数面板经 `paper_limit`/`deep_range`/`deep_top_venues`/`deep_screen_mode` 查询参数传入；失败各阶段均有回退。
-- **报告导出（PLAN 阶段 5.3）**：`GET /chat/conversations/{cid}/messages/{mid}/export?format=md|docx` 把深度研究回答导出为可下载文件（`report_export_service.markdown_to_docx`，python-docx 转换；**产物不入文献库**，仅本人可导出）。
+- **深度研究（chat 内置剧本）**：`deep_research_service` 五阶段——规划（LLM 产 3 个互补查询）→ 并行检索（本地 + 学术源，时间范围由参数控制）→ **文献筛选（阶段 5.2：年份/期刊级别硬过滤 + 批量 LLM 判摘要，一次调用判全部候选，返回前 N 篇与匹配理由；LLM 不可用时按年份回退）** → 证据压缩（筛选命中的论文带筛选依据进入上下文与引用）→ 流式撰写（数据集调研模式额外要求输出数据集清单表格）。深度参数（篇数 3–20/时间范围/仅顶刊/主题综述|数据集调研）由前端深度模式参数面板经 `paper_limit`/`deep_range`/`deep_top_venues`/`deep_screen_mode` 查询参数传入；失败各阶段均有回退。
+- **报告导出（阶段 5.3）**：`GET /chat/conversations/{cid}/messages/{mid}/export?format=md|docx` 把深度研究回答导出为可下载文件（`report_export_service.markdown_to_docx`，python-docx 转换；**产物不入文献库**，仅本人可导出）。
 - **通用 Agent 循环**：`agent_loop` + `agent_tools`，白名单工具、步数预算、全轨迹审计（`result.steps`），供轨迹评测与后续扩展。
 
 ### 1.1 目标
 
-构建一个面向高校实验室的综合管理系统，提供以下核心能力：
+面向科研工作者的个人 AI 知识助手。架构不绑定科研领域，可平移到通用文档场景。核心能力：
 
-- **文献 RAG 问答：** 学生上传英文论文 PDF/DOCX，系统自动解析元数据（标题/作者）、向量化，支持基于文献内容的智能问答
-- **联网文献搜索与推荐：** 对接 arXiv、Semantic Scholar 等学术 API，支持网页自动化、关键词搜索与智能推荐
-- **个人知识管理：** 笔记系统、文献收藏、标签分类
-- **教师资料管理：** 资料收集、分类、向学生推送分享
+- **文献入库与问答：** 上传 PDF / DOCX / TXT / 图片 / 网页，自动解析元数据、结构感知分块、向量化入库；快速问答走「意图分析 → 多路检索 → 流式生成 → 引用溯源」
+- **工作模式：** 自研 Agent 循环自主调用工具（检索、精读、执行代码、存笔记、入库、导出引用等）完成多步任务，内置预算、熔断与用户确认
+- **学术检索与推荐：** 多源并发检索、期刊分区护栏、基于个人文献的推荐
+- **个人知识管理：** 笔记、收藏、知识卡片、按领域分库、知识包导出与导入
 
 ### 1.2 用户角色
 
 | 角色              | 权限范围                                                     |
 | ----------------- | ------------------------------------------------------------ |
-| **student** | 文献上传/RAG问答/联网搜索/笔记管理/收藏管理/查看教师分享资料 |
-| **teacher** | 资料上传与管理/学生列表查看/向学生推送资料（含所有学生权限） |
-| **admin**   | 系统管理（预留，v1 不实现）                                  |
+| **user** | 默认角色。文献上传、RAG 问答、工作模式、学术检索、笔记、收藏、知识卡片、知识包导入导出 |
+| **admin** | 隐藏角色。在 user 权限之上可进入 `/settings` 切换模型档案、配置自定义工具与 MCP 服务器 |
+
+> 早期的 student / teacher 角色与教师资料模块（`/teacher`、`/resources`）保留在代码中，入口仅 teacher 与 admin 角色可见；普通用户默认角色为 `user`，文献归属个人库，跨用户共享走「按篇只读授权」与「知识包」。
 
 ---
 
@@ -90,7 +93,7 @@
 文档上传流程:
   User → POST /documents/upload → 文件保存 → Celery Task
     → PyMuPDF/python-docx 解析文本 + 提取PDF元数据（标题/作者）
-    → 文本分块 (512 tokens, 128 overlap)
+    → 结构感知分块（默认 300 tokens / 重叠 60；表格、图注、公式单独成块）
     → 调用 embedding API 生成向量
     → 存入 document_chunks (pgvector)
     → 更新 documents.status = 'ready'
@@ -98,7 +101,7 @@
 RAG 问答流程:
   User → GET /chat/conversations/{id}/stream?query=...&request_id=... (SSE)
     → 调用 embedding API 对 query 生成向量
-    → pgvector 余弦相似度检索 top_k=5 相关 chunks
+    → 向量检索（HNSW）+ 关键词互补 + 精排（候选 15 → top 6）+ 知识卡片
     → 拼接 system prompt + chunks + query
     → 调用 LLM chat/completions API (stream=True)
     → SSE 逐 token 推送 + 引用来源
@@ -107,7 +110,7 @@ RAG 问答流程:
 联网搜索流程:
   User → GET /search → 输入关键词
     → GET /search/api?q=keyword
-    → 并发请求 arXiv API + Semantic Scholar API
+    → 多源并发（OpenAlex / Crossref / Semantic Scholar / DBLP 等）
     → 合并去重 → 返回统一格式论文列表
     → 用户可一键收藏
 ```
@@ -117,112 +120,33 @@ RAG 问答流程:
 ## 3. 项目目录结构
 
 ```
-lab-management/
-│
-├── docker-compose.yml              # 多服务编排
-├── Dockerfile                      # FastAPI 应用镜像
-├── .env.example                    # 环境变量模板
-├── .gitignore
-├── requirements.txt                # Python 依赖
-├── alembic.ini                     # Alembic 配置
-│
-├── scripts/
-│   ├── backup.sh                   # 单次备份（custom 格式 + sha256 + 保留期清理）
-│   ├── backup_loop.sh              # 备份守护（启动即备份，之后每 24h）
-│   ├── restore.sh                  # 恢复演练（临时库 + 行数对账）
-│   ├── check.sh                    # 一键门禁：ruff + JS 语法 + pytest
-│   ├── lint.sh / pytest.sh         # 复用 app 容器的 ruff / pytest 入口
-│   └── check_js.sh                 # node --check 前端 JS
-│
-├── nginx/
-│   └── nginx.conf                  # 反向代理配置
-│
-├── alembic/
-│   ├── env.py
-│   └── versions/                   # 迁移版本文件
-│
-├── uploads/                        # 上传文件存储（Docker volume）
-│
-├── docs/
-│   └── ARCHITECTURE.md             # 本文档
-│
-└── app/
-    ├── __init__.py
-    ├── main.py                     # FastAPI 应用入口 + 生命周期
-    ├── config.py                   # 配置（pydantic-settings）
-    ├── database.py                 # AsyncEngine + session 工厂
-    ├── dependencies.py             # 依赖注入（认证、角色检查）
-    │
-    ├── models/
-    │   ├── __init__.py
-    │   ├── base.py                 # SQLAlchemy declarative base
-    │   ├── user.py                 # User
-    │   ├── document.py             # Document + DocumentChunk
-    │   ├── conversation.py         # Conversation + Message
-    │   ├── note.py                 # Note
-    │   ├── bookmark.py             # PaperBookmark
-    │   └── resource.py             # Resource（教师资料）
-    │
-    ├── schemas/
-    │   ├── __init__.py
-    │   ├── auth.py                 # 认证请求/响应 schema
-    │   ├── document.py
-    │   ├── chat.py
-    │   ├── note.py
-    │   └── search.py
-    │
-    ├── routers/
-    │   ├── __init__.py
-    │   ├── auth.py                 # /auth/*
-    │   ├── dashboard.py            # /dashboard
-    │   ├── documents.py            # /documents/*
-    │   ├── chat.py                 # /chat/*
-    │   ├── search.py               # /search/*
-    │   ├── notes.py                # /notes/*
-    │   ├── bookmarks.py            # /bookmarks/*
-    │   └── teacher.py              # /teacher/*
-    │
-    ├── services/
-    │   ├── __init__.py
-    │   ├── auth_service.py         # 密码哈希、JWT
-    │   ├── document_service.py     # 文档解析与分块
-    │   ├── embedding_service.py    # embedding API 调用
-    │   ├── rag_service.py          # RAG 检索 + LLM 问答
-    │   ├── search_service.py       # arXiv + Semantic Scholar
-    │   └── recommendation_service.py
-    │
-    ├── tasks/
-    │   ├── __init__.py
-    │   ├── celery_app.py           # Celery 实例
-    │   └── document_tasks.py       # 文档处理异步任务
-    │
-    ├── templates/
-    │   ├── base.html               # 基础布局
-    │   ├── auth/
-    │   │   ├── login.html
-    │   │   └── register.html
-    │   ├── dashboard/
-    │   │   ├── student.html
-    │   │   └── teacher.html
-    │   ├── documents/
-    │   │   ├── list.html
-    │   │   └── upload.html
-    │   ├── chat/
-    │   │   └── index.html
-    │   ├── search/
-    │   │   └── index.html
-    │   ├── notes/
-    │   │   ├── list.html
-    │   │   └── edit.html
-    │   └── teacher/
-    │       ├── resources.html
-    │       └── students.html
-    │
-    └── static/
-        ├── css/
-        │   └── style.css
-        └── js/
-            └── app.js
+yanshu/
+├── app/
+│   ├── main.py                 # FastAPI 入口 + 生命周期 + 健康检查
+│   ├── config.py               # 配置（pydantic-settings）
+│   ├── database.py             # AsyncEngine + 会话工厂
+│   ├── dependencies.py         # 认证与角色依赖
+│   ├── models/                 # SQLAlchemy 模型
+│   ├── schemas/                # Pydantic 请求 / 响应模型
+│   ├── routers/                # HTTP 路由（20 个模块）
+│   ├── services/               # 业务层（80 余个模块：RAG、Agent 循环、工具、检索、工作流、观测 …）
+│   ├── tasks/                  # Celery 任务与周期调度
+│   ├── workflows/              # 内置工作流定义（YAML）
+│   ├── management/             # 运维型命令行脚本（重建、重嵌入、批量导入）
+│   ├── agent_skills/           # 内置学术技能（第三方内容，见该目录 README）
+│   ├── templates/              # Jinja2 页面
+│   └── static/                 # 前端资源（chat.js / chat.css …）
+├── alembic/                    # 数据库迁移
+├── eval/                       # 评测集、指标与各评测 runner
+├── gui-test/                   # 浏览器冒烟与回归脚本（入口 smoke.py）
+├── sandbox/                    # 代码执行沙箱服务（独立容器）
+├── scripts/                    # 备份 / 恢复 / 门禁脚本
+├── deploy/                     # 服务器自动部署脚本
+├── nginx/                      # 反向代理配置
+├── tests/                      # pytest 测试
+├── docs/                       # 架构、开发、运维与技术决策文档
+├── docker-compose.yml          # 本地全栈
+└── docker-compose.production.yml
 ```
 
 ---
@@ -240,6 +164,8 @@ users ──1:N── documents ──1:N── document_chunks
   └──1:N── resources (teacher_id)
 ```
 
+> 上图为早期核心实体。当前模型见 `app/models/`（28 个文件），还包括消息元数据、知识卡片、知识包、按篇共享、工作流运行与步骤、产物、问答观测（`qa_runs` / `pipeline_runs` / `pipeline_steps`）等。
+
 ### 4.2 表结构
 
 #### users
@@ -249,8 +175,8 @@ users ──1:N── documents ──1:N── document_chunks
 | id              | UUID         | PK, DEFAULT gen_random_uuid()                    |          |
 | email           | VARCHAR(255) | UNIQUE, NOT NULL                                 | 登录邮箱 |
 | username        | VARCHAR(100) | UNIQUE, NOT NULL                                 | 显示名   |
-| hashed_password | VARCHAR(255) | NOT NULL                                         | bcrypt   |
-| role            | VARCHAR(20)  | NOT NULL, CHECK IN ('student','teacher','admin') |          |
+| hashed_password | VARCHAR(255) | NOT NULL | argon2（兼容 bcrypt） |
+| role | VARCHAR(20) | NOT NULL, DEFAULT 'user' | user（默认）/ admin（隐藏） |
 | avatar_url      | VARCHAR(500) |                                                  | 头像     |
 | is_active       | BOOLEAN      | DEFAULT TRUE                                     |          |
 | created_at      | TIMESTAMPTZ  | DEFAULT NOW()                                    |          |
@@ -298,16 +224,12 @@ users ──1:N── documents ──1:N── document_chunks
 | document_id | UUID         | FK → documents ON DELETE CASCADE |                                               |
 | chunk_index | INTEGER      | NOT NULL                          | 分块序号                                      |
 | content     | TEXT         | NOT NULL                          | 文本内容                                      |
-| embedding   | vector(1536) |                                   | OpenAI text-embedding-3-small，英文文献效果好 |
-| metadata    | JSONB        | DEFAULT '{}'                      | {page, title, ...}                            |
+| embedding | vector(EMBEDDING_DIMENSION，默认 1024) | | BAAI/bge-m3（1024 维）；换模型需全量重嵌入 |
+| chunk_metadata | JSONB | DEFAULT '{}' | {page, title, kind, …} |
 | created_at  | TIMESTAMPTZ  | DEFAULT NOW()                     |                                               |
 
-> **索引：** document_chunks 上创建 IVFFlat 向量索引用于余弦相似度检索，建议 lists=100（数据量增长后可调整）：
->
-> ```sql
-> CREATE INDEX ON document_chunks USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
-> -- 查询时需先 SET ivfflat.probes = 10; 以平衡精度与速度
-> ```
+> **索引：** 迁移 `f1a2b3c4d5e6` 在 `document_chunks.embedding` 上创建 HNSW 索引（余弦距离，`vector_cosine_ops`），
+> `wiki_pages.embedding` 同。HNSW 查询无需设置 probes，个人库规模下召回与延迟都优于 IVFFlat。
 
 #### conversations
 
@@ -392,6 +314,8 @@ users ──1:N── documents ──1:N── document_chunks
 ---
 
 ## 5. API 路由设计
+
+> 完整路由以 `app/routers/` 为准（20 个模块）；本节只列核心接口与早期模块。
 
 ### 5.1 认证 `/auth`
 
@@ -514,6 +438,8 @@ users ──1:N── documents ──1:N── document_chunks
 
 ### 5.8 学生查看教师资料 `/resources`
 
+> 早期模块：已不是产品主线（见 1.2），代码保留。
+
 > 学生角色专用，仅能查看分配给自己或全员公开的资料。
 
 | 方法 | 路径                         | 响应         | 说明                                                  |
@@ -542,8 +468,8 @@ users ──1:N── documents ──1:N── document_chunks
 
 `/agent/run` 是评测 Runner 与后续聊天入口共用的执行层：登录用户的身份构造
 `ToolContext`（工具只能以本人身份访问数据，模型参数无法注入身份），独立
-数据库会话执行；工具白名单 6 个（search_knowledge / search_web_papers /
-list_documents / read_document / run_code / save_note）；失败矩阵与预算见
+数据库会话执行；工具外层白名单见 `agent_tools.CHAT_AGENT_TOOLS`（23 个：16 个领域工具 + 7 个编排与工具管理类），
+按模式预设与渐进披露逐层下发；失败矩阵与预算见
 `agent_loop.py` 模块注释（双预算刹车、连续失败熔断、强制总结轮、工具错误
 回喂改道）。响应含 `answer / stopped_reason / rounds_used / steps`（完整
 执行轨迹，轨迹评测的判分输入）。
@@ -615,13 +541,13 @@ list_documents / read_document / run_code / save_note）；失败矩阵与预算
      - DOCX → python-docx → 提取段落文本
      - TXT  → 直接读取 UTF-8
   2. 按段落 + token 数分块:
-     - chunk_size = 512 tokens (~1200 英文字符)
-     - overlap = 128 tokens
+     - chunk_size = 300 tokens（`CHUNK_SIZE`）
+     - overlap = 60 tokens（`CHUNK_OVERLAP`）；标题为硬边界，表格 / 图注 / 公式单独成原子块
      - 每个 chunk 记录来源页码
-  3. 批量调用 embedding_service 生成 1536 维向量
+  3. 批量调用 embedding_service 生成向量（维度由 EMBEDDING_DIMENSION 决定，默认 1024）
   4. 批量 INSERT INTO document_chunks
   5. 更新 documents.title, documents.authors（从 PDF 元数据提取）
-  6. 开启 pgvector IVFFlat 索引（首次创建时）
+  6. 向量索引为 HNSW（由迁移创建，无需手工开启）
 输出: documents.status = 'ready', documents.chunk_count 更新
 
 校验策略（在 router 层拒绝，不进入 Celery）:
@@ -717,7 +643,7 @@ cached，检索与首 token 耗时，上下文标题，校验结论，错误信�
 覆盖 embedding 与 rerank 两类降级，用户看到的降级说明按来源区分。
 `GET /health/ai` 提供 LLM/embedding 模型与精排健康快照（只读诊断，不含密钥）。
 
-流水线时间线（PLAN 阶段 1）：每次问答/深度研究另写 `pipeline_runs`（1 条）+
+流水线时间线（阶段 1）：每次问答/深度研究另写 `pipeline_runs`（1 条）+
 `pipeline_steps`（每节点 1 条：intent/embed/retrieve/llm_generate/llm_validate/persist，
 深度研究为 plan/retrieve/write），由 `PipelineRecorder` 在 SSE 流的 finally 统一落库
 （写库失败不影响回答）。聊天页回答下方默认收起的「执行过程」面板与观测页
@@ -747,19 +673,19 @@ Wiki 走内置关键词兜底），降级状态经 `retrieval_status` 出参带�
      - 免登录公开页抓取（Playwright 无头 + 基础指纹伪装）
      - 结果 Redis 缓存（成功 1h / 空结果 60s / 被拦冷却 5min）
      - 被反爬/验证码拦截如实上报 blocked / login_required，不伪装 0 结果
-     - 网页快照旁路已移除（PLAN 阶段 2.3）：不再自动抓 title+snippet 快照，
+     - 网页快照旁路已移除（阶段 2.3）：不再自动抓 title+snippet 快照，
        `_search_public_academic_source` 保留供手动入口复用
   4. 防限流三层: 来源级跨请求节流（source_throttle: 并发上限+启动间隔，
      S2 无 key 时串行+3s）→ 429 尊重 Retry-After 冷却 → 失败软冷却。
      重试为固定短退避（SEARCH_RETRY_BASE_WAIT=1.5s，最多 2 次尝试，
-     不再指数退避；PLAN 阶段 2.1）
+     不再指数退避；阶段 2.1）
   5. 合并去重（DOI/标题归一）→ 年份过滤 → 严格相关性打分 → 顶刊偏好（可回退）
   6. 观测: source_statuses（每源状态+elapsed_ms）+ source_contribution（每源进入最终结果篇数）
 输出: { papers, total, query_used, external_links, source_statuses,
         source_contribution, degraded, browser_source, ... }
 ```
 
-缓存：两级 key（PLAN 阶段 2.2）。一级词形 key（归一化词元）零成本命中同措辞
+缓存：两级 key（阶段 2.2）。一级词形 key（归一化词元）零成本命中同措辞
 重复提问；二级语义 key（LLM 从原始问句抽取的实体词集合排序拼接，顺序无关）
 让"YOLOv8 有哪些改进"与"讲讲 YOLOv8 和 YOLOv5 的区别"命中同一份缓存；
 抓取成功后两级 key 同时写入，hit/miss 均有日志（`search_cache hit/miss`）。
@@ -988,7 +914,7 @@ volumes:
 # .env.example — 复制为 .env 后填写
 
 # ---------- 应用 ----------
-APP_NAME=LabManagement
+APP_NAME=研枢
 SECRET_KEY=change-me-to-a-random-string-64-chars
 DEBUG=true
 
@@ -1003,7 +929,8 @@ REDIS_URL=redis://redis:6379/0
 LLM_BASE_URL=https://api.openai.com/v1
 LLM_API_KEY=sk-xxx
 LLM_MODEL=gpt-4o-mini
-EMBEDDING_MODEL=text-embedding-3-small
+EMBEDDING_MODEL=BAAI/bge-m3
+EMBEDDING_DIMENSION=1024
 
 # ---------- JWT ----------
 JWT_SECRET=change-me
@@ -1019,8 +946,8 @@ MAX_UPLOAD_SIZE_MB=50
 
 ```bash
 # 1. 克隆项目
-git clone <repo-url> lab-management
-cd lab-management
+git clone https://github.com/democt-ct/yanshu.git yanshu
+cd yanshu
 
 # 2. 配置环境变量
 cp .env.example .env
@@ -1121,12 +1048,12 @@ logging.basicConfig(
 | 前端交互    | HTMX + Alpine.js         | 无需 SPA 框架，HTMX 做局部刷新/轮询，Alpine.js 处理少量 JS 交互 |
 | CSS 框架    | Bootstrap 5              | 组件完善、文档丰富、上手快，CDN 直接引入                        |
 | 流式回答    | SSE (Server-Sent Events) | 原生浏览器支持，比 WebSocket 轻量，适合单向流式输出             |
-| 向量存储    | pgvector (IVFFlat)       | 和业务数据同库，零额外运维；数据量 < 100 万时 IVFFlat 足够      |
-| 向量维度    | 1536                     | text-embedding-3-small 维度，英文文献效果最优                   |
-| 文档分块    | 512 tokens + 128 overlap | RAG 标准实践，英文论文语境下检索精度和上下文完整度均衡          |
+| 向量存储 | pgvector (HNSW) | 与业务数据同库，零额外运维；HNSW 查询快、召回高，个人库规模下建索引成本可忽略 |
+| 向量维度 | 1024 | BAAI/bge-m3；维度由 EMBEDDING_DIMENSION 配置，换模型需全量重嵌入 |
+| 文档分块 | 300 tokens + 60 overlap，标题硬边界 + 结构原子块 | 论文段落短、结构性强：小块提高定位精度，结构块保证表格与图注完整 |
 | PDF 解析    | PyMuPDF (fitz)           | 纯 Python、速度快，同时支持文本提取和元数据读取（标题/作者）    |
 | 异步任务    | Celery + Redis           | 文档解析可能耗时数十秒，不可阻塞 HTTP 请求                      |
-| 文献搜索    | arXiv + Semantic Scholar | 免费、无需 API Key、覆盖主流英文学术文献                        |
+| 文献搜索 | 多源并发（OpenAlex / Crossref / Semantic Scholar / DBLP / PubMed）+ 浏览器补充源 | 免费、无需 API Key 即可起步；来源状态与耗时全程可见 |
 | 富文本编辑  | EasyMDE (Markdown)       | 轻量、Markdown 友好、便于后续检索                               |
 | Python 版本 | 3.12                     | 稳定最新版，asyncio 完善                                        |
 | 文件存储    | 本地存储                 | Docker volume 挂载，后期可迁移至 S3/MinIO                       |

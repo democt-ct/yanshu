@@ -1,7 +1,7 @@
-# 实验室管理系统 — 开发文档
+# 研枢 — 开发文档
 
-> **版本：** v0.1
-> **最后更新：** 2026-07-01
+> **版本：** v1.0
+> **最后更新：** 2026-11-23
 > **配套文档：** [ARCHITECTURE.md](./ARCHITECTURE.md)
 
 ---
@@ -18,6 +18,7 @@
 8. [调试与排错](#8-调试与排错)
 9. [代码规范](#9-代码规范)
 10. [提交规范](#10-提交规范)
+11. [工程约定](#11-工程约定)
 
 ---
 
@@ -41,7 +42,7 @@
 
 ```bash
 # 1. 进入项目目录
-cd lab-management
+cd yanshu
 
 # 2. 复制环境变量模板
 cp .env.example .env
@@ -90,7 +91,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ## 3. 项目结构约定
 
 ```
-lab-management/
+yanshu/
 ├── alembic/                  # 数据库迁移脚本
 │   ├── env.py
 │   └── versions/
@@ -105,7 +106,9 @@ lab-management/
 │   ├── services/             # 业务逻辑层
 │   ├── tasks/                # Celery 异步任务
 │   ├── templates/            # Jinja2 模板
-│   └── static/               # 静态资源（CSS/JS/图片）
+│   ├── static/               # 静态资源（CSS/JS/图片）
+│   ├── agent_skills/         # 内置学术技能（第三方内容，见该目录 README）
+│   └── workflows/            # 内置工作流定义（YAML）
 ├── docs/                     # 项目文档
 │   ├── ARCHITECTURE.md
 │   └── DEVELOPMENT.md
@@ -196,16 +199,12 @@ alembic current
 
 ### 5.3 pgvector 向量索引
 
-首次创建 `document_chunks` 表后，建议手动创建 IVFFlat 索引：
+向量索引由迁移创建（HNSW，余弦距离），无需手工建索引，也无需在查询前设置 probes：
 
 ```sql
-CREATE INDEX ON document_chunks USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
-```
-
-查询前设置 probes 数量：
-
-```python
-await session.execute(text("SET ivfflat.probes = 10"))
+-- 见 alembic/versions/f1a2b3c4d5e6_add_vector_indexes.py
+CREATE INDEX IF NOT EXISTS ix_document_chunks_embedding_hnsw
+    ON document_chunks USING hnsw (embedding vector_cosine_ops);
 ```
 
 ---
@@ -255,10 +254,8 @@ docker compose logs -f app
 docker compose logs -f celery-worker
 
 # 重启服务
-# ⚠️ 改了 app/ 下的 Python 代码后必须执行这一步：容器用 uvicorn --reload 启动，
-#    但在 Windows 挂载（Docker Desktop）上 inotify 事件不可靠，热重载经常不触发
-#    —— 表现为"改了代码但线上行为没变"（2026-11-03 实际踩过：7 小时的改动全没生效）。
-#    模板/静态资源是每次请求读盘，不需要重启。
+# 改了 app/ 下的 Python 代码后必须执行这一步：容器以 uvicorn 启动且未开启热重载
+# （热重载会掐断正在运行的智能体任务）；模板与静态资源每次请求读盘，不需要重启。
 docker compose restart app
 
 # 停止并删除容器
@@ -310,7 +307,7 @@ make test ARGS="-q tests/test_documents.py"
 # 本地虚拟环境
 make test-local ARGS="-q"
 
-# 生成覆盖率报告
+# 覆盖率报告（pytest-cov 未纳入默认依赖，需先 pip install pytest-cov）
 pytest --cov=app --cov-report=html
 ```
 
@@ -396,7 +393,7 @@ LOG_LEVEL=DEBUG
 
 ### 9.1 Python
 
-- 使用 **Black / Ruff** 进行代码格式化。
+- 使用 **Ruff** 做静态检查（`ruff check`）；格式化用 `ruff format`，提交门禁只强制检查。
 - 异步函数统一使用 `async/await`。
 - 数据库操作使用 SQLAlchemy 2.0 风格（`select()`、`session.execute()`）。
 - HTTP 异常统一抛 `fastapi.HTTPException`，业务异常在 `services/` 中自定义。
@@ -473,6 +470,48 @@ Closes #12
 ```
 
 ---
+
+## 11. 工程约定
+
+### 11.1 分层
+
+- Router 只做请求 / 响应、鉴权、参数校验和调用 service；业务规则、外部调用、检索排序、文件处理一律放 `app/services/`。
+- 新模块按 models → schemas → services → routers → templates → Alembic migration → tests 的顺序落地；只有确实需要持久化的数据才新增模型和迁移。
+- 单个 service / router 超过约 400 行且承担多个职责时按职责拆分（如来源客户端、标准化排序、检索上下文、流式编排各自独立）。
+
+### 11.2 数据库与迁移
+
+- SQLAlchemy 2.0 风格：`select()`、`AsyncSession`，新模型用 `Mapped` / `mapped_column`。
+- 字段、索引、约束或向量维度变化必须附带 Alembic 迁移；迁移必须能从空库升级到 head，revision 链不分叉。
+- 删除记录前先处理其文件、向量、关联记录和权限边界；操作可重试，不留悬挂资源。
+
+### 11.3 外部调用、Celery 与流式接口
+
+- 外部调用封装在 service 并使用共享 HTTP client：设置超时与有限重试，429 / 5xx 降级；日志不泄露供应商响应与密钥。
+- Celery 任务必须幂等：重复投递、重试、worker 重启不应重复写入；任务的异步数据库工作与 Web 请求隔离事件循环和连接；长任务不放进 HTTP 请求。
+- SSE 用 `StreamingResponse`（`text/event-stream`），`data: [DONE]` 正常结束、`data: [ERROR]` 表示可展示错误；处理用户停止、客户端断线和上游异常，不把模型 reasoning 字段或内部错误推给前端。
+- 缓存与限流优先用 Redis；内存实现只作为单实例降级。
+
+### 11.4 上传与内容安全
+
+- 上传同时校验扩展名、MIME / 文件头、可解析性、大小限制和授权；大文件流式写入；存储名用 UUID。
+- 删除操作校验资源所有权、角色与实际路径。
+- 认证 Cookie 保持 `HttpOnly` 与明确的 `SameSite`，HTTPS 部署启用 `Secure`；写操作有 Origin 同源校验。
+- 生产启动拒绝默认密钥（`change-me`）；配置值和令牌不进日志与模板。
+
+### 11.5 前端
+
+- 页面继承 `base.html`，页面专用样式与脚本放 `extra_head` / `extra_js`。
+- HTMX 请求声明 `hx-target` 和 `hx-swap`；静态路径用 `url_for('static', path='...')`，改动 JS / CSS 后升级模板里的 `?v=` 版本号。
+- Markdown 用 `marked.js + DOMPurify` 渲染，不把未净化的 HTML 直接插入 DOM。
+- 新的异步界面要有 loading、空态、失败态和重复点击保护。
+
+### 11.6 测试与交付
+
+- 优先跑受影响模块的测试；涉及共享核心（聊天编排、检索、鉴权、模型）或交付前再跑全量。
+- 外部 API、LLM、浏览器请求一律 mock；SSE、Celery、上传、迁移和删除路径必须有回归测试。
+- 功能完成后在 `PROJECT_LOG.md` 记录用户可见变化与验证结果；可复用的技术决策写 `LEARNING.md`。
+- 交付前跑 `git diff --check`，只保留与任务相关的改动。
 
 ## 附录：推荐阅读
 

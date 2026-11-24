@@ -99,8 +99,8 @@ async def _llm_profile_poller() -> None:
 # 创建 FastAPI 应用
 app = FastAPI(
     title=settings.app_name,
-    description="面向高校实验室的综合管理系统",
-    version="0.1.0",
+    description="研枢 · 个人 AI 科研助手（文献 RAG 问答、工作模式 Agent、学术检索、知识卡片）",
+    version="1.0.0",
     debug=settings.debug,
     lifespan=lifespan,
 )

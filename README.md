@@ -7,7 +7,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169e1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker%20Compose-full%20stack-2496ed?logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-1070%20passed-3fa34d)
+![Tests](https://img.shields.io/badge/tests-1317%20passed-3fa34d)
 
 ![智能问答](docs/screenshots/chat-answer.png)
 
@@ -21,6 +21,10 @@
 |---|---|
 | ![文献管理](docs/screenshots/documents.png) | ![知识卡片](docs/screenshots/knowledge-cards.png) |
 
+| 工作模式（智能体轨迹 + 产物） | 运行观测 |
+|---|---|
+| ![工作模式](docs/screenshots/work-mode.png) | ![运行观测](docs/screenshots/observability.png) |
+
 | 知识卡片详情 | 文献库洞察 |
 |---|---|
 | ![知识卡片详情](docs/screenshots/knowledge-card-detail.png) | ![文献库洞察](docs/screenshots/insights.png) |
@@ -33,6 +37,16 @@
 - **工作模式**：自研 Agent 循环自主调用工具（检索 / 精读全文 / 执行代码 / 存笔记 / 入库 / 导出引用），
   可连续多轮完成任务；跑代码前要你确认，需要拿主意时会**主动提问**（选项按钮），
   最终产出**轨迹**（每步耗时与结果）、**结论**、**来源**、**产物卡**四块结构。
+
+**工作模式的扩展**
+
+- **工作流与多智能体**：`/综述`、`/文献对比` 等斜杠命令或触发词可在对话里发起 YAML 定义的 DAG 工作流，
+  节点输出落库、可断点续跑；另内置规划 / 检索 / 精读 / 撰写 / 审稿五角色多智能体流水线。
+- **外部工具接入**：管理员可在设置页接入自定义 HTTP 接口（URL + 参数 Schema + 鉴权头）与 MCP 服务器，
+  智能体按需展开调用。
+- **技能库按需加载**：内置 12 个学术技能（第三方内容，来源见 `app/agent_skills/README.md`），
+  智能体先看技能目录、需要时再读正文，节省上下文。
+- **子智能体**：主智能体可派出只读子任务并行执行；子任务有独立会话与预算，不可递归，也不能绕过用户确认。
 
 **检索与个人知识**
 
@@ -62,13 +76,14 @@
 
 **工程化与安全**
 
-- Agent 三道止损：墙钟预算（聊天页工作模式 120s；评测/API 300s）、Token 预算（默认 40 万）、
+- Agent 防失控：轮次安全上限（100）、同参重复调用拦截、连续 2 轮检索无结果熔断、单次模型调用超时与心跳；
+  聊天页工作模式默认不设墙钟与 Token 硬上限，评测 / API 入口仍有预算（默认 300 秒）；
   循环检测（重复调用自动收走工具）；连续 2 轮检索无结果会主动熔断，短/歧义问题先澄清再开工；
 - 代码执行在独立沙箱容器：断网、只读文件系统、512MB 内存上限、产物自动回收；
 - **个人知识库隔离**：统一用户角色 + 隐藏管理员；会话、文献、知识卡片按 `user_id` 隔离；
   聊天指定文献、Wiki 检索、知识卡片编辑都会校验归属，不跨用户读取；
 - 观测：每次任务的状态、各阶段耗时、检索命中、错误环节均可追溯；
-- 评测三层：**1070 个单元测试**；**20 条 Agent 黄金任务** mock 门禁（断言该调/禁调工具、
+- 评测三层：**1317 个自动化测试**（pytest）；**24 条 Agent 黄金任务** mock 门禁（断言该调/禁调工具、
   步数上限，零成本回归）；**浏览器冒烟 8 场景一条命令**（真实点击验证真流式、轨迹、
   侧栏、命令菜单与外部源可用性）；
 - 意图分流与检索黄金集，qa_runs 指标（好评率 / 出错环节分布）。
@@ -149,7 +164,7 @@ make test ARGS="-q tests/test_documents.py"                 # 只跑指定测试
 docker compose exec -T app python /app/gui-test/smoke.py    # 浏览器冒烟（8 场景 / 约 30s）
 ```
 
-当前基线：1070 passed / 1 skipped。提交前钩子用 `make hooks` 安装（只跑 ruff，几秒完成）。
+当前基线：1317 passed / 1 skipped（约 85 秒）。提交前钩子用 `make hooks` 安装（只跑 ruff，几秒完成）。
 
 ## 运维
 
@@ -166,7 +181,10 @@ app/
 ├── services/         # 业务层：RAG、Agent 循环、检索、记忆、沙箱、知识包、观测
 ├── models/           # SQLAlchemy 模型
 ├── templates/        # Jinja2 页面
-└── static/           # 前端资源（chat.js / chat.css ...）
+├── static/           # 前端资源（chat.js / chat.css ...）
+├── agent_skills/     # 内置学术技能（第三方内容，来源见该目录 README）
+├── workflows/        # 内置工作流定义（YAML）
+└── management/       # 运维型命令行脚本（重建、重嵌入、批量导入）
 alembic/              # 数据库迁移
 scripts/              # 备份/恢复/门禁脚本（backup.sh、restore.sh、check.sh ...）
 sandbox/              # 代码执行沙箱服务（独立容器）
