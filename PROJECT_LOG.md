@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-11-23 chore：仓库公开前整理——内部文档取消跟踪、文档与现状对账
+
+- **背景**：准备把仓库公开作为项目展示。此前代码注释、项目日志与文档里混有内部协作过程的措辞，若干内部工作文档也在仓库里；README 与架构文档停在旧版本，和现状对不上。
+- **字样整理**：61 个文件、499 行注释、文档字符串与 Markdown 换成中性表述（决定 / 待定 / IDE 式 / 外部运行时 / 轮次等），并去掉指向内部计划文档的引用（「PLAN 阶段 5.2」→「阶段 5.2」、文档路径→「内部计划文档」），不改运行逻辑；5 个文件名去掉内部班次字样（`eval/_侦察-20261030.md`、`eval/_实施-20261030.md`、`gui-test/gui_test_citations.py`、`gui_test_vendor_assets.py`、`gui_test_cite_export.py`）。
+- **内部文档取消跟踪**（本地原地保留，不再入库）：AI 协作规范、开发分工、各轮计划文档、验收指南、早期实施计划、个人 Git 指南与清理脚本、另一工具的配置。通用的工程约定并入 `docs/DEVELOPMENT.md` 第 11 节；忽略规则移到本机的 `.git/info/exclude`，仓库 `.gitignore` 不再出现本机工具目录。
+- **个人信息**：`import_pdfs.py` 的 `--owner` 改为必填（原默认值是个人邮箱）；日志里的管理员邮箱与作者姓名改为泛称。
+- **第三方内容**：`app/agent_skills/` 是来自 [nature-skills](https://github.com/Yuan1z0825/nature-skills)（Apache-2.0）的技能副本，新增该目录的 `README.md` 与上游 `LICENSE`，注明来源与本地改动；根目录的 MIT 许可证不适用于该目录。
+- **文档对账**：README 测试数 1317、黄金任务 24 条，补工作模式与观测截图、工作流 / 多智能体 / 外部工具 / 技能库 / 子智能体一段，止损描述改为现状；`docs/ARCHITECTURE.md` 更新为当前实现（向量 1024 维 + HNSW、外层工具白名单 23 个、分块 300/60、统一用户角色、目录结构）；`pyproject.toml` 与应用元数据更名为研枢 / yanshu 1.0.0。
+- **评测口径补注**：表格召回 0.85 是 4 篇论文的按篇平均，合并计数为 24/33（各篇表格数不均，两个口径不同）。
+- **验证**：全量 pytest **1317 passed / 1 skipped**（与整理前一致），ruff 全过，`node --check` 通过，`docker compose config` 通过；全仓库扫描内部措辞零残留。应用无需重启（只有注释、文档与命令行参数变化）。
+
 ## 2026-11-21 feat：学术搜索统一呈现——结构化 + 绑定登录态外部来源合并展示
 
 - **背景**：用户提出"学术搜索可以将结构化以及外部结合到一起（外部 = 已绑定网站带登录态的）"。核查：后端 `search_academic` 早已并行检索 OpenAlex/S2/Crossref + X-MOL（带本人登录态）并合并去重，缺的是页面呈现——搜索页仍留"结构化检索 / 外部跳转检索"两张模式卡片，来源徽章裸显原始 id（如 x_mol），看不出外部参与、看不出结果来自你的账号。
@@ -49,7 +60,7 @@
 
 ## 2026-11-20 refactor：问答循环架构 P0（回合状态 / 多关键词检索 / 检索台账）
 
-- **背景**：用户实测工作模式反复检索——同一篇 LIAUNet 用 7 种说法连搜，单条消息检索类调用峰值 29 次。根因不是某个阈值，而是循环里同时有 7 个互不相干的计数器（墙钟/token/轮数/同参/单工具/同域名/零结果/连续失败），提示词再写一遍互相矛盾的规则。方案见 `docs/PLAN-问答循环架构对照DSH-2026-11-20.md`。
+- **背景**：用户实测工作模式反复检索——同一篇 LIAUNet 用 7 种说法连搜，单条消息检索类调用峰值 29 次。根因不是某个阈值，而是循环里同时有 7 个互不相干的计数器（墙钟/token/轮数/同参/单工具/同域名/零结果/连续失败），提示词再写一遍互相矛盾的规则。方案见 `内部计划文档`。
 - **P0-1 回合状态**：新增 `app/services/agent_turn_state.py`（`TurnState` = 预算时钟 + 调用台账 + 证据 + 停止策略）。`run_agent_loop` 的 7 个计数器全部收进该对象，循环只问它要结论。顺带补上真缺口：**被收回的工具此前只从 schema 移除，执行层不认**，模型硬发仍会真跑；现在执行前统一拒绝。被拒的调用不再计入工具用量（此前会被算进去，上限提前到来）。
 - **P0-2 多关键词检索**：`search_knowledge` / `search_web_papers` / `search_web` 支持 `queries: string[]`（上限 5/3/5）：完全相同的词只执行一次，内部并发（本地库串行，避免共享 session 竞态；学术源并发 2 且**只有首词访问浏览器源**；网页并发 3），结果轮询合并去重后按 `limit` 截断。`query` 单值保持兼容。
 - **P0-3 检索台账**：任务级检索次数池（新配置 `AGENT_SEARCH_POOL`，默认 6，0=不限）由三个检索工具共享；同一关键词（仅大小写/空格/标点不同）且上次**有结果**时第二次直接拒绝（零结果的词允许重试，避免一次抖动锁死）；每轮向上下文注入一行状态「检索 2/6 次 · 可用证据 4 条 · 已搜过：…（别重复搜）」，原地替换不叠加。台账快照落消息 `meta.turn_state`。
@@ -78,7 +89,7 @@
 - **抓取失败显式化**：`_fetch_web_page` 质量门槛——提取正文 <160 字符返回 `ok=False` + "JS 渲染或反爬页面，不要重复抓同一页面，换来源或基于已有信息作答"。
 - **同域名抓取熔断**：`FETCH_DOMAIN_LIMIT=3`——同一域名最多 3 次（不同 URL 绕过同参检测），超限收回工具并提示换来源（原 24 次总量上限保留）。
 - **过程叙述可见（"先总结再调工具"）**：`run_agent_loop` 新增 `on_prose` 回调——工具轮附带的说明文字推给前端（[PROSE] 帧 → 时间线文字块实时可见）并落 trace（prose 帧）→ 历史与工具行穿插；提示词新增"每次调工具前先用一句话说明要做什么（≤40 字），不要一声不吭连续调工具"。
-- **轨迹入口收敛**：按用户拍板删除消息下方"查看执行轨迹"按钮；轨迹只保留在正文上方（折叠行）+ 正文内穿插。
+- **轨迹入口收敛**：按决定删除消息下方"查看执行轨迹"按钮；轨迹只保留在正文上方（折叠行）+ 正文内穿插。
 - **验证**：ruff 全绿；全量 pytest **1235 passed / 1 skipped**（更新 2 个行为变化测试：域名熔断 3 次收回工具、抓取正文门槛 160 字）。**未验证**：真实任务的 [PROSE] 呈现与历史穿插（需用户下次任务自然验证）。
 
 ## 2026-11-20 style：侧边栏导航展示优化（分组层级/圆角条目/状态区分）
@@ -96,7 +107,7 @@
 
 - **通用网页搜索接入**：新工具 `search_web`（SearXNG 自建实例，categories=general，3-8 条，支持 time_range）——新闻/产品/通用概念/最新动态这类时效问题有了对口工具；进入常驻工具与子智能体工具集；工具卡定型为列表。实测「Claude Agent」返回 5 条正常。
 - **检索源清理**：`.env`/`.env.example` 删除 Semantic Scholar 占位符 key；聚合逻辑改为**仅配真实 key 时才启用 S2**（此前无 key 走匿名限流池恒 429，每次检索白等 5-10 秒）。
-- **提示词重写（学 DSH 的硬约束）**：检索三分法——时效/公共知识→`search_web`；用户自己文献→`search_knowledge`；找论文/综述→`search_web_papers`（最多 3 次）；生成类任务检索总数≤3。硬约束：同一查询（含换同义词）最多重试一次、别硬刷；有结果就作答；失败如实说。替换掉此前鼓励"综述类多轮检索换关键词换来源"的表述。
+- **提示词重写（学 外部运行时 的硬约束）**：检索三分法——时效/公共知识→`search_web`；用户自己文献→`search_knowledge`；找论文/综述→`search_web_papers`（最多 3 次）；生成类任务检索总数≤3。硬约束：同一查询（含换同义词）最多重试一次、别硬刷；有结果就作答；失败如实说。替换掉此前鼓励"综述类多轮检索换关键词换来源"的表述。
 - **检索卡收尾折叠**：`tlFinalize` 时全部工具卡折叠成摘要行（失败/降级保持展开）。
 - **增量落库（根治轨迹丢失）**：`_upsert_draft_message` 每完成一步 upsert "执行中"草稿消息（含已完成步骤 trace 帧）；`_persist_agent_message` 改为草稿原地转正（不产生第二条）；进程被杀时草稿仍在，历史显示"上次执行未完成"并保留轨迹。
 - **禁 reload**：compose 去掉 uvicorn `--reload`——热重载会杀掉正在跑的任务且兜底落库都来不及（用户实测任务跑 2 分钟被掐死、消息未落库）。改完代码手动 `docker compose up -d app`。
@@ -127,14 +138,14 @@
 
 ## 2026-11-20 fix+feat：断连感知修复 + AI 对话式工具管理
 
-- **断连感知（修复夜间 A4 发现的缺陷）**：`run_agent_loop` 新增 `check_aborted` 回调——每轮开始探测一次客户端断开（`request.is_disconnected()`），触发则 `stopped_reason="disconnected"` 优雅退出，partial_result 保留已完成的工具成果。chat.py `_agent_event_stream` 接收 request、4 个调用点传参、收尾新增 `client_gone` 分支（断线文案+进度存档+qa_runs 标 stopped）。设计取舍：探测粒度=每轮一次而非逐 token（尊重既有"不在 token 循环轮询避免首 token 前误判"的注释）；探测异常按"未断开"处理绝不影响循环。
+- **断连感知（修复 A4 发现的缺陷）**：`run_agent_loop` 新增 `check_aborted` 回调——每轮开始探测一次客户端断开（`request.is_disconnected()`），触发则 `stopped_reason="disconnected"` 优雅退出，partial_result 保留已完成的工具成果。chat.py `_agent_event_stream` 接收 request、4 个调用点传参、收尾新增 `client_gone` 分支（断线文案+进度存档+qa_runs 标 stopped）。设计取舍：探测粒度=每轮一次而非逐 token（尊重既有"不在 token 循环轮询避免首 token 前误判"的注释）；探测异常按"未断开"处理绝不影响循环。
 - **AI 对话式工具管理**：新工具 `manage_custom_tool`（目录懒加载）——管理员在聊天里说"帮我接一个 XX 工具"，模型用 create 动作生成配置（name 自动规整 custom_ 前缀、参数 schema 由模型拟、description 给模型自己看）、复述摘要确认后落库并即时注册（ensure_registered 兜底注册 manage 自身）。权限：`ToolContext` 新增 `user_role`，非管理员调用直接拒绝并引导去设置页；提示词明确 create 前确认+密钥存服务端提醒。
 - **验证**：`ruff` 全绿；全量 pytest **1234 passed / 1 skipped**（新增断连探测与 manage 工具 5 条，含非管理员拒绝/坏数据校验/create 落库）。restart 后生效。
 - **注意**：manage 工具注册有双路径兜底（agent_tools 模块加载末尾尝试 + ensure_registered 每请求兜回），规避导入顺序问题；测试桩（SimpleNamespace user）需带 role 字段。
 
-## 2026-11-20 feat：批次D——pptx 形状级解析与近似版式预览（ZCode 式轻量预览的核心交付）
+## 2026-11-20 feat：批次D——pptx 形状级解析与近似版式预览（IDE 式轻量预览的核心交付）
 
-- **背景**：夜间验收清单 A6。轻量沙箱（无 LibreOffice）下产物预览此前只有文字列表；本项把 pptx 解析升级到形状级，前端用 CSS 重排"页面近似长相"——不引入重型依赖完成 ZCode 式预览体验。
+- **背景**：验收清单 A6。轻量沙箱（无 LibreOffice）下产物预览此前只有文字列表；本项把 pptx 解析升级到形状级，前端用 CSS 重排"页面近似长相"——不引入重型依赖完成 IDE 式预览体验。
 - **后端**：`_parse_pptx_layout(zf, slides, max_pages)`——ElementTree 零依赖解析每页形状：分类（text/image/table/chart/shape）+ xfrm EMU→页面百分比 + 填充色提取（text/shape 均可带 color）；`extract_artifact_structure` 返回新增 `layout` 字段。画布尺寸读 presentation.xml sldSz（默认 16:9）；离屏/无效形状剔除；坏页容错（空 blocks 不影响其余页）。
 - **前端**：产物格 pptx 分支新增「近似版式」视图——每页 16:9 框内按百分比绝对定位重排（文本块灰底描边、色块按填充色着色、表格蓝系/图表青系/图片灰底标注），文字超长截断+title 悬停；与既有结构概要并存。版本号 chat.css?v=65 / chat.js?v=129。
 - **踩坑**：graphicFrame 的 xfrm 在 presentationml（p）命名空间而非 drawingml（a）；ElementTree 不支持 `[@attr*=]` 包含匹配（改为取 graphicData uri 属性判断 chart/table）；Element 对象无子元素时布尔值为 False（`find(...) or shape` 会误判）。
@@ -142,7 +153,7 @@
 
 ## 2026-11-20 feat：工具自助集成——自定义 HTTP 工具 + MCP server + 轻量化回滚
 
-- **决策**：用户拍板走 ZCode 式轻量路线（调研确认 ZCode 的视觉预览同样依赖 LibreOffice，只是"按需装到用户环境"；其技能包 License 专有，学思路不抄代码）。沙箱回滚轻量版（1.12GB→572MB，卸 LibreOffice/poppler/字体），`/render` 代码保留、未装引擎时优雅返回"沙箱缺少 LibreOffice"（前端回退结构预览）；恢复方法注释在 Dockerfile。PPT 设计方法论（配色三角色/三明治结构/避雷清单/CJK 字体规则/占位清理）与两档自检策略（有引擎走渲染+看图，无引擎写 python-pptx 脚本查溢出/重叠/越界）写进工作模式系统提示词。
+- **决策**：决定走 IDE 式轻量路线（调研确认 同类产品的视觉预览同样依赖 LibreOffice，只是"按需装到用户环境"；其技能包 License 专有，学思路不抄代码）。沙箱回滚轻量版（1.12GB→572MB，卸 LibreOffice/poppler/字体），`/render` 代码保留、未装引擎时优雅返回"沙箱缺少 LibreOffice"（前端回退结构预览）；恢复方法注释在 Dockerfile。PPT 设计方法论（配色三角色/三明治结构/避雷清单/CJK 字体规则/占位清理）与两档自检策略（有引擎走渲染+看图，无引擎写 python-pptx 脚本查溢出/重叠/越界）写进工作模式系统提示词。
 - **自定义 HTTP 工具**：新表 `custom_tools`（迁移 b5c6d7e8f9a0，含 `mcp_servers`）；`custom_tool_service` 提供 CRUD/校验/脱敏/测试连接/执行转发（POST JSON body / GET query，超时/HTTP 错误折叠为可读文案，响应截断 8000 字）；`ensure_registered(db)` 每次智能体请求实时把启用的行合成 ToolSpec 注入 TOOL_REGISTRY（name 强制 `custom_` 前缀防覆盖内置；headers 只在服务端用原文，界面只显掩码）。`ToolSpec` 新增 `pass_args_as_dict`（动态参数名工具传 dict，规避 Python 关键字冲突）。
 - **MCP 客户端**：`mcp_client_service`（依赖 mcp SDK 2.x）接入远程 MCP server——Streamable HTTP 优先、SSE 兜底（2.x 鉴权头经 httpx2 客户端注入）；`ensure_registered` 连接发现工具（list_tools，进程内 TTL 60s 缓存）并按 `mcp_<server>_<tool>` 映射注册；调用实时连接、文本化结果、isError 折叠。实测容器内 demo server：发现 2 工具、add(3,5)→'8'、echo→正确回显。
 - **设置页「工具集成」面板**：`/settings` 新增卡片（HTMX 局部刷新）——自定义工具与 MCP server 的增删/启停/测试连接（管理员），普通用户只读；鉴权头脱敏显示。
@@ -152,10 +163,10 @@
 
 ## 2026-11-19 feat：文档真实渲染——右侧缩略图预览 + 模型看图自检 + 文件 tab
 
-- **背景**：用户反馈"生成的 PPT 不好用、右侧不像 ZCode、看不到真实结果"。根因：沙箱无中文字体/LibreOffice，PPT 版式只能按坐标盲写，模型交付前看不到页面长什么样；右侧产物预览只有文字结构。
+- **背景**：用户反馈"生成的 PPT 不好用、右侧不像成熟 IDE、看不到真实结果"。根因：沙箱无中文字体/LibreOffice，PPT 版式只能按坐标盲写，模型交付前看不到页面长什么样；右侧产物预览只有文字结构。
 - **沙箱渲染能力**：镜像装文泉驿中文字体 + LibreOffice Impress + poppler-utils（572MB→1.12GB）；新增 `POST /render`（pptx/docx/xlsx/pdf → soffice 转 PDF → pdftoppm 逐页 PNG）、`POST /workspace/list`、`POST /workspace/read`（文本/图片 b64）。实测 16 页 PPT 渲染 16.2s、每页 59-97KB、16:9 正确。踩坑记录：只读 rootfs 下必须给 `/var/tmp` 挂 tmpfs（oosplash 固定用它建管道，否则报 "no valid pipe path found"）、`/dev/shm` 64M 会让 soffice 静默崩溃（升 512m、mem_limit 1g）、`-env:UserInstallation` 必须是 soffice 首个参数、HOME/TMPDIR 必须指到可写 tmpfs。
 - **模型看图自检**：新工具 `render_preview(filename)`（沙箱渲染 → 页面 PNG 落盘 → 返回每页 URL）；系统提示要求"生成/修改文档后必须渲染并用 analyze_image 逐页检查版式（溢出/重叠/留白/字号/配色），没看过的文件不交付"；字体限定微软雅黑/思源黑体、正文≥12pt、封面禁止占位下划线。实测 MiniMax-M3.1-Flash 看图成功（准确答出首页标题与配色）。工具卡新增 `gallery` 渲染（缩略图画廊）。
-- **右侧产物面板 ZCode 化**：`GET /agent/artifacts/…/thumbs`（懒渲染+磁盘缓存，带文件 mtime 版本 key）返回逐页缩略图 URL；前端产物格显示真实页面缩略图网格，点击全屏大图、←/→ 翻页、Esc 关闭；文字结构保留为补充与回退。
+- **右侧产物面板 IDE 化**：`GET /agent/artifacts/…/thumbs`（懒渲染+磁盘缓存，带文件 mtime 版本 key）返回逐页缩略图 URL；前端产物格显示真实页面缩略图网格，点击全屏大图、←/→ 翻页、Esc 关闭；文字结构保留为补充与回退。
 - **右侧「文件」tab**：`GET /chat/conversations/{id}/workspace-files|workspace-file|workspace-thumbs|workspace-thumb`——列出会话工作区全部文件；文本在「阅读」格打开、图片内嵌、文档（pptx 等）行内展开真实渲染缩略图。
 - **验证**：`ruff` 全绿；全量 pytest **1218 passed / 1 skipped**（新增渲染服务/工具 6 条）；端点级全通（thumbs 16 页、PNG 200、workspace-files 9 个文件、文本读取、workspace-thumbs 16 页）；浏览器级 `gui_verify_artifact_panel.py` ALL PASS（16 张缩略图真实加载、大图 1/16→2/16 翻页、Esc 关闭、文件列表点击开代码正文），截图核对无误。
 - **部署注意**：沙箱镜像重建（+550MB）与 compose 变更（shm_size 512m、mem_limit 1g、/var/tmp tmpfs、/tmp/sandbox 512m）已在本机生效；其他环境部署需 `docker compose build sandbox && docker compose up -d sandbox app`。
@@ -197,7 +208,7 @@
 ## 2026-11-19 feat：命令执行边跑边出 + 子智能体并行派活
 
 - **命令输出流式可见**：沙箱新增 `/execute/stream`、`/shell/stream`（NDJSON：stdout/stderr 增量帧 + 结束帧），限额、超时杀组、产物白名单与旧接口一致。工具层优先走流式，老沙箱 404 自动退回一次性接口并在结束时补推完整输出。聊天工具卡渲染成终端区：边跑边出字、超长内部滚动、用户往上翻时不被拽回底部；步骤计时改用服务端开始时间。
-- **子智能体派活（ZCode 式）**：新工具 `spawn_subagent`（工作模式常驻）。同一轮调用多次会并行执行，每个子智能体独立数据库连接、8 轮/90s/40k token 预算；只读工具集（检索/精读/看网页/看图/引用/产物），不写库、不跑沙箱、不弹确认。并行上限 3 个、总数 6 个、全任务合计 150k token，超限拒绝并让主智能体自己做。父卡按子任务逐行显示标题、当前工具、步数、耗时；子任务结论回到主智能体汇总。
+- **子智能体派活（IDE 式）**：新工具 `spawn_subagent`（工作模式常驻）。同一轮调用多次会并行执行，每个子智能体独立数据库连接、8 轮/90s/40k token 预算；只读工具集（检索/精读/看网页/看图/引用/产物），不写库、不跑沙箱、不弹确认。并行上限 3 个、总数 6 个、全任务合计 150k token，超限拒绝并让主智能体自己做。父卡按子任务逐行显示标题、当前工具、步数、耗时；子任务结论回到主智能体汇总。
 - **验证**：`ruff` 通过；全量 pytest **1155 passed / 1 skipped**（新增沙箱流式 7 条、工具流式 4 条、子智能体 6 条，含并发断言）。真浏览器验收：命令输出 1.8s 内从 1 行变 3 行、计时显示正常；两个子任务卡正常出现并汇总答案。
 - **边界**：后台命令（跑着让 agent 继续下一步）并入二期持久工作区；子智能体暂不开放沙箱执行与写库——子循环无法弹用户确认，放开需先做确认帧透传。
 
@@ -221,14 +232,14 @@
 
 ## 2026-11-19 feat：批次 B 消息语义 + 检索时间窗（重新生成/附件持久化）
 
-- **重新生成（替换语义，用户拍板）**：前端点击后移除旧答案节点、不重复画用户气泡；请求带 `regenerate=1`；后端先把上一条助手回答标记 `meta.superseded=true`（记录保留、读取接口不再返回，审计痕迹仍在），再正常生成；用户消息不重复落库。`get_messages` 过滤已废弃消息，历史与上下文都只留新答案。实测：1 问 1 答 → 点击重新生成后仍是 1 问 1 答；DB 中旧答案 `superseded=true`、新答案正常。
-- **附件持久化（随会话保存，用户拍板）**：上传时把文档 id 追加进 `Conversation.document_ids`；页面加载时按会话回填附件徽章（`data-attached-docs`，含 id/标题）并默认随请求携带全部附件 id；删除会话沿用现有 `delete_temp_docs_for_conversation` 清理临时文档与磁盘文件。实测：上传后刷新页面，徽章正常显示、后续请求带 `document_ids`。
-- **检索时间窗（不限，用户拍板）**：快速问答的学术检索改 `time_range="all"`，不再默认只搜近 2 年，无年份论文也不会被硬过滤；排序仍偏向新文献。
+- **重新生成（替换语义，决定）**：前端点击后移除旧答案节点、不重复画用户气泡；请求带 `regenerate=1`；后端先把上一条助手回答标记 `meta.superseded=true`（记录保留、读取接口不再返回，审计痕迹仍在），再正常生成；用户消息不重复落库。`get_messages` 过滤已废弃消息，历史与上下文都只留新答案。实测：1 问 1 答 → 点击重新生成后仍是 1 问 1 答；DB 中旧答案 `superseded=true`、新答案正常。
+- **附件持久化（随会话保存，决定）**：上传时把文档 id 追加进 `Conversation.document_ids`；页面加载时按会话回填附件徽章（`data-attached-docs`，含 id/标题）并默认随请求携带全部附件 id；删除会话沿用现有 `delete_temp_docs_for_conversation` 清理临时文档与磁盘文件。实测：上传后刷新页面，徽章正常显示、后续请求带 `document_ids`。
+- **检索时间窗（不限，决定）**：快速问答的学术检索改 `time_range="all"`，不再默认只搜近 2 年，无年份论文也不会被硬过滤；排序仍偏向新文献。
 - **验证**：`ruff` 通过；全量 pytest **1139 passed / 1 skipped**（新增"重新生成标记废弃""检索不限时间窗"两条用例）；无头 Chrome 实测重新生成与附件回填。`chat.js?v=114`。
 
 ## 2026-11-19 feat：前端一致性批次收口（引用/复制/工具名/移动端/异常收尾）
 
-按《PLAN-问答模式收尾2026-11-19》批次 A + 移动端相关项执行，两个子代理分文件并行改，逐条验收：
+按《内部计划文档 A + 移动端相关项执行，两个子代理分文件并行改，逐条验收：
 
 - **历史右侧"参考来源"解析**：`parseCitationsFromMsg` 不再用正则啃整段文本，改为读模板结构 `.src-no` / `.src-title(.src-title-plain)` / `.src-tag`，标签映射到 local/web/wiki；旧字符串引用保留回退。实测某会话 16 条引用，右栏编号/标题/类型全部正确（此前是 `[] 1COCO 综述联网论文`）。
 - **历史工具名中文化**：`_compact_trace_steps` 走统一 `_TOOL_DISPLAY_LABELS`（与 `chat.js` 的 `TL_TOOL_LABELS` 同值），原始工具名留在 `tool_key`。实测历史轨迹显示"加载技能/文献清单/读技能文件"。
@@ -318,7 +329,7 @@
 
 ## 2026-11-17 智能体聊天改时间线：工具卡与模型叙述按顺序穿插
 
-- **用户反馈**：想要 DSH 那种"工具调用穿插在回答中间、中途就能看"的展示；现在的"轨迹盒子在上、答案在下"看不出执行到哪一步。
+- **用户反馈**：想要 外部运行时 那种"工具调用穿插在回答中间、中途就能看"的展示；现在的"轨迹盒子在上、答案在下"看不出执行到哪一步。
 - **改动（前端为主 + 后端补摘要）**：
   - 智能体模式改成时间线：模型说的每段话是一个文字块，每次工具调用是一张一行高的卡片，按真实到达顺序穿插；卡片点开可看结果摘要（检索给前 6 条标题、代码/命令给退出码与输出尾部、网页给正文开头，≤700 字）。
   - 后端 `[TRACE]` 的工具帧新增 `meta.result_preview`（`agent_loop._result_preview`，只用于展示、不回喂模型）；观测 `pipeline_steps.meta.preview` 同步存 240 字，便于复盘。
@@ -376,19 +387,19 @@
 - **保留**：`review_status` 字段、方向审核服务、`rebuild_wiki_all` 的 shared 过滤仍保留（历史能力，当前无数据触发），避免连带破坏 Wiki 重建链路。
 - **验证**：迁移后 `visibility` 分布 = personal 15 / shared 0；`test_visibility_gate` + `test_document_audit` + `test_rebuild_wiki_management` 共 30 passed；页面实测——列表页"确认属于本方向"= 不出现、"个人库"徽章 = 不出现、13 张文献卡片正常；上传页旧文案消失、新文案生效。ruff 全量仅剩 `tests/test_search.py` 一处 SIM117（另一窗口刚改的文件，未触碰）。
 
-## 2026-11-15 自动化回归补强 + 修本地检索上限计数 bug（C 项，用户拍板）
+## 2026-11-15 自动化回归补强 + 修本地检索上限计数 bug（C 项，决定）
 
 - **新增回归**：① Agent 单任务本地库检索"最多 5 次"用例（超出不执行、结构化拒绝）；② S2 无有效 key 时"只请求一次、不为 429 白等退避"用例。
 - **顺带修复真 bug**：本地检索上限的计数器原先写在**每轮内部**，导致上限只在一轮里生效、跨轮无限累计（实测 7 次都执行了）；已改为整个任务级计数（`run_tool_counts`）。
 - **验证**：新增 2 条用例通过；Agent/搜索/推荐/聊天整体回归 **219 passed**。
 
-## 2026-11-15 检索稳定性与耗时优化（A 项，用户拍板）
+## 2026-11-15 检索稳定性与耗时优化（A 项，决定）
 
 - **背景**：复查发现外部结构化源经常"集体超时"；实测单源超时=预算-2=4s，对 OpenAlex 多策略检索过紧，且超时后进入 120s 软冷却，形成连环不可用；S2 无有效 key 时必 429 还要白等两次退避（每次检索多花 3-4 秒）。
 - **改动**：① 学术检索整页预算 6s→**10s**（单源 4s→8s、OpenAlex 策略 2s→4s；asyncio.wait 在来源提前完成时立即返回，常规查询不会变慢）；② S2 无有效 key 时**只试一次、0 重试**，429 且无剩余重试时不再白等退避；③ OpenAlex/Crossref 单次请求超时 3.5s + 网络错误 0.6s 短退避重试一次（卡死连接可在预算内换新连接）；④ S2 节流 3000ms→1000ms。
 - **验证**：连续实测——单次结构化检索 **3.1-4.0s**（此前坏窗口 8s 全超时）、5 篇结果正常；S2 失败耗时 4.8s→**0.9s**；搜索相关测试 **103 passed**。
 
-## 2026-11-15 推荐改为"一二区优先 + 不足补位"（B 项，用户拍板）
+## 2026-11-15 推荐改为"一二区优先 + 不足补位"（B 项，决定）
 
 - **背景**：严格只推一二区后实测 20 篇候选只剩 1 篇，用户确认"结果数量偏少"是问题，同意改为优先+补位。
 - **改动**：① 过滤逻辑由"硬筛"改为分区：一二区期刊/领域顶会进优先组，其余候选进补位组，`unique_papers = 优先 + 补位`；② 最终排序加等级优先级（中科院1区 > 2区/CCF-A > 3区 > 4区/CCF-B > 未知），同级再按综合分；③ 漏斗新增 `q1q2_preferred` / `q1q2_backfilled`，推荐答复的列表开头自动加说明（全部一二区 / 部分补位 / 全部为补位候选），每条仍标注"中科院X区"；④ `RECOMMENDATION_Q1Q2_ONLY` 语义更新为"优先+补位"（false 则纯相关性排序）。
@@ -407,7 +418,7 @@
 - **修复**：方向键切换后对选中项 `scrollIntoView({block:'nearest'})` 跟随滚动；过滤结果变化时列表回到顶部；`chat.js?v=99`。
 - **验证**：Playwright 实测——菜单 15 项（内容高 488 > 容器 318）；连按 13 次向下 → 列表滚动 scrollTop=134、选中项可见；按上键回滚正常。
 
-## 2026-11-15 聊天页加全站导航栏 + 对话历史独立收起按钮（用户拍板方案）
+## 2026-11-15 聊天页加全站导航栏 + 对话历史独立收起按钮（决定方案）
 
 - **需求**：AI 问答页也要和别的页面一样显示全站左侧导航（可收成图标栏）；对话历史栏不要再借三横线，头部单独加收起按钮。
 - **改动**：① 移除聊天页"隐藏全站侧栏"的覆盖，桌面端聊天页左侧出现全站导航（三横线照常在 260px↔64px 图标栏间切换，主区同步让位）；② 对话历史栏头部新增独立收起按钮（«），收起后左边缘出现悬浮展开按钮（»），窄屏（≤768px）不显示展开按钮（面板本就在窄屏强制收起）；③ `app.js` 去掉聊天页特判，恢复统一侧栏逻辑；`app.js?v=8`、`chat.js?v=98`、`chat.css?v=40`。
@@ -451,13 +462,13 @@
 - **实现**：① 新表 `journal_rankings`（迁移 `b1c2d3e4f5a6`）+ 导入命令 `python -m app.management.import_journal_rankings --fqb ... --jcr ...`；② 新服务 `journal_ranking_service`：刊名规范化（大小写/标点/&→and/去 the）、内存索引（21k 刊，1h 过期）、分区查询与质量分；③ 推荐默认只保留中科院 **1-2 区**期刊论文，**领域顶级会议**（CVPR/ICCV/ECCV 等，不在期刊分区表）按白名单放行；未知分区视为不够格；④ 分区标签写入 `journal_tier`（如"中科院2区"）随推荐卡片展示；⑤ 空结果文案新增 `no_q1q2`（提示可回复"放宽"）；用户回复"放宽/不限期刊/其他期刊"等关键词时本次放开；⑥ 顺带修复推荐漏斗统计读取错误（服务直接写 stats，聊天轨迹误读 stats["funnel"]，导致轨迹数字恒为 0）；`RECOMMENDATION_Q1Q2_ONLY=true`（.env.example 已加）。
 - **验证**：真实检索端到端——20 篇候选 → 一二区过滤后 1 篇（《Neural Networks》中科院2区 2026）；期刊匹配抽检 8 本全部正确（含 3 区/4 区/未收录案例）；新增 `test_journal_rankings` 5 条；推荐/聊天/搜索回归 **165 passed**；ruff 通过。
 
-## 2026-11-15 用户拍板：DBLP 来源整体移除
+## 2026-11-15 决定：DBLP 来源整体移除
 
-- **决策**：DBLP 公共 API 持续返回非 JSON（被拦/改版），每次检索都在超时边界失败，用户拍板"失败就直接删除"。
+- **决策**：DBLP 公共 API 持续返回非 JSON（被拦/改版），每次检索都在超时边界失败，决定"失败就直接删除"。
 - **改动**：① `academic_sources` 删除 `search_dblp`/`_normalize_dblp_authors`/`_dblp_article_url`/`DBLP_API_URL`；② `search_papers` 不再发起 DBLP 任务，来源状态去掉 dblp，响应去掉 `dblp_count`；③ 来源注册表移除 DBLP 条目（换源/外链不再出现）；④ 能力介绍与外跳说明文案去掉 DBLP；⑤ X-MOL 外跳链接同步改为新检索地址 `/paper/search/q?option=`；⑥ 单测同步清理（搜索/统一学术搜索）。
 - **验证**：`search_papers` 实测——papers 3 篇、来源状态只剩 openalex/semantic_scholar/crossref、无 `dblp_count`；`test_search` 等 3 个文件 96 passed，Agent/深度研究/搜索源 4 个文件 130 passed；ruff 通过。
 
-## 2026-11-15 用户拍板：取消"仅顶刊顶会"默认 + 浏览器源每问最多一次
+## 2026-11-15 决定：取消"仅顶刊顶会"默认 + 浏览器源每问最多一次
 
 - **决策**：不再默认走顶刊顶会过滤。原因：39 篇候选被硬过滤成 0 篇、文献类提问经常"联网论文 0 篇"，用户明确要求放宽。
 - **改动**：① `/search/api`、`/search/htmx` 的 `only_top_venues` 默认 True→False，搜索页"仅顶刊顶会"复选框默认不勾选（仅显式传 true 时勾选）；② 快速问答的联网检索（`_retrieve_academic`）固定 `only_top_venues=False`，普通期刊也进候选；③ 推荐分支与文献库推荐页 `strict` True→False，取消顶刊硬过滤（保留相关性与质量评分）；④ 浏览器源（X-MOL）只允许**主查询变体**访问——一次提问最多打一次用户账号，其余改写变体只走结构化 API；本地证据不足的自动补检不碰浏览器源。
@@ -525,14 +536,14 @@
 - **验证**：Playwright 实测（`gui-test/_verify_trace_body.py`）：意图行展开显示"问题类型：document_qa；回答模式：default；启用检索：本地文献 · Wiki · 学术搜索"，检索行展开显示"本地 0 块 · Wiki 5 页 · 联网论文 3 篇 · 检索耗时 12685ms；命中：知识库《…》"，PASS 无 JS 报错；`test_chat.py` + `test_live_progress_and_qa_run_fix.py` 62 passed。
 - **附带诊断（用户问"找文献这条路断了吗"）**：没断，11:24 那次 `web_papers=0` 是外部源全体瞬时故障——Semantic Scholar 匿名池 429 重试后超时（key 疑似占位符，长期按匿名限流）、OpenAlex 超时、DBLP 返回非 JSON；复测 OpenAlex 60 结果/Crossref 正常，真跑检索联网论文 3 篇正常回来。观测记录（qa_runs.web_papers_count）可直接判断"是不是真的联网过"。
 
-## 2026-11-14 DSH 线收尾：删除死计划与文档残留（纯文档，无代码改动）
+## 2026-11-14 外部运行时 线收尾：删除死计划与文档残留（纯文档，无代码改动）
 
-- 用户指示 DSH 相关「直接关闭 + 删除清理」。代码层 11-12 已随 998789d 清空，本次清文档层冗余：
-  - **删除** `docs/PLAN-DSH二次开发.md`（已作废计划，考古走 git 历史）。
-  - **压缩** `docs/PLAN-老师端与方向拓展.md` §0.2「DSH 结合方式」约 40 行历史方案为 2 行存档；§0.1/§0.3 内「本地 DSH 桥 / DSH 当壳」等表述同步清理。
-- 新增 `docs/开发分工.md`（多窗口并行执行总表：剩余工作四类、分派批次、并行冲突矩阵、迁移单线制、共享 Docker 栈纪律、合流六步、待拍板清单）；DSH 任务已在任务清单关闭、老师端任务转等待。
-- **仓外遗留（分工表稳线 O6）**：服务器 `lab-dsh` 容器与 `dsh_data` 卷不会被 auto_deploy.sh 自动回收（无 `--remove-orphans`），需 SSH 手动清或加部署参数。
-- 验证：代码/配置/脚本层（py / compose / env / deploy / gui-test / sandbox）grep 确认 DSH 引用清零（唯一命中为 "sprea**dsh**eet" 误匹配）；文档层仅保留历史记录（PROJECT_LOG、输入区/PPT 计划的决策语境）与两处存档标记（老师端 §0.2、分工表）；纯文档改动无测试可跑。
+- 用户指示 外部运行时 相关「直接关闭 + 删除清理」。代码层 11-12 已随 998789d 清空，本次清文档层冗余：
+  - **删除** `内部计划文档`（已作废计划，考古走 git 历史）。
+  - **压缩** `内部计划文档` §0.2「外部运行时 结合方式」约 40 行历史方案为 2 行存档；§0.1/§0.3 内「本地 外部运行时 桥 / 外部运行时 当壳」等表述同步清理。
+- 新增 `docs/开发分工.md`（多窗口并行执行总表：剩余工作四类、分派批次、并行冲突矩阵、迁移单线制、共享 Docker 栈纪律、合流六步、待定清单）；外部运行时 任务已在任务清单关闭、老师端任务转等待。
+- **仓外遗留（分工表稳线 O6）**：服务器 `lab-ext` 容器与 `ext_data` 卷不会被 auto_deploy.sh 自动回收（无 `--remove-orphans`），需 SSH 手动清或加部署参数。
+- 验证：代码/配置/脚本层（py / compose / env / deploy / gui-test / sandbox）grep 确认 外部运行时 引用清零（唯一命中为 "sprea**ext**eet" 误匹配）；文档层仅保留历史记录（PROJECT_LOG、输入区/PPT 计划的决策语境）与两处存档标记（老师端 §0.2、分工表）；纯文档改动无测试可跑。
 
 ## 2026-11-14 首批真实文献入库（11 篇）+ 两个运维级修复
 
@@ -546,7 +557,7 @@
 
 - Playwright 全站巡检抓到：任何人登录后跳 `/dashboard/student` 直接 403——A 期把角色统一为 `user` 后，该路由仍在 `require_role("student")`。
 - 修复：改为 `get_current_user`（工作台对全部登录用户开放）；复测登录后无 403。
-- 遗留待拍板：未填研究方向时工作台仍强制跳资料页引导，与"方向可选"语义冲突，涉及工作台内容逻辑，未动。
+- 遗留待定：未填研究方向时工作台仍强制跳资料页引导，与"方向可选"语义冲突，涉及工作台内容逻辑，未动。
 
 ## 2026-11-13 架构级 F4：Agent 轨迹评测门禁
 
@@ -584,20 +595,20 @@
 - 顺手修 agent_loop 两个真 bug（细节见 LEARNING）：①系统提示插在 tool_call 与 tool 结果之间导致 MiniMax 400；②`finish_reason=length` 时自动加倍 max_tokens 重试。
 - 验证（真实 LLM+文献）：完整跑通（run `7f348e9b`，5 节点全绿，对比表 1709 字）；断点续跑只补失败节点（其余节点时间戳不变）；pytest 16 条（含 mock 集成测试）；Playwright 页面/SSE/确认按钮实测。
 
-## 2026-11-07 DSH P2：写工具 + 执行审批 + 产物闭环
+## 2026-11-07 外部运行时 P2：写工具 + 执行审批 + 产物闭环
 
 - 内部工具桥从 5 个只读扩展到 8 个：新增 `save_note`、`save_to_library`、`run_code`。
 - **run_code 执行前确认**：工具 JWT 带 `rid`（聊天 request_id）；内部端点把"请确认"事件经 `tool_gate_service` 进程内队列回投聊天 SSE，用户点允许/拒绝后等待中的端点继续/跳过（`confirm_signal_service`，超时按拒绝）。无聊天通道时直接拒绝。
-- **产物闭环**：DSH `tool_result` 中的 execute_tool 结果回填 `AgentLoopResult.tool_results`，复用现有产物卡/下载/预览链路；卡片与落库均正常。
-- **成本/稳定性**：DSH profile 工具调用超时 60s→180s（覆盖确认 120s + 执行）；模型 maxTokens 8192→32768（首次实测模型把输出预算用在探测环境上，max-tokens 截断导致没产出）。
+- **产物闭环**：外部运行时 `tool_result` 中的 execute_tool 结果回填 `AgentLoopResult.tool_results`，复用现有产物卡/下载/预览链路；卡片与落库均正常。
+- **成本/稳定性**：外部运行时 profile 工具调用超时 60s→180s（覆盖确认 120s + 执行）；模型 maxTokens 8192→32768（首次实测模型把输出预算用在探测环境上，max-tokens 截断导致没产出）。
 - **提示词**：run_code 描述补充"预装 python-pptx、直接生成不要探测环境"；PPT 工作法加"不要先探测库"；综述/调研要求多轮检索。
-- **验证**：真实 UI 工作模式 → 确认卡出现 → 允许 → 一次 run_code 生成 `dsh_test.pptx`（29KB，18.2s）→ 产物卡正常；全量 pytest **903 passed / 1 skipped**（+2 审批单测：无通道拒绝、确认后执行）。
-- **未做**：save_to_library 的"用户同意"目前靠提示词；产物自检（artifact_verifier）在 DSH 路径未接；取消透传。
+- **验证**：真实 UI 工作模式 → 确认卡出现 → 允许 → 一次 run_code 生成 `ext_test.pptx`（29KB，18.2s）→ 产物卡正常；全量 pytest **903 passed / 1 skipped**（+2 审批单测：无通道拒绝、确认后执行）。
+- **未做**：save_to_library 的"用户同意"目前靠提示词；产物自检（artifact_verifier）在 外部运行时 路径未接；取消透传。
 
 
 ## 2026-11-07 模式收敛：快速问答 + 工作模式（两类）
 
-- 模式胶囊从三选一改为两类：「快速问答」= 原 RAG 秒级链路；「工作模式」= DSH 智能体（自主检索/精读/生成文件，多轮完成）。
+- 模式胶囊从三选一改为两类：「快速问答」= 原 RAG 秒级链路；「工作模式」= 外部运行时 智能体（自主检索/精读/生成文件，多轮完成）。
 - 原「深度研究」入口并入工作模式：UI 不再暴露，旧会话/旧链接 `mode=deep` 后端仍兼容；localStorage 里保存的 deep 自动迁移为 agent。
 - 工作模式提示词补“综述/调研至少多轮检索、去重筛选、结尾给来源”，覆盖原深度研究的典型场景。
 - 斜杠菜单同步改为两条模式命令；chat.js v79。Playwright 验收：菜单仅两项、旧 deep 迁移为工作模式；全量 pytest 901 passed。
@@ -614,7 +625,7 @@
 - 学术搜索：搜索主图标由橙色渐变改蓝色，去掉标题旁重复图标。
 - 验证：Playwright 实测搜索页、个人资料页（底色 rgb(247,247,248)、X-MOL 区块正常），无 JS 报错；全量 pytest **901 passed / 1 skipped**。
 
-## 2026-11-06 第2步 UI 刷新（第一批）：聊天页改为 DSH 式
+## 2026-11-06 第2步 UI 刷新（第一批）：聊天页改为 IDE 式
 
 - **布局**：聊天页隐藏全局侧栏（只保留对话历史），主区全宽；顶部导航保留，footer 隐藏。
 - **视觉**：统一浅色设计 token（#f7f7f8 底 / #2563eb 主色 / 12-16px 圆角），用户消息蓝色气泡、助手正文无边框、输入框浮起+聚焦环、侧栏会话项圆角高亮。
@@ -623,52 +634,52 @@
 - **验证**：Playwright 实测欢迎页与 agent 工具卡（圆角 12px、用户气泡 rgb(37,99,235)），无 JS 报错；全量 pytest **901 passed / 1 skipped**。chat.css v19 / chat.js v78。
 - **待续**：欢迎页细节、搜索/资料/老师页统一；聊天顶部加模型/上下文用量状态条。
 
-## 2026-11-06 P1.5：DSH 多轮上下文打通（会话续跑）
+## 2026-11-06 P1.5：外部运行时 多轮上下文打通（会话续跑）
 
-- `conversations` 新增 `agent_session_id`（迁移 `b6c7d8e9f0a1`）：首轮 DSH 返回的 sessionId 落库，下一轮通过 `--session-id` 恢复。
-- `dsh_agent_service`：请求带 `sessionId`，从 `session` 事件回写 `AgentLoopResult.session_id`；本地 loop 保持 None。
-- 聊天流：加载会话时读取 session，结束后写回；仅 `AGENT_RUNTIME=dsh` 时生效，本地回退不受影响。
+- `conversations` 新增 `agent_session_id`（迁移 `b6c7d8e9f0a1`）：首轮 外部运行时 返回的 sessionId 落库，下一轮通过 `--session-id` 恢复。
+- `ext_agent_service`：请求带 `sessionId`，从 `session` 事件回写 `AgentLoopResult.session_id`；本地 loop 保持 None。
+- 聊天流：加载会话时读取 session，结束后写回；仅 `AGENT_RUNTIME=ext` 时生效，本地回退不受影响。
 - **真实验收**：同一会话第一轮“记住 42”回复“收到”，第二轮问“刚才的数字”直接答“42”；DB 中 session 已落库。
 - 全量 pytest **901 passed / 1 skipped**；ruff 全过。
-- 说明：DSH session 持久化在 `lab-dsh` 的 `/data/dsh` 卷；会话 ID 与 DSH session 一一对应，删除会话暂不清理 DSH session（P3 处理）。
+- 说明：外部运行时 session 持久化在 `lab-ext` 的 `/data/ext` 卷；会话 ID 与 外部运行时 session 一一对应，删除会话暂不清理 外部运行时 session（P3 处理）。
 
-## 2026-11-06 P1：DSH 接入 Web agent 模式（真实链路打通）
+## 2026-11-06 P1：外部运行时 接入 Web agent 模式（真实链路打通）
 
-- **新增侧车 `lab-dsh`**（`dsh-runtime/`，node:24-slim）：内置 DSH 0.2.2-rc.1 + 一个 profile；`POST /run` 启动 headless DSH，把 NDJSON 原样流回；仅 compose 内网，无公网端口。
+- **新增侧车 `lab-ext`**（`ext-runtime/`，node:24-slim）：内置 外部运行时 0.2.2-rc.1 + 一个 profile；`POST /run` 启动 headless 外部运行时，把 NDJSON 原样流回；仅 compose 内网，无公网端口。
 - **MCP 工具桥**：`mcp-proxy.mjs` 以 stdio MCP 暴露 FastAPI 的 `/internal/tools`；工具名 `mcp__lab__<tool>`；token 由 `/run` 请求带入子进程环境。
 - **FastAPI 内部工具路由**：`/internal/tools/manifest` + `/{tool}`，短期 JWT（10 分钟）鉴权，只读白名单（search_knowledge/list_documents/search_web_papers/read_document/export_citation），参数禁止 user_id/group_id；nginx 对 `/internal/` 直接 404。
-- **运行时适配**：`dsh_agent_service.run_dsh_agent` 把 DSH 事件（session/status/tool_call/tool_result/text/final）映射为现有 `AgentLoopResult`，复用原 SSE、轨迹、落库、观测；`AGENT_RUNTIME=local|dsh` 开关，DSH 健康检查失败自动回退本地 loop（trace 标 degraded）。
-- **验收**：真实 Web SSE（agent 模式）→ FastAPI → DSH → `search_knowledge` 返回 6 条本地结果，轨迹 running→ok、12.8s、消息正常落库；全量 pytest **901 passed / 1 skipped**（+6：内部工具鉴权/白名单、DSH 事件映射、不可用抛错）。
-- **限制（P2/P3）**：写工具与审批（run_code 等）未开放；DSH 侧无产物/引用映射；工具桥 10 分钟 token；当前单 DSH_HOME，多用户会话隔离待验证；`AGENT_RUNTIME` 默认仍为 local，需显式开启。
-- **坑**：DSH 原生依赖必须在 Linux 容器内安装；profile 新增插件必须用 `- insert:`。
+- **运行时适配**：`ext_agent_service.run_ext_agent` 把 外部运行时 事件（session/status/tool_call/tool_result/text/final）映射为现有 `AgentLoopResult`，复用原 SSE、轨迹、落库、观测；`AGENT_RUNTIME=local|ext` 开关，外部运行时 健康检查失败自动回退本地 loop（trace 标 degraded）。
+- **验收**：真实 Web SSE（agent 模式）→ FastAPI → 外部运行时 → `search_knowledge` 返回 6 条本地结果，轨迹 running→ok、12.8s、消息正常落库；全量 pytest **901 passed / 1 skipped**（+6：内部工具鉴权/白名单、外部运行时 事件映射、不可用抛错）。
+- **限制（P2/P3）**：写工具与审批（run_code 等）未开放；外部运行时 侧无产物/引用映射；工具桥 10 分钟 token；当前单 外部运行时_HOME，多用户会话隔离待验证；`AGENT_RUNTIME` 默认仍为 local，需显式开启。
+- **坑**：外部运行时 原生依赖必须在 Linux 容器内安装；profile 新增插件必须用 `- insert:`。
 
-## 2026-11-06 DSH P0 验证通过：可作为 agent 运行时
+## 2026-11-06 外部运行时 P0 验证通过：可作为 agent 运行时
 
-用户拍板"用 DSH 做二次开发、我执行"。P0 只做可行性验证，不动生产链路；脚手架在 `dsh-spike/`。
+决定"用 外部运行时 做二次开发、我执行"。P0 只做可行性验证，不动生产链路；脚手架在 `ext-spike/`。
 
-- **环境**：DSH 0.2.2-rc.1（MIT，Node.js）在 node:24-slim 容器内无头运行；依赖必须在 Linux 容器内安装（Windows 原生模块不兼容）。
-- **模型**：`dsh-llm-pi-ai` 手写 `minimax` 路由（api: openai-completions，baseURL 指向 MiniMax，apiKeyEnv 引用），跑通。
-- **工具**：`dsh-mcp-client` 以 stdio 接入最小 MCP server，模型侧工具名 `mcp__lab__search_knowledge`；bash/pwsh/fs 等 OS 工具已在 profile 禁用。
+- **环境**：外部运行时 0.2.2-rc.1（MIT，Node.js）在 node:24-slim 容器内无头运行；依赖必须在 Linux 容器内安装（Windows 原生模块不兼容）。
+- **模型**：`ext-llm-pi-ai` 手写 `minimax` 路由（api: openai-completions，baseURL 指向 MiniMax，apiKeyEnv 引用），跑通。
+- **工具**：`ext-mcp-client` 以 stdio 接入最小 MCP server，模型侧工具名 `mcp__lab__search_knowledge`；bash/pwsh/fs 等 OS 工具已在 profile 禁用。
 - **事件流**：`--json` 输出 NDJSON：session / status(turn/step) / thinking / tool_call / tool_result / text / final；step_end 带 usage（input/output/total tokens）→ 可映射现有 [TRACE]/[STEPS]。
-- **并发**：同一 DSH_HOME 两个会话并行 26s 各自完成，工具调用与输出不串。
+- **并发**：同一 外部运行时_HOME 两个会话并行 26s 各自完成，工具调用与输出不串。
 - **坑**：profile 新增插件必须用 `- insert:` 包裹；直接写 `id` 会被当作覆盖已有条目报 "not found"。
-- **未验**：审批交互（`--approval-policy ask|never`）、按用户 DSH_HOME 的资源占用、断线与取消。
+- **未验**：审批交互（`--approval-policy ask|never`）、按用户 外部运行时_HOME 的资源占用、断线与取消。
 - **下一步 P1**：MCP 工具桥接我们 5 个只读工具 + JWT、会话映射、SSE 转换、`AGENT_RUNTIME` 双运行时开关。
 
 ## 2026-11-06 批次5：Agent 轮次重构——不设硬轮数，三重止损 + 分层工具超时
 
-来源：docs/PLAN-Agent体验完善第三轮.md 批次5（用户拍板"轮次不应硬性受限"；数值授权 AI 拍板）。
+来源：内部计划文档 批次5（决定"轮次不应硬性受限"；数值授权 AI 决定）。
 
 - **数值**：墙钟预算 180s→**300s**（`AGENT_TOTAL_BUDGET_S`）；`AGENT_MAX_ROUNDS` 8→**100**，语义改为"防实现 bug 的安全天花板"，不再是业务限制；新增 `AGENT_TOTAL_TOKEN_BUDGET`＝**40 万**（prompt+completion 合计）。三者 .env 可覆盖。
 - **循环检测**：同工具+同参数在最近 6 步内第 3 次出现 → 该次调用不执行（不烧预算）、按结构化失败回喂，工具被收走（后续轮模型不可见），并注入"请换策略或直接作答"。
 - **Token 止损**：用量到上限即收工具只许作答，`stopped_reason=token_budget_forced`；时间止损文案同步区分时间/Token。
-- **分层工具超时**：由 ToolSpec 声明——search_knowledge 20s、search_web_papers 30s（含浏览器源）、list/export/read_artifact 15s、save_note/save_to_library 20s、read_document/run_code 60s、ask_user 190s（等待用户 180s+余量）；未声明的回退 1/3 总时间。PPT 类 120s 暂缓（沙箱内核超时上限 30s，放宽需改沙箱配置，另行拍板）。
+- **分层工具超时**：由 ToolSpec 声明——search_knowledge 20s、search_web_papers 30s（含浏览器源）、list/export/read_artifact 15s、save_note/save_to_library 20s、read_document/run_code 60s、ask_user 190s（等待用户 180s+余量）；未声明的回退 1/3 总时间。PPT 类 120s 暂缓（沙箱内核超时上限 30s，放宽需改沙箱配置，另行决定）。
 - **观测**：message.meta 落 `rounds_used`/`stopped_reason`/`tokens`/`disabled_tools`；系统提示词明示"预算见底会被要求直接作答、用户可随时停止"。
 - **验证**：ruff 全过；全量 pytest **894 passed / 1 skipped**（+3：循环检测拦截与收走、token 止损、分层超时声明）；旧"1/3 兜底"测试改为打桩无声明超时后复验通过。已重启 app 生效。
 
 ## 2026-11-05 批次6（第一批）：文献链路加固——摘要回填、标题清洗、限流上限
 
-来源：docs/PLAN-Agent体验完善第三轮.md 批次6；用 3 条学生式问句真跑后发现的问题。
+来源：内部计划文档 批次6；用 3 条学生式问句真跑后发现的问题。
 
 - **摘要回填（原计划项）**：`search_papers` 排名后对缺摘要论文按 DOI 批量补：先 Crossref（单请求），仍缺再查 OpenAlex inverted index（带 API Key）；最后保留原有 Semantic Scholar 标题回填（key 可用时）。补摘要请求带 8s 硬超时，失败不影响主结果。
 - **Crossref 标题清洗**：JATS/HTML 标签与实体（`<scp>RAG</scp>`、`&amp;`）统一去标签、反转义、压空白，标题不再显示成断行标签串。
@@ -679,7 +690,7 @@
 
 ## 2026-11-05 批次 6a-4：个人资料页绑定面板 + 远程登录弹窗（真登录验收待配合）
 
-来源：docs/PLAN-Agent体验完善第三轮.md 批次 6a（最后一步的 UI 部分）。
+来源：内部计划文档 批次 6a（最后一步的 UI 部分）。
 
 - **资料页**：新增"外部来源 → X-MOL 账号绑定"区块：状态徽标（未绑定/已绑定/登录态已失效）、绑定时间（浏览器本地时区）、绑定/重新绑定、解除绑定；绑定状态由服务端渲染，接口刷新不整页重载。
 - **远程登录弹窗**：截图流画布 + 连接状态 + 当前 URL；鼠标按下/移动/抬起（同时覆盖点击与滑块拖动）、滚轮、键盘字符与 Enter/Backspace/Tab 等按键、粘贴转发；5 分钟过期、保存成功自动关闭并刷新状态。
@@ -689,7 +700,7 @@
 
 ## 2026-11-05 批次 6a-3：检索链路接入本人 X-MOL 登录态 + 失效检测
 
-来源：docs/PLAN-Agent体验完善第三轮.md 批次 6a（6a-2 的下一小步）。
+来源：内部计划文档 批次 6a（6a-2 的下一小步）。
 
 - **注入**：`search_browser_source` / `_run_browser_fetch` 新增 `storage_state`，Playwright 新建上下文时注入本人 cookie/localStorage；结构不完整时按未绑定处理，不影响检索。
 - **用户隔离**：浏览器结果缓存与 5 分钟冷却按用户 scope 隔离（键里只放 scope 哈希），避免把带权限的结果缓存给其他用户。
@@ -700,7 +711,7 @@
 
 ## 2026-11-05 批次 6a-2：X-MOL 登录完成检测 + 登录态加密入库 + 状态/解绑接口
 
-来源：docs/PLAN-Agent体验完善第三轮.md 批次 6a（6a-1 的收尾）。
+来源：内部计划文档 批次 6a（6a-1 的收尾）。
 
 - **数据**：新表 `user_external_auth`（user_id + source 唯一；存 storage_state 密文、status、bound_at），Alembic `a4b5c6d7e8f9` 已 upgrade head。
 - **加密**：`external_auth_service` 用 SECRET_KEY 经 HKDF-SHA256 派生 Fernet 密钥；密文入库，密钥变更/数据损坏按"解密失败"降级（检索时当作未绑定），不写日志。账号密码仍不落库。
@@ -716,7 +727,7 @@
 **本轮已完成（近 24h）**：
 1. Agent 技能接口：12 个 nature-* 技能（load_skill/read_skill_file 渐进加载 + 适配说明）
 2. 斜杠菜单 v2：/ 弹命令+技能，选中插入 /name 紧凑标记，发送带 skill 参数（服务端预加载技能省轮数）
-3. 智能体轨迹 ZCode 式逐条消息（每步独立、带耗时、展开参数）、引用角标、表格容器、去 emoji、围栏渲染修复
+3. 智能体轨迹 IDE 式逐条消息（每步独立、带耗时、展开参数）、引用角标、表格容器、去 emoji、围栏渲染修复
 4. 会话侧栏搜索 + 双击重命名；轮数 6→8（180s 墙钟不变）
 5. chat.py 拆分第一批（chat_helpers 374 行外提，3293→3046 行）
 6. SSE 断线续传（帧 id + Redis 存帧 + /stream/resume 回放 + 前端续播；限制：断开即取消生成，不续生成）
@@ -724,7 +735,7 @@
 
 **待做（优先级序）**：
 - 6a-2/6a-3/6a-4：X-MOL 绑定收尾（登录检测+storage_state 加密存库+解绑 → 检索接入+失效检测 → 个人资料页绑定面板 UI + 全流程验收含滑块）
-- 批次5 轮次重构（用户已拍板方向）：取消硬轮数、循环检测（同工具同参 6 步内≥3 次→收走）、单工具分层超时、token 总量上限、墙钟建议 300s（待用户拍板数值）
+- 批次5 轮次重构（用户已决定方向）：取消硬轮数、循环检测（同工具同参 6 步内≥3 次→收走）、单工具分层超时、token 总量上限、墙钟建议 300s（待决定数值）
 - 批次6：文献链路真实问句验收（X-MOL 摘要效果）、摘要回填（DOI 反查 S2/OpenAlex）、搜索中转补链接
 - 遗留债：qa/agent/deep 三条流外提（需迁移 20+ 测试打桩点）；生成与请求生命周期解耦（真正续生成）；Docker 自恢复演练
 
@@ -734,7 +745,7 @@
 
 ## 2026-11-05 批次 6a-1：远程登录会话（X-MOL 绑定·截图流 + 输入转发）
 
-来源：docs/PLAN-Agent体验完善第三轮.md 批次 6a（用户拍板：直接弹出界面自己滑动）。
+来源：内部计划文档 批次 6a（决定：直接弹出界面自己滑动）。
 
 - `remote_login_service`：每用户单会话（TTL 300s）、Playwright headless Chromium 打开登录页、JPEG 帧取证（1280×800）、输入转发（click/down/move/up/type/press，坐标钳制+串行化）、SSRF 防护（仅 http(s) + x-mol 域白名单）。
 - 接口：`POST /chat/webauth/session` 建会话；`WS /chat/webauth/{sid}` 推帧+收输入；WS 鉴权新增 `get_current_user_ws`（从握手 Cookie 解析 JWT，WS 无 Request 对象）。
@@ -744,7 +755,7 @@
 
 ## 2026-11-05 chat.py 拆分第一批 + SSE 断线续传（帧编号/回放/续播）
 
-来源：docs/PLAN-优化与稳健性第二轮.md 批次 C（拆分）与 D（续传）。
+来源：内部计划文档 批次 C（拆分）与 D（续传）。
 
 - **拆分第一批（纯函数外提，零逻辑改动）**：13 个无状态辅助函数迁至 `app/services/chat_helpers.py`（374 行）：消息截断/压缩、检索统计回填、qa_run 落库、SSE 帧构造、证据闸门等；chat.py 3293 → 3046 行，`routers.chat` re-export 保持既有导入兼容；测试打桩点迁移 11 处（record_qa_run×10、settings×1）。
 - **SSE 断线续传**：
@@ -756,7 +767,7 @@
 
 ## 2026-11-05 Agent 体验完善第三轮批次1-3：轮数8 + 引用角标 + 轨迹详情 + 会话搜索/重命名
 
-来源：docs/PLAN-Agent体验完善第三轮.md（用户多轮实测反馈）。
+来源：内部计划文档）。
 
 - **轮数 6→8**（数据支撑：最近 11 次智能体任务 7 次顶格 6 轮，技能/PPT 类 47-139s；时间预算 180s 不变）。本轮实测一次 18 步任务跑通。
 - **批次1 渲染卫生**：回答中 [n] 渲染为可悬停角标（标题来自引用列表，代码块内不处理）；表格加横向滚动容器；引用编号超出引用数量时观测时间线记 citation_gate degraded（used_max/available）。
@@ -776,28 +787,28 @@
 
 ## 2026-11-05 Agent 技能接口：nature-* 科研技能装进智能体（12 个技能渐进加载）
 
-来源：用户"agent 模式做全 + 装 skill + 定义什么时候用"的夜班指令；技能库来自本机 nature-* 通用科研技能集。
+来源：用户"agent 模式做全 + 装 skill + 定义什么时候用"的自动优化指令；技能库来自本机 nature-* 通用科研技能集。
 
 - **技能接口**：新增 `skill_registry.py`（扫描 `app/agent_skills/*/SKILL.md` frontmatter，路由器 ≤16k、分片单次 ≤8k 渐进加载，路径穿越防护）+ 两个工具：`load_skill`（路由器+分片清单+**本系统适配说明**——通用技能里的 MCP/网络工具映射到 search_web_papers/search_knowledge/read_document/run_code 等）+ `read_skill_file`（按需读 manifest/核心/工作流分片）。`load_skill` 的描述**动态嵌入 12 个技能目录与触发时机**（论文做PPT/检索策略/引文/精读/审稿/写作/润色/图表/统计等），模型每轮可见"什么时候用哪个"。
 - **装库**：nature-paper2ppt/academic-search/citation/reader/reviewer/writing/polishing/literature-pipeline/figure/statistics/paper-card/ref-verifier 共 12 个技能 309 文件 2.1MB（剔除示例图片资产 34MB/README_EN/install.sh），原样 vendored 不参与 lint（pyproject extend-exclude）；提示词加"科研任务开工前先 load_skill 对应技能"。
 - **连带完成（优化计划 A2）**：挂载 pyproject.toml 进容器（此前容器读的是 2 个月前镜像里的旧拷贝）；**app 镜像重建固化 defusedxml**——容器重建导致手装依赖丢失的问题根治。
 - **验证**：ruff 全过；全量 pytest **852 passed**（+7 技能测试：目录/路由器加载/穿越防护/尺寸截断/wrapper/白名单对齐）；真实 LLM GUI：agent 真实调用 load_skill → read_skill_file 渐进加载 → 按技能方法论输出双格式引用（日志实锤工具调用链）。工具总数 12。
-- **待续（夜班）**：逐个技能做本系统适配打磨（去掉对不存在工具的引用）；PPT 任务端到端（paper2ppt 技能 + 沙箱 python-pptx）；存档引导收尾模板；F1 真实点击补验。
+- **待续（轮次）**：逐个技能做本系统适配打磨（去掉对不存在工具的引用）；PPT 任务端到端（paper2ppt 技能 + 沙箱 python-pptx）；存档引导收尾模板；F1 真实点击补验。
 
 ## 2026-11-04 回路批次 1-4：产物预览面板 + 交付自检 + 个人库入库 + ask_user 交互
 
-来源：docs/PLAN-产物预览与用户交互回路.md（"回路优先于加工具"讨论的四点拍板）。
+来源：内部计划文档"回路优先于加工具"讨论的四点决定）。
 
-- **批次1 产物迭代回路**：`read_artifact` 工具（读回本人产物结构，pptx=zip+xml 零依赖解析每页标题/要点）+ `GET /agent/artifacts/.../preview` 结构预览接口 + **右侧 ZCode 式预览抽屉**（点产物卡滑出，每页卡片+面板内下载，Esc/×关闭，手机全宽）；提示词规则"改产物先读旧版只改点名部分"。
+- **批次1 产物迭代回路**：`read_artifact` 工具（读回本人产物结构，pptx=zip+xml 零依赖解析每页标题/要点）+ `GET /agent/artifacts/.../preview` 结构预览接口 + **右侧 IDE 式预览抽屉**（点产物卡滑出，每页卡片+面板内下载，Esc/×关闭，手机全宽）；提示词规则"改产物先读旧版只改点名部分"。
 - **批次2 交付前自检**：agent_loop 新增 `artifact_verifier`——run_code 产出文件后系统强制校验（文件存在/非空/pptx 页数>0/无整页空白），失败回喂原因让模型**轮内自动重试**，通过则结果带 self_check 标记并在流内亮"✔ 自检通过"行。
-- **批次3 个人库入库**：`save_to_library` 工具（用户确认后调用）——按元数据建档 Document（visibility=personal、status=completed、无正文文件）+ **合成 1 个检索 chunk（标题/作者/年份/DOI/摘要）立即可被 RAG 命中**；DOI/标题去重。归属口径=个人库（用户拍板），为未来"软件安装"类产物留 meta 来源标记口子。
+- **批次3 个人库入库**：`save_to_library` 工具（用户确认后调用）——按元数据建档 Document（visibility=personal、status=completed、无正文文件）+ **合成 1 个检索 chunk（标题/作者/年份/DOI/摘要）立即可被 RAG 命中**；DOI/标题去重。归属口径=个人库（决定），为未来"软件安装"类产物留 meta 来源标记口子。
 - **批次4 ask_user 交互**：新 `user_reply_service` + agent_loop `interactive_tools` 钩子——模型拿不准时发问题+2-4 选项（`[ASK]` 事件→流内选项按钮），等待**不烧 180s 预算**（pause_tracker）；180s 无响应回喂"用户未响应"模型自行继续；每任务限问 2 次；评测入口（/agent/run）返回明确"不支持提问"。POST /chat/conversations/{id}/ask。
 - **验证**：ruff 全过；全量 pytest **845 passed**（+9：回复服务 3、interactive 接管 1、自检失败重试 1、建档+去重 1、ask 占位/必填 2、ask 流帧 1）；真实 LLM GUI 端到端：ask 选项行→选"测试标题甲"→确认行→允许→report.pptx→**点产物卡右侧面板渲染"第 1 页 测试标题甲"**（截图 gui-test/shots-loop/）。chat.js v=70、chat.css v=15。
 - **回路状态**：执行/安全/观测 ✅ + 产物迭代（半闭→✅）+ 自检 ✅ + 知识回路（入库 ✅、存档引导 🟡 待接收尾模板）。预算 240s 决策继续挂起（交互回路落地后重估）。
 
-## 2026-11-04 PLAN-PPT 批次 1-4：论文→PPT 产物闭环 + run_code 确认机制 + token 成本观测 + export_citation
+## 2026-11-04 PPT 批次 1-4：论文→PPT 产物闭环 + run_code 确认机制 + token 成本观测 + export_citation
 
-来源：docs/PLAN-PPT产物闭环与确认机制.md（用户拍板：骨架版先跑通、闭环先于确认、确认超时 120s）。
+来源：docs/PPT产物闭环与确认机制.md（决定：骨架版先跑通、闭环先于确认、确认超时 120s）。
 
 - **批次1 产物闭环**：沙箱镜像加 python-pptx==1.0.2（重建）；系统提示词加"PPT 工作法"（读一次→8-12页组会结构→一次 run_code 生成→报页数）；run_code 产物 → `[ARTIFACTS]` SSE 事件 + 回答下方 📎 下载卡 + 正文追加 markdown 链接（落库，历史可回看）。**根因修复**：沙箱产物白名单缺 `.pptx`（只收图片/表格/文本），生成成功但回收为空——已加。
 - **批次2 确认机制**：新增 `confirm_signal_service`（按 request_id 挂起/触发，120s 超时按拒绝，与 stop 信号同构）；agent_loop 加 `before_tool`+`confirm_tools`+`pause_tracker`——run_code 执行前等用户批准，等待时长**从 180s 预算中扣除**；前端执行过程渲染交互行（[允许执行][拒绝]，与流内状态行同键更新）；save_note 维持亮行不阻塞。POST /chat/conversations/{id}/confirm。
@@ -813,12 +824,12 @@
 
 - **编号标题被劈开（真凶：fixHeadingBodySplit 误伤）**：报告里 `### 2.2 区分研究与生产目标` 渲染成标题"2." + 正文"2 区分…"——"标题。正文粘连"修复规则把编号点号当成句末句号。修复：规则 1/2 加编号守卫（行首为 `2.2`/`2.` 编号前缀的标题不拆），"标题。正文"的粘连修复能力保留。已用页面真实渲染管线验证（chat.js 新增 `__renderMarkdown` 测试钩子）：2.2/单编号 2./粘连拆分三场景全过，无回归。
 - **观测误报"未使用检索资料（或无命中）"**：深度研究与智能体两条链路此前不填 `run_info.context_titles`，qa_runs 详情页/弹窗的资料清单恒为空。修复：两条链路在引用落定后按 quick QA 同口径填 context_titles（前 10 条标题），集成测试锁定透传。
-- **执行过程收成"思考面板"式一行**：流结束后把每条步骤行收拢（失败/降级行保持展开一眼可见），面板默认收起只显示"⚙️ 执行过程 · 共 X 秒 · N 步"——与 ZCode 思考面板同形态；流式期间仍实时滚动（用户此前明确要求保留）。
+- **执行过程收成"思考面板"式一行**：流结束后把每条步骤行收拢（失败/降级行保持展开一眼可见），面板默认收起只显示"⚙️ 执行过程 · 共 X 秒 · N 步"——与主流 IDE 的思考面板同形态；流式期间仍实时滚动（用户此前明确要求保留）。
 - **验证**：ruff 全过；全量 pytest **823 passed**（+3 断言：深度两条路径与智能体的 context_titles 透传）；Playwright 渲染管线实测通过。chat.js ?v=65→66（需强刷）。
 
-## 2026-11-04 夜班总结（自动优化 1-6 轮交接单）
+## 2026-11-04 轮次总结（自动优化 1-6 轮交接单）
 
-**夜班产出（全部本地提交，未推送；793 → 823 passed，ruff 清零）**：
+**轮次产出（全部本地提交，未推送；793 → 823 passed，ruff 清零）**：
 
 | 轮 | 内容 | 提交 |
 |---|---|---|
@@ -829,17 +840,17 @@
 | 5 | F1 引用格式导出（搜索卡片 BibTeX / GB/T 7714 一键复制） | f39d706 |
 | 6 | 本收尾（补验尝试 + 交接单） | — |
 
-**待用户拍板 / 人工处理**：
-1. **Agent 预算**（180s/6轮）：重问题 6 轮耗尽预算→总结轮 ReadTimeout（夜班前实测 3/3）。选 240s / 4 轮 / 维持，改 .env 即可。
+**待决定 / 人工处理**：
+1. **Agent 预算**（180s/6轮）：重问题 6 轮耗尽预算→总结轮 ReadTimeout（轮次开始前实测 3/3）。选 240s / 4 轮 / 维持，改 .env 即可。
 2. **F1 真实点击补验**：页面级测试已确定性覆盖；真实点击被上游阻塞——S2 匿名池 429（老问题）+ OpenAlex 在搜索负载下反复超时（直连 2.3s 正常，怀疑与节流/网络抖动叠加）。白天来源恢复后跑 `gui-test/gui_test_night5_cite.py` 一次即可（必须从 /search 完整页走，不能直接开 htmx 片段 URL）。
 3. **节流公平性观察**（记录待议）：S2 坏 key 429 重试循环频繁占用节流窗口，同页其他源疑似被拖慢；如确认可考虑按源隔离重试预算。
 4. 第一梯队剩余：F2（检索结果一键入库）/ F3（阅读状态）未动；F1 的收藏页/报告引用出口未接（搜索卡片已通）。
 
 **交接提示**：gui-test/ 现有登录+验证码+CDN打桩公共设施与 9 个模块验收脚本；容器内 tests 目录只读（ruff --fix 改不了测试文件）；本次唯一迁移 f9b2c3d4e5a6 已对线上库执行（单链无分叉）。第 8 轮（08:40 触发）只做收尾核查（ruff + 全量 pytest + git status 干净），不开新项。
 
-## 2026-11-04 夜班自动优化 5：引用格式导出（F1 第一梯队）——搜索卡片一键复制 BibTeX / GB/T 7714
+## 2026-11-04 轮次自动优化 5：引用格式导出（F1 第一梯队）——搜索卡片一键复制 BibTeX / GB/T 7714
 
-来源：docs/PLAN-功能演进.md 第一梯队 F1（毕设论文刚需；字段全有，纯格式化+按钮）。
+来源：docs/功能演进.md 第一梯队 F1（毕设论文刚需；字段全有，纯格式化+按钮）。
 
 - **新增 `citation_export_service.py`**：`paper_to_bibtex`（venue 有值 @article 否则 @misc；cite key=第一作者姓+年+标题首词，无作者退化标题+年）、`paper_to_gbt7714`（>3 作者取前 3 加"等"；[J]/[EB/OL] 分类；年份不重复出现）、`annotate_citations`（给论文 dict 就地补两字段）。缺字段永远有兜底输出不抛异常。
 - **接线**：`/search` 的 `_academic_results` 出口统一注记（API 与页面同步生效）；结果卡片右侧新增"引用"下拉——BibTeX 与 GB/T 7714 预览 + 一键复制按钮；复制脚本带 `__citeCopyBound` 守卫，htmx 反复换入不叠加监听器（页面级测试锁定）。
@@ -847,35 +858,35 @@
 - **未完全验证（如实记录）**：真实浏览器点击复制链路未走通——凌晨自动化测试把学术匿名池打到冷却（S2 429 老问题，OpenAlex 直连正常），搜索 0 结果导致真实卡片出不来；模板与数据通路已由页面级测试确定性覆盖，待白天来源恢复后人工点一次即可。GUI 脚本沉淀在 gui-test/gui_test_night5_cite.py（顺带修了直接开 htmx 片段 URL 导致 bootstrap 不存在的测试姿势问题——必须走 /search 完整页）。
 - **下轮建议**：等冷却过期重跑 gui_test_night5_cite.py 补真实点击验证；或进 F2（检索结果一键入库）。
 
-## 2026-11-04 夜班自动优化 4：运行详情页接通执行时间线（request_id 关联 + 加列迁移）
+## 2026-11-04 轮次自动优化 4：运行详情页接通执行时间线（request_id 关联 + 加列迁移）
 
-来源：夜班候选 c 的下半部分（上轮遗留：详情页 /qa-runs/{id} 此前看不到步骤明细）。
+来源：轮次候选 c 的下半部分（上轮遗留：详情页 /qa-runs/{id} 此前看不到步骤明细）。
 
 - **迁移 f9b2c3d4e5a6**：pipeline_runs 加 `request_id`（String(64) 可空 + 索引）——SSE 请求 ID 把时间线挂到问答记录；可空设计保证历史记录兼容（详情页按"无时间线"兜底）。已对线上库 upgrade，单链 head 无分叉。
 - **接线**：PipelineRecorder.finish 从 attach 的 run_info 取 request_id 落库（qa/deep/agent 三种 kind 都覆盖）；pipeline_service 新增 `get_pipeline_timeline_by_request`（user_id 隔离与列表页同口径）；详情路由按 run.request_id 取时间线传模板。
 - **模板去重**：步骤表与 meta 中文格式化抽到 `macros/pipeline.html`（steps_table 宏，with context 导入），执行时间线页与详情页共用同一份渲染（上轮的升级徽标/信号翻译/参数结果数在详情页同步生效）。
 - **验证**：ruff 全过；全量 pytest **816 passed**（+4：request_id 透传×2、详情页时间线渲染、无关联时省略区段）；真实链路核验——新问一次问答后，qa_runs.request_id 与 pipeline_runs.request_id 库内对上，详情页顶部出现"执行时间线 [完成] 总耗时 10.9s"及意图步骤详情（截图 gui-test/shots-n4_detail.png）。
-- **下轮建议**：候选 d——从 PLAN-功能演进.md 第一梯队挑 F1（引用格式导出 BibTeX/国标）或 F2（检索结果一键入库）做小步实现。
+- **下轮建议**：候选 d——从 功能演进.md 第一梯队挑 F1（引用格式导出 BibTeX/国标）或 F2（检索结果一键入库）做小步实现。
 
-## 2026-11-04 夜班自动优化 3：观测时间线详情可读化（升级标记 + 智能体步骤参数/结果数）
+## 2026-11-04 轮次自动优化 3：观测时间线详情可读化（升级标记 + 智能体步骤参数/结果数）
 
-来源：夜班候选 c（观测页完善）。
+来源：轮次候选 c（观测页完善）。
 
 - **流水线页详情列格式化**（/qa-runs/pipeline）：步骤 meta 从裸 dict 改为逐键中文渲染（判定来源/意图/回退/候选→精选漏斗/首字耗时/问题列表等 20+ 键映射，未知键原样保留不丢信息）；布尔值渲染"是/否"；`escalation_suggested=true` 的校验步骤显示"已建议升级"徽标（升级评测第四桶的信号在界面上可见了）；escalation 步骤的命中信号翻译成人话（开放式/多文献串行/证据不足）。
 - **智能体工具步骤**：轮次（round_no）/参数摘要/结果数逐项展示，摘要卡片区补"升级判定"中文标签（工具名映射此前已通）。
 - **验证**：ruff 全过；全量 pytest **812 passed**（+2 页面级回归：agent 详情与升级徽标、信号中文化，并锁定"裸 dict 键名不得出现在页面"）；真实数据截图核验（24 条任务、智能体卡片展开见"参数：query=小目标检测…结果数：6"）。
 - **下轮建议**：详情页 /qa-runs/{id} 接时间线需要 pipeline_runs 增加 request_id 列（加列迁移 + recorder 落 request_id + 详情页加步骤区）——独立一轮做；随后进候选 d（F1/F2）。
 
-## 2026-11-04 夜班自动优化 2：CDN 资产全部本地化（断网可用，12 处外链清零）
+## 2026-11-04 轮次自动优化 2：CDN 资产全部本地化（断网可用，12 处外链清零）
 
-来源：《docs/PLAN-架构与稳健性.md》模块 A 的止血部分（用户实测：容器 DNS 不通 CDN 曾致 marked 未定义→收尾中断→SSE 重连重跑）。
+来源：《内部计划文档 A 的止血部分（用户实测：容器 DNS 不通 CDN 曾致 marked 未定义→收尾中断→SSE 重连重跑）。
 
 - **落地**：base.html / chat.html 的全部 12 处 CDN 引用改为 `/static/vendor/` 本地路径——bootstrap css+bundle、bootstrap-icons（css+woff2/woff）、htmx、Alpine.js、marked、DOMPurify、highlight.js（css+js）、KaTeX（css+js+auto-render+**60 个字体文件**）。共 74 个文件 2.5MB，版本与原引用一致。模板外链数 grep 计数归零。
 - **下载过程实录**：宿主机 curl 可直连 jsdelivr（python urllib 的 TLS 会被重置，不可用）；KaTeX 字体列表里 `\r` 行尾导致首批全 0B，`tr -d '\r'` 后 60/60 成功——下载脚本类工作在 Git Bash 里要警惕 CRLF。
 - **验证**：ruff 全过；全量 pytest **810 passed**；Playwright **不打桩**真加载测试（新增 gui-test/gui_test_night2_vendor.py，与既有打桩测试的关键区别）：零控制台错误、marked/DOMPurify/hljs/katex/renderMathInElement/htmx/Alpine/bootstrap 全部就位、真实 marked+DOMPurify 渲染通过。DOMPurify 3.x 导出为函数而非对象，断言已按此修正。
 - **下轮建议**：候选 c——观测页展示 escalation_suggested 与 agent 工具步骤参数/结果数详情。
 
-## 2026-11-04 夜班自动优化 1：智能体回答带引用卡（右栏来源卡接通）
+## 2026-11-04 轮次自动优化 1：智能体回答带引用卡（右栏来源卡接通）
 
 来源：输入区重构计划模块 C 的遗留项（工具结果→citations 映射）。
 
@@ -886,17 +897,17 @@
 
 ## 2026-11-04 模块 D：自动升级两级（前置自动切换 + 自评不足提示）
 
-来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 D + 决策 3；`agent_escalation.py` 判定器复用（不动）。
+来源：《内部计划文档 D + 决策 3；`agent_escalation.py` 判定器复用（不动）。
 
 - **前置自动切换（全自动）**：快速问答在澄清/推荐分流之后、检索之前调 `should_escalate_to_agent`；命中（开放式/多步串行）→ 直接改走 `_agent_event_stream`（用户消息不重复保存），执行过程首行明示"已自动切换为智能体模式（开放式问题）"，观测时间线记入 escalation 行（signals 落 meta）。精读模式（用户点名文献）不劫持；`AGENT_AUTO_ESCALATE_ENABLED=false` 一键关回纯手动（不判定不切换）。
 - **自评不足提示（半自动）**：生成后校验发现 issues → 回答末尾的校验提示追加"证据可能不足：可切换「智能体」模式深挖"，**不自动二次跑**（重跑耗时翻倍）；`validation_out.escalation_suggested=True` → pipeline_steps 的 llm_validate.meta.escalation_suggested 落库——即升级评测第四桶「该升级未升级」的数据来源。
 - **agent_loop 两处实测校准（预算 180s/6轮 不动）**：① "收走工具只许作答"的阈值从剩余 60s 提到 75s（提为常量 BUDGET_FORCED_REMAINING_S）——推理型模型无工具作答一轮要 30-60s+；② budget_forced 轮模型幻觉 tool_calls 时拒绝执行（此前照单执行烧光剩余时间，总结轮只剩 ~20s 必 ReadTimeout）。
 - **验证**：ruff 全过；全量 pytest **809 passed**（+5 例：升级命中切换+原因+escalation 行、开关关闭走原路、校验提示文案、llm_validate meta 埋点、幻觉调用拒绝回归）；真实 LLM GUI 实测：快速问答问"这个领域都用了哪些数据集？"→ 意图行后紧跟"已自动切换为智能体模式（开放式问题）"→ 智能体 6 轮工具执行 → 180s 预算硬顶收尾（截图 gui-test/shots-d/）。
-- **已知问题（待用户拍板，见遗留）**：该问句 3/3 次在强制总结轮 ReadTimeout——6 轮工具 × MiniMax-M3.1-Flash 思考速度 ≈ 耗尽 180s，总结轮拿不到 60s。降级诚实（轨迹完整、明确说"未能生成结论"），但要稳定出结论需调预算（240s 或 4 轮），等用户选。
+- **已知问题（待决定，见遗留）**：该问句 3/3 次在强制总结轮 ReadTimeout——6 轮工具 × MiniMax-M3.1-Flash 思考速度 ≈ 耗尽 180s，总结轮拿不到 60s。降级诚实（轨迹完整、明确说"未能生成结论"），但要稳定出结论需调预算（240s 或 4 轮），等用户选。
 
 ## 2026-11-04 模块 C：Agent 第三模式上线（聊天接 agent_loop + SSE 工具步骤流）
 
-来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 C + 决策 1/2（自研接线、run_code 默认开）。
+来源：《内部计划文档 C + 决策 1/2（自研接线、run_code 默认开）。
 
 - **mode=agent 分支**：`_qa_event_stream` 新增智能体分支 → `_agent_event_stream`，与 deep 分支同构（复用会话/落库/停止信号/观测骨架）。run_agent_loop 以独立任务并行运行，on_step 快照经 asyncio.Queue 桥接回 SSE 生成器（0.25s 轮询窗口），工具步骤实时下发。
 - **白名单（决策 2）**：search_knowledge / list_documents / search_web_papers / read_document / save_note / run_code 六工具；run_code 沙箱不可用时返回失败原因、循环继续（既有冷却机制）。系统提示词从 routers/agent.py 迁到 agent_tools 统一维护，聊天场景追加面向用户的表达要求。
@@ -907,7 +918,7 @@
 
 ## 2026-11-04 模块 B：深度研究去面板化（参数从问句解析 + 非文献路径）
 
-来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 B（用户实测反馈：深度研究被绑死在文献上、参数不该让用户点）。
+来源：《内部计划文档 B（用户实测反馈：深度研究被绑死在文献上、参数不该让用户点）。
 
 - **规划一次 LLM 调用同时产出参数**：plan_research 输出从 `{queries}` 扩展为 `{queries, paper_intent, limit, time_range, screen_mode, top_venues_only}`；问句显式数字优先（"找10篇"→10），默认 5 篇/2y/survey/仅顶刊；limit 夹在 3–20，非法值一律回默认。解析结果 params_source（parsed/default/fallback）随 meta 落库，便于复盘。
 - **非文献调研路径**：paper_intent=false 时 retrieve_evidence 跳过全部学术源（来源面板如实记 `academic: skipped`，不再伪装失败）、整段跳过文献筛选、撰写按主题综述（数据集清单只对文献调研有意义）；执行过程回显"本次为网页调研，未走文献管线"。
@@ -918,7 +929,7 @@
 
 ## 2026-11-04 模块 A：输入区排版重构（模式胶囊三选一 + 移动端溢出修复）
 
-来源：《docs/PLAN-输入区重构与Agent工作模式.md》模块 A（用户实测反馈：模式按钮/深度参数栏/提示语摊三行太乱、联网勾选多余）。
+来源：《内部计划文档 A（用户实测反馈：模式按钮/深度参数栏/提示语摊三行太乱、联网勾选多余）。
 
 - **输入框上方只剩一行**：左侧模式胶囊（小按钮显示当前模式名，点击向上弹出三选一：快速问答 / 深度研究 / 智能体，选中即收起），右侧附加文档按钮。选择存 localStorage（chatMode），刷新与下次进入仍记住。
 - **删除**：联网勾选框与 web-chip（恒联网；后端 include_web 参数保留，恒 true 兼容旧客户端）；深度参数栏（篇数/时间/类型/顶刊）——其能力转入模块 B 的问句解析；模式提示语行——说明文字移入弹层选项描述。chat.js 的 deepParamsQuery() 与 URL 参数拼接一并删除，模式状态机改为 chat/deep/agent 三态。
@@ -1391,7 +1402,7 @@
   引用/反馈）→ 文献库洞察 → 收藏/笔记 → Wiki 浏览 → 观测自查。遗留仅剩
   comparison 检索策略（待语料）与反馈数据的持续运营。
 
-## 2026-09-11 夜间优化批次：认证加固 + 隔离修复 + 可追溯 + UI（用户直接授权执行）
+## 2026-09-11 后续优化批次：认证加固 + 隔离修复 + 可追溯 + UI（用户直接授权执行）
 
 用户点名六项需求，全部完成，7 个 commit：
 
@@ -1559,14 +1570,14 @@ research_agent 独立计划（设计如此）。
   `is_placeholder_wiki_content` 同口径匹配），关联链接一并删除后
   `rebuild_wiki_links` 重建链接图，孤儿链接 0。Wiki 现存 18 页
   （source 2 / entity 10 / topic 6 / index+log 各 1，全部为实质内容）。
-- **推送**：夜间系列 9 个 commit rebase 到远程新提交 9ba504d（其删除了
+- **推送**：后续系列 9 个 commit rebase 到远程新提交 9ba504d（其删除了
   app/test_recommendation_trace.py，lint 提交按"接受删除"解决冲突）后推送至
   origin/main（9ba504d..43fd9d0）。
-- **定时任务已停**：候选项清单执行完毕，夜间自动化（automation-dbf9db81）删除；
+- **定时任务已停**：候选项清单执行完毕，自动化（automation-dbf9db81）删除；
   后续如需再跑，用 qa_runs 指标或评测基线构造新清单即可。
 - **验证**：清理后全量 `pytest` **597 passed, 1 skipped**。
 
-## 2026-09-09 检索质量基线评测（夜间迭代 #8，候选 a 补全）
+## 2026-09-09 检索质量基线评测（后续迭代 #8，候选 a 补全）
 
 - **做了什么**：用真实语料生成检索黄金集并跑通生产检索链路的基线评测——
   `python -m eval.build_golden_dataset --chunk-questions 12 --wiki-questions 8`
@@ -1588,7 +1599,7 @@ research_agent 独立计划（设计如此）。
   全量 `pytest` 597 passed、ruff 零告警（上轮状态未变）。
 - **遗留**：候选 a-f 保持收口；131 个历史空壳页处置、3 篇缺源文件文献仍待用户决策。
 
-## 2026-09-09 ARCHITECTURE 文档补全（夜间迭代 #7，清单收口）
+## 2026-09-09 ARCHITECTURE 文档补全（后续迭代 #7，清单收口）
 
 - **6.3 rag_service 重写**：原描述停留在早期简化流程（固定 5 chunk + 英文 system
   prompt）。现按当前实现记录——意图三层分流（规则层/LLM 层/低置信度降级、缓存按
@@ -1601,10 +1612,10 @@ research_agent 独立计划（设计如此）。
   实质内容生成与存量空壳治理（占位徽章 + 重建命令）。
 - **验证（本机 Docker 栈，2026-09-09）**：文档改动；`ruff check app tests eval`
   通过、全量 `pytest` **597 passed, 1 skipped**（确认未影响代码）。
-- **夜间候选项 a-f 全部完成，清单收口**。后续候选改进可从 qa_runs 指标
+- **待定项 a-f 全部完成，清单收口**。后续候选改进可从 qa_runs 指标
   （缓存命中率/停止率/p95）和评测黄金集扩展（检索质量黄金集）中按数据择优。
 
-## 2026-09-09 lint 基线清零（夜间迭代 #6）
+## 2026-09-09 lint 基线清零（后续迭代 #6）
 
 - **结果**：`ruff check app tests eval` 从 12 处历史告警降到 **0**，全部为不改行为的
   等价变换（imports 排序/删除未用导入/嵌套 with 合并/嵌套 if 合并/f-string 修正/
@@ -1621,7 +1632,7 @@ research_agent 独立计划（设计如此）。
 - **遗留**：候选项 f（ARCHITECTURE 文档补全）为清单最后一项。另注：容器内
   `ruff --fix` 的写入不会落回宿主机卷，后续清 lint 需在宿主机侧修改。
 
-## 2026-09-09 Wiki 质量评分门控 needs_review（夜间迭代 #5）
+## 2026-09-09 Wiki 质量评分门控 needs_review（后续迭代 #5）
 
 - **功能**：LLM 消化产出 Wiki 页面后增加一道整体质量评分（忠实性+相关性，单次
   轻量 LLM 调用）。评分低于 `WIKI_REVIEW_SCORE_THRESHOLD`（默认 0.6）时，本次分析
@@ -1642,7 +1653,7 @@ research_agent 独立计划（设计如此）。
   改动文件 ruff 全部通过。
 - **遗留**：候选项 e（lint 清理）/ f（ARCHITECTURE 文档）未动。
 
-## 2026-09-09 问答首延迟优化：查询 embedding 与意图分类并行（夜间迭代 #4）
+## 2026-09-09 问答首延迟优化：查询 embedding 与意图分类并行（后续迭代 #4）
 
 - **问题**：灰色地带查询的链路是「意图 LLM 分类（最长 5s）→ embed_texts → 向量检索」
   完全串行；而文献类路径必然需要查询 embedding，与分类之间没有数据依赖，
@@ -1666,7 +1677,7 @@ research_agent 独立计划（设计如此）。
   （默认关闭）仍在检索前串行；候选项 d（needs_review 评分门控）/ e（lint）/
   f（ARCHITECTURE 文档）未动。
 
-## 2026-09-09 Wiki 批量重建 + source 页去重（夜间迭代 #3）
+## 2026-09-09 Wiki 批量重建 + source 页去重（后续迭代 #3）
 
 - **source 页跨天重复修复**：素材摘要页 slug 原为 `日期-标题`，跨天重建同一文献会
   生成重复 source 页。`generate_wiki_pages` 现在先按 `document_id` 查找已有 source
@@ -1697,7 +1708,7 @@ research_agent 独立计划（设计如此）。
   决策（清理需用户确认）；候选项 b（问答延迟优化）/ d（needs_review 评分门控）/
   e（其余 lint）/ f（ARCHITECTURE 文档）未动。
 
-## 2026-09-09 Wiki 实体/主题页空壳治理（夜间迭代 #2）
+## 2026-09-09 Wiki 实体/主题页空壳治理（后续迭代 #2）
 
 - **问题**：Wiki 的 entity/topic 页创建时只写模板占位文案（"（这个实体的基本介绍）"
   等），更新时只追加"新素材补充了…"。实测本机库 139 个实体/主题页 **100% 是空壳**，
@@ -1720,7 +1731,7 @@ research_agent 独立计划（设计如此）。
 - **遗留**：存量页需按文献逐个触发重建（或做批量重建管理命令，下轮候选）；
   候选项 b（延迟优化）/ d（needs_review 门控）/ e（其余 lint）/ f（文档）未动。
 
-## 2026-09-09 意图分流黄金集评测（夜间迭代 #1）
+## 2026-09-09 意图分流黄金集评测（后续迭代 #1）
 
 - **目标**：把意图分流行为变成可重复的离线回归锁——此前意图层（最近改动最密集）
   没有任何系统性评测，回归全靠手测。
@@ -1743,7 +1754,7 @@ research_agent 独立计划（设计如此）。
 - **验证（本机 Docker 栈，2026-09-09）**：黄金集 **28/28 通过（准确率 100%）**；
   全量 `pytest` **572 passed, 1 skipped**；改动 Python 文件 ruff 无新增告警。
 - **遗留**：检索质量黄金集（真实语料 `build_golden_dataset`）与问答生成质量评测
-  待后续夜间轮次；候选项 b-f 未动。
+  待后续后续轮次；候选项 b-f 未动。
 
 ## 2026-09-06 问答链路体验治理（意图/检索/输出三项）
 
@@ -1832,7 +1843,7 @@ research_agent 独立计划（设计如此）。
   误报 0%；图片拦截 100%、误杀 0%。
 - **解析质量评测**（新增 `eval/parse_quality_runner.py`）：对真实 PDF 统计表格检测
   （含无边框图注锚点方案）、图注配对、参考文献、DOI 抽取；"期望"数以文本 Table/Fig
-  编号去重自标注。实测 4 篇真实论文：表格召回 0.85（24/33）、图注召回 1.00（53/53）、
+  编号去重自标注。实测 4 篇真实论文：表格召回 0.85（按篇平均；合并计数 24/33）、图注召回 1.00（53/53）、
   DOI 抽取 4/4、标题 7/7。
 - **多模态检索评测**（新增 `eval/multimodal_runner.py`）：针对已入库真实论文
   （LGP-DETR）的表格/图块黄金 chunk，跑 `retrieve_chunks(kind_filter=[...])` 测
@@ -3273,14 +3284,14 @@ pytest
 
 ---
 
-## 2026-10-30 Agent 轨迹评测脚手架：三桶种子集 + runner（夜间实施，待 11/1 过审）
+## 2026-10-30 Agent 轨迹评测脚手架：三桶种子集 + runner（实施，待 11/1 过审）
 
 - 新增 `eval/datasets/agent_trajectory_seed.jsonl`：三桶种子集 70 条（A 正常完成 30 / B 需澄清 20 / C 应承认没有 20，其中能力缺失类 7 条按 6 工具白名单反向设计），schema 兼容现有 `eval/datasets.py` 加载器；全部「手写」来源（agent 轨迹不落库无真实记录可采，局限如实标注）。
-- 新增 `eval/trajectory_runner.py`：in-process 直调 `run_agent_loop` 的轨迹评测 runner，三种模式（`--mock` 完全离线仿真 / `--mock-llm` canned 循环 / 默认真实执行），四指标（工具选择、完成率、平均步数 `STEP_METRIC="tool_calls"`、幻觉引用率轨迹对照），侦察报告争议口径全部参数化（`--tool-match`/`--citation-tolerance`/`--c-confirm-lookups`/`--b-max-lookups`/`--full-tools`，默认值=侦察建议，待拍板）。
+- 新增 `eval/trajectory_runner.py`：in-process 直调 `run_agent_loop` 的轨迹评测 runner，三种模式（`--mock` 完全离线仿真 / `--mock-llm` canned 循环 / 默认真实执行），四指标（工具选择、完成率、平均步数 `STEP_METRIC="tool_calls"`、幻觉引用率轨迹对照），侦察报告争议口径全部参数化（`--tool-match`/`--citation-tolerance`/`--c-confirm-lookups`/`--b-max-lookups`/`--full-tools`，默认值=侦察建议，待定）。
 - 默认评测白名单裁掉 `save_note`/`run_code`（有写副作用/外部依赖），期望含这两个工具的 4 条样本自动 skip 并在报告披露；`--full-tools` 恢复。
 - 验证：`--mock` 全量 70 条零报错出报告（判 66 / 跳过 4，exit 0）；判定函数 20 项失败路径断言全过（多调/漏调、C 桶确认检索边界、编造引用四种形态、±1 容忍边界、来源去重计数）；`py -3.12 -m ruff check eval/trajectory_runner.py` 通过；报告可 `--out` 落盘 JSON 回放。
 - 未验证项：`--mock-llm` 与 live 模式本机不可运行（Python 3.12 用户环境缺 `pydantic_settings` 且红线禁装、Docker 未启动），runner 已做导入前置体检（失败 exit 2 + 指引）；容器可用后先跑 `--mock-llm --limit 5` 冒烟。C 桶 13 条「库里没有」样本需在真实库预验证检索为空。
-- 详细验收与 11/1 拍板清单（10 项：步数口径/工具匹配/引用容忍/幻觉分母/归因规则/手写来源/C 桶容忍/白名单/B 桶判定/schema 确认）见 `eval/_夜间实施-20261030.md`。本轮未改 `app/`、未动 alembic、未新增依赖、未改 eval/README（留待过审后随正式版增补）。
+- 详细验收与 11/1 决定清单（10 项：步数口径/工具匹配/引用容忍/幻觉分母/归因规则/手写来源/C 桶容忍/白名单/B 桶判定/schema 确认）见 `eval/_实施-20261030.md`。本轮未改 `app/`、未动 alembic、未新增依赖、未改 eval/README（留待过审后随正式版增补）。
 
 ---
 
@@ -3291,7 +3302,7 @@ pytest
 - 测试：`test_same_topic_different_wording_collides` 改为 `test_same_topic_shares_model_tokens_but_keeps_chinese_blocks`（断言型号词碰撞、中文块保留不同）；`test_all_stopwords_falls_back_to_normalized_text` 沿用（整块全功能词才回退）；新增 `test_chinese_block_kept_whole` 锁住“不切碎片”。
 - 顺手修 `_CHINESE_FUNCTION_WORDS` 里重复的 `"相比"`（ruff B033）。
 - 验证：`docker compose exec app python -m ruff check app tests` → All checks passed；`pytest -q` → **705 passed, 1 skipped, 6 errors**，6 个 error 全部是 `tests/test_sandbox_server.py` 找不到 `/app/sandbox/server.py`（app 容器未挂载 sandbox 目录，属既有环境问题，非本次改动引入）；本次改动涉及的 `test_search.py` / `test_unified_academic_search.py` 29 passed。
-- 计划文档同步：`docs/PLAN-检索提速与Agent划线.md` 升为第二稿，修正 7 处——补“68 秒时长账没算平（约 32 秒去向不明，锁定 `validate_answer_with_context`）”、退避实测 6 秒（原稿 14 秒有误）、`search_academic_cache_hit` 日志不存在导致验收不可观测、证据分层已有代码基线、深度检索现为 SSE 流式（流式/Celery 待拍板）、工具清单漏 `list_documents`、LLM 成本方向（中文已在调 LLM，英文才是净增）；并新增“已落地但未提交的基线”表。
+- 计划文档同步：`内部计划文档` 升为第二稿，修正 7 处——补“68 秒时长账没算平（约 32 秒去向不明，锁定 `validate_answer_with_context`）”、退避实测 6 秒（原稿 14 秒有误）、`search_academic_cache_hit` 日志不存在导致验收不可观测、证据分层已有代码基线、深度检索现为 SSE 流式（流式/Celery 待定）、工具清单漏 `list_documents`、LLM 成本方向（中文已在调 LLM，英文才是净增）；并新增“已落地但未提交的基线”表。
 
 ---
 
@@ -3325,13 +3336,13 @@ pytest
 
 ## 2026-11-03 §11 执行单：P0 三修 + 阶段 2 检索提速（用户口令"开始！循环执行"）
 
-### P0 修复（PLAN §10 的 1/2/3）
+### P0 修复（§10 的 1/2/3）
 
 - **深度研究不再写假记录**：`_qa_event_stream` 外层 recorder 按 `mode` 选 kind（deep → `deep_search`）；`_deep_research_event_stream` 接收 recorder，结束时把真实测得的 `phases`（规划/检索/撰写）经 `_sync_deep_phases_to_recorder` 转成时间线步骤；取消/异常路径同样同步。"会话不存在"两种早退现在标 `error_stage=conversation`，不再显示为"完成"。观测页将看到 `deep_search` 类任务带三段真实耗时，而不是「问答 · 0 步」。
 - **观测表保留策略**：新增 `PIPELINE_RETENTION_DAYS=30` 配置 + `app/tasks/pipeline_tasks.py` 的 `purge_pipeline_history` Celery 任务（删除 30 天前的 `pipeline_runs`，steps 级联），注册进 beat_schedule（每天一次）；celery-worker / celery-beat 已重启，worker 日志确认任务已注册。
 - **观测页越权修复**：`/qa-runs/pipeline` 按当前用户过滤；主 `/qa-runs` 列表与 HTMX 片段同样补上 `user_id` 过滤（`list_qa_runs` 新增参数，聚合脚本仍可不传）。详情 JSON 原本就仅本人可见，现在列表口径一致。
 
-### 阶段 2 检索提速（PLAN 阶段 2 全部三项）
+### 阶段 2 检索提速（阶段 2 全部三项）
 
 - **2.1 退避与预算**：`_fetch_with_retries` 改固定 1.5s 退避（服务端 Retry-After 仍优先）、`SEARCH_MAX_RETRIES` 默认 2→1（总尝试 2 次），单源白等 6s→1.5s；删除不再使用的 `search_retry_max_wait`。学术检索独立页预算 `SEARCH_ACADEMIC_BUDGET_SECONDS=6`（原与聊天共用 10s），四个结构化源并行硬截止随之收紧。
 - **2.2 两级缓存 key**：新增 `extract_search_keywords`（LLM 从原始问句抽 2~3 个实体词，任何语言，进程内缓存，失败回退 None）；`search_papers` 新增 `cache_terms` 参数——一级词形 key 立即查（同措辞零成本），未命中再查二级语义 key（抽取词集合排序拼接，"YOLOv8 有哪些改进"与"讲讲 YOLOv8 和 YOLOv5 的区别"从此命中同一份缓存）；抓取成功双写两级 key；`search_cache hit/miss` 日志已补（验收判据从"无日志可看"变为可观测）。`search_academic` 中抽词与查询短语翻译**并行**发起，未命中缓存不额外串行等待。
@@ -3341,7 +3352,7 @@ pytest
 
 - `.env.example`：新增 `SEARCH_MAX_RETRIES` / `SEARCH_RETRY_BASE_WAIT` / `SEARCH_ACADEMIC_BUDGET_SECONDS` / `PIPELINE_RETENTION_DAYS`。
 - `docs/ARCHITECTURE.md`：6.3 问答观测补流水线时间线与保留策略；6.4 学术搜索改预算/退避/两级缓存/旁路移除。
-- `docs/PLAN-检索提速与Agent划线.md`：阶段 2 标记完成；§10 标注处理状态。
+- `内部计划文档`：阶段 2 标记完成；§10 标注处理状态。
 - `app/config.py`：`pipeline_retention_days`、`search_academic_budget_seconds` 新增，`search_result_budget_seconds` / `search_retry_max_wait` 删除（.env 未设置过这两个键，无迁移影响）。
 
 ### 验证
@@ -3355,7 +3366,7 @@ pytest
 
 ## 2026-11-03 阶段 3+4：证据闸门、记忆分层、Agent 并行化（用户口令"继续直接做完"）
 
-### 阶段 3：证据与记忆（PLAN 三项全部落地）
+### 阶段 3：证据与记忆（三项全部落地）
 
 - **3.1 证据准入闸门**：`_evidence_all_metadata_only`（本地区块/网页结果/带摘要论文全空、仅有题录级论文 → true）；聊天链路在检索统计后、生成前拦截——不再调用模型，直接回复"只找到候选文献，无法给出有依据的回答"并列出候选标题；消息落库带 `evidence_gate=metadata_only` 标记，时间线记 `evidence_gate`（degraded）步骤，`qa_runs.no_context=true`。空结果（连候选都没有）不走此闸门，维持原有 no_context 提示。
 - **3.2 联网触发阈值**：新配置 `RAG_WEB_TRIGGER_SCORE`（默认 0=关闭，阈值按计划留给用户实测后定）；判据 `top_text_relevance`（search_service 新公开函数，复用 `score_paper_relevance` 严格口径取 top1，不做条数判断）；触发时自动补一轮学术检索，时间线记 `web_trigger` 步骤（top1、阈值、新增篇数）并即时 STATUS 提示"本地证据不足，正在联网补充检索"。**实测发现**：严格口径下部分词元命中=0，阈值需从宽设定，测试已锁定该行为。
@@ -3366,14 +3377,14 @@ pytest
 - **4.2 并行工具调用**：`agent_loop` 一轮内的多个 tool_calls 改为 `asyncio.gather` 并发；结果按原始 calls 顺序组装 tool 消息并逐一断言 `tool_call_id` 绑定（顺序错配直接抛 RuntimeError，绝不静默喂错）；新增乱序完成回归测试（慢调用先发出、快调用先完成，id 与内容仍一一对应）。单调用保持原有即时播报节奏，多调用整组播报一次。
 - **4.3 单工具预算**：每工具最多占 1/3 总时间（`asyncio.wait_for(timeout=total_budget_s/3)`），超时计为该步失败并回喂错误信息，不再允许慢工具吃光 240s 预算；测试锁定。
 - **4.4 白名单极简化**：`ALL_TOOLS` 移除 `run_code`（实现保留在 agent_tools，供临时启用）；`list_documents` 保留（read_document 的发现前置）；测试锁定。
-- **4.1 升级判定器**：新增 `app/services/agent_escalation.py::should_escalate_to_agent`（纯函数）：信号 1 开放式问法（数据集/综述/研究现状等）、信号 2 跨文献串行（≥2 篇挂载 + 对比/各自类问法）；信号 3 自评兜底已实现但默认关闭（`AGENT_ESCALATION_SELF_EVAL_ENABLED`，待 §7-4 拍板）。**聊天链路尚未接线**——何时把问题升级给 agent_loop 属 §7-4，未拍板不引入行为变化；判定器先行落地供评测第四桶与后续接线复用。
+- **4.1 升级判定器**：新增 `app/services/agent_escalation.py::should_escalate_to_agent`（纯函数）：信号 1 开放式问法（数据集/综述/研究现状等）、信号 2 跨文献串行（≥2 篇挂载 + 对比/各自类问法）；信号 3 自评兜底已实现但默认关闭（`AGENT_ESCALATION_SELF_EVAL_ENABLED`，待 §7-4 决定）。**聊天链路尚未接线**——何时把问题升级给 agent_loop 属 §7-4，未决定不引入行为变化；判定器先行落地供评测第四桶与后续接线复用。
 
 ### 32 秒缺口实测结案（探针用户，容器内真实 SSE 全程）
 
 - 探针用户注册→JWT→`GET /chat/stream`（query="YOLOv8 相比 YOLOv5 有哪些改进？"）→ 解析 [STEPS]/[RUN] → **用后即删**（级联清干净）。
 - 真实读数：**总 65.7s** = intent **10.4s（route=llm，"对比"类不走规则层）** + embed 3.9s（并行）+ retrieve **11.5s**（缓存未命中）+ general_web 1.6s + llm_generate **37.3s** + **llm_validate 仅 4.1s** + persist 9ms；分步和 64.9s ≈ 墙钟，对账成立。
 - **原稿"32 秒在校验"的推测被推翻**。真实结论：① 校验不是大头；② "对话 ≤30s"在当前推理型模型下不可达（仅生成 37s）；③ 下一个可优化点是**意图层**——灰区问题付 10s LLM 才开始检索，可做"分析期间投机启动本地检索"。
-- PLAN §0 时长账已改写为实测表；剩余工作一览同步更新。
+- §0 时长账已改写为实测表；剩余工作一览同步更新。
 
 ### 验证
 
@@ -3412,9 +3423,9 @@ pytest
 
 ---
 
-## 2026-11-03 执行时间线升级：每步可展开查看对应结果（ZCode 风格）
+## 2026-11-03 执行时间线升级：每步可展开查看对应结果（IDE 风格）
 
-用户复测反馈：时间线只有"阶段名 + 毫秒"太干，要求**每一步都能展开看到对应的结果**（"类似 ZCode"）。本轮把时间线从平铺列表升级为可展开结构，并补齐每步的详情数据：
+用户复测反馈：时间线只有"阶段名 + 毫秒"太干，要求**每一步都能展开看到对应的结果**（"类似成熟 IDE"）。本轮把时间线从平铺列表升级为可展开结构，并补齐每步的详情数据：
 
 - **前端（chat.js）**：`renderFinalPipelineSteps` 每行改为 `<details class="pipeline-step">`——摘要行 = 阶段名 + 耗时（失败带 ✕ 标记），正文 = 该步的对应结果（中文，按阶段定制）。**成功步骤默认收起、失败/超时/降级步骤自动展开**。新增 `formatPipelineBody`：intent → 判定/回答模式/问题类型/判定来源（规则命中或 LLM）/检索词改写；retrieve → 本地块数·Wiki 页数·联网论文数 + 命中内容标题；llm_generate → 模型/首字延迟/回答字数；llm_validate → 通过或问题列表；embed/general_web/persist/web_trigger/evidence_gate 各有对应文案。
 - **后端 meta 补齐（chat.py + pipeline_observability.py）**：intent 步记录检索词改写（仅当与原问不同）；**修复 retrieve 步 meta 的 chunks 存成了 (chunks, wiki) 元组**（count_local_items 返回元组，此前直接塞进 meta 序列化成数组），现在拆开记 chunks/wiki 并附前 5 条命中标题；生成段记录模型名与回答字数；校验步 meta 改为 issue_count + 完整问题列表。
@@ -3425,9 +3436,9 @@ pytest
 
 ---
 
-## 2026-11-03 执行时间线设计定稿：流式展开、结束默认收起、原样保留（用户拍板）
+## 2026-11-03 执行时间线设计定稿：流式展开、结束默认收起、原样保留（决定）
 
-用户对"每步可展开详情"的设计提出修正，拍板三条原则，本轮按新设计重做：
+用户对"每步可展开详情"的设计提出修正，决定三条原则，本轮按新设计重做：
 
 1. **流式期间 = 展开的那份**：等待/生成过程中实时行保持展开、逐条更新（保留）；
 2. **结束后默认收起 + 原样保留**：不再用前端加工的中文文案重建时间线（撤掉 `formatPipelineBody` 与历史模板的 meta 标签翻译层），收尾只做一件事——把流式期间的**原始行原样移入**「执行过程 · 共 X 秒 · N 步」的 `<details>` 面板，默认收起；
@@ -3446,7 +3457,7 @@ pytest
 
 ## 2026-11-03 阶段 5 开工（增量 1）：深度检索参数化 + 文献筛选 + 报告导出
 
-用户拍板三项决策（§7）：**深度检索保持流式、登录态暂缓（X-MOL 维持匿名抓取）、生成文档不入库**。据此实施阶段 5 增量 1：
+决定三项决策（§7）：**深度检索保持流式、登录态暂缓（X-MOL 维持匿名抓取）、生成文档不入库**。据此实施阶段 5 增量 1：
 
 ### 5.2 文献筛选管线（深度研究新增"筛选"阶段，五阶段化）
 
@@ -3487,9 +3498,9 @@ pytest
 
 用户要求实测"能不能制作 PPT"。首跑暴露产品级缺陷：模型第一次 run_code 写了 `os.chdir("/app")`（沙箱是隔离容器，没有 /app）执行失败；其后 3 次重试**每次都重新弹确认卡**，测试脚本只点了一次，后两次各干等 120s 超时，300s 预算里 240s 烧在重复等待上，最终答案没生成（stopped=budget_exceeded）。
 
-- **请求级确认记忆**（`tool_gate_service.ToolGate`）：新增 `set/get_run_code_decision`（"allowed"/"denied"，register/unregister 时清理）。首次询问得到决定后，同一 request_id 内后续 run_code **不再重复打扰**——已允许 → 自动放行，已拒绝/超时 → 自动跳过。DSH 路径（`internal_tools._confirm_run_code`）与本地回退路径（`chat.py before_tool`）一致生效；两条路径都推帧告知用户（"自动放行"/"已自动跳过"）。
+- **请求级确认记忆**（`tool_gate_service.ToolGate`）：新增 `set/get_run_code_decision`（"allowed"/"denied"，register/unregister 时清理）。首次询问得到决定后，同一 request_id 内后续 run_code **不再重复打扰**——已允许 → 自动放行，已拒绝/超时 → 自动跳过。外部运行时 路径（`internal_tools._confirm_run_code`）与本地回退路径（`chat.py before_tool`）一致生效；两条路径都推帧告知用户（"自动放行"/"已自动跳过"）。
 - **沙箱说明进提示词与工具描述**（`agent_tools.py`）：明确"沙箱是独立容器，不存在 /app，产物用相对路径写当前目录，禁止 os.chdir/环境探测，代码要一次成型——失败重试会重复打扰用户并烧预算"。工具描述同步补充。
-- **验证**：新增 3 测（允许后自动放行不再询问/拒绝后自动跳过不再等待/unregister 清理记忆），全量 **906 passed / 1 skipped**。Playwright 端到端重跑：**1 次确认 → 1 次 run_code（252ms）→ 16.2s 完成回答**，产物卡出现，dsh_test.pptx（28KB）经 zip/EE 校验有效（1 页，标题"DSH 验收"+副标题+页脚），stopped=final_answer。app 容器已重启加载新代码。
+- **验证**：新增 3 测（允许后自动放行不再询问/拒绝后自动跳过不再等待/unregister 清理记忆），全量 **906 passed / 1 skipped**。Playwright 端到端重跑：**1 次确认 → 1 次 run_code（252ms）→ 16.2s 完成回答**，产物卡出现，ext_test.pptx（28KB）经 zip/EE 校验有效（1 页，标题"外部运行时 验收"+副标题+页脚），stopped=final_answer。app 容器已重启加载新代码。
 
 ---
 
@@ -3504,19 +3515,19 @@ pytest
 
 ---
 
-## 2026-11-07 DSH 路径系统提示词贯通：聊天层提示词经 /run → --patch 覆盖层生效
+## 2026-11-07 外部运行时 路径系统提示词贯通：聊天层提示词经 /run → --patch 覆盖层生效
 
-用户复测发现回答仍以"已完成：…"开场——根因不在提示词本身：**聊天层的 CHAT_AGENT_SYSTEM_PROMPT 从未传给 DSH**。`server.mjs` 只把 task 文本交给 `dsh --profile lab`，DSH 一直用的是 profile 里一句简短的 personaPrefix；此前所有提示词侧改进（PPT 工作法、回答格式、过程性开场白禁令）只对本地回退 loop 生效。工具侧约束（如沙箱禁 chdir）之所以生效，是因为工具描述经 MCP manifest 下发——两条通路只有一条是通的。
+用户复测发现回答仍以"已完成：…"开场——根因不在提示词本身：**聊天层的 CHAT_AGENT_SYSTEM_PROMPT 从未传给 外部运行时**。`server.mjs` 只把 task 文本交给 `ext --profile lab`，外部运行时 一直用的是 profile 里一句简短的 personaPrefix；此前所有提示词侧改进（PPT 工作法、回答格式、过程性开场白禁令）只对本地回退 loop 生效。工具侧约束（如沙箱禁 chdir）之所以生效，是因为工具描述经 MCP manifest 下发——两条通路只有一条是通的。
 
-- **通路修复**：`run_dsh_agent` 的 /run payload 增加 `systemPrompt`；`server.mjs` 收到后写临时覆盖层（`- id: system-prompt / config: personaPrefix: |-`，同 id 替换 profile 条目，`--patch /tmp/…yml` 追加到 dsh 启动参数），进程结束即删。单一事实源仍是 Python 侧 CHAT_AGENT_SYSTEM_PROMPT，profile 不再复制一份。
-- **覆盖机制验证**：容器内 `dsh --profile lab --patch <marker> --dump-config` 合成结果 personaPrefix 被替换（不耗 token 即确认）。
-- **验证**：自然说法 E2E（不提工具名）——回答直接以交付物开头（页数/文件名/大小 + 下载方式提示），无"已完成"开场、无版面表格，**300.4s → 49.5s**（提示词中的成本控制工作法随之生效），产物卡正常。dsh-runtime 镜像重建，40 项相关测试全绿。
+- **通路修复**：`run_ext_agent` 的 /run payload 增加 `systemPrompt`；`server.mjs` 收到后写临时覆盖层（`- id: system-prompt / config: personaPrefix: |-`，同 id 替换 profile 条目，`--patch /tmp/…yml` 追加到 ext 启动参数），进程结束即删。单一事实源仍是 Python 侧 CHAT_AGENT_SYSTEM_PROMPT，profile 不再复制一份。
+- **覆盖机制验证**：容器内 `ext --profile lab --patch <marker> --dump-config` 合成结果 personaPrefix 被替换（不耗 token 即确认）。
+- **验证**：自然说法 E2E（不提工具名）——回答直接以交付物开头（页数/文件名/大小 + 下载方式提示），无"已完成"开场、无版面表格，**300.4s → 49.5s**（提示词中的成本控制工作法随之生效），产物卡正常。ext-runtime 镜像重建，40 项相关测试全绿。
 
 ---
 
 ## 2026-11-07 P1 记忆重构：记忆卡落库 + 增量压缩 + 预算触发 + 工具结果剪枝
 
-用户定调"借 DSH 架构不搬壳"。对标 DSH 的 compaction（session + token 计量 + tool-result-pruner），重构我们最痛的对话记忆/上下文层：
+用户定调"借 外部运行时 架构不搬壳"。对标 外部运行时 的 compaction（session + token 计量 + tool-result-pruner），重构我们最痛的对话记忆/上下文层：
 
 - **旧实现问题**（实测确认）：`_smart_truncate_messages` 每轮请求现场让 LLM 重新压缩全部早期消息（>10 条触发），不落库、不增量、按消息条数而非预算触发——每轮白烧一次 LLM 调用，且压过的内容下轮重压。
 - **新实现**（`app/services/chat_memory_service.py`）：
@@ -3533,7 +3544,7 @@ pytest
 
 ## 2026-11-07 P2 模式预设化：快速问答/工作模式/深度研究收敛为声明式注册表
 
-对标 DSH 的 agent-preset：模式不再散落在后端 if 分支、前端硬编码和模板里，统一到一个注册表。
+对标 外部运行时 的 agent-preset：模式不再散落在后端 if 分支、前端硬编码和模板里，统一到一个注册表。
 
 - **注册表**（`app/services/mode_presets.py`）：`ModePreset(key/label/菜单文案/图标/状态条/kind/legacy_aliases/system_prompt/tools/预算字段)`。kind 三值：`qa`（RAG 问答）/ `agent`（智能体循环）/ `pipeline`（深度研究独立管线）。当前预设：chat、agent、deep_research（visible=False，别名 deep，API 兼容）。
 - **后端按预设装配**：`_qa_event_stream` 分派由 `mode` 字符串比较改为 `preset.kind`；`_agent_event_stream` 新增 `preset` 参数，提示词/工具/预算从预设取（数值缺省回落 settings，配置语义不变）；`chat_page` 把可见预设注入模板。
@@ -3560,7 +3571,7 @@ pytest
 ## 2026-11-07 P4 会话自动短标题：首轮提问生成 12 字内标题，替换整句提问
 
 - **旧行为**：前端建会话时把整句提问当标题传（`title=query.substring(0,500)`），侧栏挂着几百字的长标题。
-- **新实现**（`app/services/title_service.py`，借鉴 DSH session-title）：
+- **新实现**（`app/services/title_service.py`，借鉴 外部运行时 session-title）：
   - 前端建会话不再传标题；首轮回答结束后调用一次 `POST /chat/conversations/{id}/auto-title?query=…`（幂等：已有正式标题时秒回现状、不调模型）；
   - 标题由小 LLM 调用生成（≤12 字、去引号/emoji/标点），失败或无 key 回退为提问清洗截断（≤20 字）；
   - **合理性守卫**：生成标题与提问无任何词元交集（模型偶发返回无关文本）时退回截断版；
@@ -3582,9 +3593,9 @@ pytest
 
 ---
 
-## 2026-11-09 工作模式补齐 3 个工具：ask_user 交互桥 + 技能加载进 DSH 通道
+## 2026-11-09 工作模式补齐 3 个工具：ask_user 交互桥 + 技能加载进 外部运行时 通道
 
-此前 DSH 通道只桥了 8 个工具（5 读 + 3 写），"先问我"和技能加载只在本地回退循环可用。补齐：
+此前 外部运行时 通道只桥了 8 个工具（5 读 + 3 写），"先问我"和技能加载只在本地回退循环可用。补齐：
 
 - **白名单**（`internal_tools.py`）：`load_skill` / `read_skill_file` 进只读集合，`ask_user` 进交互集合，manifest 自动多出 3 项（MCP 代理每次运行启动时拉清单）。
 - **ask_user 交互桥**（`_ask_user_via_chat`）：复用 run_code 确认的 gate 机制——投递 `ask:{seq}` 帧到聊天 SSE（前端已有选项按钮 UI），用户点选后经 `/chat/conversations/{cid}/ask` 回填 `user_reply_service`（key 同本地路径 `{request_id}:ask:{seq}`）；无聊天通道返回"请自行判断"，超时（150s，留 MCP 180s 超时余量）降级为"用户未响应，自行继续"；单任务最多问 2 次（`ToolGate.bump_ask_count`，随请求清理）。
@@ -3593,26 +3604,26 @@ pytest
 
 ---
 
-## 2026-11-12 工作模式多轮上下文：自研循环补齐会话记忆（借鉴 DSH 会话上下文设计）
+## 2026-11-12 工作模式多轮上下文：自研循环补齐会话记忆（借鉴 外部运行时 会话上下文设计）
 
-用 DSH 时工作模式靠 session 续传上下文；自研循环此前每轮只拿当前一句话（追问"再改一下"必丢上文）。本次补上，为"以自研为主"收敛铺路：
+用 外部运行时 时工作模式靠 session 续传上下文；自研循环此前每轮只拿当前一句话（追问"再改一下"必丢上文）。本次补上，为"以自研为主"收敛铺路：
 
 - **`run_agent_loop` 新增 `context_messages`**：前置 user/assistant 轮次插在系统提示与当前问题之间（过滤非 user/assistant 与空内容）。
 - **`_build_agent_context`**（chat.py）：取会话历史 → 去掉刚保存的当前问题 → 复用 `assemble_previous_messages`（记忆卡+近期消息，P1 的增量压缩/预算裁剪直接生效）→ 记忆卡并入系统提示词、近期轮次作为前置上下文；任何异常只记日志并返回空，绝不拖垮主流程。
-- **接入**：`_agent_event_stream` 本地循环调用传 `system_prompt+记忆卡` 与 `context_messages`；DSH 路径仍走自有会话续传。
+- **接入**：`_agent_event_stream` 本地循环调用传 `system_prompt+记忆卡` 与 `context_messages`；外部运行时 路径仍走自有会话续传。
 - **验证**：新增 1 测（前置轮次顺序/过滤）+ 测试环境打桩；全量 **945 passed / 1 skipped**，ruff 全过；真实追问实测——沿用已有 QA 历史的会话问"刚才说的三类方法里，第一类具体指什么？"，模型准确答出上一轮的第一类（轻量化单阶段+浅层多尺度融合），上下文接住。写入时两次踩到 heredoc 反斜杠被吃（`\n` 变真实换行），按既有约定改用 Write 落地补丁脚本修复。
 
 ---
 
-## 2026-11-12 架构收敛：彻底移除 DSH 侧车，自研 agent 循环成为唯一运行时
+## 2026-11-12 架构收敛：彻底移除 外部运行时 侧车，自研 agent 循环成为唯一运行时
 
 按用户决策"彻底删掉，我们自研"执行：
 
-- **删除**：`dsh-runtime/`（Node 侧车、MCP 代理、profile）、`dsh-spike/`（P0 验证脚手架，含 862MB node_modules）、`app/services/dsh_agent_service.py`、`app/routers/internal_tools.py`、`tests/test_dsh_runtime.py`。
-- **代码收敛**：`chat.py` 去掉 DSH 运行时分支与回退帧，工作模式直接跑 `run_agent_loop`（含 P1/P2/P3 已补的上下文/确认/轨迹）；`agent_loop` 去掉 `session_id` 字段；`ToolContext` 去掉 DSH 专用字段；`tool_gate_service` 精简为"请求级确认决定记忆"（保留防重弹能力，移除队列/计数桥）；config 去掉 `agent_runtime`/`dsh_*` 配置；`conversations.agent_session_id` 列随迁移 `e9f0a1b2c3d4` 删除。
-- **基础设施**：compose 去掉 `dsh-runtime` 服务与 `dsh_data` 卷；本地停删 `lab-dsh` 容器、卷与镜像（释放约 1.9GB）；`.env.example` 去掉 DSH 配置段；历史计划文档标注"已废止"。
-- **验证**：全量 **927 passed / 1 skipped**（减少的 18 项为已删除的 DSH 测试），ruff 全过；工作模式真实 E2E（本地循环）：检索知识库 6 条 386ms → 列表 2 篇 → 一句总结回答，轨迹可见、无 JS 报错。
-- 说明：`PROJECT_LOG` 中的 DSH 历史条目保留不动（决策记录）；工作模式多轮上下文、确认卡、轨迹、产物卡等能力均由自研链路提供，不依赖外部运行时。
+- **删除**：`ext-runtime/`（Node 侧车、MCP 代理、profile）、`ext-spike/`（P0 验证脚手架，含 862MB node_modules）、`app/services/ext_agent_service.py`、`app/routers/internal_tools.py`、`tests/test_ext_runtime.py`。
+- **代码收敛**：`chat.py` 去掉 外部运行时 运行时分支与回退帧，工作模式直接跑 `run_agent_loop`（含 P1/P2/P3 已补的上下文/确认/轨迹）；`agent_loop` 去掉 `session_id` 字段；`ToolContext` 去掉 外部运行时 专用字段；`tool_gate_service` 精简为"请求级确认决定记忆"（保留防重弹能力，移除队列/计数桥）；config 去掉 `agent_runtime`/`ext_*` 配置；`conversations.agent_session_id` 列随迁移 `e9f0a1b2c3d4` 删除。
+- **基础设施**：compose 去掉 `ext-runtime` 服务与 `ext_data` 卷；本地停删 `lab-ext` 容器、卷与镜像（释放约 1.9GB）；`.env.example` 去掉 外部运行时 配置段；历史计划文档标注"已废止"。
+- **验证**：全量 **927 passed / 1 skipped**（减少的 18 项为已删除的 外部运行时 测试），ruff 全过；工作模式真实 E2E（本地循环）：检索知识库 6 条 386ms → 列表 2 篇 → 一句总结回答，轨迹可见、无 JS 报错。
+- 说明：`PROJECT_LOG` 中的 外部运行时 历史条目保留不动（决策记录）；工作模式多轮上下文、确认卡、轨迹、产物卡等能力均由自研链路提供，不依赖外部运行时。
 
 ---
 
@@ -3631,7 +3642,7 @@ pytest
 
 ## 2026-11-13 GitHub 门面（第一步）：产品定名"研枢" + README 重写 + 真实截图 + 品牌替换
 
-用户拍板产品名"研枢"（界面左上角/标题/README）。本轮完成仓库门面第一版：
+决定产品名"研枢"（界面左上角/标题/README）。本轮完成仓库门面第一版：
 
 - **品牌替换**（仅展示层）：`APP_NAME` 默认与 .env/.env.example 改为"研枢"；首页文案、前端注释同步；容器/数据库/包名不动。
 - **README 重写**：定位改为"课题组 AI 科研助手"；新增徽章、5 张真实截图（问答/工作模式/仪表盘/观测/文献库）、Mermaid 架构图、核心能力（两类模式、检索与知识沉淀、会话记忆、工程化安全）、技术栈、快速开始、测试（927 passed）、目录结构、文档导航、部署与许可证。
@@ -3644,7 +3655,7 @@ pytest
 
 ## 2026-11-13 Workflow 机制（第一批）：注册表 + W4 精读卡 + 双触发
 
-用户拍板"先做一部分、本地测试"。本轮落地 workflow 抽象与第一条流程：
+决定"先做一部分、本地测试"。本轮落地 workflow 抽象与第一条流程：
 
 - **注册表**（`app/services/workflow_registry.py`）：WorkflowSpec = key/展示名/斜杠命令/自然语言触发词/菜单说明/流程提示词/工具限制；新增流程只加一条定义。
 - **双触发**：
@@ -3695,7 +3706,7 @@ pytest
 
 ## 2026-11-13 A期：角色统一 + 方向可选 + 每日额度（产品定位收敛第一步）
 
-用户拍板：砍角色体系、方向不写死、邀请码暂不做改为额度限制；先本地提交便于恢复。
+决定：砍角色体系、方向不写死、邀请码暂不做改为额度限制；先本地提交便于恢复。
 
 - **角色统一**（学生/教师 → 统一 user + 隐藏 admin）：注册页去掉角色选择、方向改为可选（"暂不选择"）；`require_student/require_teacher` 删除（原本就零使用）；越权判断全部收敛为"所有者或管理员"（documents/resources/document_service）；教师仪表盘改为管理员专用；用户数统计按非 admin 计。迁移 `f0a1b2c3d4e5` 把存量 student/teacher 统一为 user（本地 11 个用户已迁移）。
 - **方向可选**：documents/wiki_pages 的 `research_direction` 改可空默认 None；上传/网页导入不再回退 object_detection；未填方向的用户不再被强制跳资料页；快捷问题后端回退池从 object_detection 换成新增的 general 通用池（精读卡/文献对比/组会PPT/综述/引用核验等）。共享池行为：无方向用户可见全部已过审共享文献。
@@ -3713,7 +3724,7 @@ pytest
 
 ## 2026-11-16 个人知识库收尾：跨用户泄露修复 + Wiki 个人归属 + 知识包分享
 
-用户拍板：只做个人库；分享改为“打包导出/导入”，不做同领域实时可见；领域用系统自动画像。
+决定：只做个人库；分享改为“打包导出/导入”，不做同领域实时可见；领域用系统自动画像。
 
 - **跨用户泄露**：聊天 `document_ids` 在显式指定文档时跳过 owner 过滤，任何登录用户可用他人文献 ID 读出分块正文；检索层向量/关键词两条路径补 `Document.user_id` 过滤，会话创建与“消息沉淀到 Wiki”只接受本人文献 ID。
 - **Wiki 改个人归属**：`wiki_pages` 新增 `user_id`（迁移 `e5f6a7b8c9d0`，按来源文档回填 9 页）；唯一键改 `(user_id,page_type,slug)`；列表/详情/编辑/复核/检索都按 owner；`rebuild_wiki_links` 按用户重建，避免同名页跨用户互链；所有非临时文献解析后都生成 Wiki（不再要求 shared/过审）。旧的无来源 entity/topic 页保持 NULL，不再展示/检索；可对本人文献跑 `rebuild_wiki_all` 重建。
@@ -3723,9 +3734,9 @@ pytest
 - **知识包**：`/documents/export`（全部/单篇）导出 zip（manifest + 原文 + analysis 页，sha256/大小校验）；`/documents/import` 导入本人库、重新解析、重复跳过；防目录穿越与压缩炸弹；文献列表新增“打包导出 / 导入知识包 / 打包分享”入口。
 - **验证**：全量 **1070 passed / 1 skipped**，ruff 全过；迁移到 `e5f6a7b8c9d0`；浏览器冒烟 **8/8**（修了 s6 因 Q&A 缓存导致的误报，prompt 加时间后缀）；新页面 `/documents`、`/documents/import`、`/wiki`、`/dashboard` 均 200 且无 JS 报错。
 
-### 知识卡片模式：退役自动 Wiki（同日，用户拍板）
+### 知识卡片模式：退役自动 Wiki（同日，决定）
 
-用户反馈“Wiki 是不是没有用”，拍板只保留个人知识卡片：
+用户反馈“Wiki 是不是没有用”，决定只保留个人知识卡片：
 
 - **停止自动生成**：文献解析后不再自动跑 Wiki（不再生成 source/entity/topic/index/log 页），省掉每篇一次 LLM 分析。
 - **检索收口**：问答只读用户主动保存的 `analysis` 知识卡片；自动 source 摘要不再参与。
@@ -3737,7 +3748,7 @@ pytest
 
 ## 2026-11-17 线B 运维小批：每日备份/恢复演练、一键门禁、崩溃自愈、脚本挂载
 
-用户拍板先做线B（O1-O4）+ 收拾 `gui-test` 残留。本批在 main 主 checkout 完成（线A 未开，无并行冲突）。
+决定先做线B（O1-O4）+ 收拾 `gui-test` 残留。本批在 main 主 checkout 完成（线A 未开，无并行冲突）。
 
 - **O1 每日备份**：新增 compose `backup` 服务（与 postgres 同用 `pgvector/pgvector:pg16` 镜像——`pg_dump` 版本必须与服务器一致）；`scripts/backup.sh` 改 custom 格式 `-Fc -Z 6` + `.part` 临时文件 + `pg_restore -l` 校验 + 同名 `.sha256` + 保留期清理（`BACKUP_RETENTION_DAYS` 默认 14 天）；`scripts/backup_loop.sh` 启动即备份、之后每 `BACKUP_INTERVAL_SECONDS`（默认 86400s）。dev 与 production 两套 compose 都加了。
 - **恢复演练**：`scripts/restore.sh` 默认还原到临时库 `lab_restore_check`，校验 sha256 → 清单可读 → 关键表行数对账 + `alembic_version` + pgvector 扩展，对账后删库（`--keep` 保留）。入口：`make backup` / `make restore`。
@@ -3752,7 +3763,7 @@ pytest
 
 ## 2026-11-17 文献库实时共享 + 测试号一键体验
 
-用户拍板：测试号是给面试官看的，文献库要「实时共享」而不是拷贝副本，账号统一叫「测试号」。
+决定：测试号是给面试官看的，文献库要「实时共享」而不是拷贝副本，账号统一叫「测试号」。
 
 - **共享（新表 `library_shares`，迁移 `b7c8d9e0f1a2`）**：库级、单向、只读、可随时撤销；owner 新增文献自动可见，不复制数据。
 - **可见性统一闸门**：`document_service.visibility_gate_clause` 从「仅本人」改为「本人 OR 被共享库（非临时）」，检索（向量 + 关键词）、文献列表、精读、聊天指定文档、工作台与库计数全部走同一闸门；跨用户泄露防线不变（无共享关系时仍一律拒绝）。
@@ -3770,7 +3781,7 @@ pytest
 - **改法**：新表 `document_shares`（迁移 `c8d9e0f1a2b3`）取代 `library_shares`；可见性闸门改为「本人 OR 被按篇共享（非临时）」，检索/列表/精读/聊天/工作台口径不变；迁移把原整库授权自动转成 owner 当前全部非临时文献的按篇授权，不丢数据。
 - **授权入口**：`/shares` 改为「选用户 + 勾选文献」授权，已共享按人分组可逐篇取消。
 - **数据**：撤销《循环工程》的共享授权；测试号现在恰好看到 9 篇目标检测论文，agent 手册不再进入它的列表与检索。
-- **验证**：全量 **1085 passed / 1 skipped**，ruff 全过；HTTP 实测测试号文献列表 9 篇带「共享 · 只读」、「循环工程」0 命中、`/shares` 显示 9 条「来自：张磊」。
+- **验证**：全量 **1085 passed / 1 skipped**，ruff 全过；HTTP 实测测试号文献列表 9 篇带「共享 · 只读」、「循环工程」0 命中、`/shares` 显示 9 条「来自：<作者>」。
 - **说明**：按篇共享下新增文献需手动勾选共享（不再自动可见）；若以后要「同一领域整库自动共享 + 跨领域隔离」，需做分库（collection），未排期。
 
 ---
@@ -3790,7 +3801,7 @@ pytest
 
 ## 2026-11-18 管理员设置页：模型档案一键切换（免重启）
 
-用户拍板方案 A：`.env` 预置多套模型档案，管理员在设置页一键切换，测试号/普通用户无权限。
+决定方案 A：`.env` 预置多套模型档案，管理员在设置页一键切换，测试号/普通用户无权限。
 
 - **档案来源**：`.env` 每组 `LLM_PROFILE_<名字>_(LABEL|BASE_URL|API_KEY|MODEL)` 一套；`.env` 直配的 `LLM_*` 三件套恒为 `default` 档案（兼容现状）。宿主机直跑回退读 `.env` 文件本身（pydantic 不会把 env_file 注进 os.environ）。本机已把注释里的 MiniMax / DeepSeek / 商汤直连 三套历史配置转成档案。
 - **生效指针**：新 KV 表 `app_settings`（迁移 `c0d1e2f3a4b5`，key=`llm_active_profile`），持久化、重启不丢。
@@ -3799,13 +3810,13 @@ pytest
 - **界面**：`/settings` 管理员专用页（侧栏「管理员」区入口）：档案列表（label/模型/base_url/「密钥已配置」标记，不含任何 key 字符）+ 设为生效 + 连接测试；HTMX 局部刷新，hx-disabled-elt 防重复点击，错误回片段。测试连接发一次 max_tokens=8 的补全，响应永不带 key 原文。
 - **验证**：新增 8 项测试（解析/脱敏/权限门禁/切换落库+单例生效/未知档案 400/连通测试不泄 key/指针失效回退），全量 **1103 passed / 1 skipped**（唯一失败 `test_pubmed_disabled_by_default` 单独跑能过，是另一窗口在途改动的顺序耦合，与本批无关）；ruff 对本批文件全过（`chat.py` 的 lint 报错属另一窗口在途批次）；迁移已跑、`app_settings` 建表；HTTP 实测匿名 `/settings` 401、登录页「一键体验」按钮在、health 200。
 - **注意**：修订号初版撞了已有迁移（`b7c8d9e0f1a2_add_library_shares`），已换 `c0d1e2f3a4b5`；`.env.example` 的档案示例暂缓（该文件被另一窗口在途批次占用），合流后补。
-- **同日补充（用户拍板）**：设置页改为全员可见（只读）——非管理员不渲染操作按钮，POST 端点恒为 require_admin（403 兜底）；入口挪到侧栏「概览」区。本机库此前无任何管理员，已将 `3130701400@qq.com` 升级为 admin（唯一）。
+- **同日补充（决定）**：设置页改为全员可见（只读）——非管理员不渲染操作按钮，POST 端点恒为 require_admin（403 兜底）；入口挪到侧栏「概览」区。本机库此前无任何管理员，已将管理员账号升级为 admin（唯一）。
 
 ---
 
 ## 2026-11-21 工作流/多智能体收进聊天工作模式，撤侧边栏独立入口
 
-用户拍板：侧边栏不再显示「工作流」「多智能体」，能力收进工作模式——斜杠命令或自然语言触发后聊天时间线直跑（触发方式=斜杠+自然语言，聊天内预算上限 10 分钟，均为当日二选一拍板）。
+决定：侧边栏不再显示「工作流」「多智能体」，能力收进工作模式——斜杠命令或自然语言触发后聊天时间线直跑（触发方式=斜杠+自然语言，聊天内预算上限 10 分钟，均为当日二选一决定）。
 
 - **撤入口**：`base.html` 删两条导航；`/workflows`、`/agents` 页面保留可直连（运行历史/详情/取消/续跑/页面级人工确认不受影响）。
 - **定义扩展**：YAML 顶层可声明 `command`（综述 / 文献对比），节点可标 `final: true`（引擎 `NodeSpec.final` + `WorkflowDefinition.final_node_id`，无标记兜底拓扑序最后一个非 confirm 节点）。
@@ -3816,11 +3827,11 @@ pytest
 - **验证**：新增 tests/test_workflow_bridge.py 18 项（匹配/目录/final 兜底/预算覆盖与不覆盖/确认映射/事件流五场景）+ test_chat.py 2 项（确认转发 204、flows 目录）+ 引擎 final 字段既有 18 项不受影响；受影响模块全绿后全量 **1293 passed / 1 skipped**，ruff 全过；容器 restart 后 GUI 冒烟 `gui-test/gui_test_flow_menu.py` **ALL PASS**（侧边栏撤除/页面直连/聊天模式无流程条目且精读卡健在/工作模式出现两条流程并可插入命令/flows 目录）。
 - **踩坑记录**：GUI 冒烟两次伪 FAIL——斜杠菜单模式条目同步渲染、目录异步 fetch（要 wait_for_function 等"精读"文本）；技能标签"综述流水线"含"综述"字样，断言须按行前缀。
 - **未做/边界**：run_workflow 模型工具（用户选了斜杠+自然语言，未做模型自主调用）；SSE 断线后聊天消息不落库终稿（草稿占位，run 结果在详情页）；旧页面仅撤入口未改造。
-- **同日 UI 调整二（用户拍板）**：顶部导航全局搜索框整体移除（文献检索统一走侧边栏「学术搜索」页）：base.html 删表单、app.js v9 删 Ctrl+K 快捷键与帮助面板条目、搜索页空态文案去掉 Ctrl+K 提示。探针 gui-test/_probe_topbar_search.py ALL PASS（导航无搜索框、用户菜单健在、学术搜索页检索输入框仍在）。/search 页与侧边栏入口不受影响。
+- **同日 UI 调整二（决定）**：顶部导航全局搜索框整体移除（文献检索统一走侧边栏「学术搜索」页）：base.html 删表单、app.js v9 删 Ctrl+K 快捷键与帮助面板条目、搜索页空态文案去掉 Ctrl+K 提示。探针 gui-test/_probe_topbar_search.py ALL PASS（导航无搜索框、用户菜单健在、学术搜索页检索输入框仍在）。/search 页与侧边栏入口不受影响。
 - **同日改进三（用户质疑"针对性优化"后重新设计）**：建立 agent 先验层，治"不该搜而搜"。方法论定界：**数据不手写**（库信息走快照实时查、能力信息复用模型本就可见的工具 schema，零维护；手写清单会过时），**只有自我框架与类级行为准则进系统提示词**（agent 的正当构成，非题级补丁）。实现：①CHAT_AGENT_SYSTEM_PROMPT 加"自我框架"段（你运行在本系统内、工具即能力接口、系统自问直接答不检索）与"检索纪律"段（先看快照判断相关性；无关不搜本地；简单问题直答；拿不准可搜一次，搜过不相关就收手）；②快照知识库条目 `名称（N 篇）` → `名称（N 篇，描述）`（建库时填的主题说明，截 20 字空则省略）——建库/改库自动反映。澄清事实：save_note 笔记不进检索语料（notes 表不在检索链路），可搜的是文献分块+Wiki 分析卡，产物也不进；此前"笔记进检索库"的说法有误。测试 +2（快照描述格式/截断、提示词守护），流式 mock 与快照断言同步更新，全量 **1300 passed / 1 skipped**，ruff 全过，重启生效。
-- **同日改进二（用户实测反馈拍板）**：跨域门槛拦不住同域足迹——问"AM-DETR"时，向量检索把同域的 lightweight/key-points/adaptive frequency 三篇也带进引用区（分数 0.635 ≥ 0.62 门槛；答案实际提及 AM-DETR 9 次、SurfDETR 4 次、其余 0 次）。补第二道过滤：**本地文献引用必须被答案提及**——`_agent_citations_from_tool_results` 增加 answer_text 参数，题名按三层键（全串归一化 / 冒号短名 "AM-DETR: …"→"amdetr" / 前五个内容词连写）在答案中做子串匹配，未提及不进引用；联网与 Wiki 不受影响；answer_text 为空（评测/旧调用方）保持旧语义。顺带清理了上一批编辑遗留的重复 wiki elif 死分支。测试 +2、流式 mock 答案同步提及题名，全量 **1298 passed / 1 skipped**，ruff 全过，重启生效。已知取舍：答案只用代词不点题名时会误杀该来源（宁可少显示不显示足迹）；历史消息不追溯清洗（要做需另跑脚本）。
-- **同日 UI 调整（用户拍板）**：输入框下方的阶段状态条（#chat-stage-status）整体移除——执行步骤只在时间线里看，该区域只保留上下文容量徽章与底部说明。JS 的 setStageStatus 调用点（14 处）保留不动（函数自带空值保护，元素缺失即空操作，随时可恢复）；上传进度条不受影响。探针 gui-test/_probe_stage_status.py ALL PASS（状态条已删/徽章与相邻元素健在）。chat.js 零改动，无需版本号。
-- **同日改进（用户实测反馈拍板）**：参考来源混入无关本地文献——agent 问"AI 前沿"时顺路调 search_knowledge 看本地库，向量检索永不返回空，低分 chunk（PCB 文档）全进了引用区（实测该轮正文 0 个引用标记、引用区 16 条）。修复：引用构造加相关性门槛——chunk 命中的向量相似度低于 `RAG_CITATION_SIMILARITY_THRESHOLD`（默认 0.62）不进引用；关键词通道命中无 score 不过滤（字面命中即足迹成立）、Wiki 不过滤。**校准是实测的**：summarize_item 此前丢弃了 retrieve_chunks 已挂在对象上的 similarity，现透传为 payload.score（模型也能据此判断依据强弱）；本库 bge-m3 实测跨域查询 chunk ≤0.604、同域 ≥0.620（探针 gui-test/_probe_similarity_threshold.py），0.62 取在间隔内，换 embedding 模型需重校。测试 +3（summarize_item 带分、门槛过滤带实测分数带、0 关闭过滤），全量 **1296 passed / 1 skipped**，ruff 全过。遗留：文档标题被期刊名污染（如"Journal of Intelligent Manufacturing"单独成条）是入库解析问题，另案处理。
+- **同日改进二（用户实测反馈决定）**：跨域门槛拦不住同域足迹——问"AM-DETR"时，向量检索把同域的 lightweight/key-points/adaptive frequency 三篇也带进引用区（分数 0.635 ≥ 0.62 门槛；答案实际提及 AM-DETR 9 次、SurfDETR 4 次、其余 0 次）。补第二道过滤：**本地文献引用必须被答案提及**——`_agent_citations_from_tool_results` 增加 answer_text 参数，题名按三层键（全串归一化 / 冒号短名 "AM-DETR: …"→"amdetr" / 前五个内容词连写）在答案中做子串匹配，未提及不进引用；联网与 Wiki 不受影响；answer_text 为空（评测/旧调用方）保持旧语义。顺带清理了上一批编辑遗留的重复 wiki elif 死分支。测试 +2、流式 mock 答案同步提及题名，全量 **1298 passed / 1 skipped**，ruff 全过，重启生效。已知取舍：答案只用代词不点题名时会误杀该来源（宁可少显示不显示足迹）；历史消息不追溯清洗（要做需另跑脚本）。
+- **同日 UI 调整（决定）**：输入框下方的阶段状态条（#chat-stage-status）整体移除——执行步骤只在时间线里看，该区域只保留上下文容量徽章与底部说明。JS 的 setStageStatus 调用点（14 处）保留不动（函数自带空值保护，元素缺失即空操作，随时可恢复）；上传进度条不受影响。探针 gui-test/_probe_stage_status.py ALL PASS（状态条已删/徽章与相邻元素健在）。chat.js 零改动，无需版本号。
+- **同日改进（用户实测反馈决定）**：参考来源混入无关本地文献——agent 问"AI 前沿"时顺路调 search_knowledge 看本地库，向量检索永不返回空，低分 chunk（PCB 文档）全进了引用区（实测该轮正文 0 个引用标记、引用区 16 条）。修复：引用构造加相关性门槛——chunk 命中的向量相似度低于 `RAG_CITATION_SIMILARITY_THRESHOLD`（默认 0.62）不进引用；关键词通道命中无 score 不过滤（字面命中即足迹成立）、Wiki 不过滤。**校准是实测的**：summarize_item 此前丢弃了 retrieve_chunks 已挂在对象上的 similarity，现透传为 payload.score（模型也能据此判断依据强弱）；本库 bge-m3 实测跨域查询 chunk ≤0.604、同域 ≥0.620（探针 gui-test/_probe_similarity_threshold.py），0.62 取在间隔内，换 embedding 模型需重校。测试 +3（summarize_item 带分、门槛过滤带实测分数带、0 关闭过滤），全量 **1296 passed / 1 skipped**，ruff 全过。遗留：文档标题被期刊名污染（如"Journal of Intelligent Manufacturing"单独成条）是入库解析问题，另案处理。
 - **同日修复（用户实测反馈）**：工作模式时间线过程叙述渲染两遍——后端 on_prose 对每段叙述发 `[PROSE]`（实时文本块）+ `[TRACE] prose:N`（只为 meta.trace 落库）两种帧，前端把 trace 帧也当普通提示渲染成灰字。修复：tlRenderToolCard 对 `prose:` 前缀直接 return（实时跳过，历史 `.tl-prose` 路径不变），chat.js v139。node --check 过；真实 agent 轮待用户下次运行确认。
 
 ---
@@ -3840,18 +3851,18 @@ pytest
 
 ## 2026-11-22 体验批：切回问答接上次会话 + 改名研枢问答 + 技能点名纪律
 
-三项均经用户选项拍板（改名三选一/TTL 三选一/技能策略二选一）：
+三项均经用户选项决定（改名三选一/TTL 三选一/技能策略二选一）：
 
 - **TTL 回上次会话**：/chat 不带 conversation_id 时，若最近会话的 updated_at 在 `CHAT_LAST_CONVERSATION_TTL_H`（默认 24h，0=关闭）内则自动接上；超时才开空白新会话，侧边栏"新建对话"始终可用。实现复用 list_conversations 的 updated_at 倒序（insight 已排除），零新查询通道。
-- **改名**：侧边栏与页面标题"AI 智能问答" → "研枢问答"（用户三选一拍板）。
+- **改名**：侧边栏与页面标题"AI 智能问答" → "研枢问答"（用户三选一决定）。
 - **技能点名纪律**：实测"用 ppt-master 做 PPT"暴露静默降级——agent 先装内置 nature-paper2ppt、load_skill(ppt-master) 未找到后直接按内置做、事后才声明。修复两件：①CHAT_AGENT_SYSTEM_PROMPT 加技能纪律段（点名未安装技能 → load_skill 确认 → 公开技能先 search_web 搜其方法论执行并声明来源 → 确实找不到才明说并给选择，禁止静默替换）；②load_skill 未找到时返回 installed_skills 清单 + 引导 hint（原样只回 found=False 没有任何指引）。
-- **验证**：+3 测试（TTL 重开/TTL 过期不重开/load_skill 引导），守护测试补技能纪律短语，全量 **1316 passed / 1 skipped**，ruff 全过，重启生效。设计说明：ppt-master 属社区技能，本次按拍板走"上网搜方法论执行"；真正的"网上装技能"（下载落盘+注册）工程量大，未排期。
+- **验证**：+3 测试（TTL 重开/TTL 过期不重开/load_skill 引导），守护测试补技能纪律短语，全量 **1316 passed / 1 skipped**，ruff 全过，重启生效。设计说明：ppt-master 属社区技能，本次按决定走"上网搜方法论执行"；真正的"网上装技能"（下载落盘+注册）工程量大，未排期。
 
 ---
 
 ## 2026-11-22 权限两档开关 + 上下文徽章加固
 
-用户拍板（变更前确认默认/网上技能执行先确认/两模式通用）：
+决定（变更前确认默认/网上技能执行先确认/两模式通用）：
 
 - **权限开关**：输入框工具行新增"变更前确认/全部权限"两档按钮（模式胶囊旁），选择存 localStorage 并随每次提问以 `confirm_gate` 参数带给后端；快速问答/工作模式通用显示（QA 无变更类工具，实际生效在工作模式）。
 - **确认门扩容**：`confirm_tools` 从写死 {run_code, run_shell} 改为按开关决定——变更前确认档 = {run_code, run_shell, save_to_library, move_documents}（新增文献入库、归类/转正两道门）；全部权限档 = None 直行。before_tool 泛化：确认文案按工具名区分（代码执行/命令执行/文献入库/文献归类转正），请求级记忆仅对代码/命令生效（存库/归类低频，每次确认）。
@@ -3863,7 +3874,7 @@ pytest
 
 ## 2026-11-22 chat.py 架构拆分（批 0-3，批 4 缓做）
 
-用户拍板启动系统健康改造。执行前先清积压（此前 26 文件未提交混两窗口）：
+决定启动系统健康改造。执行前先清积压（此前 26 文件未提交混两窗口）：
 
 - **批 0 积压提交**：分 3 笔落库（后端功能 a217ef3 / 前端 a5e19fa / 日志 ad145f4），只含本批文件；另一窗口的 search 7 文件原样未动（search/index.html 混两窗口改动，整文件让渡给 search 批次）。期间发现 Docker Desktop 整个停了（网站短暂不可用）——拉起后容器自启恢复。
 - **批 1 构造层** → chat_builders.py（621 行）：轨迹压缩/运行徽章/agent 落库三件套/引用构造（两层过滤）/产物轨迹负载。160d36b
