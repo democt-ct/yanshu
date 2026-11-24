@@ -24,7 +24,7 @@ from app.services import multi_agent_service, workflow_engine
 from app.services.workflow_engine import WorkflowDefinition
 from app.services.workflow_store import WorkflowStore
 
-# 聊天内发起的运行预算上限（2026-11-21 用户拍板：聊天里干等 25 分钟不现实；
+# 聊天内发起的运行预算上限（2026-11-21 决定：聊天里干等 25 分钟不现实；
 # 超时节点被收工具降级作答，完整 25 分钟运行仍在 /workflows 页面发起）
 CHAT_FLOW_BUDGET_S = 600.0
 SNAPSHOT_POLL_INTERVAL_S = 0.8

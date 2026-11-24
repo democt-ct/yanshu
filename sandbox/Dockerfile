@@ -5,9 +5,9 @@ FROM python:3.12-slim
 RUN sed -i 's|deb.debian.org/debian|mirrors.ustc.edu.cn/debian|g; s|security.debian.org/debian-security|mirrors.ustc.edu.cn/debian-security|g' /etc/apt/sources.list.d/debian.sources \
     && sed -i 's|pypi.org|mirrors.aliyun.com|g' /etc/pip.conf 2>/dev/null || true
 
-# 轻量沙箱（2026-11-20 用户拍板）：不捆绑 LibreOffice——文档视觉渲染降级为
+# 轻量沙箱（2026-11-20 决定）：不捆绑 LibreOffice——文档视觉渲染降级为
 # 可选增强（/render 端点保留，未装引擎时优雅返回错误；前端回退结构预览）。
-# 产物预览走结构解析（ZCode 式，零重型依赖）。需要真渲染时在此恢复 apt 层：
+# 产物预览走结构解析（IDE 式，零重型依赖）。需要真渲染时在此恢复 apt 层：
 #   RUN apt-get update -o Acquire::Retries=5 \
 #     && apt-get install -y --no-install-recommends \
 #         -o Acquire::Retries=5 fonts-wqy-microhei libreoffice-impress poppler-utils \

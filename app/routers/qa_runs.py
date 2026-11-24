@@ -79,7 +79,7 @@ async def qa_runs_page(
     """问答运行记录页（首屏列表，筛选后走 HTMX 片段刷新）。
 
     与详情 JSON 同一隐私口径：仅本人可见。列表页此前未按用户过滤，
-    会把其他用户的提问摘要展示出来，属于越权（PLAN §10-3）。
+    会把其他用户的提问摘要展示出来，属于越权（§10-3）。
     """
     runs, total = await list_qa_runs(db, user_id=current_user.id, page=1, per_page=_PER_PAGE)
     return templates.TemplateResponse(

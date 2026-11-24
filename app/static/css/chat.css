@@ -1694,7 +1694,7 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
     padding: 0.6rem;
 }
 
-/* 页面缩略图（2026-11-19）：沙箱真实渲染的逐页预览，ZCode 式 */
+/* 页面缩略图（2026-11-19）：沙箱真实渲染的逐页预览，IDE 式 */
 .artifact-thumbs-block { margin: 0.5rem 0 0.8rem; }
 .artifact-thumbs-title { font-size: 0.78rem; font-weight: 600; margin-bottom: 0.2rem; }
 .artifact-thumbs-meta { font-size: 0.72rem; color: #6b7280; margin-bottom: 0.45rem; }
@@ -1951,7 +1951,7 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
 .slash-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slash-empty { padding: 0.5rem 0.6rem; font-size: 0.75rem; color: #9ca3af; }
 
-/* 智能体轨迹：每步一条独立消息（排在回答上方，ZCode 式）
+/* 智能体轨迹：每步一条独立消息（排在回答上方，IDE 式）
    视觉样式统一由下方「智能体工具调用：卡片化」定义（同选择器、后出现即生效），此处只留布局约束 */
 .chat-theme .chat-research-step.agent-step-msg {
     max-width: var(--chat-max-width);
@@ -2000,7 +2000,7 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
 }
 
 /* =====================================================================
-   2026-11 界面刷新（DSH 式交互语言）
+   2026-11 界面刷新（IDE 式交互语言）
    设计目标：浅色、克制、信息密度高；侧栏轻、消息区宽、工具调用卡片化。
    ===================================================================== */
 .chat-theme {
@@ -2132,7 +2132,7 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
 .chat-theme .msg-timeline .tl-text:empty { display: none; }
 
 .chat-theme .tl-tool {
-    /* 无边框行式（2026-11-19 用户拍板）：点摘要行展开，不再是卡片框 */
+    /* 无边框行式（2026-11-19 决定）：点摘要行展开，不再是卡片框 */
     border: none;
     border-left: 2px solid var(--chat-border);
     border-radius: 0;
@@ -2196,7 +2196,7 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
 /* 展开的工具卡内容随内容长高，不再自己开内滚动条：
    否则鼠标停在卡片上时滚轮只滚这个小框，整段对话看起来"卡住"（2026-11-18 用户反馈） */
 .chat-theme .tl-preview {
-    /* 结果全量展示，超长时本块内滚动（2026-11-19 用户拍板） */
+    /* 结果全量展示，超长时本块内滚动（2026-11-19 决定） */
     margin: 0; max-height: 45vh; overflow-y: auto;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 0.74rem; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
@@ -2453,7 +2453,7 @@ body.page-chat .chat-theme .chat-layout {
 .chat-theme .msg-role { display: none !important; }
 
 
-/* ===== 直播轨迹：一行摘要 + 展开明细（ZCode 式） ===== */
+/* ===== 直播轨迹：一行摘要 + 展开明细（IDE 式） ===== */
 .chat-theme .chat-live-traj { max-width: var(--chat-max-width); margin: 0 auto 0.6rem; }
 
 .chat-theme .live-traj-summary {

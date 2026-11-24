@@ -73,11 +73,6 @@ cookie.txt
 backup.sql
 *.sql.gz
 
-# Local tooling state & caches
-.claude/
-.reasonix/
-data-gym-cache/
-
 # Windows junk / accident files
 nul
 [!]
@@ -86,7 +81,7 @@ nul
 .cloudflared/
 tunnel*.bat
 
-# AI agent scratch notes
+# 临时工作笔记（不入库）
 findings.md
 progress.md
 task_plan.md
@@ -107,10 +102,6 @@ lab_backup.dump
 eval/datasets/local/
 eval/cache/
 eval/reports/
-
-# 工具运行目录（不入库）
-.zcode/
-.mimosa/
 
 # 本地导入素材 / GUI 截图 / compose 备份（不入库）
 .kg-import/

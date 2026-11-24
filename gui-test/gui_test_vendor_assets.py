@@ -1,4 +1,4 @@
-"""夜班 2 验收：CDN 资产本地化——不打桩的真实加载测试。
+"""阶段 2 验收：CDN 资产本地化——不打桩的真实加载测试。
 
 与既有 GUI 测试的关键区别：不注入 marked/DOMPurify/hljs/KaTeX 打桩，
 让页面真正加载 /static/vendor/ 下的本地资产。断言：
@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from gui_test_common import BASE_URL, check, login, run, shot  # noqa: E402
+from gui_test_common import BASE_URL, check, login, shot  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 
@@ -74,7 +74,7 @@ if __name__ == "__main__":
     net_errors = [e for e in console_errors if "ERR_" in e or "net::" in e]
     print("console_errors:", console_errors[:6])
     check(failures, not net_errors, f"仍有资源加载失败: {net_errors[:3]}")
-    print("══ 夜班2：CDN 本地化（无桩真加载）══")
+    print("══ 阶段2：CDN 本地化（无桩真加载）══")
     if failures:
         for line in failures:
             print("FAIL:", line)

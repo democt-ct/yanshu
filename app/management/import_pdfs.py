@@ -130,7 +130,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description="批量导入 PDF 文献")
     parser.add_argument("--dir", required=True, help="PDF 目录（容器内路径）")
-    parser.add_argument("--owner", default="zz3130701400@gmail.com", help="文献属主邮箱")
+    parser.add_argument("--owner", required=True, help="文献属主邮箱")
     parser.add_argument("--limit", type=int, default=None, help="最多导入篇数")
     args = parser.parse_args()
 

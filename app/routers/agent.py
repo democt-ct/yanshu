@@ -44,7 +44,7 @@ ALL_TOOLS = [
     "search_web_papers",
     "read_document",
     "save_note",
-    # PLAN 阶段 4.4 白名单极简化：run_code 移出默认白名单（学术问答用不上，
+    # 阶段 4.4 白名单极简化：run_code 移出默认白名单（学术问答用不上，
     # 且是最宽的攻击面）；聊天 Agent 的白名单见 agent_tools.CHAT_AGENT_TOOLS
     # （决策 2：run_code 默认开）。generate_document 待阶段 5.3 实现后加入。
 ]

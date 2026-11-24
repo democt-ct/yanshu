@@ -419,7 +419,7 @@ class TestRAGIntegration:
 
     @pytest.mark.asyncio
     async def test_retrieve_academic_uses_full_time_range(self):
-        """问答的学术检索不再默认近 2 年（2026-11-19 拍板）：老论文也能进证据。"""
+        """问答的学术检索不再默认近 2 年（2026-11-19 决定）：老论文也能进证据。"""
         from app.services import rag_service
 
         calls: dict = {}

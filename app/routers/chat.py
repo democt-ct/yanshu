@@ -270,7 +270,7 @@ async def chat_page(
     current_conversation = None
     messages: list[dict] = []
     if not conversation_id:
-        # TTL 回上次会话（2026-11-22 用户拍板 24h）：切走再回来接着聊，
+        # TTL 回上次会话（2026-11-22 决定 24h）：切走再回来接着聊，
         # 超时才开空白新会话；侧边栏"新建对话"始终可开新的。
         # list_conversations 已按 updated_at 倒序并排除 insight 会话。
         ttl_hours = settings.chat_last_conversation_ttl_h
@@ -964,7 +964,7 @@ def _build_sse_response(
 ) -> StreamingResponse:
     """构造统一 SSE 响应。
 
-    断线续传（PLAN 批次D）：每个事件帧带 `id: <seq>` 并存入 Redis，
+    断线续传（批次D）：每个事件帧带 `id: <seq>` 并存入 Redis，
     客户端重连时用 /stream/resume?last_event_id=N 从断点回放，不重跑 LLM。
     """
 
@@ -1006,7 +1006,7 @@ async def chat_stream_with_history(
     skill: str | None = Query(None, max_length=60, description="斜杠技能名（/name 菜单选中时携带）"),
     regenerate: bool = Query(False, description="重新生成：把上一条回答标记为已废弃后再生成"),
     confirm_gate: bool = Query(True, description="变更前确认：改你东西的动作（代码/命令/入库/归类）先弹确认条"),
-    # 深度研究四参数 UI 已下线（PLAN 模块 B）：问句解析出参，URL 显式传参仍兼容并优先
+    # 深度研究四参数 UI 已下线（模块 B）：问句解析出参，URL 显式传参仍兼容并优先
     paper_limit: int | None = Query(None, ge=3, le=20, description="深度研究：精选篇数（旧客户端兼容）"),
     deep_range: str | None = Query(None, description="深度研究：时间范围 2y/5y/all（旧客户端兼容）"),
     deep_top_venues: bool | None = Query(None, description="深度研究：仅顶刊顶会（旧客户端兼容）"),
@@ -1246,7 +1246,7 @@ async def _qa_event_stream_inner(
             yield chunk
         return
 
-    # 智能体模式（PLAN 模块 C）：agent_loop 自主决策调工具，每步工具调用
+    # 智能体模式（模块 C）：agent_loop 自主决策调工具，每步工具调用
     # 经 SSE 实时下发；与 deep 分支同构（复用会话/落库/停止/观测骨架）
     if preset.kind == KIND_AGENT:
         async for chunk in _agent_event_stream(
@@ -1392,7 +1392,7 @@ async def _qa_event_stream_inner(
         embed_task.add_done_callback(_consume_embed_failure)
 
         # 实时进度：灰区问题要付 10 秒 LLM 分析（实测），开始前必须先给反馈，
-        # 否则用户在整段分析期间看不到任何动静（PLAN §10-7 的体感修复）。
+        # 否则用户在整段分析期间看不到任何动静（§10-7 的体感修复）。
         intent_running_trace = _trace_event(
             trace,
             {
@@ -1590,7 +1590,7 @@ async def _qa_event_stream_inner(
             # 显式主题才强制刷新外部检索；泛化请求优先服务方向缓存，
             # 避免外部源抖动时把方向默认推荐也打空。
             recommendation_stats: dict[str, Any] = {}
-            # 2026-11-15 用户拍板：推荐默认只看中科院一二区；用户说"放宽"
+            # 2026-11-15 决定：推荐默认只看中科院一二区；用户说"放宽"
             # 等关键词时本次放开，避免严格后直接空手而归。
             q1q2_only = not _is_q1q2_relax_request(query)
             recommendations = await get_recommended_papers(
@@ -1652,7 +1652,7 @@ async def _qa_event_stream_inner(
         deep_reading_context: str | None = None
         doc_title: str | None = None
 
-        # 快速问答的轻工具通道（2026-11-18 用户拍板）：动作类小需求
+        # 快速问答的轻工具通道（2026-11-18 决定）：动作类小需求
         # （导出引用/存笔记/读全文/列文献/读链接/看图）在快速问答里直接做掉，
         # 不切模式、不弹确认；预算与轮次都很小，避免把秒级问答拖成工作模式。
         if quick_tools_candidate:
@@ -1850,7 +1850,7 @@ async def _qa_event_stream_inner(
                 yield "data: [DONE]\n\n"
                 await stop_signal_service.unregister(effective_request_id)
                 return
-            # 联网触发阈值（PLAN 3.2）：策略层只开了本地检索、但本地证据
+            # 联网触发阈值（3.2）：策略层只开了本地检索、但本地证据
             # top1 相关性低于阈值时，自动补一轮学术联网检索。默认关闭
             # （RAG_WEB_TRIGGER_SCORE=0），阈值待实测分数分布后由用户定。
             if (
@@ -1967,7 +1967,7 @@ async def _qa_event_stream_inner(
         )
         if retrieval_trace:
             yield retrieval_trace
-        # 证据准入闸门（PLAN 3.1）：证据全为 metadata 级（只有题录、无摘要正文）时
+        # 证据准入闸门（3.1）：证据全为 metadata 级（只有题录、无摘要正文）时
         # 不硬答，明说只找到候选文献。宁可不回答，也不在没有依据的情况下编造。
         if (
             use_knowledge_base
@@ -2492,7 +2492,7 @@ async def export_report_message(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Response:
-    """深度研究报告导出（PLAN 阶段 5.3）：产物不入库，仅提供可下载文件。"""
+    """深度研究报告导出（阶段 5.3）：产物不入库，仅提供可下载文件。"""
     # 廉价校验前置：非法格式不必查库
     if format not in {"md", "docx"}:
         raise HTTPException(status_code=400, detail="不支持的导出格式，仅支持 md / docx")
@@ -2682,7 +2682,7 @@ async def chat_upload_document(
 
 
 # ---------------------------------------------------------------------------
-# 会话工作区文件（2026-11-19）：右侧「文件」tab——ZCode 式文件列表与预览。
+# 会话工作区文件（2026-11-19）：右侧「文件」tab——IDE 式文件列表与预览。
 # 沙箱持久工作区按 <user>/<conversation> 保存模型生成过的全部文件；这里列出、
 # 预览（文本/图片）与真实渲染（pptx 等文档）。
 # ---------------------------------------------------------------------------

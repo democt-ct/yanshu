@@ -4,7 +4,7 @@
 保持历史导入路径兼容。各客户端只负责抓取与解析，编排/融合/排序仍在 search_service。
 
 DBLP 已于 2026-11-15 移除：其公共 API 持续返回非 JSON（被拦/改版），每次检索
-都在超时边界上失败，用户拍板"失败就直接删除"。
+都在超时边界上失败，最终决定"失败就直接删除"。
 """
 
 import asyncio
@@ -121,7 +121,7 @@ async def _fetch_with_retries(
                 url, params=params, headers=headers, timeout=request_timeout
             )
             if response.status_code == 429:
-                # 固定短退避（PLAN 阶段 2.1）：服务端给了 Retry-After 就尊重它，
+                # 固定短退避（阶段 2.1）：服务端给了 Retry-After 就尊重它，
                 # 否则固定 base_wait，不再指数翻倍——一次 429 白等 6 秒不可接受。
                 # 但上游偶尔返回几小时的 Retry-After（实测 OpenAlex 34681s），
                 # 超过上限时直接放弃该来源，绝不能睡到请求超时。

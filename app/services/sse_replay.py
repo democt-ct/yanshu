@@ -1,4 +1,4 @@
-"""SSE 断线续传存储（PLAN 批次 D）：按 request_id 保存事件流原文，重连回放。
+"""SSE 断线续传存储（批次 D）：按 request_id 保存事件流原文，重连回放。
 
 - 流式响应包装层对每个事件帧做 seq 编号并追加到 Redis 列表 `sse:{request_id}`
   （LTRIM 保留最近 4000 帧，TTL 15 分钟）；

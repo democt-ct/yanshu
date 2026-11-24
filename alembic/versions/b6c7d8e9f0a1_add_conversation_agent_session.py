@@ -4,7 +4,7 @@ Revision ID: b6c7d8e9f0a1
 Revises: a4b5c6d7e8f9
 Create Date: 2026-11-06 14:00:00.000000
 
-DSH 运行时持久会话 ID：同一会话后续轮次用它恢复上下文。
+外部运行时持久会话 ID：同一会话后续轮次用它恢复上下文。
 """
 from collections.abc import Sequence
 

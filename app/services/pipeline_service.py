@@ -30,10 +30,10 @@ STAGE_LABELS: dict[str, str] = {
     # 深度研究三段
     "plan": "规划",
     "write": "撰写",
-    # 深度研究文献筛选（PLAN 阶段 5.2）
+    # 深度研究文献筛选（阶段 5.2）
     "screening": "文献筛选",
     "escalation": "升级判定",
-    # 智能体工具调用（PLAN 模块 C：stage = 工具名，与 agent_tools.TOOL_LABELS 对应）
+    # 智能体工具调用（模块 C：stage = 工具名，与 agent_tools.TOOL_LABELS 对应）
 }
 
 KIND_LABELS: dict[str, str] = {

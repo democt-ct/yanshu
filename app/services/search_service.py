@@ -581,7 +581,7 @@ async def search_papers(
         prefer_recent=prefer_recent,
         from_publication_year=from_publication_year,
     ), fresh=fresh))
-    # Semantic Scholar 只在配了真实 key 时启用（2026-11-20 用户拍板：
+    # Semantic Scholar 只在配了真实 key 时启用（2026-11-20 决定：
     # 占位符 key 会走匿名限流池恒被 429，白白拖慢整页——无 key 直接跳过）。
     from app.services.academic_sources import effective_semantic_scholar_key
 
@@ -1154,7 +1154,7 @@ async def extract_search_keywords(query: str) -> list[str] | None:
     """LLM 抽取 2~3 个学术实体词，用作语义缓存 key（任何语言；失败返回 None）。
 
     与 translate_query_to_english 分工：翻译服务于"检索短语质量"（查得准），
-    抽取服务于"缓存 key 稳定"（同主题不同措辞 → 同一份缓存，PLAN 阶段 2.2）。
+    抽取服务于"缓存 key 稳定"（同主题不同措辞 → 同一份缓存，阶段 2.2）。
     "YOLOv8 相比 YOLOv5 有哪些改进？" 与 "讲讲 YOLOv8 和 YOLOv5 的区别"
     翻译结果不同，但抽取词都是 {yolov8, yolov5} → 排序拼接后 key 一致。
 
@@ -1303,7 +1303,7 @@ def cjk_relevance_score(paper: dict[str, Any], chinese_query: str) -> int:
 
 
 def top_text_relevance(texts: list[str], query: str) -> int:
-    """一组文本（本地分块/摘要）对查询的 top1 相关性分（PLAN 阶段 3.2）。
+    """一组文本（本地分块/摘要）对查询的 top1 相关性分（阶段 3.2）。
 
     复用 score_paper_relevance 的严格打分口径：把文本当"标题+摘要"的
     伪论文打分。供"本地证据是否不足"判据使用——看 top1 分数而非命中条数
@@ -1957,7 +1957,7 @@ async def search_academic(
         }
 
     # 检索短语与缓存抽取词并行取（都是 LLM 调用）：未命中缓存的请求
-    # 不为此多付串行等待（PLAN 阶段 2.2）。放在 redirect 分支之后，
+    # 不为此多付串行等待（阶段 2.2）。放在 redirect 分支之后，
     # 纯跳转模式不做任何 LLM 调用。
     queries, cache_terms = await asyncio.gather(
         build_academic_queries(query),
@@ -1981,7 +1981,7 @@ async def search_academic(
     # 也可能在通用排序截断前被丢弃，最终表现为“顶刊搜索无结果”。
     candidate_limit = max(limit * 5, 50) if only_top_venues else max(limit * 2, 20)
     # 每个并行子任务单独计时：source_statuses 带上 elapsed_ms，才能分清
-    # "某个源退避白等 6 秒"与"整体就是慢"（见 PLAN 阶段 1.3）。
+    # "某个源退避白等 6 秒"与"整体就是慢"（见 阶段 1.3）。
     search_timings: dict[str, int] = {}
     api_task = _timed(
         search_papers(
@@ -2002,7 +2002,7 @@ async def search_academic(
     browser_cache_scope = (
         f"u:{user_id}" if storage_state and user_id else ("bound" if storage_state else "anon")
     )
-    # 网页快照旁路已按 PLAN 阶段 2.3 移除：自动抓 title+snippet 快照贡献极小、
+    # 网页快照旁路已按 阶段 2.3 移除：自动抓 title+snippet 快照贡献极小、
     # 字段还弱（标 weak_source），却占用页预算；结构化来源 + 浏览器适配器已覆盖。
     # _search_public_academic_source 保留（有独立单测），供后续手动入口复用。
     # PubMed 走官方 E-utilities 结构化 API，仅医学方向启用。

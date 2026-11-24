@@ -1194,7 +1194,7 @@ class TestCompressMemoryCard:
 
 
 # ---------------------------------------------------------------------------
-# 智能体模式（PLAN 模块 C）：mode=agent 分支接线
+# 智能体模式（模块 C）：mode=agent 分支接线
 # ---------------------------------------------------------------------------
 
 
@@ -1760,7 +1760,7 @@ def test_regenerate_supersedes_previous_answer(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 自动升级（PLAN 模块 D）：前置自动切换 + 自评不足提示
+# 自动升级（模块 D）：前置自动切换 + 自评不足提示
 # ---------------------------------------------------------------------------
 
 
@@ -1867,7 +1867,7 @@ def _run_qa_inner(monkeypatch, recorder):
 
 
 def test_escalation_suggests_switch_without_auto_switch(monkeypatch):
-    """命中信号只下发建议帧，不自动切工作模式（2026-11-18 用户拍板）。"""
+    """命中信号只下发建议帧，不自动切工作模式（2026-11-18 决定）。"""
     calls = _escalation_env(monkeypatch, enabled=True)
     recorder = MagicMock()
     chunks = _run_qa_inner(monkeypatch, recorder)
@@ -2610,7 +2610,7 @@ def test_agent_citations_no_answer_keeps_legacy_semantics():
 
 
 class TestChatPageTtlReopen:
-    """切走再回问答页：TTL 内自动接上最近会话（2026-11-22 用户拍板 24h）。"""
+    """切走再回问答页：TTL 内自动接上最近会话（2026-11-22 决定 24h）。"""
 
     @pytest.mark.asyncio
     async def test_recent_conversation_reopened(self, authenticated_client, monkeypatch):

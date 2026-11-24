@@ -3,7 +3,7 @@
 背景：沙箱此前无中文字体/LibreOffice，智能体生成 PPT 后只能做几何检查
 （坐标越界/重叠），版式实际效果要用户打开才发现；右侧产物预览也只有文字。
 现在渲染成逐页 PNG：模型用 analyze_image"看图"自检，右侧产物格直接显示
-真实页面缩略图（ZCode 式）。
+真实页面缩略图（IDE 式）。
 
 缓存：<upload_dir>/sandbox/<user>/<run>/.thumbs/<key>/p<N>.png；
 原文件 mtime 参与 key 的元信息，文件更新后自动重渲染。

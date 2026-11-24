@@ -1,5 +1,5 @@
 // Ollama 兼容代理：监听 11434，转发给 lab-ollama(ollama:11434)
-// 作用：①把客户端发来的不兼容 reasoning_effort（如 AutoClaw 的 "high"，模板只认 xhigh/medium/low，
+// 作用：①把客户端发来的不兼容 reasoning_effort（如部分客户端的 "high"，模板只认 xhigh/medium/low，
 //      直接转发会 500 重试死循环）统一转成 "none"（关思考，本机 4060 Ti 跑 27B 以快为先）；
 //      合法档位 xhigh/medium/low 原样放行。②输出上限超过 16384 时压到 16384，防「提示词+输出」超上下文 400。
 import http from 'node:http';

@@ -1,6 +1,6 @@
 """LLM 模型档案：多供应商预置 + 管理员一键切换（免重启）。
 
-设计（2026-11-18 用户拍板方案 A）：
+设计（2026-11-18 决定方案 A）：
 - 档案来源：`.env` 里每组 `LLM_PROFILE_<名字>_(LABEL|BASE_URL|API_KEY|MODEL)` 一个档案；
   另有内置 default 档案 = 老的 `LLM_BASE_URL/LLM_API_KEY/LLM_MODEL` 直配（兼容现状，
   未配任何档案时只有它）。容器由 compose `env_file` 注入环境变量，宿主机直跑则

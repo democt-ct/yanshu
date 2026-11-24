@@ -39,7 +39,7 @@ LLM_TIMEOUT_S = 180.0
 # 总结轮只给一次机会且受总预算约束：超时即降级出结果，绝不无限重试。
 # （用户体验硬规则：总等待时间必须有明确上界，超过 5 分钟的结果没有价值。）
 SUMMARY_TIMEOUT_S = 60.0
-# 预算见底阈值：剩余时间 ≤ 此值即收走工具只许作答。75s（PLAN 模块 C 实测
+# 预算见底阈值：剩余时间 ≤ 此值即收走工具只许作答。75s（模块 C 实测
 # 校准）：推理型模型无工具作答一轮需要 30-60s+，60s 阈值下作答/总结轮屡次
 # ReadTimeout（自动升级路径 3/3 复现）。
 BUDGET_FORCED_REMAINING_S = 75.0
@@ -49,7 +49,7 @@ RETRYABLE_STATUS = {429, 500, 502, 503, 504, 529}
 # （模型必须知道证据被截断了，否则会把半篇论文当完整证据）。
 TOOL_MESSAGE_MAX_CHARS = 12000
 # 循环检测（批次5）：同工具+同参数在最近 LOOP_WINDOW 步内出现 ≥ LOOP_THRESHOLD
-# 次 → 本次调用直接拒绝执行、收走该工具并提示换策略（批次5 用户拍板方向）。
+# 次 → 本次调用直接拒绝执行、收走该工具并提示换策略（批次5 的方向）。
 LOOP_WINDOW = 6
 LOOP_THRESHOLD = 3
 # 单工具总量上限（2026-11-15 用户反馈）：本地知识库检索整个任务最多 5 次，
@@ -94,7 +94,7 @@ class AgentLoopResult:
     llm_error: str | None = None
     # 循环检测收走的工具（观测用；模型后续轮看不到它们）
     disabled_tools: list[str] = field(default_factory=list)
-    # 成本观测（PLAN-PPT 批次3）：全循环 LLM 用量累计 {"prompt_tokens", "completion_tokens"}
+    # 成本观测（PPT 批次3）：全循环 LLM 用量累计 {"prompt_tokens", "completion_tokens"}
     usage: dict[str, int] = field(default_factory=dict)
     # LLM 墙钟耗时累计（毫秒，2026-11-16）：含失败/收尾调用与重试等待，
     # 与 elapsed_ms（总耗时）分开观测，供调用方判断"时间花在模型还是工具上"。
@@ -419,7 +419,7 @@ async def run_agent_loop(
     本函数不向调用方抛 LLM 失败：AgentLLMError 在循环内捕获并记录在
     result.llm_error，已产生的工具轨迹完整保留，供调用方降级使用。
 
-    轮次语义（批次5，用户拍板"轮次不应硬性受限"）：不设业务轮数上限，
+    轮次语义（批次5，约定"轮次不应硬性受限"）：不设业务轮数上限，
     用三重止损兜底——墙钟预算（到点只许作答）、Token 总量上限（到量只许
     作答）、循环检测（同参数重复调用收走工具）。`max_rounds` 仅作防实现
     bug 的安全天花板，缺省读配置（默认 100）。
@@ -430,7 +430,7 @@ async def run_agent_loop(
     on_round：每轮调用模型前回调轮次号（聊天界面用来显示"第 N 步思考中"，
     填补工具结束到下一轮开口之间的空档）；同样失败不影响循环。
 
-    before_tool + confirm_tools：重型工具执行前确认钩子（PLAN-PPT 批次2）——
+    before_tool + confirm_tools：重型工具执行前确认钩子（PPT 批次2）——
     名单内工具在执行前 await before_tool(name, args, step)，False = 用户未确认，
     工具记失败"未确认跳过"，循环继续不中断。
     pause_tracker：{"total": 秒} 累加器——确认等待等"非执行耗时"计入此处，
@@ -450,7 +450,7 @@ async def run_agent_loop(
     if "spawn_subagent" in set(tool_names or ()):
         ctx.subagent_state = {"active": 0, "spawned": 0, "tokens_used": 0}
     # None = 跟随配置（安全天花板 / 墙钟预算）；显式传参用于评测对照
-    # 0 或负数 = 不限制（2026-11-18 用户拍板解除聊天工作模式的硬截断）；
+    # 0 或负数 = 不限制（2026-11-18 起解除聊天工作模式的硬截断）；
     # 防空转仍由轮次上限、无进展熔断、同参重复拦截兜底。
     safety_rounds = int(max_rounds) if max_rounds else int(settings.agent_max_rounds)
     raw_budget_s = (
@@ -977,7 +977,7 @@ async def run_agent_loop(
             await emit()
             return call, outcome
 
-        # 本轮工具并行执行（PLAN 阶段 4.2）：多调用轮每个工具独立会话（见
+        # 本轮工具并行执行（阶段 4.2）：多调用轮每个工具独立会话（见
         # _run_one），结果按原调用顺序严格回喂——保证每个结果只回给它自己的调用。
         if len(parsed_calls) > 1:
             await emit()  # 一次播报整组并行调用

@@ -94,7 +94,7 @@ class Document(BaseModel):
 
     @property
     def memory_kind(self) -> str:
-        """记忆分层（PLAN 阶段 3.3）：由 visibility + review_status 派生。
+        """记忆分层（阶段 3.3）：由 visibility + review_status 派生。
 
         - personal：本人私有文献（检索加权）
         - shared_reviewed：已过方向审核的共享知识

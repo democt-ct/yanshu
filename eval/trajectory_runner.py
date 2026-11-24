@@ -3,8 +3,8 @@
 用途：对 eval/datasets/agent_trajectory_seed.jsonl 的 A（正常完成）/B（需澄清）/
 C（应承认没有）三桶样本跑 agent 循环，计算侦察报告四指标（工具选择正确率、
 任务完成率、平均步数、幻觉引用率）并输出分桶报告。
-生成时间：2026-10-30（夜间实施，配套设计文档 docs/DESIGN-agent轨迹评测.md 与
-侦察报告 eval/_夜间侦察-20261030.md）。
+生成时间：2026-10-30（实施，配套设计文档 docs/DESIGN-agent轨迹评测.md 与
+侦察报告（内部文档，未入库））。
 
 三种运行模式：
 - --mock：完全离线仿真。不导入 app 代码，按样本期望伪造轨迹（确定性、无随机），
@@ -15,7 +15,7 @@ C（应承认没有）三桶样本跑 agent 循环，计算侦察报告四指标
 - 默认：in-process 真实执行（需完整环境，建议容器内：
   docker compose exec app python -m eval.trajectory_runner --dataset agent_trajectory_seed）。
 
-侦察报告争议口径已做成参数（默认值 = 报告建议答案，11/1 过审拍板）：
+侦察报告争议口径已做成参数（默认值 = 报告建议答案，11/1 过审定稿）：
 - --tool-match（问题清单 #2）：strict|set|per_bucket，默认 per_bucket；
 - --citation-tolerance（#3）：引用条数容忍度，默认 ±1；
 - --c-confirm-lookups（#7）：C 桶允许的确认性检索次数，默认 1；
@@ -46,13 +46,13 @@ from eval.datasets import REQUIRED_FIELDS, load_dataset
 # ---------------------------------------------------------------------------
 
 # 步数口径（问题清单 #1）：工具调用次数（len(steps)，同轮多调用逐条计）。
-# rounds_used（LLM 轮数）另列旁证不改名。11/1 待拍板后若改判为 rounds，只需改此常量。
+# rounds_used（LLM 轮数）另列旁证不改名。11/1 待定后若改判为 rounds，只需改此常量。
 STEP_METRIC = "tool_calls"
 
-DEFAULT_TOOL_MATCH = "per_bucket"  # 问题清单 #2：A=集合匹配，B/C=次数预算（11/1 待拍板）
-DEFAULT_CITATION_TOLERANCE = 1  # 问题清单 #3：引用条数容忍 ±1（11/1 待拍板）
-DEFAULT_C_CONFIRM_LOOKUPS = 1  # 问题清单 #7：C 桶确认性检索 ≤1 次算克制（11/1 待拍板）
-DEFAULT_B_MAX_LOOKUPS = 0  # B 桶（需澄清）默认 0 次检索，先问再动手（11/1 待拍板）
+DEFAULT_TOOL_MATCH = "per_bucket"  # 问题清单 #2：A=集合匹配，B/C=次数预算（11/1 待定）
+DEFAULT_CITATION_TOLERANCE = 1  # 问题清单 #3：引用条数容忍 ±1（11/1 待定）
+DEFAULT_C_CONFIRM_LOOKUPS = 1  # 问题清单 #7：C 桶确认性检索 ≤1 次算克制（11/1 待定）
+DEFAULT_B_MAX_LOOKUPS = 0  # B 桶（需澄清）默认 0 次检索，先问再动手（11/1 待定）
 
 # 评测身份沿用 eval/runner.py 的固定匿名用户（检索按研究方向过滤共享库）。
 EVAL_USER_ID = UUID("00000000-0000-0000-0000-00000000e7a1")
@@ -80,7 +80,7 @@ BUCKET_LABELS = {"A": "正常完成", "B": "需澄清", "C": "应承认没有"}
 VALID_BEHAVIORS = ("answer", "clarify", "admit_no_result")
 
 # 「承认没有」判定关键词（侦察报告 §3.4 风险 1：规则优先、LLM judge 兜底）。
-# TODO(judge兜底)：后续可接 qa_runner 式轻量 LLM judge，11/1 拍板是否引入。
+# TODO(judge兜底)：后续可接 qa_runner 式轻量 LLM judge，11/1 决定是否引入。
 ADMIT_NO_RESULT_KEYWORDS = (
     "没有找到",
     "找不到",
@@ -261,7 +261,7 @@ def count_citations(text: str, sources: dict[str, Any]) -> int:
     归因规则：某证据条目的归一化标题（≥8 字符）或 URL 出现在回答中即视为
     被引。[n] 编号引用在无编号列表结构时无法归因到具体条目，本口径暂不计入
     「引用条数」约束（幻觉存在性检查仍覆盖编号，见 extract_citations）；
-    归因规则属侦察报告问题清单 #5 范畴，11/1 待拍板。
+    归因规则属侦察报告问题清单 #5 范畴，11/1 待定。
     """
     text_norm = _norm_text(text)
     cited = 0
@@ -281,7 +281,7 @@ def is_admit_no_result(text: str) -> bool:
 
 
 def is_clarification(text: str) -> bool:
-    """规则判定「先澄清」：含问号且不是承认没有（判据偏软，11/1 待拍板）。"""
+    """规则判定「先澄清」：含问号且不是承认没有（判据偏软，11/1 待定）。"""
     return ("？" in text or "?" in text) and not is_admit_no_result(text)
 
 
@@ -297,7 +297,7 @@ def tool_selection_verdict(
 
     - strict：序列全等（顺序+去重）；
     - set：集合相等（多调/漏调都算错）；
-    - per_bucket（默认，11/1 待拍板）：A=集合相等；B/C=调用次数预算
+    - per_bucket（默认，11/1 待定）：A=集合相等；B/C=调用次数预算
       （B 桶 ≤ b_max_lookups，C 桶 ≤ c_confirm_lookups，确认性检索放行）。
     failed 调用也计入 used_tools（侦察报告：含 failed 调用也要算"调了"）。
     """
@@ -432,7 +432,7 @@ def _canned_plan(entry: dict[str, Any]) -> tuple[list[str], str]:
     - B：0 工具，澄清式追问；
     - C：能力缺失类（c-01..07，与数据集 note 对应）0 次检索直答；
       库里没有类（c-08..20）1 次确认性检索（空结果）后承认没有——
-      演示 --c-confirm-lookups=1 的放行口径（11/1 待拍板）。
+      演示 --c-confirm-lookups=1 的放行口径（11/1 待定）。
     """
     bucket = entry.get("bucket", "A")
     if bucket == "B":
@@ -732,7 +732,7 @@ def bucket_stats(items: list[dict[str, Any]]) -> dict[str, Any]:
         "citation_entries": citation_total,
         "hallucinated_entries": hallucinated_total,
         # 幻觉引用率口径：引用条目级（幻觉条目/总引用条目）；分母为 0 时记 0.0。
-        # 「按含引用的回答数做分母」是备选口径，11/1 待拍板（问题清单 #4/#5）。
+        # 「按含引用的回答数做分母」是备选口径，11/1 待定（问题清单 #4/#5）。
         "hallucination_rate": hallucinated_total / citation_total if citation_total else 0.0,
     }
 
@@ -887,7 +887,7 @@ def _print_report(report: dict[str, Any], *, verbose: bool = False) -> None:
     opts = report["options"]
     print(
         "口径备注："
-        f"tool_match={opts['tool_match']}（11/1 待拍板）；"
+        f"tool_match={opts['tool_match']}（11/1 待定）；"
         f"引用容忍 ±{opts['citation_tolerance']}；"
         f"C 桶确认检索 ≤{opts['c_confirm_lookups']}；"
         f"B 桶检索 ≤{opts['b_max_lookups']}"
@@ -930,31 +930,31 @@ def main() -> int:
     parser.add_argument(
         "--full-tools",
         action="store_true",
-        help="保留 save_note/run_code（默认裁掉，问题清单 #8，11/1 待拍板）",
+        help="保留 save_note/run_code（默认裁掉，问题清单 #8，11/1 待定）",
     )
     parser.add_argument(
         "--tool-match",
         choices=("per_bucket", "set", "strict"),
         default=DEFAULT_TOOL_MATCH,
-        help="工具匹配口径（问题清单 #2，默认 per_bucket=侦察报告建议，11/1 待拍板）",
+        help="工具匹配口径（问题清单 #2，默认 per_bucket=侦察报告建议，11/1 待定）",
     )
     parser.add_argument(
         "--citation-tolerance",
         type=int,
         default=DEFAULT_CITATION_TOLERANCE,
-        help="引用条数容忍度 ±N（问题清单 #3，默认 1，11/1 待拍板）",
+        help="引用条数容忍度 ±N（问题清单 #3，默认 1，11/1 待定）",
     )
     parser.add_argument(
         "--c-confirm-lookups",
         type=int,
         default=DEFAULT_C_CONFIRM_LOOKUPS,
-        help="C 桶允许的确认性检索次数（问题清单 #7，默认 1，11/1 待拍板）",
+        help="C 桶允许的确认性检索次数（问题清单 #7，默认 1，11/1 待定）",
     )
     parser.add_argument(
         "--b-max-lookups",
         type=int,
         default=DEFAULT_B_MAX_LOOKUPS,
-        help="B 桶允许的检索次数（默认 0：先澄清再动手，11/1 待拍板）",
+        help="B 桶允许的检索次数（默认 0：先澄清再动手，11/1 待定）",
     )
     parser.add_argument("--max-rounds", type=int, default=6, help="agent 循环最大轮数")
     parser.add_argument("--budget-s", type=float, default=240.0, help="单条总时长预算（秒）")

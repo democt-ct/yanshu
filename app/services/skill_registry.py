@@ -1,8 +1,8 @@
-"""技能注册表（PLAN：agent 模式技能接口）。
+"""技能注册表（agent 模式技能接口）。
 
 技能 = agent_skills/<name>/ 目录（SKILL.md 路由器 + manifest/分片文件）。
 智能体通过两个工具渐进加载：先 load_skill 拿路由器与文件清单，
-需要细节再 read_skill_file 读分片——与 ZCode/Claude 的 Skill 机制同构，
+需要细节再 read_skill_file 读分片——与主流 Agent 产品的 Skill 机制同构，
 且天然控制上下文成本（路由器 ≤16k 字符、分片单次 ≤8k）。
 
 技能来自通用科研技能库（nature-*），加载时注入本系统工具适配说明

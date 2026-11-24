@@ -12,7 +12,6 @@ pip-unpack-*/
 pytest-of-*/
 uploads/
 .env
-.reasonix/
 data-gym-cache/
 # 数据库备份产物（每日累积，不能烤进镜像）
 backups/

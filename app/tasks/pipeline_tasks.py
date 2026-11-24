@@ -1,7 +1,7 @@
 """流水线观测数据的周期清理任务。
 
 `pipeline_runs` / `pipeline_steps` 每次问答写 1+N 行，没有清理会一直涨
-（PLAN §10-2）。保留期由 `PIPELINE_RETENTION_DAYS` 控制，默认 30 天。
+（§10-2）。保留期由 `PIPELINE_RETENTION_DAYS` 控制，默认 30 天。
 """
 
 import asyncio

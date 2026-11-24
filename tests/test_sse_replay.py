@@ -1,4 +1,4 @@
-"""SSE 断线续传测试（PLAN 批次D）：存帧编号、id 帧下发、resume 端点回放。"""
+"""SSE 断线续传测试（批次D）：存帧编号、id 帧下发、resume 端点回放。"""
 
 import asyncio
 from types import SimpleNamespace

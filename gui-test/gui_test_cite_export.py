@@ -1,4 +1,4 @@
-"""夜班 5 验收：搜索结果卡片"引用"下拉（BibTeX / GB/T 7714 展示与复制）。"""
+"""阶段 5 验收：搜索结果卡片"引用"下拉（BibTeX / GB/T 7714 展示与复制）。"""
 
 from __future__ import annotations
 
@@ -45,4 +45,4 @@ def case(page, failures: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(run(case, "夜班5：引用格式导出"))
+    sys.exit(run(case, "阶段5：引用格式导出"))

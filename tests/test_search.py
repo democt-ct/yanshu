@@ -101,7 +101,7 @@ async def test_search_papers_mock():
 
 @pytest.mark.asyncio
 async def test_search_papers_semantic_key_hit_and_dual_write():
-    """语义缓存（PLAN 2.2）：换措辞的提问命中语义 key；抓取后两级 key 双写。"""
+    """语义缓存（2.2）：换措辞的提问命中语义 key；抓取后两级 key 双写。"""
     cache = MagicMock()
     cache.get_json = AsyncMock(return_value=None)
     cache.set_json = AsyncMock()
@@ -484,7 +484,7 @@ class TestNormalizeCacheQuery:
 
 
 class TestSourceTiming:
-    """源级耗时：时间线上要能看出慢的是哪个源（PLAN 阶段 1.3）。"""
+    """源级耗时：时间线上要能看出慢的是哪个源（阶段 1.3）。"""
 
     def test_source_state_carries_elapsed_ms(self):
         assert _source_state("openalex", status="failed", elapsed_ms=4321)["elapsed_ms"] == 4321

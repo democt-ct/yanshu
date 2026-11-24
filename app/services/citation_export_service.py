@@ -1,4 +1,4 @@
-"""引用格式导出（PLAN-功能演进 F1）：学术论文的 BibTeX 与 GB/T 7714 纯格式化。
+"""引用格式导出（功能演进 F1）：学术论文的 BibTeX 与 GB/T 7714 纯格式化。
 
 输入是搜索/收藏链路的论文 dict（title/authors 逗号串/year 或 published_date/
 venue/doi/url）。所有字段都可能缺失：格式化永远有兜底输出，绝不抛异常——

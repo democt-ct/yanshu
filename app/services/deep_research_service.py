@@ -107,7 +107,7 @@ def _extract_plan_json(content: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-# 问句未提供参数时的兜底（PLAN 模块 B：解析失败宁可信其要文献，且不阻断）
+# 问句未提供参数时的兜底（模块 B：解析失败宁可信其要文献，且不阻断）
 DEEP_RESEARCH_DEFAULTS: dict[str, Any] = {
     "paper_intent": True,
     "limit": 5,
@@ -210,7 +210,7 @@ async def retrieve_evidence(
 ) -> dict[str, Any]:
     """本地检索、多路学术检索、通用网页检索并行执行；单路失败隔离。
 
-    include_papers=False（非文献调研，PLAN 模块 B）：跳过全部学术源，
+    include_papers=False（非文献调研，模块 B）：跳过全部学术源，
     只走本地知识库 + 通用网页检索。
     """
     started = time.perf_counter()
@@ -331,7 +331,7 @@ async def retrieve_evidence(
 
 
 # ---------------------------------------------------------------------------
-# 文献精选（PLAN 阶段 5.2）：硬过滤 + 批量 LLM 判摘要
+# 文献精选（阶段 5.2）：硬过滤 + 批量 LLM 判摘要
 # ---------------------------------------------------------------------------
 
 
@@ -400,7 +400,7 @@ async def screen_papers(
 ) -> dict[str, Any]:
     """文献精选：硬过滤（年份/期刊级别/有无摘要）→ 批量 LLM 判摘要 → 前 N 篇。
 
-    判摘要求一次 LLM 调用处理全部候选（PLAN 阶段 5.2）；LLM 失败时
+    判摘要求一次 LLM 调用处理全部候选（阶段 5.2）；LLM 失败时
     回退为按年份取前 N 篇（fallback=True，无匹配理由）。
     """
     started = time.perf_counter()

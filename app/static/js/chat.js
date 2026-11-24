@@ -211,7 +211,7 @@ document.addEventListener('DOMContentLoaded', function () {
     })();
 
     // 顶部"三根横线"= 全站导航收起/展开（app.js 统一绑定）；
-    // 对话历史栏用自己头部的收起按钮 + 左边缘悬浮展开按钮（2026-11-15 用户拍板）。
+    // 对话历史栏用自己头部的收起按钮 + 左边缘悬浮展开按钮（2026-11-15）。
 
     function isMobileLayout() {
         return window.innerWidth <= 768;
@@ -465,7 +465,7 @@ document.addEventListener('DOMContentLoaded', function () {
             a2.rel = 'noopener';
             a2.className = 'artifact-link';
             a2.textContent = a.filename || '下载';
-            // 点击文件名 → 右侧预览面板（下载入口在面板内），ZCode 式
+            // 点击文件名 → 右侧预览面板（下载入口在面板内），IDE 式
             a2.addEventListener('click', function (e) {
                 e.preventDefault();
                 openArtifactViewer(a.url, a.filename || '产物');
@@ -798,7 +798,7 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         if (WORKSPACE_DOC_EXTS[ext]) {
-            // 文档：在该行下方展开真实渲染缩略图（ZCode 式），再点图看大图
+            // 文档：在该行下方展开真实渲染缩略图（IDE 式），再点图看大图
             var existing = row.nextElementSibling;
             if (existing && existing.classList && existing.classList.contains('file-thumbs')) {
                 existing.remove();
@@ -1558,7 +1558,7 @@ document.addEventListener('DOMContentLoaded', function () {
         return (info.phase || '') + '|' + (info.step || info.phase || '');
     }
 
-    // 直播轨迹容器：一行摘要 + 默认收起的明细（ZCode 式，避免一墙工具卡片）
+    // 直播轨迹容器：一行摘要 + 默认收起的明细（IDE 式，避免一墙工具卡片）
     function ensureLiveTraj(runId) {
         var box = messages.querySelector('.chat-live-traj[data-run="' + runId + '"]');
         if (!box) {
@@ -1689,7 +1689,7 @@ document.addEventListener('DOMContentLoaded', function () {
         rowSummary.textContent = text;
         var rowBody = row.querySelector('.chat-research-step-body');
         if (rowBody) rowBody.textContent = buildResearchStepBody(info);
-        // 确认交互行（PLAN-PPT 批次2）：run_code 执行前渲染 [允许执行][拒绝]；
+        // 确认交互行（PPT 批次2）：run_code 执行前渲染 [允许执行][拒绝]；
         // 后续同键状态帧（ok/failed）到达时移除按钮
         if (isAgent) {
             updateLiveTrajSummary(row, info);
@@ -1986,7 +1986,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     // 工作模式收尾：把散在消息流顶层的实时步骤行折叠成一条「轨迹」，
-    // 默认收起（ZCode 式），点开看每步；历史消息由模板自带折叠。
+    // 默认收起（IDE 式），点开看每步；历史消息由模板自带折叠。
     function collapseAgentTrace(msgDiv, runInfo) {
         var rows = Array.prototype.slice.call(
             document.querySelectorAll('#messages .chat-live-traj .chat-research-step')
@@ -2042,7 +2042,7 @@ document.addEventListener('DOMContentLoaded', function () {
         window.skipUserMessageOnce = false;
     });
 
-    // ===== 斜杠命令菜单（ZCode 式）：输入 / 弹出快捷命令与技能选择 =====
+    // ===== 斜杠命令菜单（IDE 式）：输入 / 弹出快捷命令与技能选择 =====
     var slashMenu = document.createElement('div');
     slashMenu.className = 'slash-menu';
     slashMenu.hidden = true;
@@ -2514,7 +2514,7 @@ document.addEventListener('DOMContentLoaded', function () {
             wrap.appendChild(sum);
             tl.parentNode.insertBefore(wrap, tl);
             wrap.appendChild(tl);
-            // 2026-11-20 用户拍板：不要消息下方的轨迹入口按钮——
+            // 2026-11-20：不要消息下方的轨迹入口按钮——
             // 轨迹只保留在正文上方（折叠行）与正文内穿插。
         });
         // 历史工具卡：用服务端定型数据填展开区（与实时同一份 render payload）
@@ -4315,7 +4315,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     clearConnectionTimeout();
                     errorHandled = false;
                     if (lastEventSeq > 0) {
-                        // 断线续传（PLAN 批次D）：从已收到的最后事件续播，保留已渲染内容
+                        // 断线续传（批次D）：从已收到的最后事件续播，保留已渲染内容
                         setStageStatus('连接中断，正在续传…', true);
                         retryTimeoutId = setTimeout(function () {
                             retryTimeoutId = null;

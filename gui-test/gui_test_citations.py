@@ -1,4 +1,4 @@
-"""夜班 1 验收：智能体回答带引用卡（真实 LLM + 工具调用）。
+"""阶段 1 验收：智能体回答带引用卡（真实 LLM + 工具调用）。
 
 问一个会触发本地检索的问题；流结束后回答下方应出现 .citation-list
 （本地文献/联网论文来源），右栏资料栏同步有内容。
@@ -40,4 +40,4 @@ def case(page, failures: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(run(case, "夜班1：智能体引用卡"))
+    sys.exit(run(case, "阶段1：智能体引用卡"))

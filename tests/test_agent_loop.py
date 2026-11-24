@@ -216,7 +216,7 @@ async def test_loop_happy_path_tool_then_answer():
 
 @pytest.mark.asyncio
 async def test_loop_parallel_calls_bind_results_by_id():
-    """并行工具调用（PLAN 4.2）：完成顺序打乱，结果仍按 tool_call_id 严格回喂。"""
+    """并行工具调用（4.2）：完成顺序打乱，结果仍按 tool_call_id 严格回喂。"""
     ctx = _ctx()
 
     slow_call = {"id": "c-slow", "tool": "search_knowledge", "delay": 0.05, "payload": {"hits": ["slow"]}}

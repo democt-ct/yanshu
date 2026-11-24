@@ -51,7 +51,7 @@ services:
     networks:
       - lab-network
       - sandbox-net
-    # 2026-11-20 用户拍板：**关闭热重载**——改代码触发的 reload 会杀掉正在跑的
+    # 2026-11-20 决定：**关闭热重载**——改代码触发的 reload 会杀掉正在跑的
     # 智能体任务且兜底落库都来不及执行（用户实测任务跑了 2 分钟被 reload 掐死）。
     # 改代码后手动 `docker compose restart app` 生效；graceful shutdown 保留 5s。
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]
@@ -200,8 +200,8 @@ services:
     restart: unless-stopped
 
   # Ollama 兼容代理：对外（宿主机）统一 127.0.0.1:11434，转发给 lab-ollama；
-  # 兼容不认识的 reasoning_effort（AutoClaw 发 high 会 500 重试死循环→转 none）并压过大输出上限。
-  # 2026-11-02 AutoClaw 加，详情见同目录 ollama-proxy.mjs 头注释。
+  # 兼容不认识的 reasoning_effort（部分客户端发 high 会 500 重试死循环→转 none）并压过大输出上限。
+  # 2026-11-02 新增，详情见同目录 ollama-proxy.mjs 头注释。
   ollama-proxy:
     image: node:24-alpine
     container_name: lab-ollama-proxy

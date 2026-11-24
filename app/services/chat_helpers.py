@@ -1,4 +1,4 @@
-"""对话链路公共辅助（从 routers/chat.py 拆出——PLAN chat 拆分第一批）。
+"""对话链路公共辅助（从 routers/chat.py 拆出——chat 拆分第一批）。
 
 全部为无状态函数或轻依赖函数；路由与流编排仍在 routers/chat（第二批迁移）。
 """
@@ -462,7 +462,7 @@ def _evidence_all_metadata_only(
     web_papers: list[dict[str, Any]],
     general_web_results: list[dict[str, Any]],
 ) -> bool:
-    """证据准入闸门（PLAN 阶段 3.1）：是否"只找到候选文献、没有任何可引用内容"。
+    """证据准入闸门（阶段 3.1）：是否"只找到候选文献、没有任何可引用内容"。
 
     metadata 级证据 = 只有标题/作者/DOI 的论文条目（无摘要、无正文、无 Wiki）。
     这种证据只够"发现论文"，不够支撑结论——照常生成就是在编造。

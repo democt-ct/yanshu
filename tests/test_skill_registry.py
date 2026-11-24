@@ -1,4 +1,4 @@
-"""技能注册表与工具测试（PLAN：agent 技能接口）。"""
+"""技能注册表与工具测试（agent 技能接口）。"""
 
 from pathlib import Path
 

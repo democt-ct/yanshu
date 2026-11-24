@@ -1,4 +1,4 @@
-"""工具执行确认服务（PLAN-PPT 批次2）：重型工具（run_code）执行前等用户批准。
+"""工具执行确认服务（PPT 批次2）：重型工具（run_code）执行前等用户批准。
 
 机制与 stop_signal_service 同构：按 request_id 登记/触发，进程内事件。
 - wait(request_id, timeout_s)：agent 循环在调 run_code 前挂起等待；

@@ -175,7 +175,7 @@ def _build_run_badge(run: Any) -> dict[str, Any]:
     return {"note": note, "details": details}
 
 
-# 自动升级信号的用户可读文案（PLAN 模块 D：执行过程首行明示原因）
+# 自动升级信号的用户可读文案（模块 D：执行过程首行明示原因）
 
 
 async def _upsert_draft_message(

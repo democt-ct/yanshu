@@ -79,7 +79,7 @@ _sandbox_cooldown_until = 0.0
 _doc_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
 # ---------------------------------------------------------------------------
-# 聊天 Agent（PLAN 模块 C）：系统提示词 + 工具白名单
+# 聊天 Agent（模块 C）：系统提示词 + 工具白名单
 # ---------------------------------------------------------------------------
 
 # 与评测 /agent/run 共用的系统提示词（原 routers/agent.py 定义，迁移到工具层统一维护）
@@ -267,7 +267,7 @@ CHAT_AGENT_TOOLS = [
     "spawn_subagent",
 ]
 
-# 子智能体（ZCode 式派活，2026-11-19）：只读工具 + 各自独立会话，天然无冲突。
+# 子智能体（2026-11-19）：只读工具 + 各自独立会话，天然无冲突。
 # 写库类（存笔记/入库/移动）与需用户确认的沙箱执行不下发——子智能体无法弹确认，
 # 写操作仍归主智能体串行执行，避免并发改同一份数据。
 SUBAGENT_TOOLS = (
@@ -461,7 +461,7 @@ def summarize_paper(paper: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 多 query 检索（P0-2）
 # ---------------------------------------------------------------------------
-# 一次工具调用可以带多条检索词：「换 7 个说法搜 7 次」是循环的主因，而 DSH 的
+# 一次工具调用可以带多条检索词：「换 7 个说法搜 7 次」是循环的主因，而成熟 Agent 框架的
 # web_search 就是 queries 数组（去重 → 并发 → 轮询合并 → 按上限截断）。三个
 # 检索工具按同样的形状改造：同一批词只执行一次、结果合并去重、条数按工具的
 # limit 截断，模型不需要靠多轮试错来"凑"结果。
@@ -1213,7 +1213,7 @@ def extract_artifact_structure(path: Path, max_pages: int = 20) -> dict[str, Any
 
 
 async def _read_artifact(ctx: ToolContext, url: str) -> dict[str, Any]:
-    """读回本人某次产物的结构（修改产物前先读旧版，PLAN 回路批次1）。
+    """读回本人某次产物的结构（修改产物前先读旧版，回路批次1）。
 
     2A 起优先按登记表定位（跨会话可用）；老消息的 URL 没有登记时回退到
     按 URL 拼路径的兼容逻辑。
@@ -1949,7 +1949,7 @@ async def _export_citation(
     doi: str = "",
     url: str = "",
 ) -> dict[str, Any]:
-    """把一篇论文的元数据转成 BibTeX 与 GB/T 7714 引用文本（PLAN-PPT 批次4）。"""
+    """把一篇论文的元数据转成 BibTeX 与 GB/T 7714 引用文本（PPT 批次4）。"""
     from app.services.citation_export_service import paper_to_bibtex, paper_to_gbt7714
 
     paper = {

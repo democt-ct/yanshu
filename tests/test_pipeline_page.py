@@ -57,7 +57,7 @@ class TestPipelinePage:
         assert mock_list.await_args.kwargs["user_id"] == mock_user.id
 
     def test_qa_runs_list_is_user_scoped(self, client_with_auth, mock_user):
-        """主列表页同样按用户过滤（PLAN §10-3 的另一半）。"""
+        """主列表页同样按用户过滤（§10-3 的另一半）。"""
         with patch(
             "app.routers.qa_runs.list_qa_runs",
             new=AsyncMock(return_value=([], 0)),

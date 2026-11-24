@@ -4,7 +4,7 @@ Revision ID: e9f0a1b2c3d4
 Revises: c7d9e1f3a5b8
 Create Date: 2026-11-12 16:30:00.000000
 
-移除 DSH 侧车后的清理：会话不再保存外部运行时会话 ID。
+移除外部运行时后的清理：会话不再保存外部运行时会话 ID。
 """
 from collections.abc import Sequence
 

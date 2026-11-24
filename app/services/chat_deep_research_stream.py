@@ -125,7 +125,7 @@ async def _deep_research_event_stream(
 ) -> AsyncGenerator[str, None]:
     """深度研究 SSE 编排：规划 → 并行检索 → 压缩 → 流式撰写 → 落库。
 
-    筛选参数（篇数/时间/类型/顶刊）由规划阶段从问句解析（PLAN 模块 B）；
+    筛选参数（篇数/时间/类型/顶刊）由规划阶段从问句解析（模块 B）；
     paper_intent=false 的非文献调研跳过学术源与筛选，只走本地库 + 通用网页。
     """
     run_info = await _new_qa_run_info(
@@ -188,7 +188,7 @@ async def _deep_research_event_stream(
                 "screen_mode": screen_mode,
                 "top_venues_only": top_venues_only,
             }
-            # 执行过程一句话回显本次参数（PLAN 模块 B 验收项）
+            # 执行过程一句话回显本次参数（模块 B 验收项）
             if paper_intent:
                 range_label = {"2y": "近 2 年", "5y": "近 5 年", "all": "全部年份"}.get(
                     time_range, time_range
@@ -234,7 +234,7 @@ async def _deep_research_event_stream(
                 }
             )
 
-            # 2.5) 文献精选（PLAN 阶段 5.2）：硬过滤 + 批量判摘要，一次调用判全部候选。
+            # 2.5) 文献精选（阶段 5.2）：硬过滤 + 批量判摘要，一次调用判全部候选。
             # 筛选是增强而非硬门槛：未选出任何一篇时回退用未筛选候选，避免空报告。
             # 非文献调研（paper_intent=false）整段跳过。
             screening: dict[str, Any] | None = None

@@ -49,7 +49,7 @@ def _positive_int_setting(name: str, default: int) -> int:
 
 
 def _memory_rank_boost(chunk: Any) -> float:
-    """记忆分层排序加成（PLAN 阶段 3.3）：个人文献加权、公开抓取降权。
+    """记忆分层排序加成（阶段 3.3）：个人文献加权、公开抓取降权。
 
     数值刻意小（±0.03，相似度 0-1 尺度）：只影响边缘排序，不颠覆
     语义相关性；rerank 开启时精排仍以其自身分数为准。
@@ -781,7 +781,7 @@ async def retrieve_chunks(
     rows = result.all()
 
     # 去重：每篇文档最多保留 max_chunks_per_doc 个最相关的分块；
-    # 记忆分层加权（PLAN 阶段 3.3）：个人文献小幅加分后重排再截断 top_k。
+    # 记忆分层加权（阶段 3.3）：个人文献小幅加分后重排再截断 top_k。
     # 附着在 chunk 对象上的 similarity / memory_kind 供引用标注复用。
     doc_chunk_counts: dict[UUID, int] = {}
     deduped_chunks: list[DocumentChunk] = []
@@ -1162,7 +1162,7 @@ async def _retrieve_academic(
 ) -> list[dict[str, Any]]:
     """从统一学术搜索中取最相关的少量论文作为问答证据。
 
-    2026-11-15 用户拍板：默认不再走"仅顶刊顶会"（only_top_venues=False），
+    2026-11-15 决定：默认不再走"仅顶刊顶会"（only_top_venues=False），
     普通期刊也会进入候选——否则文献类提问常被顶刊过滤筛成 0 篇。
     browser_source 由调用方控制：同一问题的多个改写变体只允许主查询使用
     浏览器源（X-MOL），避免一次提问多次访问用户账号。
@@ -1172,7 +1172,7 @@ async def _retrieve_academic(
         limit=limit,
         direction=research_direction,
         only_top_venues=False,
-        # 问答不主动限时间窗（2026-11-19 用户拍板）：此前默认 2y 会漏掉基础性老论文，
+        # 问答不主动限时间窗（2026-11-19 决定）：此前默认 2y 会漏掉基础性老论文，
         # 且无年份记录被硬过滤；排序仍会偏向新文献，覆盖面和时效性兼顾。
         time_range="all",
         storage_state=storage_state,
@@ -1721,7 +1721,7 @@ async def stream_answer(
         # 校验自身失败一律静默通过，不影响正常回答
         if has_context_sources and not (stop_signal and stop_signal.is_set()):
             # 观测：这是回答流完之后才开始的一次独立 LLM 调用，实测占总时长的
-            # 大头（见 PLAN 阶段 1「时长账没算平」），必须单独计时才能定位。
+            # 大头（见 阶段 1「时长账没算平」），必须单独计时才能定位。
             validate_started = time.perf_counter()
             issues = await validate_answer_with_context(
                 query, "".join(answer_parts), local_items, web_papers, general_web_results
@@ -1733,7 +1733,7 @@ async def stream_answer(
                 validation_out["validated"] = bool(settings.qa_validation_enabled)
                 validation_out["issues"] = issues
             if issues:
-                # 自动升级·自评级（PLAN 模块 D）：证据不足只提示建议切智能体，
+                # 自动升级·自评级（模块 D）：证据不足只提示建议切智能体，
                 # 不自动二次跑（重跑耗时翻倍）；观测侧记 escalation_suggested
                 if validation_out is not None:
                     validation_out["escalation_suggested"] = True
@@ -2020,7 +2020,7 @@ async def validate_answer_with_context(
 def _format_validation_notice(issues: list[str]) -> str:
     """将校验发现的问题格式化为追加在回答末尾的校验提示（Markdown 引用块）。
 
-    证据不足时附升级建议（PLAN 模块 D 自评级）：只提示、不自动二次跑——
+    证据不足时附升级建议（模块 D 自评级）：只提示、不自动二次跑——
     自动重跑耗时翻倍（60s+），体验反而差；用户可切智能体模式深挖。
     """
     lines = "\n".join(f"> {i}. {issue}" for i, issue in enumerate(issues, start=1))
@@ -2061,7 +2061,7 @@ def build_citations_list(
                     "number": i,
                     "type": "local",
                     "evidence_level": "full_text",
-                    # 记忆分层标注（PLAN 3.3）：用户可见"这条证据来自哪类记忆"
+                    # 记忆分层标注（3.3）：用户可见"这条证据来自哪类记忆"
                     "memory_kind": getattr(item, "memory_kind", None),
                     "title": doc_title,
                     "url": f"/documents/{item.document_id}",

@@ -82,7 +82,7 @@ class Settings(BaseSettings):
     search_cache_degraded_ttl_seconds: int = Field(
         default=60, alias="SEARCH_CACHE_DEGRADED_TTL_SECONDS"
     )
-    # 退避策略（PLAN 阶段 2.1）：固定 1.5s、最多 2 次尝试（1 次重试），
+    # 退避策略（阶段 2.1）：固定 1.5s、最多 2 次尝试（1 次重试），
     # 单源最坏白等 1.5s（原指数 2s+4s=6s）。服务端 Retry-After 仍优先尊重。
     search_max_retries: int = Field(default=1, alias="SEARCH_MAX_RETRIES")
     search_retry_base_wait: float = Field(default=1.5, alias="SEARCH_RETRY_BASE_WAIT")
@@ -191,10 +191,10 @@ class Settings(BaseSettings):
     llm_semaphore_wait_timeout: float = Field(default=60.0, alias="LLM_SEMAPHORE_WAIT_TIMEOUT")
     # 普通知识问答结果缓存：同方向高重复率问题直接命中缓存，省一次 LLM 调用
     qa_cache_enabled: bool = Field(default=True, alias="QA_CACHE_ENABLED")
-    # 联网触发阈值（PLAN 阶段 3.2）：本地证据的 top1 相关性分低于该值时自动联网补充。
+    # 联网触发阈值（阶段 3.2）：本地证据的 top1 相关性分低于该值时自动联网补充。
     # 0 = 关闭（默认）。阈值不预设——先在真实问答上看分数分布，再由用户定。
     rag_web_trigger_score: float = Field(default=0.0, alias="RAG_WEB_TRIGGER_SCORE")
-    # 流水线观测数据保留天数（超过即由 Celery 周期任务清理，PLAN §10-2）
+    # 流水线观测数据保留天数（超过即由 Celery 周期任务清理，§10-2）
     pipeline_retention_days: int = Field(default=30, alias="PIPELINE_RETENTION_DAYS")
     qa_cache_ttl_seconds: int = Field(default=7200, alias="QA_CACHE_TTL_SECONDS")
     # 意图 LLM 分类置信度低于该值时，knowledge 降级为附带本地文献检索的
@@ -280,7 +280,7 @@ class Settings(BaseSettings):
         default=5, alias="RECOMMENDATION_SEARCH_FROM_YEARS"
     )
     recommendation_pool_multiplier: int = Field(default=3, alias="RECOMMENDATION_POOL_MULTIPLIER")
-    # 推荐的一二区策略（2026-11-15 用户拍板）：开启 = 中科院大类 1-2 区/
+    # 推荐的一二区策略（2026-11-15 决定）：开启 = 中科院大类 1-2 区/
     # 领域顶会优先展示，数量不足时用其余相关候选补位（每篇标注等级）；
     # 关闭 = 完全按相关性与质量评分排序。历史上曾为"只推一二区"，现已放宽。
     recommendation_q1q2_only: bool = Field(
@@ -322,19 +322,19 @@ class Settings(BaseSettings):
     # 为空时 run_code 工具返回未配置错误（安全降级），不中断 agent 循环
     sandbox_token: str = Field(default="", alias="SANDBOX_TOKEN")
 
-    # 聊天 Agent（PLAN 模块 C）：聊天场景比评测（240s）收紧的执行预算，.env 可调
+    # 聊天 Agent（模块 C）：聊天场景比评测（240s）收紧的执行预算，.env 可调
     # 轮数 6→8（2026-11-05 实测：技能/PPT 类任务 7/11 顶格 6 轮；时间预算不变）
-    # 批次5（用户拍板"轮次不应硬性受限"）：agent_max_rounds 只是防实现 bug 的
+    # 批次5（决定"轮次不应硬性受限"）：agent_max_rounds 只是防实现 bug 的
     # 安全天花板（正常任务靠墙钟/Token/循环检测止损），不是业务限制。
     agent_max_rounds: int = Field(default=100, alias="AGENT_MAX_ROUNDS")
     agent_total_budget_s: float = Field(default=300.0, alias="AGENT_TOTAL_BUDGET_S")
     # 工作模式（聊天页交互式）墙钟预算：控制用户最长等待；评测与 /agent/run
     # 等非交互入口仍使用 agent_total_budget_s。
-    # 聊天页工作模式墙钟预算（秒）：0 = 不限制（2026-11-18 用户拍板解除硬截断）
+    # 聊天页工作模式墙钟预算（秒）：0 = 不限制（2026-11-18 决定解除硬截断）
     agent_chat_budget_s: float = Field(default=0.0, alias="AGENT_CHAT_BUDGET_S")
     # 聊天页工作模式 token 预算：0 = 不限制（防空转靠轮次/无进展/重复调用拦截）
     agent_chat_token_budget: int = Field(default=0, alias="AGENT_CHAT_TOKEN_BUDGET")
-    # 切走再回问答页：TTL 内自动接着最近一次会话聊（2026-11-22 用户拍板 24h），
+    # 切走再回问答页：TTL 内自动接着最近一次会话聊（2026-11-22 决定 24h），
     # 超时才开空白新会话；侧边栏"新建对话"始终可用。0 = 关闭该行为。
     chat_last_conversation_ttl_h: int = Field(
         default=24, alias="CHAT_LAST_CONVERSATION_TTL_H"
@@ -352,14 +352,14 @@ class Settings(BaseSettings):
         default=400_000, alias="AGENT_TOTAL_TOKEN_BUDGET"
     )
     # 升级建议：快速问答命中信号时提示「可切换工作模式」，由用户点按钮决定，
-    # 不再自动切换（2026-11-18 用户拍板：误判会拖慢简单问题）
+    # 不再自动切换（2026-11-18 决定：误判会拖慢简单问题）
     agent_escalate_suggest_enabled: bool = Field(
         default=True, alias="AGENT_ESCALATE_SUGGEST_ENABLED"
     )
     # 快速问答的轻工具通道：动作类小需求（导出引用/存笔记/读全文/列文献）
     # 在快速问答里直接做掉，不切模式、不弹确认
     quick_tools_enabled: bool = Field(default=True, alias="QUICK_TOOLS_ENABLED")
-    # 重型工具（run_code）执行前用户确认的超时秒数：超时按拒绝处理（PLAN-PPT 批次2）
+    # 重型工具（run_code）执行前用户确认的超时秒数：超时按拒绝处理（PPT 批次2）
     agent_confirm_timeout_s: float = Field(default=600.0, alias="AGENT_CONFIRM_TIMEOUT_S")
     # ask_user 等待用户选择的超时秒数：超时回喂"用户未响应"，模型自行继续（回路批次4）
     agent_ask_timeout_s: float = Field(default=600.0, alias="AGENT_ASK_TIMEOUT_S")

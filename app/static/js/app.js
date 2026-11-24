@@ -17,7 +17,7 @@ document.addEventListener("DOMContentLoaded", function () {
         }
 
         // 桌面端：侧栏常驻，三根横线在"展开 / 64px 图标栏"之间切换
-        // （2026-11-15 用户拍板：收起只留图标，不弹抽屉）；
+        // （2026-11-15 决定：收起只留图标，不弹抽屉）；
         // 移动端（<992px）空间不够，保持抽屉弹出。
         // 聊天页同样适用——全站导航在聊天页也常驻，对话历史栏另有独立收起按钮。
         const desktopMq = window.matchMedia("(min-width: 992px)");

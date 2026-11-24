@@ -457,7 +457,7 @@ async def _agent_event_stream(
     trace: list[dict[str, Any]] = []
     settings = get_settings()
     # 预设解析（P2）：提示词/工具/预算一次性取出，数值字段缺省回落 settings。
-    # 聊天页交互式等待上限用 agent_chat_budget_s（2026-11-16 用户拍板 300→120s）；
+    # 聊天页交互式等待上限用 agent_chat_budget_s（2026-11-16 决定 300→120s）；
     # 评测 / /agent/run 等非交互入口仍走各自入口的 agent_total_budget_s。
     mode_preset = preset or get_mode_preset("agent")
     preset_budget_s = (
@@ -870,7 +870,7 @@ async def _agent_event_stream(
             if frame:
                 queue.put_nowait(frame)
 
-        # 确认机制（PLAN-PPT 批次2）：run_code 执行前等用户批准；等待时长计入
+        # 确认机制（PPT 批次2）：run_code 执行前等用户批准；等待时长计入
         # pause_tracker 从 180s 预算中扣除（用户思考不烧执行预算）
         pause_tracker = {"total": 0.0}
         confirm_service = get_confirm_signal_service()
@@ -1261,7 +1261,7 @@ async def _agent_event_stream(
         run_info["context_titles"] = [
             str(c.get("title")) for c in citations[:10] if c.get("title")
         ]
-        # 产物闭环（PLAN-PPT批次1）：run_code 产物 → 下载卡 + 正文追加链接
+        # 产物闭环（PPT批次1）：run_code 产物 → 下载卡 + 正文追加链接
         artifacts = _agent_artifacts_from_tool_results(
             result.tool_results if result else []
         )

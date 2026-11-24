@@ -1,4 +1,4 @@
-"""设置页「工具集成」面板 GUI 验收（2026-11-20 夜间 A2）。
+"""设置页「工具集成」面板 GUI 验收（2026-11-20 A2）。
 
 两视角：
 - 普通用户（测试号本尊）：面板可见、只读（无管理按钮/无添加表单）；
@@ -104,7 +104,7 @@ def _case_admin_view(page, failures: list[str]) -> None:
     page.select_option('#addCustomTool select[name="method"]', "GET")
     page.fill(
         '#addCustomTool textarea[name="description"]',
-        "检查研枢服务健康状态，无参数。GUI 夜间验收用。",
+        "检查研枢服务健康状态，无参数。GUI 验收用。",
     )
     page.click('#addCustomTool form button.btn-primary')
     page.wait_for_selector(f".tool-card .tool-code:has-text('{TOOL_NAME_TEXT}')", timeout=20_000)
