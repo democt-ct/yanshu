@@ -13,7 +13,7 @@
 | 维度 | 痛点与设计 | 量化结果 |
 | :--- | :--- | :--- |
 | **Agent 防失控运行时** | 解决同一主题反复换词检索失控（实测峰值 29 次），将分散计数器收口为统一回合状态 `TurnState`（检索池上限 6 + 同词去重拦截 + 连续无进展熔断） | 支持 `eval_governance_ab.py` 一键复现 A/B 对比；24 条黄金任务零成本回归门禁 |
-| **Hybrid RAG 检索闭环** | 自建 Recall/MRR/NDCG 评测集定位向量召回排序瓶颈，引入 BGE-Reranker 精排 + 两层引用过滤 | 检索 **MRR 0.63 → 0.77** |
+| **Hybrid RAG 检索闭环** | 多模态异步解析（标题硬边界 + 表格/图解/公式原子块）+ 精简前缀向量化（Contextual Embedding）+ BGE-Reranker 精排 | 12 篇同领域分层集 5 路消融：**文献命中 90.9%→100% · Recall 0.606→0.682 · MRR 0.500→0.818 · NDCG 0.476→0.640（图解召回 100%）** |
 | **产物生成与沙箱隔离** | 文献转 PPT 全链路重构 + 物理断网 Docker 代码沙箱（只读文件系统 / 非 root / 1GB 限额 / 高危人工审批） | 文献转 PPT **302s → 16s** |
 | **上下文与流式可靠性** | 工具/技能按需加载、记忆卡增量压缩（每轮省 1 次模型调用）、工具结果保头保尾裁剪、SSE 中断/停止后可靠落库 | 1360 条 pytest 用例 + 8 场景 Playwright 浏览器冒烟 |
 
@@ -44,6 +44,10 @@ flowchart LR
 | 运行观测 | 文献管理与知识包 |
 |---|---|
 | ![运行观测](docs/screenshots/observability.png) | ![文献管理](docs/screenshots/documents.png) |
+
+| RAG 消融评测（12 篇分层集 · MRR 0.818） | |
+|---|---|
+| ![RAG 消融评测](docs/screenshots/eval-rag-ablation.png) | |
 
 <details>
 <summary>展开更多界面截图（工作台 / 知识卡片 / 文献库洞察）</summary>
