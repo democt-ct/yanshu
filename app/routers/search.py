@@ -42,7 +42,6 @@ def _source_labels() -> dict[str, str]:
             "semantic_scholar": "Semantic Scholar",
             "arxiv": "arXiv",
             "searxng": "SearXNG",
-            "duckduckgo": "DuckDuckGo",
         }
     )
     labels.update({opt["id"]: opt["label"] for opt in get_browser_source_options()})
@@ -161,19 +160,43 @@ async def search_htmx(
     request: Request,
     q: str = Query(..., min_length=1, max_length=200),
     limit: int = Query(default=10, ge=1, le=50),
+    channel: str = Query(default="academic", pattern="^(academic|web)$"),
     direction: str | None = Query(default=None),
     only_top_venues: bool = Query(default=False),
     sources: list[str] | None = Query(default=None),
     search_mode: str = Query(default="structured", pattern="^(structured|redirect)$"),
     time_range: str = Query(default="2y", pattern="^(2y|5y|all)$"),
     browser_source: str | None = Query(
-        default="x_mol", pattern="^(x_mol|baidu_xueshu|google_scholar_mirror|none)$"
+        default="none", pattern="^(x_mol|baidu_xueshu|google_scholar_mirror|none)$"
     ),
     fresh: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """统一学术搜索 HTMX 片段。"""
+    """统一外部检索 HTMX 片段：支持「全网与技术资料 (web)」与「学术论文 (academic)」双通道。"""
+    if channel == "web":
+        web_tr = "year" if time_range == "2y" else None
+        # 来源状态带进页面：空结果时区分「搜索引擎故障」与「确实没有结果」
+        web_statuses: list[dict] = []
+        web_results = await search_service.search_web_general(
+            q, limit=min(limit, 15), time_range=web_tr, source_statuses=web_statuses
+        )
+        return templates.TemplateResponse(
+            request,
+            "search/results.html",
+            {
+                "channel": "web",
+                "web_results": web_results,
+                "papers": [],
+                "total": len(web_results),
+                "query": q,
+                "query_used": q,
+                "time_range": time_range,
+                "source_statuses": web_statuses,
+                "user": current_user,
+            },
+        )
+
     effective_browser_source = None if browser_source == "none" else browser_source
     results = await _academic_results(
         q, limit, direction, only_top_venues, sources, search_mode, time_range,
@@ -184,6 +207,8 @@ async def search_htmx(
         request,
         "search/results.html",
         {
+            "channel": "academic",
+            "web_results": [],
             "papers": results["papers"],
             "total": results["total"],
             "query": q,

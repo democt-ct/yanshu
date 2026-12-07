@@ -9,3 +9,31 @@ server:
   secret_key: "BMkfJ3p5vClRzNQ2Hmq8j7yfY2LYnC4JQh4wXLbDoSoEs"
   image_proxy: true
   limiter: false
+
+outgoing:
+  # 应答上限 = min(各引擎超时的最大值, max_request_timeout)，必须小于应用侧的等待时间
+  # （search_service.SEARXNG_TIMEOUT_SECONDS = 8s），否则结果在送达前就被应用放弃。
+  # 360search 自带 20s 超时，靠 max_request_timeout 封顶。
+  request_timeout: 5.0
+  max_request_timeout: 5.0
+
+engines:
+  - name: bing
+    disabled: false
+  - name: sogou
+    disabled: false
+  - name: 360search
+    disabled: false
+  # 默认配置是「合并」而非「替换」，下面这些默认开启的引擎不关就会参与检索：前三个在
+  # 本机网络下连不上或被限流，聚合器要等它们全部超时才应答（实测 12s，超过应用侧 8s
+  # 的等待上限，已搜到的结果被整体丢弃）；baidu 恒返回反爬页、无法解析。
+  # 只能 disabled 关闭、不能 remove 移除：同族的 images / videos / news 引擎引用它们的
+  # 网络配置，移除会让服务启动时直接 KeyError 崩溃。
+  - name: duckduckgo
+    disabled: true
+  - name: brave
+    disabled: true
+  - name: startpage
+    disabled: true
+  - name: baidu
+    disabled: true

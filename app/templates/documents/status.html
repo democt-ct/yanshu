@@ -21,7 +21,7 @@
     {% if document.processing_step %}
     <span class="small text-muted">{{ step_labels.get(document.processing_step, document.processing_step) }}</span>
     {% endif %}
-    <span class="badge bg-info text-dark">{{ document.chunk_count }} 分块</span>
+    <span class="ys-pill">{{ document.chunk_count }} 分块</span>
     {% if document.status == 'processing' %}
     <span class="small text-muted">{{ document.processing_progress }}%</span>
     <div class="progress w-100" style="height: 6px;"

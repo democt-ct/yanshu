@@ -60,6 +60,10 @@
             <div class="msg-bubble">
                 {# 注意：内容前不能有换行/缩进，否则首行会被 Markdown 当成缩进代码块 #}
                 <div class="msg-content" data-role="{{ message.role }}">{{ message.content | e }}</div>
+                {% if message.role == 'assistant' and message.meta is mapping and message.meta.get('delivery_card') %}
+                <div class="history-delivery-card-slot"
+                     data-delivery-card='{{ message.meta.get("delivery_card") | tojson | forceescape }}'></div>
+                {% endif %}
             </div>
             {% if message.role == 'assistant' and message.meta and message.meta.get('mode') == 'deep_research' %}
             <details class="chat-research-details">

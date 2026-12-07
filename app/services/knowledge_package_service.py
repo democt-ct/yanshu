@@ -42,7 +42,7 @@ MANIFEST_NAME = "manifest.json"
 MAX_ENTRIES = 500
 MAX_TOTAL_UNCOMPRESSED = 2 * 1024 * 1024 * 1024  # 2GB
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
-ALLOWED_EXTENSIONS = {"pdf", "docx", "txt", "png", "jpg", "jpeg", "html"}
+ALLOWED_EXTENSIONS = {"pdf", "docx", "txt", "csv", "xlsx", "png", "jpg", "jpeg", "html"}
 _FILE_NAME_INVALID_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
@@ -122,6 +122,8 @@ async def export_package(
                     "title": doc.title,
                     "journal": doc.journal,
                     "description": doc.description,
+                    "doc_version": doc.doc_version,
+                    "doc_category": doc.doc_category,
                     "file_name": doc.file_name,
                     "file_type": ext,
                     "research_direction": doc.research_direction,
@@ -231,6 +233,8 @@ async def import_package(
                 title=title,
                 journal=(item.get("journal") or None),
                 description=(item.get("description") or None),
+                doc_version=(item.get("doc_version") or None),
+                doc_category=(item.get("doc_category") or None),
                 file_path=stored_path,
                 file_name=_safe_name(item.get("file_name"), stored_path.name),
                 file_size=len(payload),

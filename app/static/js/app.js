@@ -190,9 +190,11 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     });
 
-    // 表单提交自动显示加载状态
+    // 表单提交自动显示加载状态（跳过 HTMX 异步表单与 multipart 表单，避免无刷新场景永久锁死按钮）
     document.querySelectorAll('form').forEach(function(form) {
-        if (!form.hasAttribute('enctype') || !form.getAttribute('enctype').includes('multipart')) {
+        const isHtmx = form.hasAttribute('hx-get') || form.hasAttribute('hx-post') || form.hasAttribute('hx-put') || form.hasAttribute('hx-delete') || form.hasAttribute('hx-patch');
+        const isMultipart = form.hasAttribute('enctype') && form.getAttribute('enctype').includes('multipart');
+        if (!isHtmx && !isMultipart && !form.hasAttribute('data-no-disable')) {
             form.addEventListener('submit', function() {
                 const submitBtn = form.querySelector('button[type="submit"]');
                 if (submitBtn && !submitBtn.disabled) {

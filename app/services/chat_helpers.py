@@ -336,6 +336,8 @@ async def _finalize_qa_run(
         "history_tokens": fields.get("history_tokens"),
         "prompt_tokens": fields.get("prompt_tokens"),
         "completion_tokens": fields.get("completion_tokens"),
+        # 安全交付与执行体检卡（引用核查 / 沙箱自愈 / 锚点原文映射）
+        "delivery_card": fields.get("delivery_card"),
     }
 
 

@@ -3,10 +3,12 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from app.services.academic_sources import SearchApiError, _fetch_with_retry
 from app.services.search_service import (
+    SEARXNG_TIMEOUT_SECONDS,
     _merge_academic_papers,
     _normalize_cache_query,
     _parse_arxiv_xml,
@@ -16,6 +18,7 @@ from app.services.search_service import (
     search_crossref,
     search_papers,
     search_searxng,
+    search_web_general,
     translate_query_to_english,
 )
 
@@ -213,6 +216,79 @@ async def test_search_searxng_uses_general_category_and_normalizes_snippet():
     assert results[0]["snippet"] == "Official documentation"
     assert results[0]["published_at"] == "2026-07-17"
     assert client.get.await_args.kwargs["params"]["categories"] == "general"
+    assert client.get.await_args.kwargs["timeout"] == SEARXNG_TIMEOUT_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_propagates_transport_errors():
+    """连接/超时异常必须抛给上层：此前被吞成 []，来源被记成「搜过了、0 条」。"""
+    client = MagicMock()
+    client.get = AsyncMock(side_effect=httpx.ConnectTimeout("boom"))
+
+    with (
+        patch("app.services.search_service.get_async_client", return_value=client),
+        pytest.raises(httpx.ConnectTimeout),
+    ):
+        await search_searxng("FastAPI", limit=3)
+
+
+def _searxng_client(payload: dict) -> MagicMock:
+    response = MagicMock()
+    response.json.return_value = payload
+    response.raise_for_status.return_value = None
+    client = MagicMock()
+    client.get = AsyncMock(return_value=response)
+    return client
+
+
+@pytest.mark.asyncio
+async def test_search_web_general_reports_failed_source_without_cooldown():
+    """SearXNG 失败：状态如实带出 failed，且不写来源冷却标记（否则之后 120s 内全部空结果）。"""
+    cache = AsyncMock()
+    cache.get_json.return_value = None
+    client = MagicMock()
+    client.get = AsyncMock(side_effect=httpx.ReadTimeout("slow"))
+    statuses: list[dict] = []
+
+    with (
+        patch("app.services.search_service.get_search_cache", return_value=cache),
+        patch("app.services.search_service.get_async_client", return_value=client),
+    ):
+        results = await search_web_general("dsh", limit=5, source_statuses=statuses)
+
+    assert results == []
+    assert [item["status"] for item in statuses] == ["failed"]
+    assert statuses[0]["id"] == "searxng"
+    # 既不写结果缓存，也不写 search:cooldown:searxng
+    cache.set_json.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_search_web_general_returns_results_and_caches_with_status():
+    cache = AsyncMock()
+    cache.get_json.return_value = None
+    payload = {
+        "results": [
+            {"title": "DSH Guide", "url": "https://example.com/dsh", "content": "Overview"},
+            {"title": "DSH Guide (dup)", "url": "https://example.com/dsh", "content": "Overview"},
+        ]
+    }
+    statuses: list[dict] = []
+
+    with (
+        patch("app.services.search_service.get_search_cache", return_value=cache),
+        patch(
+            "app.services.search_service.get_async_client",
+            return_value=_searxng_client(payload),
+        ),
+    ):
+        results = await search_web_general("dsh", limit=5, source_statuses=statuses)
+
+    assert [item["title"] for item in results] == ["DSH Guide"]
+    assert [item["status"] for item in statuses] == ["searched"]
+    assert statuses[0]["result_count"] == 2
+    cache.set_json.assert_awaited_once()
+    assert cache.set_json.await_args.args[1]["results"] == results
 
 
 @pytest.mark.asyncio
@@ -805,3 +881,138 @@ class TestUnifiedSearchPage:
         assert resp.status_code == 200
         assert "登录态已失效" in resp.text
         assert "/auth/profile" in resp.text
+
+
+def test_compact_and_fuzzy_relevance_matches_amdetr():
+    from app.services.search_service import (
+        _filter_and_score_academic_papers,
+        _query_terms,
+        score_paper_relevance,
+    )
+
+    groups = _query_terms(["amdetr"])
+    paper_hyphen = {
+        "paper_id": "p1",
+        "title": "AM-DETR: Attention-Modulated Detection Transformer",
+        "abstract": "An efficient detector.",
+        "published_date": "2025-05-01",
+    }
+    assert score_paper_relevance(paper_hyphen, groups) >= 20
+
+    paper_fuzzy = {
+        "paper_id": "p2",
+        "title": "MS-DETR: Multi-Scale Object Detection Transformer",
+        "abstract": "Improves DETR convergence.",
+        "published_date": "2025-04-01",
+    }
+    res = _filter_and_score_academic_papers([paper_fuzzy], _query_terms(["msdetr_v2"]), None)
+    assert len(res) == 1
+    assert res[0]["match_reasons"] == ["模糊匹配"]
+
+
+async def test_extract_search_keywords_skips_llm_for_short_english():
+    from app.services.search_service import _KEYWORD_EXTRACT_CACHE, extract_search_keywords
+
+    _KEYWORD_EXTRACT_CACHE.pop("amdetr", None)
+    terms = await extract_search_keywords("amdetr")
+    assert terms == ["amdetr"]
+
+
+def test_expand_compact_academic_query_splits_model_suffix():
+    from app.services.search_service import _expand_compact_academic_query
+
+    assert _expand_compact_academic_query("amdetr") == "am-detr"
+    assert _expand_compact_academic_query("medsam") == "med-sam"
+    assert _expand_compact_academic_query("AM-DETR") is None
+
+
+def test_htmx_web_channel_returns_general_results():
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+
+    from app.database import get_db
+    from app.dependencies import get_current_user
+    from app.main import app
+
+    user = SimpleNamespace(id=uuid4(), username="u", role="student", research_direction="general")
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+    client = TestClient(app)
+    try:
+        with patch(
+            "app.routers.search.search_service.search_web_general",
+            new=AsyncMock(
+                return_value=[
+                    {
+                        "title": "DSH Distributed Architecture Guide",
+                        "url": "https://example.com/dsh",
+                        "snippet": "Overview of DSH architecture layers.",
+                        "source": "searxng",
+                    }
+                ]
+            ),
+        ):
+            resp = client.get("/search/htmx", params={"q": "dsh architecture", "channel": "web"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    assert "DSH Distributed Architecture Guide" in resp.text
+    assert "全网检索找到" in resp.text
+
+
+def _get_web_channel(search_general) -> object:
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+
+    from app.database import get_db
+    from app.dependencies import get_current_user
+    from app.main import app
+
+    user = SimpleNamespace(id=uuid4(), username="u", role="student", research_direction="general")
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+    client = TestClient(app)
+    try:
+        with patch(
+            "app.routers.search.search_service.search_web_general", new=search_general
+        ):
+            return client.get(
+                "/search/htmx", params={"q": "dsh architecture", "channel": "web"}
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_htmx_web_channel_shows_source_failure_instead_of_no_result():
+    """来源故障时页面要说「来源不可用」，不能显示成「未找到」。"""
+    async def _search_failed(*args, source_statuses, **kwargs):
+        source_statuses.append(
+            {
+                "id": "searxng",
+                "label": "Searxng",
+                "status": "failed",
+                "result_count": 0,
+                "elapsed_ms": 8000,
+            }
+        )
+        return []
+
+    resp = _get_web_channel(AsyncMock(side_effect=_search_failed))
+
+    assert resp.status_code == 200
+    assert "搜索来源暂时不可用" in resp.text
+    assert "未找到相关网页资料" not in resp.text
+
+
+def test_htmx_web_channel_plain_empty_result_keeps_no_result_copy():
+    """来源正常但确实没有结果：保留原来的「未找到」文案。"""
+    resp = _get_web_channel(AsyncMock(return_value=[]))
+
+    assert resp.status_code == 200
+    assert "未找到相关网页资料" in resp.text
+    assert "搜索来源暂时不可用" not in resp.text

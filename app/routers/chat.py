@@ -119,7 +119,7 @@ from app.services.user_reply_service import get_user_reply_service
 from app.services.workflow_registry import match_workflow, workflow_catalog
 from app.templating import templates
 
-_ALLOWED_EXTENSIONS = {"pdf", "docx", "txt"}
+_ALLOWED_EXTENSIONS = {"pdf", "docx", "txt", "csv", "xlsx"}
 
 # 检索降级说明：embedding 故障切换关键词检索时，作为回答的前置说明随消息持久化，
 # 用户在实时流与历史记录中都能看到本次结果为何质量可能打折
@@ -194,6 +194,9 @@ async def _build_message_attachments(
 
 
 logger = logging.getLogger(__name__)
+from app.services.agentlens_observability import (  # noqa: E402 —— AgentLens 缝合协议
+    start_trace_from_headers,
+)
 from app.services.chat_agent_stream import (  # noqa: F401,E402 —— 拆分批 3：agent 流簇迁出
     _agent_event_stream,
     _agent_query_with_skill,
@@ -1020,6 +1023,9 @@ async def chat_stream_with_history(
     """
     # request_id 向后兼容：未传时自动生成
     effective_request_id = request_id or str(uuid4())
+    # AgentLens 缝合协议：评测方带 X-AgentLens-Trace-Id 时采用其 trace id，
+    # 否则自动生成（运行循环开 trace 时会取用；失败不影响业务）
+    start_trace_from_headers(request.headers)
 
     # 限流检查：按用户 ID
     await check_stream_rate_limit(request, str(current_user.id))
@@ -2142,6 +2148,8 @@ async def chat_stream(
     数据库会话仅在创建会话、保存用户消息和检索上下文期间使用，流式生成前已关闭。
     """
     effective_request_id = request_id or str(uuid4())
+    # AgentLens 缝合协议：评测方带 X-AgentLens-Trace-Id 时采用其 trace id（失败不影响业务）
+    start_trace_from_headers(request.headers)
 
     # 限流检查：按用户 ID
     await check_stream_rate_limit(request, str(current_user.id))
@@ -2649,7 +2657,7 @@ async def chat_upload_document(
     document = await create_document_record(
         db,
         user_id=current_user.id,
-        title=extracted_title or None,
+        title=extracted_title or _Path(filename or stored_filename).stem,
         journal=(extracted.get("journal") or None),
         description=None,
         file_path=file_path,

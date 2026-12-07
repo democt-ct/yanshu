@@ -75,7 +75,12 @@ document.addEventListener('DOMContentLoaded', function () {
         ];
     const MODE_META = {};
     MODE_PRESET_LIST.forEach(function (p) {
-        MODE_META[p.key] = { label: p.label, icon: p.icon, status: p.status };
+        MODE_META[p.key] = {
+            label: p.label,
+            icon: p.icon,
+            status: p.status,
+            placeholder: p.placeholder || '输入你的问题或任务...',
+        };
     });
     let chatMode = 'chat';
     // 模式选择被记住：localStorage 持久化，刷新/下次进入仍生效
@@ -90,6 +95,9 @@ document.addEventListener('DOMContentLoaded', function () {
         if (modeCapsuleLabel) modeCapsuleLabel.textContent = meta.label;
         if (modeCapsuleIcon) {
             modeCapsuleIcon.className = 'bi ' + meta.icon;
+        }
+        if (queryInput) {
+            queryInput.placeholder = meta.placeholder || '输入你的问题或任务...';
         }
         modeOptions.forEach(function (btn) {
             btn.classList.toggle('active', btn.dataset.mode === chatMode);
@@ -2377,6 +2385,202 @@ document.addEventListener('DOMContentLoaded', function () {
         if (text && text.length <= 80) first.classList.add('answer-lead');
     }
 
+    // AgentLens 执行轨迹（阶段 4.1）：[RUN] 带 agentlens_trace_id 时显示右上角按钮，
+    // 点击从右侧滑出抽屉内嵌 AgentLens 详情页（?embed=1 隐藏平台侧边栏）。
+    // 服务端地址可配：页面里提前设 window.__AGENTLENS_PUBLIC_URL 即可覆盖默认值。
+    var AGENTLENS_PUBLIC_URL = window.__AGENTLENS_PUBLIC_URL || 'http://127.0.0.1:8800';
+    var lastAgentlensTraceId = null;
+
+    function showAgentlensTrace(traceId) {
+        if (!traceId) return;
+        lastAgentlensTraceId = String(traceId);
+        var btn = document.getElementById('agentlens-trace-btn');
+        if (btn) btn.hidden = false;
+    }
+
+    function resetAgentlensTrace() {
+        lastAgentlensTraceId = null;
+        closeAgentlensDrawer();
+    }
+
+    function openAgentlensDrawer() {
+        var drawer = document.getElementById('agentlens-drawer');
+        var frame = document.getElementById('agentlens-trace-frame');
+        if (!drawer || !frame) return;
+        if (lastAgentlensTraceId) {
+            frame.src = AGENTLENS_PUBLIC_URL + '/traces/'
+                + encodeURIComponent(lastAgentlensTraceId) + '?embed=1';
+        } else {
+            // 无本轮轨迹（如刷新或浏览历史会话）时直接打开 yanshu 的历史轨迹列表
+            frame.src = AGENTLENS_PUBLIC_URL + '/traces?project=yanshu&embed=1';
+        }
+        drawer.hidden = false;
+    }
+
+    function closeAgentlensDrawer() {
+        var drawer = document.getElementById('agentlens-drawer');
+        if (!drawer) return;
+        drawer.hidden = true;
+        var frame = document.getElementById('agentlens-trace-frame');
+        if (frame) frame.src = 'about:blank';
+    }
+
+    (function bindAgentlensDrawer() {
+        var btn = document.getElementById('agentlens-trace-btn');
+        if (btn) btn.addEventListener('click', openAgentlensDrawer);
+        var closeBtn = document.getElementById('agentlens-drawer-close');
+        if (closeBtn) closeBtn.addEventListener('click', closeAgentlensDrawer);
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') closeAgentlensDrawer();
+        });
+    })();
+
+    // 安全交付与执行体检卡（2026-12-04）：在回答下方渲染确定性核查/自愈徽章，
+    // 点击 [doc#p#c] 锚点直接在右侧阅读栏定位原文片段（AI-Native 可核验交互）。
+    function renderDeliveryAuditCard(card, hostEl) {
+        if (!card || !hostEl) return;
+        var hasCit = !!card.citation;
+        var hasSb = !!card.sandbox;
+        var anchors = card.anchors && typeof card.anchors === 'object' ? card.anchors : {};
+        var anchorKeys = Object.keys(anchors);
+        if (!hasCit && !hasSb && !anchorKeys.length) return;
+
+        var box = document.createElement('div');
+        box.className = 'delivery-audit-card';
+
+        var badgesRow = document.createElement('div');
+        badgesRow.className = 'delivery-audit-badges';
+
+        function addChip(text, tone, onClick, title) {
+            var el = document.createElement(onClick ? 'button' : 'span');
+            if (onClick) {
+                el.type = 'button';
+                el.addEventListener('click', onClick);
+            }
+            el.className = 'audit-chip audit-chip-' + (tone || 'neutral') + (onClick ? ' audit-chip-clickable' : '');
+            el.textContent = text;
+            if (title) el.title = title;
+            badgesRow.appendChild(el);
+        }
+
+        if (hasCit) {
+            var cit = card.citation;
+            var openCitDetail = function () {
+                var lines = [
+                    '核查结论：' + (cit.should_abstain ? '触发无证据拒答保护' : (cit.passed ? '通过' : '存在核查告警')),
+                    '引用锚点数：' + ((cit.cited_anchors || []).length),
+                ];
+                if (cit.ungrounded_anchors && cit.ungrounded_anchors.length) {
+                    lines.push('未溯源锚点：' + cit.ungrounded_anchors.join(', '));
+                }
+                if (cit.version_conflicts && cit.version_conflicts.length) {
+                    lines.push('跨版本冲突：' + cit.version_conflicts.map(function (c) {
+                        return '《' + c.doc_title + '》(' + (c.versions || []).join(' / ') + ')';
+                    }).join('；'));
+                }
+                if (cit.warnings && cit.warnings.length) {
+                    lines.push('\n告警明细：\n- ' + cit.warnings.join('\n- '));
+                }
+                openReading({ title: '引用与合规核查详情', text: lines.join('\n') });
+            };
+            if (cit.should_abstain) {
+                addChip('⛔ 触发无证据拒答保护', 'warn', openCitDetail, '点击查看核查详情');
+            } else if (cit.passed) {
+                var cnt = (cit.cited_anchors || []).length;
+                addChip(cnt > 0 ? ('✓ 引用核查通过（' + cnt + ' 处锚点）') : '✓ 引用核查通过', 'ok', openCitDetail, '点击查看核查详情');
+            } else {
+                addChip('⚠ 引用核查告警', 'warn', openCitDetail, '点击查看核查告警详情');
+            }
+            if (cit.version_conflicts && cit.version_conflicts.length) {
+                addChip('⚠ 检测到跨版本冲突（' + cit.version_conflicts.length + '）', 'danger', openCitDetail, '点击查看冲突版本');
+            }
+        }
+
+        if (hasSb) {
+            var sb = card.sandbox;
+            var openSbDetail = function () {
+                var lines = [
+                    '总执行次数：' + (sb.attempts || 0),
+                    '最终结果：' + (sb.circuit_broken ? '触发硬性熔断' : (sb.passed ? (sb.recovered ? '自愈通过' : '一次通过 (Pass@1)') : '执行失败')),
+                    '修复步数：' + (sb.repair_steps || 0),
+                ];
+                if (sb.breaker_reason) lines.push('熔断原因：' + sb.breaker_reason);
+                if (sb.error_categories && sb.error_categories.length) {
+                    lines.push('错因分类：' + sb.error_categories.join('、'));
+                }
+                if (sb.history && sb.history.length) {
+                    lines.push('\n逐轮执行与诊断记录：');
+                    sb.history.forEach(function (h) {
+                        lines.push('--- 第 ' + h.attempt + ' 次（' + (h.status || '-') + '）---');
+                        if (h.error_category) lines.push('错因分类：' + h.error_category);
+                        if (h.stderr_summary) lines.push('精简报错：' + h.stderr_summary);
+                        if (h.repair_hint) lines.push('修复建议：' + h.repair_hint);
+                        if (h.stdout_preview) lines.push('输出预览：' + h.stdout_preview);
+                    });
+                } else {
+                    lines.push('\n（该条为升级前保存的历史记录，完整每步输入输出可点击右下角「🔍 执行轨迹」查看）');
+                }
+                openReading({ title: '沙箱执行与自愈诊断详情', text: lines.join('\n') });
+            };
+            if (sb.circuit_broken) {
+                addChip('⛔ 沙箱触发硬熔断（' + (sb.breaker_reason || 'circuit_broken') + '）', 'danger', openSbDetail, '点击查看熔断与错因诊断');
+            } else if (sb.recovered) {
+                addChip('⚡ 沙箱自愈通过（修复 ' + (sb.repair_steps || 1) + ' 次）', 'ok', openSbDetail, '点击查看逐轮报错与自愈过程');
+            } else if (sb.passed) {
+                addChip('✓ 沙箱一次通过（Pass@1）', 'ok', openSbDetail, '点击查看沙箱执行详情');
+            } else {
+                addChip('⚠ 沙箱执行未通过（尝试 ' + (sb.attempts || 1) + ' 次）', 'warn', openSbDetail, '点击查看沙箱报错详情');
+            }
+        }
+
+        if (badgesRow.childNodes.length) {
+            box.appendChild(badgesRow);
+        }
+
+        if (anchorKeys.length) {
+            var anchorRow = document.createElement('div');
+            anchorRow.className = 'delivery-audit-anchors';
+            var label = document.createElement('span');
+            label.className = 'audit-anchor-label';
+            label.textContent = '溯源锚点：';
+            anchorRow.appendChild(label);
+            anchorKeys.slice(0, 6).forEach(function (key) {
+                var info = anchors[key] || {};
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'audit-anchor-btn';
+                btn.textContent = '[' + key + ']';
+                btn.title = (info.doc_title || '查看原文片段')
+                    + (info.page_num ? (' · 第' + info.page_num + '页') : '')
+                    + (info.version ? (' · ' + info.version) : '');
+                btn.addEventListener('click', function () {
+                    var titleParts = [info.doc_title || key];
+                    if (info.version) titleParts.push(info.version);
+                    if (info.page_num) titleParts.push('第' + info.page_num + '页');
+                    openReading({
+                        title: titleParts.join(' · '),
+                        text: info.content || '暂无片段正文',
+                        document_id: info.document_id || undefined,
+                    });
+                });
+                anchorRow.appendChild(btn);
+            });
+            box.appendChild(anchorRow);
+        }
+
+        hostEl.appendChild(box);
+    }
+
+    // 刷新页面回显历史消息里的体检卡与溯源锚点（2026-12-04）
+    (function hydrateHistoryDeliveryCards() {
+        document.querySelectorAll('.history-delivery-card-slot[data-delivery-card]').forEach(function (slot) {
+            try {
+                var card = JSON.parse(slot.getAttribute('data-delivery-card') || '');
+                if (card) renderDeliveryAuditCard(card, slot);
+            } catch (_) { /* 忽略畸形历史数据 */ }
+        });
+    })();
+
     // 上下文用量徽章（2026-11-16）：[RUN] 里带 context_note 时展示；
     // 问答=历史估算（含是否已压缩），Agent=本轮累计 token/轮数。
     // 2026-11-22 抽成函数：[RUN] 帧一到就更新（此前等 [DONE]，停止/异常轮徽章会缺）
@@ -3776,6 +3980,9 @@ document.addEventListener('DOMContentLoaded', function () {
         var query = queryInput.value.trim();
         if (!query) return;
 
+        // 新一轮提问重置上一轮的轨迹按钮，避免切到快速问答后仍残留旧轨迹入口
+        resetAgentlensTrace();
+
         // 立即标记检索阶段为活跃，并切换按钮为"停止"状态
         window.preSSEActive = true;
         sendBtn.disabled = false;
@@ -4046,10 +4253,16 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (agentTimeline) {
                         // 时间线收尾：各文字块完整渲染 + 引用角标（不再折叠成轨迹）
                         tlFinalize(pendingCitations);
+                        if (pendingRun && pendingRun.delivery_card && agentTimeline.root) {
+                            renderDeliveryAuditCard(pendingRun.delivery_card, agentTimeline.root);
+                        }
                     } else if (assistant && !(clarifyRendered && !answerText)) {
                         // 流结束后再完整渲染一次，确保最终格式正确；
                         // 澄清气泡场景（answerText 为空）保留气泡，仅补运行指标
                         assistant.content.innerHTML = renderMarkdown(answerText + '\n\n');
+                        if (pendingRun && pendingRun.delivery_card) {
+                            renderDeliveryAuditCard(pendingRun.delivery_card, assistant.content);
+                        }
                         linkifyCitationMarks(assistant.content, pendingCitations);
                         wrapTables(assistant.content);
                         highlightCode(assistant.msgDiv);
@@ -4143,6 +4356,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                     // 指标一到就刷徽章（2026-11-22）：此前等 [DONE]，停止/异常轮徽章缺失
                     updateCtxBadge(pendingRun);
+                    // AgentLens 执行轨迹 id（阶段 4.1）：到达即显示右上角按钮；
+                    // 快速问答/工作流路径无此字段，按钮保持隐藏
+                    if (pendingRun && pendingRun.agentlens_trace_id) {
+                        showAgentlensTrace(pendingRun.agentlens_trace_id);
+                    }
                     return;
                 }
                 if (event.data.startsWith('[STEPS]')) {

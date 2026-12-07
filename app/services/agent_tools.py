@@ -13,7 +13,6 @@ import base64
 import contextlib
 import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -29,6 +28,26 @@ from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.models.note import Note
 from app.services import kg_service
+from app.services.agent_tool_artifacts import (  # noqa: F401 —— 兼容重导出
+    RUN_ID_RE,
+    SAFE_ARTIFACT_NAME,
+    _parse_pptx_layout,
+    extract_artifact_structure,
+    is_safe_artifact_filename,
+)
+from app.services.agent_tool_helpers import (  # noqa: F401 —— 兼容重导出
+    MAX_ABSTRACT_CHARS,
+    MAX_QUERIES_PER_CALL,
+    MAX_TEXT_CHARS,
+    _clip,
+    item_identity,
+    merge_query_terms,
+    paper_identity,
+    round_robin_merge,
+    summarize_item,
+    summarize_paper,
+)
+from app.services.agent_tool_schemas import build_tool_registry
 from app.services.document_service import list_documents
 from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
 from app.services.rag_service import retrieve_context, retrieve_full_document
@@ -36,34 +55,11 @@ from app.services.search_service import search_academic
 
 logger = logging.getLogger(__name__)
 
-# 单条文本字段的输出截断，避免把整段 chunk 塞进模型上下文。
-MAX_TEXT_CHARS = 800
-MAX_ABSTRACT_CHARS = 300
 DEFAULT_TOOL_TIMEOUT = 45.0
 
 # run_code：沙箱外层超时略高于沙箱内超时上限（30s），留传输余量
 RUN_CODE_TOOL_TIMEOUT = 60.0
 MAX_CODE_CHARS = 60000
-# 产物文件名安全规则：允许 Unicode 字母数字（模型给中文产物起名是常态），
-# 拒绝路径分隔符/Windows 非法字符/控制字符。2026-11-19 前只认 ASCII，
-# 中文名产物（如"目标检测技术综述.pptx"）在登记入口被静默丢弃，
-# 消息里永远不出现下载卡——用户实测 PPT 任务暴露。
-SAFE_ARTIFACT_NAME = re.compile(r"^[\w.\-()（）\[\]【】 ]{1,150}$", re.UNICODE)
-# run_id（登记 URL 中的目录段）：系统生成的 12 位 hex，不放宽
-RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
-
-
-def is_safe_artifact_filename(name: str) -> bool:
-    """产物文件名安全判定（登记/下载共用）：允许中文等 Unicode 文件名。
-
-    首字符必须是字母数字（挡住纯标点/空格开头），".." 路径穿越显式拒绝。
-    """
-    return (
-        bool(name)
-        and bool(SAFE_ARTIFACT_NAME.match(name))
-        and name[0].isalnum()
-        and ".." not in name
-    )
 
 # save_note 正文的长度上限：模型可能把整篇文献全文塞进一条笔记。
 MAX_NOTE_CHARS = 20000
@@ -76,6 +72,7 @@ _DOC_CACHE_TTL_S = 600.0
 _DOC_CACHE_MAX = 32
 
 _sandbox_cooldown_until = 0.0
+_background_guard_tasks: dict[str, asyncio.Task[None]] = {}
 _doc_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
 # ---------------------------------------------------------------------------
@@ -86,10 +83,14 @@ _doc_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 AGENT_SYSTEM_PROMPT = (
     "你是实验室知识管理系统的文献研究助手。可调用工具检索本地知识库、"
     "联网搜索学术论文、精读库内文献全文、做计算和保存笔记。\n"
-    "工作原则：先检索再回答；证据不足就说明不足，不要编造；引用来源；"
-    "涉及具体文献细节（方法/实验/数据）时优先精读原文而不是只看摘要。\n"
-    "任务有总时长与 Token 预算：预算见底会被要求直接作答，请高效推进、"
-    "不要重复调用相同工具；用户随时可以手动停止任务。"
+    "工作原则：\n"
+    "1. 克制与收手：纯概念/常识问答或用户明说不用搜索时直接作答（0 工具）；"
+    "单次 search_knowledge 返回的片段已包含明确结论或数值时，立即结合证据作答并停止检索，"
+    "不要为了反复核实继续调用 list_documents、read_document 或重复检索。\n"
+    "2. 数据源边界：用户明确限定「本地知识库」时只查本地库，查不到就如实说明未收录、"
+    "严禁编造指标或擅自调用 search_web_papers 联网兜底；仅在用户明确要求记笔记时才调用 save_note。\n"
+    "3. 引用与预算：所有事实结论须绑定检索来源引用；仅当检索片段确实截断缺关键信息时再精读原文；"
+    "任务有总时长与 Token 预算，请高效推进、避免重复调用相同工具。"
 )
 
 # 聊天场景在通用提示词上追加面向会话用户的表达要求
@@ -208,7 +209,6 @@ CORE_AGENT_TOOLS = (
     "load_skill",
     "read_skill_file",
     "load_tools",
-    "spawn_subagent",
     "list_artifacts",
     "job_status",
 )
@@ -225,6 +225,7 @@ TOOL_CATALOG = {
     "manage_custom_tool": "管理自定义工具（接入/启停/删除，仅管理员）",
     "save_to_library": "把检索到的论文存入知识库",
     "move_documents": "把文献归到知识库",
+    "spawn_subagent": "派出只读子智能体并行取证（重型，默认收起）",
 }
 
 def tool_catalog_text() -> str:
@@ -238,6 +239,60 @@ def tool_catalog_text() -> str:
         for name, desc in TOOL_CATALOG.items()
         if name in CHAT_AGENT_TOOLS
     )
+
+# 场景工具分组（2026-12-03）：把科研能力收口为可插拔工具组，
+# 企业核查与分析模式按需挂载知识核查 + 隔离沙箱计算工具，不混入论文检索与引用导出。
+ACADEMIC_RESEARCH_TOOLS: tuple[str, ...] = (
+    "search_web_papers",
+    "export_citation",
+    "save_to_library",
+)
+
+ENTERPRISE_CORE_TOOLS: tuple[str, ...] = (
+    "search_knowledge",
+    "read_document",
+    "list_documents",
+    "run_code",
+    "analyze_image",
+    "ask_user",
+    "read_artifact",
+    "list_artifacts",
+    "load_tools",
+)
+
+ENTERPRISE_AGENT_TOOLS: tuple[str, ...] = (
+    "search_knowledge",
+    "read_document",
+    "list_documents",
+    "run_code",
+    "run_shell",
+    "analyze_image",
+    "read_artifact",
+    "list_artifacts",
+    "render_preview",
+    "save_note",
+    "ask_user",
+    "job_status",
+    "load_tools",
+)
+
+ENTERPRISE_AGENT_SYSTEM_PROMPT = (
+    "你是企业研发文档核查与数据分析助手，遵循「证据先行、算归代码、判归模型、改有上限」四条铁律：\n"
+    "1. 【强制引用锚定】引用技术规范、设备手册、合规条款或文档数据时，每条关键结论必须显式绑定引用锚点，"
+    "必须使用检索结果给出的 `[doc_id#p页码#c分块]`（若原文无页码则使用 `[doc_id#c分块]`），不要使用无法映射原文的 `[1]` 编号，"
+    "并在回答中注明文档版本号（如有）。发现跨版本或跨条款冲突时，必须并列指出冲突双方来源与版本，禁止私自拍板。\n"
+    "2. 【无证据拒答】当知识库未命中相关依据、检索相关度过低或原文未覆盖该条款/型号/参数时，"
+    "必须明确拒答并说明“当前文档未覆盖该依据”以及缺失的信息，严禁凭常识猜测或编造条款数值。\n"
+    "3. 【算归代码与受控自愈】涉及数值核算、表格清洗、频次统计、公式计算或指标对比时，"
+    "一律调用 `run_code` 在隔离沙箱中用 Python 计算，禁止大模型口算。"
+    "上传的 CSV/XLSX 先从 list_documents 取得 document_id 并传给 run_code，"
+    "再用 pandas.read_csv('input.csv') 或 pandas.read_excel('input.xlsx') 读取原始数据，不要根据预览手抄表格。"
+    "若代码执行报错，根据返回的错因分类、精简 stderr 与数据表头定向修复；"
+    "若触发最大重试上限或同错熔断，立刻停止并向用户如实汇报已执行步骤、报错根因与建议人工介入点，严禁伪造计算结果。\n"
+    "4. 【高危/歧义人工确认】遇到高危操作建议、缺失文档版本号导致适用范围不明、或关键参数存在多种解释时，"
+    "先调用 `ask_user` 请用户确认后再继续。\n"
+    "5. 每次调用工具前先用一句话（≤40 字）告知当前动作；输出 Markdown 表格时保证表头与数据列数一致。"
+)
 
 # 聊天 Agent 工具白名单（决策 2：run_code 默认开；沙箱不可用时该工具返回
 # 失败原因，循环继续，不影响其他工具）
@@ -404,146 +459,9 @@ async def _emit_output(ctx: ToolContext, stream: str, text: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _clip(text: Any, limit: int) -> str:
-    value = str(text or "").strip()
-    return value if len(value) <= limit else value[:limit] + "…"
-
-
-def summarize_item(item: Any) -> dict[str, Any]:
-    """把 DocumentChunk / WikiPage 序列化为紧凑 dict。"""
-    module = type(item).__module__
-    name = type(item).__name__
-    if name == "DocumentChunk" or "document_chunk" in module:
-        meta = getattr(item, "chunk_metadata", None) or {}
-        payload = {
-            "type": "chunk",
-            "document_id": str(getattr(item, "document_id", "") or ""),
-            "doc_title": _clip(meta.get("doc_title"), 200) or "(untitled)",
-            "chunk_index": getattr(item, "chunk_index", None),
-            "content": _clip(getattr(item, "content", ""), MAX_TEXT_CHARS),
-        }
-        # 向量通道附带的相关性（retrieve_chunks 挂在对象上，关键词通道没有）：
-        # 引用构造按它过滤弱相关命中，模型也能据此判断"这条到底值不值得信"
-        similarity = getattr(item, "similarity", None)
-        if similarity is not None:
-            with contextlib.suppress(TypeError, ValueError):
-                payload["score"] = round(float(similarity), 3)
-        return payload
-    if name == "WikiPage" or "wiki_page" in module:
-        return {
-            "type": "wiki",
-            "title": getattr(item, "title", ""),
-            "slug": getattr(item, "slug", ""),
-            "content": _clip(getattr(item, "content", ""), MAX_TEXT_CHARS),
-        }
-    return {"type": "unknown", "summary": _clip(item, MAX_TEXT_CHARS)}
-
-
-def summarize_paper(paper: dict[str, Any]) -> dict[str, Any]:
-    """把学术搜索结果精简为标题/年份/来源/摘要/链接（带分区与影响因子）。"""
-    return {
-        "title": _clip(paper.get("title"), 200),
-        "year": paper.get("year"),
-        "venue": paper.get("venue") or paper.get("source"),
-        "cas_zone": paper.get("cas_zone"),
-        "jcr_quartile": paper.get("jcr_quartile"),
-        "impact_factor": paper.get("impact_factor"),
-        "abstract": _clip(paper.get("abstract"), MAX_ABSTRACT_CHARS),
-        "url": paper.get("url"),
-    }
-
-
 # ---------------------------------------------------------------------------
-# 工具实现
+# 工具实现（纯辅助与去重函数已拆至 agent_tool_helpers.py）
 # ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# 多 query 检索（P0-2）
-# ---------------------------------------------------------------------------
-# 一次工具调用可以带多条检索词：「换 7 个说法搜 7 次」是循环的主因，而成熟 Agent 框架的
-# web_search 就是 queries 数组（去重 → 并发 → 轮询合并 → 按上限截断）。三个
-# 检索工具按同样的形状改造：同一批词只执行一次、结果合并去重、条数按工具的
-# limit 截断，模型不需要靠多轮试错来"凑"结果。
-MAX_QUERIES_PER_CALL: dict[str, int] = {
-    "search_knowledge": 5,
-    "search_web_papers": 3,
-    "search_web": 5,
-}
-
-
-def merge_query_terms(
-    query: Any, queries: Any, *, cap: int, min_chars: int = 1
-) -> list[str]:
-    """把 `query` / `queries` 合成去重后的检索词（保序、单条≤500 字）。
-
-    完全相同的词（忽略大小写与首尾空白）只保留第一次出现；短于 min_chars 的
-    词丢弃（网页搜索要求 ≥2 字，本地/学术检索保留 1 字以兼容既有行为）。
-    上限由工具自己声明。
-    """
-    raw: list[str] = []
-    if isinstance(queries, (list, tuple)):
-        raw.extend(str(item) for item in queries)
-    if query:
-        raw.append(str(query))
-    merged: list[str] = []
-    seen: set[str] = set()
-    for item in raw:
-        text = item.strip()[:500]
-        key = text.casefold()
-        if not text or len(text) < min_chars or key in seen:
-            continue
-        seen.add(key)
-        merged.append(text)
-    return merged[:cap]
-
-
-def round_robin_merge(
-    groups: list[list[Any]], *, limit: int, key_fn: Callable[[Any], str]
-) -> list[Any]:
-    """按轮询合并多组结果（各来源第一条优先，再第二轮），按 key 去重。
-
-    轮询而非拼接：多关键词检索时每个词都该有机会进前几条，否则第一个词就把
-    名额占满，等于没搜其他词。
-    """
-    merged: list[Any] = []
-    seen: set[str] = set()
-    index = 0
-    while len(merged) < limit and any(index < len(group) for group in groups):
-        for group in groups:
-            if index >= len(group):
-                continue
-            item = group[index]
-            key = key_fn(item)
-            if key and key in seen:
-                continue
-            if key:
-                seen.add(key)
-            merged.append(item)
-            if len(merged) >= limit:
-                break
-        index += 1
-    return merged
-
-
-def item_identity(item: Any) -> str:
-    """本地检索结果的去重键：chunk 用「文献 id + 块号」，wiki 用 slug。"""
-    module = type(item).__module__
-    name = type(item).__name__
-    if name == "DocumentChunk" or "document_chunk" in module:
-        return f"chunk:{getattr(item, 'document_id', '')}:{getattr(item, 'chunk_index', '')}"
-    if name == "WikiPage" or "wiki_page" in module:
-        return f"wiki:{getattr(item, 'slug', '') or getattr(item, 'title', '')}"
-    return f"other:{str(item)[:80]}"
-
-
-def paper_identity(paper: dict[str, Any]) -> str:
-    """学术结果的去重键：DOI / URL / 标题三选一（小写）。"""
-    for key in ("doi", "url", "title"):
-        value = str(paper.get(key) or "").strip().lower()
-        if value:
-            return f"{key}:{value}"
-    return ""
 
 
 async def _search_knowledge(
@@ -601,12 +519,24 @@ async def _search_knowledge(
             seen.add(key)
             merged.append(item)
 
-    return {
+    matches = [summarize_item(item) for item in merged[:top_k]]
+    from app.services.citation_guard_service import assess_retrieval_evidence
+
+    evidence = assess_retrieval_evidence(matches)
+    payload: dict[str, Any] = {
         "query": terms[0],
         "queries": terms,
-        "matches": [summarize_item(item) for item in merged[:top_k]],
+        "matches": matches,
         "web_paper_count": web_paper_count,
+        "evidence_sufficient": evidence.sufficient,
+        "top_score": evidence.top_score,
     }
+    if not evidence.sufficient:
+        payload["abstention_recommended"] = True
+        payload["abstention_reason"] = evidence.reason
+    if evidence.version_conflicts:
+        payload["version_conflicts"] = evidence.version_conflicts
+    return payload
 
 
 
@@ -1083,133 +1013,7 @@ async def _ask_user(
     }
 
 
-def _parse_pptx_layout(zf: Any, slide_names: list[str], max_pages: int) -> list[dict[str, Any]]:
-    """解析每页形状布局（批次D，2026-11-20）：近似版式预览的数据源。
-
-    零依赖：ElementTree 读 slide XML，位置从 xfrm（EMU）归一化为页面百分比。
-    分类：text（有文字的形状）/ image（图片）/ table / chart（graphicFrame）/
-    shape（无文字色块，提取填充色）。供前端 CSS 重排"页面长相"。
-    """
-    import xml.etree.ElementTree as ET
-
-    ns_a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
-    ns_p = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
-
-    # 幻灯片画布尺寸（EMU）：presentation.xml sldSz
-    cx, cy = 12192000.0, 6858000.0  # 默认 16:9
-    try:
-        pres = ET.fromstring(zf.read("ppt/presentation.xml"))
-        sld_sz = pres.find(f"{ns_p}sldSz")
-        if sld_sz is not None:
-            cx = float(sld_sz.get("cx") or cx)
-            cy = float(sld_sz.get("cy") or cy)
-    except Exception:  # noqa: BLE001 —— 尺寸读不到用默认
-        pass
-
-    def _pct(v: float, total: float) -> float:
-        return round(v / total * 100.0, 1) if total else 0.0
-
-    def _first_color(el: Any) -> str:
-        for node in el.iter():
-            if node.tag.endswith("}srgbClr"):
-                val = node.get("val") or ""
-                if val:
-                    return f"#{val}"
-        return ""
-
-    layouts: list[dict[str, Any]] = []
-    for name in slide_names[:max_pages]:
-        blocks: list[dict[str, Any]] = []
-        try:
-            root = ET.fromstring(zf.read(name))
-        except Exception:  # noqa: BLE001 —— 坏页跳过
-            layouts.append({"page": len(layouts) + 1, "blocks": []})
-            continue
-        sp_tree = root.find(f"{ns_p}cSld/{ns_p}spTree")
-        if sp_tree is None:
-            layouts.append({"page": len(layouts) + 1, "blocks": []})
-            continue
-        for shape in list(sp_tree):
-            tag = shape.tag.rsplit("}", 1)[-1]
-            kind = None
-            if tag == "sp":
-                texts = [t.text.strip() for t in shape.iter(f"{ns_a}t") if t.text and t.text.strip()]
-                kind = "text" if texts else "shape"
-            elif tag == "pic":
-                kind = "image"
-            elif tag == "graphicFrame":
-                gd = shape.find(f".//{ns_a}graphicData")
-                uri = gd.get("uri") if gd is not None else ""
-                kind = "chart" if "chart" in uri else "table"
-            else:
-                continue  # 组合形状/连接线等不入近似版式
-            # graphicFrame 的 xfrm 在 p 命名空间；sp/pic 在 a 命名空间
-            xfrm = shape.find(f".//{ns_p}xfrm") if tag == "graphicFrame" else shape.find(f".//{ns_a}xfrm")
-            off = xfrm.find(f"{ns_a}off") if xfrm is not None else None
-            ext = xfrm.find(f"{ns_a}ext") if xfrm is not None else None
-            if off is None or ext is None:
-                continue
-            x = _pct(float(off.get("x") or 0), cx)
-            y = _pct(float(off.get("y") or 0), cy)
-            w = _pct(float(ext.get("cx") or 0), cx)
-            h = _pct(float(ext.get("cy") or 0), cy)
-            if w <= 0 or h <= 0 or w > 105 or h > 105:
-                continue  # 离屏/无效形状不画
-            block: dict[str, Any] = {"t": kind, "x": x, "y": y, "w": w, "h": h}
-            if kind == "text":
-                texts = [t.text.strip() for t in shape.iter(f"{ns_a}t") if t.text and t.text.strip()]
-                block["text"] = " ".join(texts)[:60]
-            if kind in ("text", "shape"):
-                # 填充色对标题条/色块都有意义（前端重排用它着色）
-                color = _first_color(shape.find(f"{ns_p}spPr") or shape)
-                if color:
-                    block["color"] = color
-            blocks.append(block)
-        layouts.append({"page": len(layouts) + 1, "blocks": blocks})
-    return layouts
-
-
-def extract_artifact_structure(path: Path, max_pages: int = 20) -> dict[str, Any]:
-    """产物结构解析（预览面板/read_artifact 共用；零新依赖：pptx 即 zip+xml）。
-
-    批次D（2026-11-20）：新增 layout（每页形状的百分比布局），供前端重排
-    近似版式——比纯文字列表更接近页面真实长相。
-    """
-    suffix = path.suffix.lower()
-    if suffix == ".pptx":
-        import re as _re2
-        import zipfile
-
-        pages: list[dict[str, Any]] = []
-        total = 0
-        layout: list[dict[str, Any]] = []
-        with zipfile.ZipFile(path) as zf:
-            slide_names = [
-                n for n in zf.namelist() if _re2.fullmatch(r"ppt/slides/slide\d+\.xml", n)
-            ]
-            total = len(slide_names)
-            slide_names.sort(key=lambda n: int(_re2.search(r"(\d+)", n).group(1)))
-            layout = _parse_pptx_layout(zf, slide_names, max_pages)
-            for name in slide_names[:max_pages]:
-                xml = zf.read(name).decode("utf-8", "ignore")
-                texts = [t.strip() for t in _re2.findall(r"<a:t>([^<]*)</a:t>", xml) if t.strip()]
-                pages.append(
-                    {
-                        "page": len(pages) + 1,
-                        "title": texts[0] if texts else "(空页)",
-                        "texts": texts[1:8],
-                    }
-                )
-        return {
-            "filename": path.name,
-            "type": "pptx",
-            "total_pages": total,
-            "pages": pages,
-            "layout": layout,
-        }
-    # 文本类产物：前 4000 字符预览
-    text = path.read_text(encoding="utf-8", errors="ignore")[:4000]
-    return {"filename": path.name, "type": suffix.lstrip("."), "preview": text}
+# 产物版式解析与文本结构提取已拆至 agent_tool_artifacts.py（本模块顶部重导出）
 
 
 async def _read_artifact(ctx: ToolContext, url: str) -> dict[str, Any]:
@@ -1458,6 +1262,39 @@ async def _sandbox_get(path: str, timeout_s: float = 15.0) -> dict[str, Any]:
     return resp.json()
 
 
+async def _release_background_guard_when_done(
+    job_id: str,
+    guard: Any,
+    timeout_s: int,
+) -> None:
+    """后台任务持有沙箱租约至结束；应用崩溃时由 Redis 短租约兜底释放。"""
+    deadline = time.monotonic() + timeout_s + 30
+    try:
+        while time.monotonic() < deadline:
+            try:
+                data = await _sandbox_get(f"/jobs/{job_id}")
+                if str(data.get("status") or "running") == "done":
+                    return
+            except Exception as exc:  # noqa: BLE001 —— 状态轮询失败继续等待兜底截止
+                logger.debug("background guard poll failed job=%s err=%s", job_id, exc)
+            await asyncio.sleep(0.5)
+    finally:
+        with contextlib.suppress(Exception):
+            await guard.__aexit__(None, None, None)
+        current = asyncio.current_task()
+        if _background_guard_tasks.get(job_id) is current:
+            _background_guard_tasks.pop(job_id, None)
+
+
+def _track_background_guard(job_id: str, guard: Any, timeout_s: int) -> None:
+    previous = _background_guard_tasks.pop(job_id, None)
+    if previous is not None:
+        previous.cancel()
+    _background_guard_tasks[job_id] = asyncio.create_task(
+        _release_background_guard_when_done(job_id, guard, timeout_s)
+    )
+
+
 async def _job_status(
     ctx: ToolContext, job_id: str, wait_s: int = 0
 ) -> dict[str, Any]:
@@ -1550,8 +1387,48 @@ def _sandbox_workspace(ctx: ToolContext) -> str | None:
     return f"{ctx.user_id}/{ctx.conversation_id}"
 
 
-async def _run_code(ctx: ToolContext, code: str, timeout_s: int = 20) -> dict[str, Any]:
-    """在隔离沙箱中执行 Python 代码（断网、限额、即弃；输出边跑边回传）。"""
+async def _table_input_file(
+    ctx: ToolContext,
+    document_id: str | None,
+) -> dict[str, str] | None:
+    """把本人有权读取的表格编码为沙箱输入；身份只取 ToolContext。"""
+    if document_id is None:
+        return None
+    try:
+        doc_uuid = UUID(str(document_id))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("document_id 必须是有效 UUID") from exc
+    from app.services.document_service import get_document_by_id
+
+    document = await get_document_by_id(
+        ctx.db,
+        doc_uuid,
+        user_id=ctx.user_id,
+        role=ctx.user_role,
+    )
+    if document is None:
+        raise ValueError("表格不存在或无权访问")
+    if document.file_type not in {"csv", "xlsx"}:
+        raise ValueError("沙箱文件输入目前仅支持 CSV / XLSX")
+    path = Path(document.file_path)
+    if not path.is_file():
+        raise ValueError("表格原文件不存在，请重新上传")
+    payload = await asyncio.to_thread(path.read_bytes)
+    if not payload or len(payload) > get_settings().max_upload_size_bytes:
+        raise ValueError("表格为空或超过上传大小限制")
+    return {
+        "filename": f"input.{document.file_type}",
+        "content_b64": base64.b64encode(payload).decode("ascii"),
+    }
+
+
+async def _run_code(
+    ctx: ToolContext,
+    code: str,
+    timeout_s: int = 20,
+    document_id: str | None = None,
+) -> dict[str, Any]:
+    """在隔离沙箱执行 Python；可选把本人表格映射为 input.csv / input.xlsx。"""
     global _sandbox_cooldown_until
     settings = get_settings()
     if not settings.sandbox_token:
@@ -1559,25 +1436,39 @@ async def _run_code(ctx: ToolContext, code: str, timeout_s: int = 20) -> dict[st
     if time.monotonic() < _sandbox_cooldown_until:
         raise RuntimeError("代码沙箱暂时不可用（近期连接失败），请稍后再试或改用其他工具")
     timeout_s = max(1, min(int(timeout_s), 30))
-    await _report(ctx, f"已提交沙箱执行（上限 {timeout_s}s）…")
-    try:
-        data = await _sandbox_call(
-            ctx,
-            once_path="/execute",
-            stream_path="/execute/stream",
-            payload={
-                "code": code,
-                "timeout_s": timeout_s,
-                "workspace": _sandbox_workspace(ctx),
-            },
-            timeout_s=timeout_s,
-        )
-    except httpx.HTTPError as exc:
-        # 沙箱连不上：本地冷却，避免模型后续每轮重试都吃满连接超时。
-        _sandbox_cooldown_until = time.monotonic() + SANDBOX_COOLDOWN_S
-        logger.warning("agent_tool run_code sandbox_unreachable error=%s", exc)
-        raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
-    return await _exec_result(ctx, data, timeout_s, "代码")
+    input_file = await _table_input_file(ctx, document_id)
+    payload: dict[str, Any] = {
+        "code": code,
+        "timeout_s": timeout_s,
+        "workspace": _sandbox_workspace(ctx),
+    }
+    if input_file is not None:
+        payload["input_file"] = input_file
+    from app.services.distributed_lock_service import acquire_sandbox_guard
+
+    async with acquire_sandbox_guard(
+        ctx.user_id,
+        ctx.conversation_id,
+        lease_s=max(30.0, float(timeout_s) + 10.0),
+    ):
+        await _report(ctx, f"已提交沙箱执行（上限 {timeout_s}s）…")
+        try:
+            data = await _sandbox_call(
+                ctx,
+                once_path="/execute",
+                stream_path="/execute/stream",
+                payload=payload,
+                timeout_s=timeout_s,
+            )
+        except httpx.HTTPError as exc:
+            # 沙箱连不上：本地冷却，避免模型后续每轮重试都吃满连接超时。
+            _sandbox_cooldown_until = time.monotonic() + SANDBOX_COOLDOWN_S
+            logger.warning("agent_tool run_code sandbox_unreachable error=%s", exc)
+            raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
+        result = await _exec_result(ctx, data, timeout_s, "代码")
+        if input_file is not None:
+            result["input_file"] = input_file["filename"]
+        return result
 
 
 async def _run_shell(
@@ -1588,46 +1479,68 @@ async def _run_shell(
     if not settings.sandbox_token:
         raise RuntimeError("代码沙箱未配置（SANDBOX_TOKEN 为空），无法执行命令")
     if background:
-        await _report(ctx, "已提交后台执行…")
+        timeout_s = max(30, min(int(timeout_s), 1800))
+        from app.services.distributed_lock_service import acquire_sandbox_guard
+
+        guard = acquire_sandbox_guard(
+            ctx.user_id,
+            ctx.conversation_id,
+            lease_s=60.0,
+        )
+        await guard.__aenter__()
         try:
-            data = await _sandbox_once(
-                "/shell/background",
-                {
-                    "command": command,
-                    "timeout_s": max(30, min(int(timeout_s), 1800)),
-                    "workspace": _sandbox_workspace(ctx),
-                },
-                timeout_s=15,
-            )
-        except httpx.HTTPError as exc:
-            logger.warning("agent_tool run_shell background error=%s", exc)
-            raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
-        if not data.get("job_id"):
-            raise RuntimeError("沙箱未返回 job_id（后台执行不可用）")
+            await _report(ctx, "已提交后台执行…")
+            try:
+                data = await _sandbox_once(
+                    "/shell/background",
+                    {
+                        "command": command,
+                        "timeout_s": timeout_s,
+                        "workspace": _sandbox_workspace(ctx),
+                    },
+                    timeout_s=15,
+                )
+            except httpx.HTTPError as exc:
+                logger.warning("agent_tool run_shell background error=%s", exc)
+                raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
+            if not data.get("job_id"):
+                raise RuntimeError("沙箱未返回 job_id（后台执行不可用）")
+        except Exception:
+            await guard.__aexit__(None, None, None)
+            raise
+        job_id = str(data["job_id"])
+        _track_background_guard(job_id, guard, timeout_s)
         return {
             "background": True,
-            "job_id": str(data["job_id"]),
+            "job_id": job_id,
             "status": "running",
-            "note": "命令已在后台执行；用 job_status(job_id, wait_s=...) 查看输出与产物",
+            "note": "命令已在后台执行并持有并发锁；用 job_status(job_id, wait_s=...) 查看输出与产物",
         }
     timeout_s = max(1, min(int(timeout_s), 25))
-    await _report(ctx, f"已提交沙箱执行（上限 {timeout_s}s）…")
-    try:
-        data = await _sandbox_call(
-            ctx,
-            once_path="/shell",
-            stream_path="/shell/stream",
-            payload={
-                "command": command,
-                "timeout_s": timeout_s,
-                "workspace": _sandbox_workspace(ctx),
-            },
-            timeout_s=timeout_s,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("agent_tool run_shell sandbox_unreachable error=%s", exc)
-        raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
-    return await _exec_result(ctx, data, timeout_s, "命令")
+    from app.services.distributed_lock_service import acquire_sandbox_guard
+
+    async with acquire_sandbox_guard(
+        ctx.user_id,
+        ctx.conversation_id,
+        lease_s=max(30.0, float(timeout_s) + 10.0),
+    ):
+        await _report(ctx, f"已提交沙箱执行（上限 {timeout_s}s）…")
+        try:
+            data = await _sandbox_call(
+                ctx,
+                once_path="/shell",
+                stream_path="/shell/stream",
+                payload={
+                    "command": command,
+                    "timeout_s": timeout_s,
+                    "workspace": _sandbox_workspace(ctx),
+                },
+                timeout_s=timeout_s,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("agent_tool run_shell sandbox_unreachable error=%s", exc)
+            raise RuntimeError("代码沙箱服务不可达（连接失败），请勿立即重试") from exc
+        return await _exec_result(ctx, data, timeout_s, "命令")
 
 
 async def _search_web(
@@ -1721,7 +1634,21 @@ async def _fetch_web_page(
 
     max_chars = max(1000, min(int(max_chars), 12000))
 
+    _tun_fake_ip_net = ipaddress.ip_network("198.18.0.0/15")
+
+    def _is_ip_literal(host: str) -> bool:
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            return False
+
     def _host_is_public(host: str) -> bool:
+        # 拒绝本机/内网主机名；允许公网域名在宿主机 TUN 代理下解析到 198.18.0.0/15 Fake-IP
+        raw_host = host.strip().lower().rstrip(".")
+        if raw_host in ("localhost", "ip6-localhost") or raw_host.endswith(".local"):
+            return False
+        literal = _is_ip_literal(raw_host)
         try:
             infos = socket.getaddrinfo(host, None)
         except OSError:
@@ -1731,8 +1658,12 @@ async def _fetch_web_page(
                 ip = ipaddress.ip_address(info[4][0])
             except ValueError:
                 return False
-            if not ip.is_global:
-                return False
+            if ip.is_global:
+                continue
+            # 仅当目标本身是域名（非直接写 IP）且落在 Clash/Mihomo TUN Fake-IP 段时放行
+            if not literal and ip.version == 4 and ip in _tun_fake_ip_net:
+                continue
+            return False
         return True
 
     def _url_ok(target: str) -> bool:
@@ -2293,523 +2224,36 @@ async def _render_preview(
     }
 
 
-TOOL_REGISTRY: dict[str, ToolSpec] = {
-    "search_knowledge": ToolSpec(
-        name="search_knowledge",
-        description=(
-            "检索实验室私有知识库：本地文献全文分块与 Wiki 页面。"
-            "回答论文内容、实验室沉淀知识相关问题时优先使用。"
-            "一次可以在 queries 里传多个关键词（最多 5 个）：换同义词、多角度"
-            "请放进同一次调用，本工具会去重后一起检索并合并结果；"
-            "不要为换个说法而反复单独调用。"
-            "chunk 命中带 score（与查询的向量相似度，0-1）：低分命中可能只是跨域弱相关，"
-            "作答依据优先取高分项，低分项不要硬扯进答案。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "单个检索问题或关键词（与 queries 二选一）"},
-                "queries": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "一次检索多个关键词（最多 5 个，自动去重合并）",
-                },
-                "top_k": {
-                    "type": "integer",
-                    "description": "合并后的返回条数上限，默认 8，最大 20",
-                },
-                "research_direction": {
-                    "type": "string",
-                    "description": "限定研究方向（可选）；不填则用当前用户方向",
-                },
-            },
-        },
-        handler=_search_knowledge,
-        required=[],
-        timeout=20.0,
-    ),
-    "search_web_papers": ToolSpec(
-        name="search_web_papers",
-        description=(
-            "联网检索公开学术论文，返回全量结果（不做顶刊过滤）。"
-            "返回值含来源贡献与不可用来源提示：来源不可用时结果偏少，"
-            "不要把'检索结果少'直接当成'该主题文献稀少'。"
-            "一次可以在 queries 里传多个检索词（最多 3 个，自动去重合并）；"
-            "换同义词或多角度请一次传进来，不要逐条单独重试。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "单个学术检索词（与 queries 二选一）"},
-                "queries": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "一次检索多个学术关键词（最多 3 个，自动去重合并）",
-                },
-                "limit": {"type": "integer", "description": "合并后返回篇数，默认 8"},
-                "time_range": {
-                    "type": "string",
-                    "enum": ["all", "2y", "5y"],
-                    "description": "时间范围：all=全部 / 2y=近2年（默认）/ 5y=近5年",
-                },
-            },
-        },
-        handler=_search_web_papers,
-        required=[],
-        timeout=30.0,
-    ),
-    "save_note": ToolSpec(
-        name="save_note",
-        description="把要点保存为当前用户的一条笔记，供用户之后在笔记本中查看。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "title": {"type": "string", "description": "笔记标题（必填）"},
-                "content": {"type": "string", "description": "笔记正文，Markdown"},
-                "tags": {"type": "array", "items": {"type": "string"}},
-            },
-        },
-        handler=_save_note,
-        required=["title"],
-        timeout=20.0,
-        idempotent=False,
-    ),
-    "list_documents": ToolSpec(
-        name="list_documents",
-        description="列出当前用户可见的文献库文档（id、标题、年份），用于了解库里有什么。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "limit": {"type": "integer", "description": "返回条数，默认 50"}
-            },
-        },
-        handler=_list_documents,
-        timeout=15.0,
-    ),
-    "search_web": ToolSpec(
-        name="search_web",
-        description=(
-            "通用网页搜索（时效/公共知识首选）：新闻、产品、通用概念、最新动态、"
-            "教程资料等外部信息。返回标题+摘要+链接，够用就作答。"
-            "一次可以在 queries 里传多个搜索词（最多 5 个，自动去重合并）；"
-            "换同义词请放进同一次调用，不要逐条重试。"
-            "找论文/学术综述用 search_web_papers；用户自己文献内容用 search_knowledge。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "单个搜索词（与 queries 二选一）"},
-                "queries": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "一次搜索多个词（最多 5 个，自动去重合并）",
-                },
-                "limit": {"type": "integer", "description": "合并后结果条数 3-8，默认 6"},
-                "time_range": {
-                    "type": "string",
-                    "enum": ["day", "month", "year"],
-                    "description": "时间过滤（可选）：只要最近一天/一月/一年",
-                },
-            },
-        },
-        handler=_search_web,
-        timeout=20.0,
-        idempotent=True,
-    ),
-    "read_document": ToolSpec(
-        name="read_document",
-        description=(
-            "精读本地文献库中的一篇文献：返回重解析后的全文（含章节结构），"
-            "默认约 1 万字符，超过预算会带 truncated=true 标记。"
-            "先用 list_documents 或 search_knowledge 拿到 document_id 再调用。"
-            "适合摘要不够、需要方法/实验/结论细节的场景。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "document_id": {"type": "string", "description": "文献 ID（UUID）"},
-                "max_chars": {
-                    "type": "integer",
-                    "description": "全文字符预算，默认 10000，最大 12000",
-                },
-            },
-        },
-        handler=_read_document,
-        timeout=60.0,
-        required=["document_id"],
-    ),
-    "run_code": ToolSpec(
-        name="run_code",
-        description=(
-            "在隔离沙箱中执行 Python 代码（无网络访问，预装 pandas/numpy/matplotlib/python-pptx）。"
-            "适用于统计、计算、生成图表与 PPT。"
-            "沙箱是一次性隔离容器：与系统其他部分不共享文件系统（不存在 /app 等项目目录），"
-            "代码在临时工作目录中执行，产物直接用相对路径写到当前目录即可被回收；"
-            "禁止 os.chdir、禁止探测路径，否则该次执行作废。"
-            "画图用 matplotlib 且不需要 plt.show()；生成 PPT 时直接 import pptx 写文件，"
-            "不要先写探测环境的代码。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "code": {"type": "string", "description": "完整 Python 脚本"},
-                "timeout_s": {"type": "integer", "description": "执行超时秒数，默认 20，最大 30"},
-            },
-        },
-        handler=_run_code,
-        timeout=RUN_CODE_TOOL_TIMEOUT,
-        required=["code"],
-        idempotent=False,
-    ),
-    "run_shell": ToolSpec(
-        name="run_shell",
-        description=(
-            "在隔离沙箱中执行 shell 命令（bash -lc；断网、只读文件系统、512MB 内存）。"
-            "当前目录是会话持久工作区：本会话之前生成的文件都在，适合列目录/处理已有文件；"
-            "生成的文件写到当前目录即可被回收为产物。"
-            "命令可能超过 30s 时传 background=true：立即返回 job_id，主流程可继续，"
-            "之后用 job_status 查看/等待结果。前台单次≤25s。"
-            "无网络，不能安装软件；执行前需要用户确认。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "command": {"type": "string", "description": "完整 shell 命令"},
-                "timeout_s": {
-                    "type": "integer",
-                    "description": "执行超时秒数（前台默认 20 最大 25；后台默认 300 最大 1800）",
-                },
-                "background": {
-                    "type": "boolean",
-                    "description": "长命令后台执行（默认 false）",
-                },
-            },
-        },
-        handler=_run_shell,
-        timeout=60.0,
-        required=["command"],
-        idempotent=False,
-    ),
-    "fetch_web_page": ToolSpec(
-        name="fetch_web_page",
-        description=(
-            "抓取一个公网网页并提取正文（仅 http/https，禁内网/本机地址，正文≤6000字）。"
-            "用于阅读论文页面、项目主页、文档等；付费墙/登录页通常拿不到正文。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "url": {"type": "string", "description": "网页地址"},
-                "max_chars": {
-                    "type": "integer",
-                    "description": "正文最大字符数，默认 6000，最大 12000",
-                },
-            },
-        },
-        handler=_fetch_web_page,
-        timeout=30.0,
-        required=["url"],
-        idempotent=True,
-    ),
-    "analyze_image": ToolSpec(
-        name="analyze_image",
-        description=(
-            "让多模态模型看图并回答：传入自己上传的图片 document_id 或图片产物 artifact_url，"
-            "可指定 question（如“这张图的趋势是什么”“表格第三行是什么”）。"
-            "适合实验图、截图、图表；PDF 正文请用 read_document。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "document_id": {"type": "string", "description": "图片型文献的 ID"},
-                "artifact_url": {"type": "string", "description": "图片产物的下载地址"},
-                "question": {"type": "string", "description": "想从图里了解什么"},
-            },
-        },
-        handler=_analyze_image,
-        timeout=90.0,
-    ),
-    "export_citation": ToolSpec(
-        name="export_citation",
-        description=(
-            "把一篇论文的元数据转成可复制的引用文本：BibTeX 与 GB/T 7714（国标）。"
-            "用户要引用格式/参考文献条目时使用；字段不全也能输出（自动降级简式）。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "title": {"type": "string", "description": "论文标题（必填）"},
-                "authors": {"type": "string", "description": "作者，逗号分隔"},
-                "year": {"type": "integer", "description": "发表年份"},
-                "venue": {"type": "string", "description": "期刊/会议名"},
-                "doi": {"type": "string", "description": "DOI"},
-                "url": {"type": "string", "description": "原文链接"},
-            },
-        },
-        handler=_export_citation,
-        required=["title"],
-        timeout=15.0,
-    ),
-    "read_artifact": ToolSpec(
-        name="read_artifact",
-        description=(
-            "读回你之前用 run_code 生成的产物结构（pptx 返回每页标题与要点；"
-            "文本类返回开头内容）。用户要求修改产物时必须先读本工具核对旧版，"
-            "只改用户点名的部分，不要凭记忆重做。传产物下载 URL。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "url": {"type": "string", "description": "产物 URL（artifact 卡片上的下载链接）"},
-            },
-        },
-        handler=_read_artifact,
-        required=["url"],
-        timeout=15.0,
-    ),
-    "render_preview": ToolSpec(
-        name="render_preview",
-        description=(
-            "把工作区里的文档（pptx/docx/xlsx/pdf）真实渲染成逐页图片，"
-            "返回每页图片 URL。生成/修改 PPT 后必须调用它，再用 analyze_image "
-            "逐页检查版式（文字溢出/重叠/留白/字号），确认无误再交付。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "filename": {
-                    "type": "string",
-                    "description": "工作区里的文件名（如 目标检测技术综述.pptx）",
-                },
-                "width": {
-                    "type": "integer",
-                    "description": "渲染宽度像素，默认 1280，范围 640-1600",
-                },
-            },
-        },
-        handler=_render_preview,
-        required=["filename"],
-        timeout=160.0,
-    ),
-    "list_artifacts": ToolSpec(
-        name="list_artifacts",
-        description=(
-            "列出本人生成的产物文件（PPT/Word/Excel/PDF/图片等）。默认只看当前会话；"
-            "用户说“上次那个 PPT/之前生成的报告”时传 scope=all 跨会话查找，"
-            "拿到 URL 后再用 read_artifact 读回结构进行修改。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "scope": {
-                    "type": "string",
-                    "enum": ["conversation", "all"],
-                    "description": "conversation=本会话（默认）；all=跨会话",
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "最多返回条数，默认 20，最大 50",
-                },
-            },
-        },
-        handler=_list_artifacts,
-        timeout=15.0,
-        idempotent=True,
-    ),
-    "job_status": ToolSpec(
-        name="job_status",
-        description=(
-            "查看 run_shell(background=true) 启动的后台命令：运行中返回输出尾部，"
-            "结束后返回退出码、输出与产物。wait_s>0 会等待最多这么多秒（上限 60），"
-            "适合作答前等长命令跑完；仍在运行就先做别的，稍后再查。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "job_id": {"type": "string", "description": "后台任务 ID"},
-                "wait_s": {
-                    "type": "integer",
-                    "description": "最多等待秒数（默认 0，上限 60）",
-                },
-            },
-        },
-        handler=_job_status,
-        required=["job_id"],
-        timeout=75.0,
-        idempotent=True,
-    ),
-    "move_documents": ToolSpec(
-        name="move_documents",
-        description=(
-            "把本人文献归到某个知识库，或从库里移出（library 传空串 = 移回未分类）。"
-            "本轮对话上传的附件也能归类：会自动转正入库并解析（完成后可被检索）。"
-            "只在用户明确要求整理/归类文献时调用；不要为了“看起来完成了”而调用。"
-            "知识库名以本轮任务文本开头的「用户知识库快照」为准；库不存在且用户没要求新建时不要擅自建库。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "document_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "要移动的文献 id 列表（来自 list_documents/search_knowledge）",
-                },
-                "library": {
-                    "type": "string",
-                    "description": "目标知识库名称或 id；空串表示移回未分类",
-                },
-                "create_if_missing": {
-                    "type": "boolean",
-                    "description": "库不存在时是否新建（默认 false，用户明确要求时才传 true）",
-                },
-            },
-        },
-        handler=_move_documents,
-        required=["document_ids"],
-        timeout=20.0,
-        idempotent=True,
-    ),
-    "save_to_library": ToolSpec(
-        name="save_to_library",
-        description=(
-            "把一篇论文按元数据建档进用户个人文献库（仅元数据+摘要，不含正文文件）。"
-            "仅在用户明确同意入库后调用；DOI 相同或标题相同会自动去重。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "title": {"type": "string", "description": "论文标题（必填）"},
-                "authors": {"type": "string", "description": "作者，逗号分隔"},
-                "year": {"type": "integer", "description": "发表年份"},
-                "venue": {"type": "string", "description": "期刊/会议名"},
-                "doi": {"type": "string", "description": "DOI"},
-                "url": {"type": "string", "description": "原文链接"},
-                "abstract": {"type": "string", "description": "摘要（用于检索命中）"},
-            },
-        },
-        handler=_save_to_library,
-        required=["title"],
-        timeout=20.0,
-        idempotent=False,
-    ),
-    "ask_user": ToolSpec(
-        name="ask_user",
-        description=(
-            "向用户提问并提供选项，等用户选择后继续。仅在答案会显著改变任务方向时使用"
-            "（如综述范围、产物风格二选一），每个任务最多问 2 次；不要问常识问题。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "question": {"type": "string", "description": "问题（一句话）"},
-                "options": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "2-4 个选项",
-                },
-            },
-        },
-        handler=_ask_user,
-        required=["question", "options"],
-        timeout=190.0,
-        idempotent=False,
-    ),
-    "spawn_subagent": ToolSpec(
-        name="spawn_subagent",
-        description=(
-            "派一个子智能体独立执行只读子任务（检索/精读/看网页/看图）。"
-            "同一轮里多次调用会并行执行；适合拆分互不依赖的调研块，例如"
-            "“方向A的近年进展”“方向B的代表方法”“这三篇各自的方法与结论”。"
-            "子任务之间必须有依赖的不要拆；一步能完成的不要派。"
-            "子智能体不写库、不跑代码、不向用户提问；写操作与产物生成留在主智能体。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "title": {
-                    "type": "string",
-                    "description": "子任务短标题（≤20 字，显示在工具卡上）",
-                },
-                "task": {
-                    "type": "string",
-                    "description": (
-                        "子任务说明：目标 + 范围 + 期望产出（要列出哪些事实/文献/数字）。"
-                        "子智能体看不到当前对话，必须自包含。"
-                    ),
-                },
-            },
-        },
-        handler=_spawn_subagent,
-        required=["task"],
-        timeout=SUBAGENT_BUDGET_S + 15.0,
-        idempotent=False,
-    ),
-    "load_tools": ToolSpec(
-        name="load_tools",
-        description=(
-            "加载目录外工具的完整定义（参数 schema）。当前目录：\n"
-            + tool_catalog_text()
-            + "\n需要其中某个工具时先调用 load_tools 传入工具名，下一轮即可调用；"
-            "本次运行内已加载的不要重复加载。核心工具（本地检索/学术检索/精读/列文献/笔记/技能/提问）无需加载。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "names": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "要加载的工具名列表",
-                },
-            },
-        },
-        handler=_load_tools,
-        required=["names"],
-        timeout=20.0,
-    ),
-    "load_skill": ToolSpec(
-        name="load_skill",
-        description=(
-            "加载一个科研技能：返回路由器 + manifest.always_load 声明的核心方法论"
-            "（一次到位，不必再逐个读 core 文件）；参考材料/片段用 read_skill_file 按需补读。"
-            "可用技能与触发时机：\n"
-            + '- nature-academic-search（文献检索策略/引文核对/检索式）\n- nature-citation（引用格式与引文管理）\n- nature-figure（科研图表绘制）\n- nature-literature-pipeline（文献综述流水线）\n- nature-paper-card（论文要点卡片）\n- nature-paper2ppt（论文做PPT/文献汇报/组会PPT）\n- nature-polishing（润色/降重/语言润饰）\n- nature-reader（论文精读方法）\n- nature-ref-verifier（参考文献真实性验证）\n- nature-reviewer（审稿视角分析/找问题）\n- nature-statistics（统计方法与结果报告）\n- nature-writing（学术论文写作）'
-            + "\n遇到上述任务时先 load_skill 对应技能，按其方法论执行；"
-            "路由器里引用的分片文件用 read_skill_file 读取。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "name": {"type": "string", "description": "技能名，如 nature-paper2ppt"},
-            },
-        },
-        handler=_load_skill,
-        required=["name"],
-        timeout=20.0,
-    ),
-    "read_skill_file": ToolSpec(
-        name="read_skill_file",
-        description=(
-            "读取技能目录内的分片文件（manifest.yaml / core / 工作流片段）。"
-            "先 load_skill 拿到文件清单，再按需读取；单文件最多 8k 字符。"
-            "一次需要多个文件时用 paths 数组一次读完（比逐个读少好几轮往返，推荐）。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "name": {"type": "string", "description": "技能名"},
-                "path": {"type": "string", "description": "技能内相对路径，如 manifest.yaml"},
-                "paths": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "一次读多个文件（可只传 paths，不传 path）",
-                },
-            },
-        },
-        handler=_read_skill_file,
-        required=["name"],
-        timeout=20.0,
-    ),
-}
+TOOL_REGISTRY: dict[str, ToolSpec] = build_tool_registry(
+    {
+        "search_knowledge": _search_knowledge,
+        "search_web_papers": _search_web_papers,
+        "save_note": _save_note,
+        "list_documents": _list_documents,
+        "search_web": _search_web,
+        "read_document": _read_document,
+        "run_code": _run_code,
+        "run_shell": _run_shell,
+        "fetch_web_page": _fetch_web_page,
+        "analyze_image": _analyze_image,
+        "export_citation": _export_citation,
+        "read_artifact": _read_artifact,
+        "render_preview": _render_preview,
+        "list_artifacts": _list_artifacts,
+        "job_status": _job_status,
+        "move_documents": _move_documents,
+        "save_to_library": _save_to_library,
+        "ask_user": _ask_user,
+        "spawn_subagent": _spawn_subagent,
+        "load_tools": _load_tools,
+        "load_skill": _load_skill,
+        "read_skill_file": _read_skill_file,
+    },
+    tool_spec_cls=ToolSpec,
+    catalog_text=tool_catalog_text(),
+    run_code_timeout=RUN_CODE_TOOL_TIMEOUT,
+    subagent_budget_s=SUBAGENT_BUDGET_S,
+)
 
 
 def _register_manage_tool() -> None:

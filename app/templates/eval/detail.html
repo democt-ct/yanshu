@@ -49,8 +49,13 @@
     <div class="col-md-3">
         <div class="card border-0 shadow-sm h-100">
             <div class="card-body">
+                {% if run.status == 'completed' and ret and ret.get('without_wiki') %}
+                <div class="small text-muted">核心排序 MRR@{{ ret.top_k }}</div>
+                <div class="fs-5 fw-bold text-primary">{{ '%.3f'|format(ret.without_wiki.chunk_mrr_at_k) }}</div>
+                {% else %}
                 <div class="small text-muted">Wiki 使用率</div>
                 <div class="fs-5 fw-bold">{{ '%.1f%%'|format(((ret or {}).get('wiki_usage_rate') or 0) * 100) }}</div>
+                {% endif %}
             </div>
         </div>
     </div>
@@ -66,16 +71,59 @@
 {% set without = ret.get('without_wiki') %}
 {% set with_wiki = ret.get('with_wiki') %}
 {% set delta = ret.get('delta') or {} %}
+{% set has_wiki_gold = (with_wiki and (((with_wiki.get('wiki_golden_queries') or 0) > 0) or ((with_wiki.get('wiki_recall_at_k') or 0) > 0))) %}
+
+{% if without %}
+<div class="row g-3 mb-4">
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="small text-muted">文献级命中率@{{ ret.top_k }}</div>
+                <div class="fs-4 fw-bold text-success">{{ '%.1f%%'|format((without.get('doc_recall_at_k') or 0) * 100) }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="small text-muted">分块 Recall@{{ ret.top_k }}</div>
+                <div class="fs-4 fw-bold">{{ '%.3f'|format(without.chunk_recall_at_k) }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="small text-muted">排序精度 MRR@{{ ret.top_k }}</div>
+                <div class="fs-4 fw-bold text-primary">{{ '%.3f'|format(without.chunk_mrr_at_k) }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="small text-muted">综合排序 NDCG@{{ ret.top_k }}</div>
+                <div class="fs-4 fw-bold">{{ '%.3f'|format(without.chunk_ndcg_at_k) }}</div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
 
 <div class="card border-0 shadow-sm mb-4">
     <div class="card-header bg-white border-0 py-3">
-        <h5 class="mb-0"><i class="bi bi-graph-up me-2 text-primary"></i>检索质量：Wiki 使用对比</h5>
+        <h5 class="mb-0">
+            <i class="bi bi-graph-up me-2 text-primary"></i>
+            {% if has_wiki_gold %}检索质量：文献与 Wiki 对比{% else %}检索质量明细（文献主链路）{% endif %}
+        </h5>
     </div>
     <div class="card-body pt-0">
         <p class="small text-muted mb-2">
             检索参数：Top-K = <strong>{{ env.get('top_k', ret.top_k) }}</strong>，
-            每篇分块上限 = <strong>{{ env.get('max_chunks_per_doc', 3) }}</strong>
+            每篇分块上限 = <strong>{{ env.get('max_chunks_per_doc', 3) }}</strong>，
+            向量模型 = <strong>{{ env.get('embedding_model', '-') }}</strong>
         </p>
+        {% if has_wiki_gold or not without %}
         <div class="table-responsive">
             <table class="table table-sm align-middle">
                 <thead class="table-light">
@@ -124,7 +172,7 @@
                         <td class="text-end">{{ '%.3f'|format(without.chunk_recall_at_k) }}</td>
                         <td class="text-end">{{ '%.3f'|format(with_wiki.chunk_recall_at_k) }}</td>
                         <td class="text-end">{{ '%+.3f'|format(delta.get('chunk_recall_at_k', 0.0)) }}</td>
-                        <td class="text-muted small">黄金分块命中比例（两种模式应一致）</td>
+                        <td class="text-muted small">黄金分块命中比例</td>
                     </tr>
                     <tr>
                         <td>文献分块 MRR@{{ ret.top_k }}</td>
@@ -133,13 +181,20 @@
                         <td class="text-end">{{ '%+.3f'|format(delta.get('chunk_mrr_at_k', 0.0)) }}</td>
                         <td class="text-muted small">首个黄金分块的排序质量</td>
                     </tr>
+                    <tr>
+                        <td>文献分块 NDCG@{{ ret.top_k }}</td>
+                        <td class="text-end">{{ '%.3f'|format(without.chunk_ndcg_at_k) }}</td>
+                        <td class="text-end">{{ '%.3f'|format(with_wiki.chunk_ndcg_at_k) }}</td>
+                        <td class="text-end">{{ '%+.3f'|format(delta.get('chunk_ndcg_at_k', 0.0)) }}</td>
+                        <td class="text-muted small">综合排序折损累计增益</td>
+                    </tr>
                     {% if with_wiki.get('doc_recall_at_k') is not none %}
                     <tr>
                         <td>文献级命中率@{{ ret.top_k }}</td>
                         <td class="text-end">{{ '%.3f'|format(without.doc_recall_at_k) }}</td>
                         <td class="text-end">{{ '%.3f'|format(with_wiki.doc_recall_at_k) }}</td>
                         <td class="text-end">{{ '%+.3f'|format(delta.get('doc_recall_at_k', 0.0)) }}</td>
-                        <td class="text-muted small">Top-k 中是否召回了正确的文献（比片段级更宽松）</td>
+                        <td class="text-muted small">Top-k 中是否召回了正确的文献</td>
                     </tr>
                     {% endif %}
                     <tr>
@@ -154,7 +209,7 @@
                         <td class="text-end">{{ '%.3f'|format(without.context_coverage_at_k) }}</td>
                         <td class="text-end">{{ '%.3f'|format(with_wiki.context_coverage_at_k) }}</td>
                         <td class="text-end">{{ '%+.3f'|format(delta.get('context_coverage_at_k', 0.0)) }}</td>
-                        <td class="text-muted small">任一黄金条目进入最终上下文的占比（Wiki 的核心贡献）</td>
+                        <td class="text-muted small">任一黄金条目进入最终上下文的占比</td>
                     </tr>
                     {% else %}
                     <tr>
@@ -167,6 +222,64 @@
                 </tbody>
             </table>
         </div>
+        {% else %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle">
+                <thead class="table-light">
+                    <tr>
+                        <th>指标</th>
+                        <th class="text-end">实测值</th>
+                        <th>说明</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% if without.get('doc_recall_at_k') is not none %}
+                    <tr>
+                        <td>文献级命中率@{{ ret.top_k }}</td>
+                        <td class="text-end fw-bold text-success">{{ '%.1f%%'|format(without.doc_recall_at_k * 100) }}</td>
+                        <td class="text-muted small">Top-{{ ret.top_k }} 中召回正确目标论文的题目占比</td>
+                    </tr>
+                    {% endif %}
+                    <tr>
+                        <td>文献分块 Recall@{{ ret.top_k }}</td>
+                        <td class="text-end fw-bold">{{ '%.3f'|format(without.chunk_recall_at_k) }}</td>
+                        <td class="text-muted small">黄金分块命中比例（正文含相邻块、图表为精确原子块）</td>
+                    </tr>
+                    <tr>
+                        <td>文献分块 MRR@{{ ret.top_k }}</td>
+                        <td class="text-end fw-bold text-primary">{{ '%.3f'|format(without.chunk_mrr_at_k) }}</td>
+                        <td class="text-muted small">首个黄金分块的倒数排名（越接近 1 越排首位）</td>
+                    </tr>
+                    <tr>
+                        <td>文献分块 NDCG@{{ ret.top_k }}</td>
+                        <td class="text-end fw-bold">{{ '%.3f'|format(without.chunk_ndcg_at_k) }}</td>
+                        <td class="text-muted small">综合排序折损累计增益</td>
+                    </tr>
+                    <tr>
+                        <td>平均检索耗时（ms）</td>
+                        <td class="text-end">{{ ret.avg_retrieve_ms_without }}</td>
+                        <td class="text-muted small">单次检索（含向量召回与精排）平均耗时</td>
+                    </tr>
+                    <tr>
+                        <td>平均返回分块数</td>
+                        <td class="text-end">{{ ret.avg_items_without }}</td>
+                        <td class="text-muted small">进入最终上下文的平均分块数</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        {% if with_wiki %}
+        <details class="mt-2">
+            <summary class="small text-muted" style="cursor:pointer;">查看附带 Wiki 通道对比数据（本集不含 Wiki 黄金题）</summary>
+            <div class="small text-muted mt-2">
+                含 Wiki 模式：Chunk Recall={{ '%.3f'|format(with_wiki.chunk_recall_at_k) }}，
+                MRR={{ '%.3f'|format(with_wiki.chunk_mrr_at_k) }}，
+                NDCG={{ '%.3f'|format(with_wiki.chunk_ndcg_at_k) }}，
+                Wiki 使用率={{ '%.1f%%'|format(ret.wiki_usage_rate * 100) }}
+            </div>
+        </details>
+        {% endif %}
+        {% endif %}
     </div>
 </div>
 

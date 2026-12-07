@@ -1,5 +1,62 @@
 # 项目修改日志
 
+## 2026-12-06 fix：全网检索通道——搜到却被丢弃的 8s/12s 超时错位、坏引擎、失效的 DuckDuckGo 备用通道
+
+- **背景**：`/search` 的「全网与技术资料」通道搜「dsh架构文章」返回 0 条。结论不是网上没有：SearXNG 搜到 44 条但要 12s 才应答，应用侧只等 8s 就放弃。慢的根源是 `searxng-settings.yml` 的 `use_default_settings: true` 是**合并**而非替换——实际启用 14 个 general 引擎（配置意图只有 4 个），其中 duckduckgo 连不上、brave 被限流、startpage 要验证码、baidu 恒返回反爬页，聚合器要等它们全部超时；360search 自带 20s 超时，被 `max_request_timeout=12` 封顶成 12s。备用通道 `duckduckgo_search==7.5.1` 依赖未加上限的 `primp`，镜像重建后装到 2.0.1，其 43 个 impersonate 名一个都不被接受，每次 0.03s 失败且请求未发出；异常被吞成空列表，来源被记成「搜过了、0 条」。
+- **搜索引擎**（`searxng-settings.yml`）：duckduckgo / brave / startpage / baidu 改为 `disabled: true`（不能 `remove`：同族 images / videos / news 引擎以 `network:` 引用它们，移除后启动 `KeyError`——修复过程中实际触发过一次，SearXNG 中断约 3 分钟后改回）；`outgoing` 改为 `request_timeout: 5.0` / `max_request_timeout: 5.0`。
+- **应用侧**（`search_service.py`）：新增 `SEARXNG_TIMEOUT_SECONDS = 8.0` 作为 SearXNG 等待上限的唯一来源（HTTP 超时与外层 `wait_for` 共用），必须大于聚合器应答上限；`search_searxng` 不再吞异常；`_run_source` 新增 `cooldown=False`——本地聚合器不读写来源冷却标记（此前一次超时会让之后 120s 的检索连坐成空结果）；删除 `search_duckduckgo` 及其合并逻辑，`search_web_general` 新增可选出参 `source_statuses`（约定同 `retrieve_context` 的 `retrieval_status`）。
+- **页面**（`routers/search.py`、`search/results.html`）：全网通道把来源状态传给模板；空结果时区分「搜索来源暂时不可用」与「未找到相关网页资料」。
+- **清理**：`requirements.txt` 去掉 `duckduckgo_search==7.5.1`（镜像重建后 `primp` 随之不再安装；现有容器内包仍在、已无代码引用）；`tool_render.py` 去掉无引用的 `ddg` 标签。
+- **验证**：容器内 ruff 通过；受影响 9 个测试模块 pytest **248 passed**（`test_search` / `test_search_sources` / `test_agent_search_multiquery` / `test_rag_service` / `test_deep_research` / `test_external_auth_search` / `test_tool_render` / `test_agent_tools` / `test_agent_turn_state`），新增 5 个回归用例覆盖「传输异常上抛」「失败状态如实带出且不写冷却」「成功结果带状态并写缓存」「页面来源故障文案」「真空结果保留原文案」。一次性容器跑 `searx.search.initialize()` 全量初始化通过；重启后 `/config` 显示 10 个 general 引擎在用；直查 SearXNG「dsh架构文章」34 条 / 0.98s（修复前 44 条 / 12.01s）。重启 app 与 celery-worker（确认无长连接、Celery 队列为空后）用测试号请求同一地址：HTTP 200 / 0.91s / 10 张卡片，二次请求命中缓存 0.01s；验证写入的缓存键已删除。
+- **未做**：镜像未重建；SearXNG 只调整了 `general` 类目；论文通道的规则打分与 X-MOL 人机验证不在本次范围。
+
+## 2026-12-04 fix：体检问题修复——DOCX 误拒、表格链路补全、后台命令纳入并发锁与自愈、引用护栏收紧
+
+- **背景**：全项目只读体检后修复五处「界面有入口、后端走不通」或「护栏有漏洞」的问题；不新增依赖（表格解析只用标准库，沙箱沿用已有的 pandas / openpyxl）。
+- **上传**（`upload_service.py`）：Office 文件头常量此前是字面转义文本而不是真实 ZIP 字节，导致**所有 DOCX 被判为损坏文件**；改为 `b"PK\x03\x04"`，并用 python-docx 生成的真实文件回归。补 CSV 的 MIME 类型与文本编码签名校验。
+- **表格全链路**：
+  - 新增 `spreadsheet_parser.py`：CSV 自动识别 UTF-8 / GB18030 与逗号、分号、制表符；XLSX 支持多工作表、共享字符串、内联字符串、布尔值、稀疏单元格。检索预览每个工作表最多 1000 个非空行、每段 40 行，截断时在预览里写明。
+  - 上传白名单、聊天附件、知识包导入导出统一放开 CSV / XLSX（此前模板与附件按钮已暗示支持，但后端白名单没有、没有解析器、知识包会跳过）。表格不做 DOI 回填；展示标题回退到原始文件名，不把首行字段名当标题。
+  - `sandbox/server.py` + `agent_tools.py`：`run_code` 新增可选 `document_id`，原始表格以 `input.csv` / `input.xlsx` 放进沙箱当前目录（校验归属与类型，不暴露服务器路径），不计入产物；企业模式提示词要求读原始文件计算，不得手抄 Markdown 预览。
+- **文档版本 / 类型结构化**：`documents.doc_version` / `doc_category`（迁移 `d7e8f9a0b1c2`；旧记录从 description 的 `[版本:x][类型:y]` 前缀回填并清除），分块元数据带 `version` / `doc_category` / `doc_title`，知识包 manifest 同步携带；列表与详情显示徽章。
+- **并发与自愈漏洞**：
+  - 后台 `run_shell` 此前不经沙箱并发锁直接提交；现在先拿锁，后台任务持有租约直到完成，应用异常退出由 Redis 短租约兜底（同一个后台任务不重复建续期协程）。
+  - `run_shell` 与后台 `job_status` 的完成结果接入与 `run_code` 相同的自愈状态机：同一个后台任务只诊断一次，「已提交」不算执行成功。
+  - 熔断后同时收走 `run_code` 与 `run_shell`（此前 shell 连续同错后可换 `run_code` 继续）。
+  - 生产环境 Redis 不可用时不再降级为单机内存锁，而是抛 `SandboxConcurrencyError` 拒绝高风险执行；仅开发环境保留内存降级。
+- **引用护栏**（`citation_guard_service.py`）：企业模式普通 `[1]` 编号不再算有效引用，必须给能映射原文的锚点；纯代码计算且无检索证据时允许不引用；只要用了检索证据就必须给锚点；版本冲突比较忽略大小写与空白，`(untitled)` 不参与误报。沙箱失败结果保留在 `tool_results`（`ok=False`），交付体检卡如实显示失败与熔断原因，但不作为引用证据。
+- **验证**：容器内 ruff 全过；`node --check app/static/js/chat.js`、`docker compose config --quiet`、`git diff --check` 通过；全量 pytest **1360 passed / 1 skipped**（约 65 秒）；空库 `alembic upgrade head` 全链通过；真实 Redis 上的锁与多租户信号量脚本通过；真实沙箱读取 CSV / XLSX 通过；浏览器冒烟 **8/8**（`gui-test/smoke.py` 的 `wait_ready` 改为等待发送按钮恢复且无活动流，不再依赖已删除的状态条；冒烟临时账号及级联数据已清理）。sandbox 镜像重建，应用与 Celery 已重启，`/health/ready` 与沙箱 `/health` 正常。
+- **未做**：真实多主机压测（多租户信号量只在单机 Redis 上验证了脚本语义）；企业模式质量阈值评测与 live A/B。既有的 `on_event` / `utcnow` 弃用警告未处理。
+
+## 2026-12-04 feat：多场景升级（企业核查 + 沙箱自愈 + Redis 分布式锁 + 界面脱窄）
+
+- **版本基线记录（供简历口径对照）**：纯科研版基线对应提交 `dec290b`（1317 passed）；本次升级**保留全部科研路由与学术工具**（收口为 `ACADEMIC_RESEARCH_TOOLS`），在此之上增量扩展企业文档核查与高并发工程能力。
+- **企业核查与沙箱自愈闭环**：
+  - `mode_presets.py` / `agent_tools.py` / `chat_agent_stream.py`：新增声明式 `enterprise`（「企业核查与分析」）模式，按模式区分 `core_tools`；
+  - 新增 `app/services/citation_guard_service.py`：确定性 `[doc_id#p页码#c分块]` 引用锚点、低分阈值拒答、跨版本冲突检测与企业模式后置核查；
+  - 新增 `app/services/sandbox_self_correction.py`：6 类沙箱错因确定性分类、稳定指纹去行号、有界自愈（`max_retries=3`）与同错栈/OOM 硬熔断（物理禁用 `run_code` 并上报 AgentLens Span）。
+- **多用户/多实例 Redis 分布式锁与并发隔离**：
+  - 新增 `app/services/distributed_lock_service.py`：`SET NX PX` + Lua 防误删释放 + Watchdog 自动续期 + ZSET 租约多租户信号量（单用户并发上限 + 全局集群上限 + 同会话工作区互斥锁），Redis 不可用时优雅降级内存锁；已接入 `_run_code` 与 `_run_shell`。
+- **界面与网络修复**：
+  - 首页 `index.html`、侧边栏 `base.html`、聊天页 `chat.html` / `chat.js`（v=145）升级为多场景定位（占位符随模式动态切换、工具栏左/右成组对齐、`🔍 执行轨迹` 常驻并支持历史列表、上下文徽章常驻、附件放开 `.csv/.xlsx`）；
+  - `upload.html` / `routers/documents.py`：支持可选「文档版本号」与「文档类型」标注；
+  - 修复 `fetch_web_page` 兼容本机 TUN 代理 Fake-IP（`198.18.0.0/15`）及 `searxng-settings.yml` 启用国内直连引擎（Bing/百度/搜狗/360）。
+
+## 2026-11-29 refactor：AgentLens 收口 + `agent_tools.py` 首批拆分 + 治理 A/B 评测脚本 + README 重构
+
+- **AgentLens 收口**：`docker-compose.yml` 改为默认关闭（`${AGENTLENS_ENABLED:-0}`），移除仓库外路径硬挂载，拆出可选覆盖文件 `docker-compose.agentlens.yml`；`.env.example` 补齐配置说明；`agentlens_observability.py` 改为显式开启生效；`chat.js`（v=143）新一轮提问自动重置轨迹按钮；新增 5 条单元测试 `tests/test_agentlens_observability.py`；删除遗留草稿目录 `app/services/.zwork/`。
+- **`agent_tools.py` 拆分**：从 2923 行减至 2171 行（-752 行），拆出 `agent_tool_schemas.py`（22 个工具 Schema）、`agent_tool_artifacts.py`（安全文件名校验与零依赖 PPTX 版式解析）、`agent_tool_helpers.py`（检索裁剪/多词合并/轮询去重），`agent_tools.py` 顶部保持兼容重导出。
+- **治理 A/B 评测与 README**：新增 `scripts/eval_governance_ab.py`（支持 `--mode mock/live` 对比无治理基线与 `TurnState` 治理效果）；重构 `README.md` 前半屏，将核心工程量化指标表与 Agent 运行时架构图置顶，次要截图折叠。
+- **验证**：`D:\Anaconda\python.exe -m py_compile` 全部新增/修改 Python 文件通过，`node --check app/static/js/chat.js` 通过，`git diff --check` 待最终确认；因本机 Docker 引擎未启动，容器内全量 `ruff` / `pytest` 与 `--mode live` 实测待启动 Docker 后运行。
+
+## 2026-11-25 feat：接入 AgentLens 可观测上报（可选开关）
+
+- **目的**：智能体循环的每次模型调用与工具调用，异步上报到本机 AgentLens 面板（独立服务，默认 http://127.0.0.1:8800）；聊天页回答完后右上角出现「🔍 执行轨迹」按钮，抽屉内嵌该次调用的轨迹详情。
+- **改动**：新增 `app/services/agentlens_observability.py`（全部上报逻辑，任何异常降级为 no-op）；`agent_loop.py` 在循环入口 / LLM 调用 / 工具调用处打点；`chat_agent_stream.py` 的 [RUN] 事件追加 `agentlens_trace_id`；`routers/chat.py` 两个 SSE 入口读取 `X-AgentLens-Trace-Id`；`templates/chat/chat.html` + `static/js/chat.js`（v=142）加按钮与抽屉。面板里显示的问题取用户原话（去掉拼在前面的知识库快照）。
+- **配置**：`docker-compose.yml` app 服务新增环境变量 `AGENTLENS_ENDPOINT=http://host.docker.internal:8800`、`AGENTLENS_ENABLED=1`（设 0 即全部停用），并以只读卷挂载 `../agent-lens/sdk/agentlens` 到 `/app/agentlens`（SDK 纯标准库，免重建镜像）；原文件备份为 `docker-compose.yml.bak-autoclaw-20261125-agentlens`。
+- **验证**：相关 9 个测试文件 225 个测试通过；`gui-test/_verify_agentlens_e2e.py` 用测试账号走真实智能体问答两次，面板均收到完整轨迹（模型 MiniMax-M3.1-Flash，token 与成本可核对）；关掉开关零上报。
+- **已知限制**：快速问答 / 工作流路径不经过智能体循环，无轨迹；历史消息没有轨迹入口（轨迹 id 只随当次 SSE 下发）；`/agent/run` 尚未读取 `X-AgentLens-Trace-Id`（评测接入时补）。
+
 ## 2026-11-23 chore：仓库公开前整理——内部文档取消跟踪、文档与现状对账
 
 - **背景**：准备把仓库公开作为项目展示。此前代码注释、项目日志与文档里混有内部协作过程的措辞，若干内部工作文档也在仓库里；README 与架构文档停在旧版本，和现状对不上。

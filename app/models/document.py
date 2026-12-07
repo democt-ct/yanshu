@@ -19,6 +19,9 @@ class Document(BaseModel):
     title = Column(String(255), nullable=True)
     journal = Column(String(255), nullable=True)
     description = Column(Text, nullable=True)
+    # 企业文档核查元数据：版本用于跨版本冲突检测，类型用于来源分群与展示。
+    doc_version = Column(String(40), nullable=True)
+    doc_category = Column(String(40), nullable=True)
     file_path = Column(String(500), nullable=False)
     file_name = Column(String(255), nullable=False)
     file_size = Column(Integer, nullable=False, default=0)

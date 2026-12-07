@@ -1,0 +1,9 @@
+# 可选覆盖文件：本机启用 AgentLens 可观测面板时使用
+# 用法：docker compose -f docker-compose.yml -f docker-compose.agentlens.yml up -d
+services:
+  app:
+    environment:
+      AGENTLENS_ENABLED: "1"
+      AGENTLENS_ENDPOINT: "${AGENTLENS_ENDPOINT:-http://host.docker.internal:8800}"
+    volumes:
+      - ../agent-lens/sdk/agentlens:/app/agentlens:ro

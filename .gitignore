@@ -114,3 +114,7 @@ docker-compose.yml.bak*
 # 本机 Ollama 显存装卸小工具（Windows 个人环境，不入库）
 卸载模型释放显存.cmd
 重新加载模型.cmd
+
+# 禁止入库的私有/会话临时目录
+.reasonix/
+.zcode/

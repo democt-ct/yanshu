@@ -17,7 +17,12 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.document_chunk import DocumentChunk
 from app.models.user import User
-from app.services import document_service, knowledge_package_service, library_service
+from app.services import (
+    document_auto_classify_service,
+    document_service,
+    knowledge_package_service,
+    library_service,
+)
 from app.services.document_parser import DocumentParseError, extract_paper_metadata
 from app.services.upload_service import UploadValidationError, get_file_extension, save_upload_file
 from app.tasks.document_tasks import process_document
@@ -27,7 +32,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["documents"])
 settings = get_settings()
 
-ALLOWED_EXTENSIONS = {"pdf", "docx", "txt", "png", "jpg", "jpeg"}
+ALLOWED_EXTENSIONS = {"pdf", "docx", "txt", "csv", "xlsx", "png", "jpg", "jpeg"}
 # 非论文类内容只允许进个人知识库；共享文献库仅 PDF
 PERSONAL_ONLY_EXTENSIONS = {"docx", "txt", "png", "jpg", "jpeg", "html"}
 
@@ -108,36 +113,74 @@ async def list_documents_page(
     direction: str | None = None,  # 兼容旧链接，已忽略
     imported: int = 0,
     skipped: int = 0,
+    classified: int | None = None,
+    new_libs: int = 0,
     library: str | None = None,
+    library_id: str | None = None,  # 兼容 ?library_id= 参数
+    category: str | None = None,
 ) -> HTMLResponse:
-    """文献列表页：本人文献 + 被共享文献，可按知识库分组筛选。"""
-    library_id = None
+    """文献列表页：支持按文档类别（学术论文/规范与手册/数据表格/资料与图像）与知识库分组双维筛选。"""
+    active_lib = (library or library_id or "").strip()
+    parsed_library_id = None
     unclassified = False
-    if library == "none":
+    if active_lib == "none":
         unclassified = True
-    elif library:
+    elif active_lib:
         try:
-            library_id = UUID(library)
+            parsed_library_id = UUID(active_lib)
         except ValueError:
-            library_id = None
+            parsed_library_id = None
+            active_lib = ""
 
-    documents = await document_service.list_documents(
+    all_docs = await document_service.list_documents(
         db,
         viewer_user_id=current_user.id,
-        library_id=library_id,
+        library_id=parsed_library_id,
         unclassified=unclassified,
     )
+
+    valid_buckets = {key for key, _ in document_service.DOC_CATEGORY_BUCKETS}
+    active_category = category if category in valid_buckets else ""
+
+    category_counts: dict[str, int] = dict.fromkeys(valid_buckets, 0)
+    doc_categories: dict[str, str] = {}
+    doc_buckets: dict[str, str] = {}
+    for doc in all_docs:
+        key_str = str(doc.id)
+        eff_cat = document_service.effective_doc_category(doc)
+        bucket = document_service.doc_category_bucket(doc)
+        doc_categories[key_str] = eff_cat
+        doc_buckets[key_str] = bucket
+        category_counts[bucket] = category_counts.get(bucket, 0) + 1
+
+    documents = (
+        [doc for doc in all_docs if doc_buckets.get(str(doc.id)) == active_category]
+        if active_category
+        else all_docs
+    )
+
     libraries = await library_service.list_visible_libraries(db, current_user.id)
+    lib_counts = await library_service.count_documents_by_library(db, current_user.id)
+    unclassified_count = lib_counts.get(None, 0)
     return templates.TemplateResponse(
         request,
         "documents/list.html",
         {
             "documents": documents,
+            "total_in_scope": len(all_docs),
+            "category_buckets": document_service.DOC_CATEGORY_BUCKETS,
+            "category_counts": category_counts,
+            "active_category": active_category,
+            "doc_categories": doc_categories,
+            "doc_buckets": doc_buckets,
             "libraries": libraries,
-            "active_library": library or "",
+            "active_library": active_lib,
+            "unclassified_count": unclassified_count,
             "user": current_user,
             "imported": imported,
             "skipped": skipped,
+            "classified": classified,
+            "new_libs": new_libs,
         },
     )
 
@@ -163,15 +206,19 @@ async def upload_document(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     description: str | None = Form(default=None),
+    doc_version: str | None = Form(default=None),
+    doc_category: str | None = Form(default=None),
     library_id: str = Form(default=""),
     file: UploadFile = File(...),
 ) -> RedirectResponse:
-    """处理文献上传。
+    """处理文档上传。
 
-    纯个人知识库：所有上传只进本人文献库，不再有共享池。
+    纯个人知识库：所有上传只进本人知识库，不再有共享池。
     """
     # 修复中文编码问题
     description = _fix_encoding(description) if description else None
+    clean_ver = (_fix_encoding(doc_version) or "").strip()[:40] if doc_version else ""
+    clean_cat = (_fix_encoding(doc_category) or "").strip()[:40] if doc_category else ""
     filename = _fix_encoding(file.filename)
 
     file_type = get_file_extension(filename)
@@ -240,12 +287,23 @@ async def upload_document(
         extracted_title, file_type, filename or stored_filename
     )
 
+    resolved_title = extracted_title or Path(filename or stored_filename).stem
+    resolved_category = document_service.infer_doc_category(
+        file_type=file_type,
+        title=resolved_title,
+        file_name=filename,
+        journal=extracted_journal or None,
+        explicit_category=clean_cat or None,
+    )
+
     document = await document_service.create_document_record(
         db,
         user_id=current_user.id,
-        title=extracted_title or None,
+        title=resolved_title,
         journal=extracted_journal or None,
         description=description,
+        doc_version=clean_ver or None,
+        doc_category=resolved_category,
         file_path=file_path,
         file_name=display_file_name,
         file_size=stored_upload.size,
@@ -258,6 +316,23 @@ async def upload_document(
     process_document.delay(str(document.id))
 
     return RedirectResponse(url="/documents", status_code=status.HTTP_302_FOUND)
+
+
+@router.post("/auto-classify")
+async def auto_classify_unclassified_route(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> RedirectResponse:
+    """一键对本人存量「未分组」文档执行语义自动归类（优先归入已有分组，新领域自动建组）。"""
+    stats = await document_auto_classify_service.auto_classify_unclassified_documents(
+        db, current_user.id
+    )
+    assigned = stats.get("assigned", 0)
+    new_libs = stats.get("created_libs", 0)
+    return RedirectResponse(
+        url=f"/documents?classified={assigned}&new_libs={new_libs}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
 
 
 @router.get("/export")

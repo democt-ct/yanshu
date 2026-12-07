@@ -21,6 +21,8 @@ def _doc(tmp_path, *, title="论文 A", payload=b"%PDF-1.4 test"):
         title=title,
         journal=None,
         description=None,
+        doc_version="v2.1",
+        doc_category="技术规范",
         file_path=str(path),
         file_name="source.pdf",
         file_type="pdf",
@@ -70,6 +72,8 @@ async def test_export_contains_manifest_and_file(tmp_path):
     assert pkg.MANIFEST_NAME in names
     assert f"files/{doc.id}.pdf" in names
     assert manifest["documents"][0]["title"] == "论文 A"
+    assert manifest["documents"][0]["doc_version"] == "v2.1"
+    assert manifest["documents"][0]["doc_category"] == "技术规范"
     assert manifest["documents"][0]["sha256"] == hashlib.sha256(b"%PDF-1.4 test").hexdigest()
     assert manifest["wiki_pages"][0]["title"] == "分析页"
 
@@ -87,6 +91,8 @@ async def test_import_creates_personal_document_and_wiki_page(tmp_path):
                 "title": "导入论文",
                 "journal": None,
                 "description": None,
+                "doc_version": "2026-RevA",
+                "doc_category": "设备手册",
                 "file_name": "导入论文.pdf",
                 "file_type": "pdf",
                 "research_direction": None,
@@ -118,6 +124,8 @@ async def test_import_creates_personal_document_and_wiki_page(tmp_path):
     assert result["skipped"] == 0
     assert result["wiki_pages"] == 1
     assert uploaded[0]["visibility"] == "personal"
+    assert uploaded[0]["doc_version"] == "2026-RevA"
+    assert uploaded[0]["doc_category"] == "设备手册"
     assert uploaded[0]["file_path"].exists()
     save_page.assert_awaited_once()
     enqueue.assert_called_once()

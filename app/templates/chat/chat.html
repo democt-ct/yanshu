@@ -10,7 +10,82 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script defer src="/static/vendor/katex/katex.min.js"></script>
 <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-    <link rel="stylesheet" href="/static/css/chat.css?v=72">
+    <link rel="stylesheet" href="/static/css/chat.css?v=78">
+    <style>
+        /* AgentLens 执行轨迹按钮（并入输入框工具栏右侧，与模式胶囊风格统一） */
+        .chat-theme .agentlens-trace-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            border: 1px solid var(--chat-border, #e5e5e5);
+            background: transparent;
+            color: var(--chat-text-secondary, #57534e);
+            border-radius: 999px;
+            padding: 0.28rem 0.7rem;
+            font-size: 0.75rem;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+
+        .chat-theme .agentlens-trace-btn[hidden] {
+            display: none;
+        }
+
+        .chat-theme .agentlens-trace-btn:hover {
+            color: #0e7490;
+            border-color: rgba(14, 116, 144, 0.35);
+            background: rgba(14, 116, 144, 0.06);
+        }
+
+        .agentlens-drawer {
+            position: fixed;
+            top: 0;
+            right: 0;
+            height: 100vh;
+            width: min(720px, 62vw);
+            background: #fff;
+            border-left: 1px solid #e5e7eb;
+            box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12);
+            z-index: 1055;
+            display: flex;
+            flex-direction: column;
+            animation: agentlens-slide-in 0.18s ease;
+        }
+
+        @keyframes agentlens-slide-in {
+            from { transform: translateX(100%); }
+            to { transform: translateX(0); }
+        }
+
+        .agentlens-drawer-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 14px;
+            border-bottom: 1px solid #e5e7eb;
+            font-weight: 600;
+            font-size: 0.9rem;
+        }
+
+        .agentlens-drawer-close {
+            border: none;
+            background: none;
+            font-size: 1.25rem;
+            line-height: 1;
+            color: #6b7280;
+            cursor: pointer;
+        }
+
+        .agentlens-drawer-close:hover {
+            color: #111827;
+        }
+
+        .agentlens-drawer-frame {
+            flex: 1;
+            width: 100%;
+            border: none;
+        }
+    </style>
 
 {% endblock %}
 
@@ -39,19 +114,20 @@
             <!-- 面板正常内容 -->
             <div class="conv-content">
                 <div class="conv-header">
-                    <span class="conv-title">对话历史</span>
-                    <button type="button" class="new-chat-btn"
+                    <button type="button" class="new-chat-btn new-chat-wide"
                             hx-post="/chat/conversations"
                             hx-target="body"
                             hx-push-url="true"
                             title="新建对话">
                         <i class="bi bi-plus-lg"></i>
+                        <span>新建对话</span>
                     </button>
                     <button type="button" class="conv-collapse-btn" id="conv-collapse-btn"
                             title="收起对话历史" aria-label="收起对话历史">
-                        <i class="bi bi-chevron-double-left"></i>
+                        <i class="bi bi-layout-sidebar"></i>
                     </button>
                 </div>
+                <div class="conv-section-label">最近对话</div>
                 <div class="conv-list" id="conv-list">
                     {% if conversations %}
                         {% for conv in conversations %}
@@ -80,10 +156,11 @@
             <!-- 消息区域（可滚动） -->
             <div class="chat-messages-area" id="chat-messages-area">
                 <div class="chat-welcome-fullscreen" id="chat-welcome">
-                    <div class="welcome-brand">AI 学术助手</div>
-                    <p class="welcome-sub">
-                        基于文献检索与联网搜索，为你提供专业学术回答
-                    </p>
+                    <div class="wb-minimal">
+                        <h1 class="welcome-brand" id="wb-heading">有什么需要核查或分析的？</h1>
+                        <p class="welcome-sub" id="wb-sub">随下方所选模式自动切换常用任务，点击即可快速开始</p>
+                        <div class="wb-grid" id="wb-scenario-grid" aria-live="polite"></div>
+                    </div>
                 </div>
 
                 <!-- 聊天区域 -->
@@ -113,38 +190,46 @@
                     <div class="chat-confirm-text" id="chat-confirm-text"></div>
                     <div class="chat-confirm-actions" id="chat-confirm-actions"></div>
                 </div>
-                <input type="file" id="file-input" accept=".pdf,.docx,.txt" style="display:none">
-                <!-- 输入框上方唯一一行：权限开关 + 模式胶囊在左、附加文档按钮在右 -->
+                <input type="file" id="file-input" accept=".pdf,.docx,.txt,.csv,.xlsx" style="display:none">
+                <!-- 输入框上方工具栏：左侧（模式胶囊 + 权限开关）、右侧（执行轨迹 + 附件按钮） -->
                 <div class="chat-input-toolbar">
-                    <button type="button" class="confirm-gate-btn" id="confirm-gate-btn"
-                            title="切换：AI 改你东西的动作（代码/命令/入库/归类）是否先经你确认">
-                        <i class="bi bi-shield-check" id="confirm-gate-icon"></i>
-                        <span id="confirm-gate-label">变更前确认</span>
-                    </button>
-                    <div class="mode-capsule" id="mode-capsule">
-                        <button type="button" class="mode-capsule-btn" id="mode-capsule-btn"
-                                aria-haspopup="menu" aria-expanded="false"
-                                title="切换问答模式">
-                            <i class="bi {{ mode_presets[0].icon if mode_presets else 'bi-lightning-charge' }}" id="mode-capsule-icon"></i>
-                            <span id="mode-capsule-label">{{ mode_presets[0].label if mode_presets else "快速问答" }}</span>
-                            <i class="bi bi-chevron-down mode-capsule-caret"></i>
-                        </button>
-                        <div class="mode-capsule-menu" id="mode-capsule-menu" role="menu" hidden>
-                            {% for p in mode_presets %}
-                            <button type="button" class="mode-option{% if loop.first %} active{% endif %}" data-mode="{{ p.key }}" role="menuitem">
-                                <i class="bi {{ p.icon }}"></i>
-                                <span class="mode-option-text">
-                                    <span class="mode-option-name">{{ p.label }}</span>
-                                    <span class="mode-option-desc">{{ p.desc }}</span>
-                                </span>
+                    <div class="chat-input-toolbar-left">
+                        <div class="mode-capsule" id="mode-capsule">
+                            <button type="button" class="mode-capsule-btn" id="mode-capsule-btn"
+                                    aria-haspopup="menu" aria-expanded="false"
+                                    title="切换问答模式">
+                                <i class="bi {{ mode_presets[0].icon if mode_presets else 'bi-lightning-charge' }}" id="mode-capsule-icon"></i>
+                                <span id="mode-capsule-label">{{ mode_presets[0].label if mode_presets else "快速问答" }}</span>
+                                <i class="bi bi-chevron-down mode-capsule-caret"></i>
                             </button>
-                            {% endfor %}
+                            <div class="mode-capsule-menu" id="mode-capsule-menu" role="menu" hidden>
+                                {% for p in mode_presets %}
+                                <button type="button" class="mode-option{% if loop.first %} active{% endif %}" data-mode="{{ p.key }}" role="menuitem">
+                                    <i class="bi {{ p.icon }}"></i>
+                                    <span class="mode-option-text">
+                                        <span class="mode-option-name">{{ p.label }}</span>
+                                        <span class="mode-option-desc">{{ p.desc }}</span>
+                                    </span>
+                                </button>
+                                {% endfor %}
+                            </div>
                         </div>
+                        <button type="button" class="confirm-gate-btn" id="confirm-gate-btn"
+                                title="切换：AI 改你东西的动作（代码/命令/入库/归类）是否先经你确认">
+                            <i class="bi bi-shield-check" id="confirm-gate-icon"></i>
+                            <span id="confirm-gate-label">变更前确认</span>
+                        </button>
                     </div>
-                    <button type="button" class="chat-attach-btn" id="attach-btn"
-                            title="上传文献（PDF / DOCX / TXT）" aria-label="上传文献">
-                        <i class="bi bi-paperclip"></i>
-                    </button>
+                    <div class="chat-input-toolbar-right">
+                        <button type="button" class="agentlens-trace-btn" id="agentlens-trace-btn"
+                                title="查看执行轨迹（当前轮或历史轨迹 · AgentLens）" aria-label="查看执行轨迹">
+                            <span aria-hidden="true">🔍</span><span>执行轨迹</span>
+                        </button>
+                        <button type="button" class="chat-attach-btn" id="attach-btn"
+                                title="上传文档（PDF / DOCX / TXT / CSV / XLSX）" aria-label="上传文档">
+                            <i class="bi bi-paperclip"></i>
+                        </button>
+                    </div>
                 </div>
                 <!-- 绑定文档标记（上传后显示） -->
                 <div id="attached-doc-badge" style="display:none"
@@ -161,9 +246,9 @@
                    required 会让浏览器原生校验拦下点击，停止请求根本发不出去 #}
                 <form id="chat-form" class="chat-input-box" novalidate>
                     <textarea id="query" name="query" class="chat-textarea"
-                           placeholder="输入你的学术问题..." rows="1"
+                           placeholder="输入你的问题或任务..." rows="1"
                            required maxlength="2000" autocomplete="off"
-                           aria-label="学术问题输入框"></textarea>
+                           aria-label="问题输入框"></textarea>
                     <button type="submit" class="chat-send-btn" id="send-btn" title="发送" aria-label="发送">↑</button>
                 </form>
                 <div class="chat-upload-progress" id="upload-progress">
@@ -181,14 +266,16 @@
                     </div>
                 </div>
                 {% else %}
-                <div class="chat-ctx-row" id="chat-ctx-row" hidden>
+                <div class="chat-ctx-row" id="chat-ctx-row">
                     <button type="button" class="ctx-badge" id="ctx-badge"
-                            aria-expanded="false" title="点击查看上下文消耗明细"></button>
-                    <div class="ctx-detail" id="ctx-detail" hidden></div>
+                            aria-expanded="false" title="发送问题后显示上下文消耗与压缩明细">上下文 · 新会话</button>
+                    <div class="ctx-detail" id="ctx-detail" hidden>
+                        <div>发送问题后将在此展示历史 Token 估算、记忆卡压缩状态与本轮用量。</div>
+                    </div>
                 </div>
                 {% endif %}
                 <div class="chat-footer-hint">
-                    回答基于本地文献、Semantic Scholar 与 OpenAlex 检索结果
+                    回答基于本地知识库、隔离代码沙箱与外部检索工具，关键结论附来源锚点
                 </div>
             </div>
         </div><!-- /.chat-main -->
@@ -260,6 +347,17 @@
 
 
 
+<!-- AgentLens 执行轨迹抽屉：右侧滑出，内嵌 AgentLens trace 详情页（?embed=1 隐藏其侧边栏） -->
+<div class="agentlens-drawer" id="agentlens-drawer" hidden>
+    <div class="agentlens-drawer-head">
+        <span><span aria-hidden="true">🔍</span> 执行轨迹</span>
+        <button type="button" class="agentlens-drawer-close" id="agentlens-drawer-close"
+                title="关闭" aria-label="关闭执行轨迹">&times;</button>
+    </div>
+    <iframe class="agentlens-drawer-frame" id="agentlens-trace-frame"
+            title="AgentLens 执行轨迹详情" referrerpolicy="no-referrer"></iframe>
+</div>
+
 <!-- 问答观测弹窗：单条回答的完整运行记录，直接小弹窗展示 -->
 <div class="modal fade" id="qa-run-modal" tabindex="-1" aria-labelledby="qa-run-modal-title" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-lg">
@@ -278,5 +376,216 @@
 
 {% block extra_js %}
 <script>window.__MODE_PRESETS = {{ mode_presets | tojson }};</script>
-<script src="/static/js/chat.js?v=141"></script>
+<script src="/static/js/chat.js?v=149"></script>
+<script>
+(function() {
+    var SCENARIOS = {
+        enterprise: {
+            heading: '需要核查或计算什么？',
+            sub: '企业核查模式 · 强引用页码锚点、跨版本冲突检测与原表沙箱计算',
+            items: [
+                {
+                    title: '规范条款强引用核查',
+                    desc: '逐条核查文档条款并附 [doc#p页#c块] 原文锚点',
+                    prompt: '请核查知识库中关于「」的具体规范条款，逐条给出原文页码锚点与依据。'
+                },
+                {
+                    title: '跨版本文档差异比对',
+                    desc: '自动定位新旧版本文档中的参数变更与冲突点',
+                    prompt: '请比对知识库中不同版本文档关于「」的要求差异，列出冲突条款与对应版本页码。'
+                },
+                {
+                    title: '原始表格沙箱统计',
+                    desc: '挂载 CSV / XLSX 原表跑 Python 统计与异常检测',
+                    prompt: '请读取已上传的原始表格，在隔离沙箱中用 Python 统计各分组指标与异常值，并输出汇总表。',
+                    uploadLabel: '上传表格'
+                },
+                {
+                    title: '多文档合规交付核验',
+                    desc: '汇总检索证据与沙箱计算结果，输出可审计结论',
+                    prompt: '请综合知识库文档与数据表核验「」是否满足规范要求，证据不足处明确说明。'
+                }
+            ]
+        },
+        agent: {
+            heading: '今天想推进什么任务？',
+            sub: '工作模式 · 多步检索、精读分析、绘图与产物生成',
+            items: [
+                {
+                    title: '权威分区文献调研',
+                    desc: '多源检索近三年论文并标定中科院分区与 IF',
+                    prompt: '请检索近三年关于「」的高水平论文，结合中科院分区、JCR 与影响因子筛选代表工作并总结演进。'
+                },
+                {
+                    title: '知识库精读与综述',
+                    desc: '跨文档提炼核心方法、实验对比与局限性',
+                    prompt: '请精读知识库中与「」相关的文献，梳理方法演进与横向对比表。'
+                },
+                {
+                    title: '数据绘图与报告产物',
+                    desc: '在沙箱生成图表或 PPT，右侧产物栏即时预览',
+                    prompt: '请分析已上传数据并生成可视化对比图与结构化汇报摘要。',
+                    uploadLabel: '上传文件'
+                },
+                {
+                    title: '外部链接精读与沉淀',
+                    desc: '抓取网页正文提炼要点，一键沉淀为笔记',
+                    prompt: '请读取链接「」的正文内容，提炼核心结论并整理成结构化笔记。'
+                }
+            ]
+        },
+        chat: {
+            heading: '有什么可以直接帮你查的？',
+            sub: '快速问答 · 基于知识库秒级检索响应与轻量工具操作',
+            items: [
+                {
+                    title: '知识库快速提问',
+                    desc: '基于已入库文档秒级检索并给出简明结论',
+                    prompt: '请根据知识库简要回答：「」的核心原理与适用场景是什么？'
+                },
+                {
+                    title: '导出标准文献引用',
+                    desc: '一键生成 BibTeX 与 GB/T 7714 引用格式',
+                    prompt: '请列出知识库中与「」相关的文献并导出标准 BibTeX / GB/T 7714 引用。'
+                },
+                {
+                    title: '速览单篇文档要点',
+                    desc: '快速提取已入库文档的摘要与关键指标',
+                    prompt: '请帮我列出知识库文档并总结「」的核心结论与主要数据。'
+                },
+                {
+                    title: '看图或读链接',
+                    desc: '上传截图/图表解析内容，或贴链接速读正文',
+                    prompt: '请解析我上传的图片/链接「」中的关键信息并做简明总结。',
+                    uploadLabel: '上传图片'
+                }
+            ]
+        }
+    };
+
+    var grid = document.getElementById('wb-scenario-grid');
+    var headingEl = document.getElementById('wb-heading');
+    var subEl = document.getElementById('wb-sub');
+
+    function getActiveMode() {
+        var active = document.querySelector('.mode-option.active');
+        var key = active ? active.getAttribute('data-mode') : 'chat';
+        return SCENARIOS[key] ? key : 'chat';
+    }
+
+    function renderScenarios(modeKey) {
+        if (!grid) return;
+        var cfg = SCENARIOS[modeKey] || SCENARIOS.chat;
+        if (headingEl) headingEl.textContent = cfg.heading;
+        if (subEl) subEl.textContent = cfg.sub;
+        grid.innerHTML = '';
+        cfg.items.forEach(function(item) {
+            var card = document.createElement('div');
+            card.className = 'wb-card wb-card-interactive';
+            card.setAttribute('role', 'button');
+            card.setAttribute('tabindex', '0');
+            card.setAttribute('data-wb-prompt', item.prompt);
+
+            var head = document.createElement('div');
+            head.className = 'wb-card-head';
+
+            var title = document.createElement('span');
+            title.className = 'wb-card-title';
+            title.textContent = item.title;
+            head.appendChild(title);
+
+            if (item.uploadLabel) {
+                var up = document.createElement('span');
+                up.className = 'wb-card-upload';
+                up.setAttribute('data-wb-upload', '1');
+                up.innerHTML = '<i class="bi bi-paperclip"></i> ' + item.uploadLabel;
+                head.appendChild(up);
+            } else {
+                var arr = document.createElement('span');
+                arr.className = 'wb-card-arrow';
+                arr.setAttribute('aria-hidden', 'true');
+                arr.textContent = '→';
+                head.appendChild(arr);
+            }
+
+            var desc = document.createElement('p');
+            desc.className = 'wb-card-desc';
+            desc.textContent = item.desc;
+
+            card.appendChild(head);
+            card.appendChild(desc);
+            grid.appendChild(card);
+        });
+    }
+
+    function applyScenario(el) {
+        var promptText = el.getAttribute('data-wb-prompt') || '';
+        var textarea = document.getElementById('query');
+        if (textarea && promptText) {
+            textarea.value = promptText;
+            textarea.dispatchEvent(new Event('input', { bubbles: true }));
+            textarea.focus();
+            var idx = promptText.indexOf('「」');
+            if (idx >= 0 && textarea.setSelectionRange) {
+                textarea.setSelectionRange(idx + 1, idx + 1);
+            }
+        }
+    }
+
+    if (grid) {
+        grid.addEventListener('click', function(e) {
+            var uploadTrigger = e.target.closest('[data-wb-upload]');
+            if (uploadTrigger) {
+                e.stopPropagation();
+                var fileInput = document.getElementById('file-input');
+                if (fileInput) fileInput.click();
+                return;
+            }
+            var card = e.target.closest('.wb-card');
+            if (card) applyScenario(card);
+        });
+        grid.addEventListener('keydown', function(e) {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            var card = e.target.closest('.wb-card');
+            if (card) {
+                e.preventDefault();
+                applyScenario(card);
+            }
+        });
+    }
+
+    // 监听左下角模式切换，实时同步空态卡片
+    var menu = document.getElementById('mode-capsule-menu');
+    if (menu) {
+        menu.addEventListener('click', function(e) {
+            var opt = e.target.closest('.mode-option[data-mode]');
+            if (opt) {
+                var nextMode = opt.getAttribute('data-mode');
+                window.setTimeout(function() { renderScenarios(nextMode); }, 0);
+            }
+        });
+    }
+
+    // 支持从首页通过 /chat?preset=enterprise|agent|chat 直达对应模式
+    try {
+        var params = new URLSearchParams(window.location.search);
+        var preset = params.get('preset');
+        if (preset) {
+            var targetOpt = document.querySelector('.mode-option[data-mode="' + preset + '"]');
+            if (targetOpt) {
+                window.setTimeout(function() {
+                    targetOpt.click();
+                    renderScenarios(preset);
+                }, 0);
+            } else {
+                renderScenarios(getActiveMode());
+            }
+        } else {
+            window.setTimeout(function() { renderScenarios(getActiveMode()); }, 0);
+        }
+    } catch (err) {
+        renderScenarios(getActiveMode());
+    }
+})();
+</script>
 {% endblock %}

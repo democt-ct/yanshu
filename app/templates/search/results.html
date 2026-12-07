@@ -1,4 +1,55 @@
-{% if search_mode == "redirect" %}
+{% if channel == "web" %}
+    {% if web_results %}
+    <div class="sr-toolbar">
+        <div class="d-flex align-items-center gap-2">
+            <span class="text-muted">全网检索找到 <strong class="text-dark">{{ total }}</strong> 条资料</span>
+            <span class="sr-tag teal">SearXNG / 全网</span>
+        </div>
+    </div>
+    <div class="sr-list">
+        {% for item in web_results %}
+        <article class="sr-item">
+            <div class="sr-main">
+                <h3 class="sr-title">
+                    <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title or item.url }}</a>
+                </h3>
+                <div class="sr-badges">
+                    <span class="sr-tag">{{ item.source or 'web' }}</span>
+                    {% if item.engine %}<span class="sr-tag">{{ item.engine }}</span>{% endif %}
+                </div>
+                <div class="sr-meta">
+                    <span class="text-truncate" style="max-width: 100%;">{{ item.url }}</span>
+                </div>
+                {% if item.snippet %}
+                <p class="sr-abstract">{{ item.snippet[:320] }}{% if item.snippet|length > 320 %}...{% endif %}</p>
+                {% endif %}
+            </div>
+            <div class="sr-actions">
+                <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+                    <i class="bi bi-arrow-up-right me-1"></i>访问
+                </a>
+                <a href="/documents/upload" class="btn btn-outline-secondary btn-sm" title="前往知识库导入该网页">
+                    导入库
+                </a>
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+    {% else %}
+    {# 空结果先看来源状态：来源故障不是「网上没有」，文案要如实区分 #}
+    {% set _web_failed = (source_statuses or []) | rejectattr('status', 'equalto', 'searched') | rejectattr('id', 'equalto', 'cache') | list %}
+    <div class="empty-state">
+        <div class="empty-icon"><i class="bi {% if _web_failed %}bi-exclamation-triangle{% else %}bi-search{% endif %} fs-1"></i></div>
+        {% if _web_failed %}
+        <div class="empty-title">搜索来源暂时不可用</div>
+        <div class="empty-desc">本次不是网上没有相关资料，而是搜索引擎没有正常应答。请稍后重试，或切换到「学术论文」通道检索</div>
+        {% else %}
+        <div class="empty-title">未找到相关网页资料</div>
+        <div class="empty-desc">可以换一组更简短的关键词，或切换到「学术论文」通道检索</div>
+        {% endif %}
+    </div>
+    {% endif %}
+{% elif search_mode == "redirect" %}
 <section class="border rounded-3 p-4 bg-light">
     <div class="d-flex align-items-start gap-3 mb-4">
         <div class="rounded-circle bg-primary text-white d-inline-flex align-items-center justify-content-center flex-shrink-0" style="width: 42px; height: 42px;">
@@ -65,177 +116,157 @@
     <i class="bi bi-info-circle me-2 text-primary"></i>未找到<strong>顶刊顶会</strong>结果，已为你展示其余相关论文。取消勾选「仅顶刊顶会」可查看全部。
 </div>
 {% endif %}
-<div class="d-flex justify-content-end align-items-center flex-wrap gap-1 mb-2">
-    <span class="small text-muted me-1">结果不满意？换来源重搜：</span>
-    {% for opt in browser_sources %}
-        {% if opt.enabled == '1' %}
-            {% if opt.id == browser_source %}
-                <span class="badge rounded-pill bg-primary text-white">{{ opt.label }} · 当前</span>
-            {% else %}
-                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill py-0"
-                        hx-get="/search/htmx"
-                        hx-target="#search-results"
-                        hx-include="#search-form"
-                        hx-vals='{"browser_source": "{{ opt.id }}", "fresh": "true"}'
-                        hx-swap="outerHTML"
-                        hx-indicator="#search-indicator">{{ opt.label }}</button>
+<div class="sr-toolbar">
+    <div class="d-flex align-items-center gap-2">
+        <span class="text-muted">找到 <strong class="text-dark">{{ total }}</strong> 篇论文</span>
+        <span class="sr-tag">
+            {% if time_range == '2y' %}近 2 年{% elif time_range == '5y' %}近 5 年{% else %}全部时间{% endif %}
+        </span>
+    </div>
+    <div class="d-flex align-items-center flex-wrap gap-1">
+        {% for opt in browser_sources %}
+            {% if opt.enabled == '1' %}
+                {% if opt.id == browser_source %}
+                    <span class="sr-tag accent">{{ opt.label }} · 当前</span>
+                {% else %}
+                    <button type="button" class="ys-quick-chip"
+                            hx-get="/search/htmx"
+                            hx-target="#search-results"
+                            hx-include="#search-form"
+                            hx-vals='{"browser_source": "{{ opt.id }}", "fresh": "true"}'
+                            hx-swap="innerHTML"
+                            hx-indicator="#search-indicator">{{ opt.label }}</button>
+                {% endif %}
             {% endif %}
-        {% endif %}
-    {% endfor %}
-    <button class="btn btn-sm btn-outline-primary rounded-pill"
-            hx-get="/search/htmx"
-            hx-target="#search-results"
-            hx-include="#search-form"
-            hx-vals='{"fresh": "true"}'
-            hx-swap="outerHTML"
-            hx-indicator="#search-indicator">
-        <i class="bi bi-arrow-clockwise me-1"></i>重新检索
-    </button>
-</div>
-{% if browser_sources %}
-<div class="small text-muted text-end mb-2">知网 / 万方 / IEEE 等需账号登录的来源暂未接入浏览器补搜。</div>
-{% endif %}
-<div class="mb-3 d-flex align-items-center">
-    <span class="text-muted">找到 <strong class="text-dark">{{ total }}</strong> 篇相关论文</span>
-    <span class="badge bg-primary-subtle text-primary-emphasis ms-2">
-        {% if time_range == '2y' %}近 2 年{% elif time_range == '5y' %}近 5 年{% else %}全部时间{% endif %}
-    </span>
+        {% endfor %}
+        <button type="button" class="ys-quick-chip"
+                hx-get="/search/htmx"
+                hx-target="#search-results"
+                hx-include="#search-form"
+                hx-vals='{"fresh": "true"}'
+                hx-swap="innerHTML"
+                hx-indicator="#search-indicator">
+            <i class="bi bi-arrow-clockwise me-1"></i>重新检索
+        </button>
+    </div>
 </div>
 
-<div class="list-group">
+<div class="sr-list">
     {% for paper in papers %}
-    <div class="list-group-item list-group-item-action">
-        <div class="d-flex w-100 justify-content-between align-items-start">
-            <div class="flex-grow-1">
-                <h5 class="mb-2 fw-bold">
-                    {% if paper.url %}
-                    <a href="{{ paper.url }}" target="_blank" rel="noopener noreferrer" class="text-decoration-none">
-                        {{ paper.title }}
-                    </a>
-                    {% else %}
-                    {{ paper.title }}
-                    {% endif %}
-                    <span class="badge bg-secondary ms-1">{{ (source_labels or {}).get(paper.source, paper.source) }}</span>
-                    {% if paper.authed %}
-                    <span class="badge bg-success-subtle text-success-emphasis border border-success-subtle ms-1" title="通过你绑定的 X-MOL 账号检索获得">你的账号</span>
-                    {% endif %}
-                    {% if paper.sources and paper.sources|length > 1 %}
-                    <span class="badge bg-light text-dark border ms-1">{{ paper.sources|length }} 个来源</span>
-                    {% endif %}
-                    {% if paper.journal_tier %}
-                    <span class="badge
-                        {% if paper.journal_tier == '顶刊/顶会' %}
-                            bg-success
-                        {% elif paper.journal_tier == '高引用' %}
-                            bg-info
-                        {% else %}
-                            bg-light text-dark border
-                        {% endif %}
-                        ms-1">
-                        {{ paper.journal_tier }}
-                    </span>
-                    {% endif %}
-                    {% if paper.cas_zone %}
-                    <span class="badge bg-light text-dark border ms-1" title="中科院分区（本地分区表匹配）">中科院{{ paper.cas_zone }}区{% if paper.journal_top %} · Top{% endif %}</span>
-                    {% endif %}
-                    {% if paper.jcr_quartile %}
-                    <span class="badge bg-light text-dark border ms-1" title="JCR 分区">{{ paper.jcr_quartile }}</span>
-                    {% endif %}
-                    {% if paper.top_venue_match %}
-                    <span class="badge bg-success bg-opacity-10 text-success border border-success-subtle ms-1">匹配：{{ paper.top_venue_match }}</span>
-                    {% endif %}
-                </h5>
-                <p class="mb-2 text-muted small">
-                    {% if paper.authors %}
-                    <strong>作者：</strong>{{ paper.authors }}
-                    {% endif %}
-                    {% if paper.published_date %}
-                    <span class="ms-2"><i class="bi bi-calendar me-1"></i>{{ paper.published_date }}</span>
-                    {% endif %}
-                    {% if paper.venue %}
-                    <span class="ms-2"><i class="bi bi-journal-text me-1"></i>{{ paper.venue }}</span>
-                    {% endif %}
-                    {% if paper.impact_factor %}
-                    <span class="ms-2" title="影响因子（来源站展示值）"><i class="bi bi-graph-up-arrow me-1"></i>IF {{ paper.impact_factor }}</span>
-                    {% endif %}
-                </p>
-                <p class="mb-0 small text-secondary">
-                    {% if paper.abstract %}
-                        {{ paper.abstract[:300] }}{% if paper.abstract|length > 300 %}...{% endif %}
-                    {% else %}
-                        <span class="text-muted">摘要缺失</span>
-                    {% endif %}
-                </p>
-                {% if paper.match_reasons %}
-                <p class="mb-0 mt-2 small text-success">主题匹配：{{ paper.match_reasons|join('、') }}</p>
-                {% endif %}
-            </div>
-            <div class="ms-3 text-nowrap d-flex flex-column gap-2">
+    <article class="sr-item">
+        <div class="sr-main">
+            <h3 class="sr-title">
                 {% if paper.url %}
-                <a href="{{ paper.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
-                    <i class="bi bi-box-arrow-up-right me-1"></i>期刊/原文
-                </a>
-                {% endif %}
-                {% if paper.citation_bibtex %}
-                <div class="dropdown">
-                    <button type="button" class="btn btn-outline-secondary btn-sm dropdown-toggle"
-                            data-bs-toggle="dropdown" aria-expanded="false">
-                        <i class="bi bi-quote me-1"></i>引用
-                    </button>
-                    <div class="dropdown-menu dropdown-menu-end p-3" style="max-width: 30rem; min-width: 22rem;">
-                        <div class="small fw-bold mb-1">BibTeX</div>
-                        <pre class="small bg-light rounded p-2 mb-2" style="white-space: pre-wrap; word-break: break-all;">{{ paper.citation_bibtex }}</pre>
-                        <div class="small fw-bold mb-1">GB/T 7714</div>
-                        <pre class="small bg-light rounded p-2 mb-2" style="white-space: pre-wrap; word-break: break-all;">{{ paper.citation_gbt7714 }}</pre>
-                        <button type="button" class="btn btn-primary btn-sm w-100"
-                                data-cite-bibtex="{{ paper.citation_bibtex }}"
-                                data-cite-gbt="{{ paper.citation_gbt7714 }}">
-                            <i class="bi bi-clipboard me-1"></i>复制 BibTeX / GB/T 7714
-                        </button>
-                    </div>
-                </div>
-                {% endif %}
-                <form action="/library/quality" method="post" class="d-inline">
-                    <input type="hidden" name="source" value="{{ paper.source }}">
-                    <input type="hidden" name="paper_id" value="{{ paper.paper_id }}">
-                    <input type="hidden" name="title" value="{{ paper.title }}">
-                    <input type="hidden" name="authors" value="{{ paper.authors or '' }}">
-                    <input type="hidden" name="abstract" value="{{ paper.abstract or '' }}">
-                    <input type="hidden" name="url" value="{{ paper.url }}">
-                    <input type="hidden" name="published_date" value="{{ paper.published_date or '' }}">
-                    <input type="hidden" name="venue" value="{{ paper.venue or '' }}">
-                    <input type="hidden" name="cited_by_count" value="{{ paper.cited_by_count or 0 }}">
-                    <input type="hidden" name="journal_tier" value="{{ paper.journal_tier or '' }}">
-                    <button type="submit" class="btn btn-outline-info btn-sm">
-                        <i class="bi bi-graph-up me-1"></i>质量分析
-                    </button>
-                </form>
-                {% if paper.paper_id in bookmarked_ids %}
-                <span class="badge bg-success">
-                    <i class="bi bi-check-lg me-1"></i>已收藏
-                </span>
+                <a href="{{ paper.url }}" target="_blank" rel="noopener noreferrer">{{ paper.title }}</a>
                 {% else %}
-                <form
-                    hx-post="/search/bookmark"
-                    hx-target="#bookmark-btn-{{ paper.paper_id }}"
-                    hx-swap="outerHTML"
-                    class="d-inline"
-                >
-                    <input type="hidden" name="paper_id" value="{{ paper.paper_id }}">
-                    <input type="hidden" name="source" value="{{ paper.source }}">
-                    <input type="hidden" name="title" value="{{ paper.title }}">
-                    <input type="hidden" name="authors" value="{{ paper.authors }}">
-                    <input type="hidden" name="abstract" value="{{ paper.abstract }}">
-                    <input type="hidden" name="url" value="{{ paper.url }}">
-                    <input type="hidden" name="published_date" value="{{ paper.published_date }}">
-                    <button type="submit" class="btn btn-outline-primary btn-sm w-100">
-                        <i class="bi bi-star me-1"></i>收藏
-                    </button>
-                </form>
+                {{ paper.title }}
+                {% endif %}
+            </h3>
+            <div class="sr-badges">
+                <span class="sr-tag">{{ (source_labels or {}).get(paper.source, paper.source) }}</span>
+                {% if paper.authed %}
+                <span class="sr-tag ok" title="通过你绑定的 X-MOL 账号检索获得">你的账号</span>
+                {% endif %}
+                {% if paper.sources and paper.sources|length > 1 %}
+                <span class="sr-tag">{{ paper.sources|length }} 个来源</span>
+                {% endif %}
+                {% if paper.cas_zone %}
+                <span class="sr-tag accent" title="中科院分区（本地分区表匹配）">中科院{{ paper.cas_zone }}区{% if paper.journal_top %} · Top{% endif %}</span>
+                {% endif %}
+                {% if paper.jcr_quartile %}
+                <span class="sr-tag teal" title="JCR 分区">{{ paper.jcr_quartile }}</span>
+                {% endif %}
+                {% if paper.impact_factor %}
+                <span class="sr-tag" title="影响因子">IF {{ paper.impact_factor }}</span>
+                {% endif %}
+                {% if paper.journal_tier %}
+                <span class="sr-tag {% if paper.journal_tier == '顶刊/顶会' %}ok{% endif %}">{{ paper.journal_tier }}</span>
+                {% endif %}
+                {% if paper.top_venue_match %}
+                <span class="sr-tag ok">匹配：{{ paper.top_venue_match }}</span>
                 {% endif %}
             </div>
+            <div class="sr-meta">
+                {% if paper.authors %}<span>{{ paper.authors }}</span>{% endif %}
+                {% if paper.published_date %}<span>{{ paper.published_date }}</span>{% endif %}
+                {% if paper.venue %}<span>{{ paper.venue }}</span>{% endif %}
+            </div>
+            <p class="sr-abstract">
+                {% if paper.abstract %}
+                    {{ paper.abstract[:300] }}{% if paper.abstract|length > 300 %}...{% endif %}
+                {% else %}
+                    <span class="text-muted">摘要缺失</span>
+                {% endif %}
+            </p>
+            {% if paper.match_reasons %}
+            <p class="mb-0 mt-2 small text-success">主题匹配：{{ paper.match_reasons|join('、') }}</p>
+            {% endif %}
         </div>
-    </div>
+        <div class="sr-actions">
+            {% if paper.url %}
+            <a href="{{ paper.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+                <i class="bi bi-arrow-up-right me-1"></i>原文
+            </a>
+            {% endif %}
+            {% if paper.citation_bibtex %}
+            <div class="dropdown">
+                <button type="button" class="btn btn-outline-secondary btn-sm w-100 dropdown-toggle"
+                        data-bs-toggle="dropdown" aria-expanded="false">
+                    引用
+                </button>
+                <div class="dropdown-menu dropdown-menu-end p-3" style="max-width: 30rem; min-width: 22rem;">
+                    <div class="small fw-bold mb-1">BibTeX</div>
+                    <pre class="small bg-light rounded p-2 mb-2" style="white-space: pre-wrap; word-break: break-all;">{{ paper.citation_bibtex }}</pre>
+                    <div class="small fw-bold mb-1">GB/T 7714</div>
+                    <pre class="small bg-light rounded p-2 mb-2" style="white-space: pre-wrap; word-break: break-all;">{{ paper.citation_gbt7714 }}</pre>
+                    <button type="button" class="btn btn-primary btn-sm w-100"
+                            data-cite-bibtex="{{ paper.citation_bibtex }}"
+                            data-cite-gbt="{{ paper.citation_gbt7714 }}">
+                        <i class="bi bi-clipboard me-1"></i>复制 BibTeX / GB/T 7714
+                    </button>
+                </div>
+            </div>
+            {% endif %}
+            <form action="/library/quality" method="post" class="d-inline">
+                <input type="hidden" name="source" value="{{ paper.source }}">
+                <input type="hidden" name="paper_id" value="{{ paper.paper_id }}">
+                <input type="hidden" name="title" value="{{ paper.title }}">
+                <input type="hidden" name="authors" value="{{ paper.authors or '' }}">
+                <input type="hidden" name="abstract" value="{{ paper.abstract or '' }}">
+                <input type="hidden" name="url" value="{{ paper.url }}">
+                <input type="hidden" name="published_date" value="{{ paper.published_date or '' }}">
+                <input type="hidden" name="venue" value="{{ paper.venue or '' }}">
+                <input type="hidden" name="cited_by_count" value="{{ paper.cited_by_count or 0 }}">
+                <input type="hidden" name="journal_tier" value="{{ paper.journal_tier or '' }}">
+                <button type="submit" class="btn btn-outline-secondary btn-sm w-100">
+                    质量分析
+                </button>
+            </form>
+            {% if paper.paper_id in bookmarked_ids %}
+            <span class="sr-tag ok justify-content-center py-1">
+                <i class="bi bi-check-lg"></i>已收藏
+            </span>
+            {% else %}
+            <form
+                hx-post="/search/bookmark"
+                hx-target="#bookmark-btn-{{ paper.paper_id }}"
+                hx-swap="outerHTML"
+                class="d-inline"
+            >
+                <input type="hidden" name="paper_id" value="{{ paper.paper_id }}">
+                <input type="hidden" name="source" value="{{ paper.source }}">
+                <input type="hidden" name="title" value="{{ paper.title }}">
+                <input type="hidden" name="authors" value="{{ paper.authors }}">
+                <input type="hidden" name="abstract" value="{{ paper.abstract }}">
+                <input type="hidden" name="url" value="{{ paper.url }}">
+                <input type="hidden" name="published_date" value="{{ paper.published_date }}">
+                <button type="submit" class="btn btn-outline-secondary btn-sm w-100" id="bookmark-btn-{{ paper.paper_id }}">
+                    收藏
+                </button>
+            </form>
+            {% endif %}
+        </div>
+    </article>
     {% endfor %}
 </div>
 {% else %}
@@ -290,7 +321,7 @@
                         hx-target="#search-results"
                         hx-include="#search-form"
                         hx-vals='{"browser_source": "{{ opt.id }}", "fresh": "true"}'
-                        hx-swap="outerHTML"
+                        hx-swap="innerHTML"
                         hx-indicator="#search-indicator">{{ opt.label }}</button>
             {% endif %}
         {% endif %}
@@ -300,7 +331,7 @@
             hx-target="#search-results"
             hx-include="#search-form"
             hx-vals='{"fresh": "true"}'
-            hx-swap="outerHTML"
+            hx-swap="innerHTML"
             hx-indicator="#search-indicator">
         <i class="bi bi-arrow-clockwise me-1"></i>重新检索
     </button>

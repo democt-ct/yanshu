@@ -776,6 +776,88 @@ async def test_loop_artifact_verifier_failure_triggers_retry():
     assert result.tool_results[-1]["result"]["self_check"] == "passed"
 
 
+@pytest.mark.asyncio
+async def test_loop_shell_circuit_breaker_also_blocks_run_code():
+    """同一错误连续出现后，不能从 shell 换到 run_code 继续烧执行预算。"""
+    executed = []
+
+    async def fake_execute(name, arguments, ctx):
+        executed.append(name)
+        return {
+            "ok": True,
+            "result": {"exit_code": 1, "stderr": "KeyError: 'qty'"},
+        }
+
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "run_shell", {"command": "python a.py"})]),
+        _llm_message(calls=[_tool_call("c2", "run_shell", {"command": "python b.py"})]),
+        _llm_message(calls=[_tool_call("c3", "run_code", {"code": "print(1)"})]),
+        _llm_message("已停止并报告错误"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        result = await run_agent_loop(
+            _ctx(),
+            system_prompt="s",
+            user_message="q",
+            tool_names=["run_shell", "run_code"],
+            max_rounds=5,
+        )
+
+    assert executed == ["run_shell", "run_shell"]
+    assert result.final_text == "已停止并报告错误"
+    failures = [item for item in result.tool_results if item.get("ok") is False]
+    assert len(failures) == 2
+    assert failures[-1]["result"]["self_correction"]["circuit_broken"] is True
+
+
+@pytest.mark.asyncio
+async def test_loop_background_completion_is_diagnosed_only_once():
+    job_id = "b" * 32
+
+    async def fake_execute(name, arguments, ctx):
+        if name == "run_shell":
+            return {
+                "ok": True,
+                "result": {"background": True, "status": "running", "job_id": job_id},
+            }
+        return {
+            "ok": True,
+            "result": {
+                "status": "done",
+                "job_id": job_id,
+                "exit_code": 1,
+                "stderr": "SyntaxError: invalid syntax",
+            },
+        }
+
+    turns = [
+        _llm_message(calls=[_tool_call("c1", "run_shell", {"command": "x", "background": True})]),
+        _llm_message(calls=[_tool_call("c2", "job_status", {"job_id": job_id})]),
+        _llm_message(calls=[_tool_call("c3", "job_status", {"job_id": job_id})]),
+        _llm_message("完成"),
+    ]
+    with (
+        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
+        patch("app.services.agent_loop.execute_tool", new=fake_execute),
+    ):
+        result = await run_agent_loop(
+            _ctx(),
+            system_prompt="s",
+            user_message="q",
+            tool_names=["run_shell", "job_status"],
+            max_rounds=5,
+        )
+
+    submissions = [item for item in result.tool_results if item["tool"] == "run_shell"]
+    completions = [item for item in result.tool_results if item["tool"] == "job_status"]
+    assert "self_correction" not in submissions[0]["result"]
+    assert completions[0]["result"]["self_correction"]["failed_attempts"] == 1
+    assert "self_correction" not in completions[1]["result"]
+
+
 # ---------------------------------------------------------------------------
 # 批次5：轮次不设硬上限 → 循环检测 / Token 止损 / 分层工具超时
 # ---------------------------------------------------------------------------

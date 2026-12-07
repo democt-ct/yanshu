@@ -30,7 +30,6 @@ _SOURCE_LABELS = {
     "semantic_scholar": "Semantic Scholar",
     "crossref": "Crossref",
     "searx": "SearXNG",
-    "ddg": "DuckDuckGo",
     "xmol": "X-MOL",
 }
 

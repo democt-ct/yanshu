@@ -2,7 +2,7 @@
 
 > **版本：** v1.0
 > **技术栈：** FastAPI + Jinja2 + HTMX · Bootstrap 5 + Alpine.js + EasyMDE · PostgreSQL + pgvector · Redis + Celery · Docker
-> **最后更新：** 2026-11-23
+> **最后更新：** 2026-12-06
 >
 > **说明：** 本文描述当前实现；逐次变更与验证记录见 `PROJECT_LOG.md`，可复用的技术决策与排障结论见 `docs/LEARNING.md`。
 
@@ -190,9 +190,11 @@ users ──1:N── documents ──1:N── document_chunks
 | user_id       | UUID          | FK → users, NOT NULL                                                     | 上传者                            |
 | filename      | VARCHAR(500)  | NOT NULL                                                                  | 原始文件名                        |
 | file_path     | VARCHAR(1000) | NOT NULL                                                                  | 存储路径                          |
-| file_type     | VARCHAR(50)   | CHECK IN ('pdf','docx','txt')                                             |                                   |
+| file_type     | VARCHAR(50)   | pdf / docx / txt / csv / xlsx / png / jpg / jpeg / html                  | 上传扩展名与文件头双重校验          |
 | file_size     | INTEGER       |                                                                           | 字节数                            |
 | title         | VARCHAR(500)  |                                                                           | 文献标题（自动从 PDF 元数据提取） |
+| doc_version   | VARCHAR(40)   | NULL                                                                      | 文档版本，供跨版本冲突检测         |
+| doc_category  | VARCHAR(40)   | NULL                                                                      | 文档类型（技术规范/设备手册等）    |
 | authors       | TEXT          |                                                                           | 作者（自动从 PDF 元数据提取）     |
 | status        | VARCHAR(20)   | DEFAULT 'uploading', CHECK IN ('uploading','processing','ready','failed') |                                   |
 | chunk_count   | INTEGER       | DEFAULT 0                                                                 |                                   |
@@ -208,8 +210,10 @@ users ──1:N── documents ──1:N── document_chunks
 > **可见性与归属（2026-11-16）：** 纯个人知识库。所有文献默认 `visibility='personal'`，
 > 列表、详情、原文件、检索与知识卡片一律按 `user_id` / 文档 owner 放行；方向共享池与
 > 方向审核已停用（字段保留历史兼容，不再有新写入）。个人库支持
-> PDF/DOCX/TXT/PNG/JPG/网页 HTML：图片经视觉模型生成文字描述、网页经 trafilatura
-> 提取正文后走同一切分/embedding 流水线。
+> PDF/DOCX/TXT/CSV/XLSX/PNG/JPG/网页 HTML：图片经视觉模型生成文字描述、网页经 trafilatura
+> 提取正文后走同一切分/embedding 流水线。CSV/XLSX 使用标准库解析为分工作表的 Markdown 表格；
+> 检索预览单表最多 1000 个非空行并标记截断，`run_code(document_id=...)` 可把当前用户有权读取的
+> 原始表格映射为 `input.csv` / `input.xlsx` 供 pandas 完整计算。
 > 分享不做“同领域实时可见”，改为**知识包**：导出本人文献原文 + analysis 页为 zip；
 > 导入方以自己的 `user_id` 重新入库并重新解析，知识卡片按 `user_id` 归属。
 >
@@ -225,7 +229,7 @@ users ──1:N── documents ──1:N── document_chunks
 | chunk_index | INTEGER      | NOT NULL                          | 分块序号                                      |
 | content     | TEXT         | NOT NULL                          | 文本内容                                      |
 | embedding | vector(EMBEDDING_DIMENSION，默认 1024) | | BAAI/bge-m3（1024 维）；换模型需全量重嵌入 |
-| chunk_metadata | JSONB | DEFAULT '{}' | {page, title, kind, …} |
+| chunk_metadata | JSONB | DEFAULT '{}' | {page, title, kind, version, doc_category, …} |
 | created_at  | TIMESTAMPTZ  | DEFAULT NOW()                     |                                               |
 
 > **索引：** 迁移 `f1a2b3c4d5e6` 在 `document_chunks.embedding` 上创建 HNSW 索引（余弦距离，`vector_cosine_ops`），
@@ -525,6 +529,16 @@ users ──1:N── documents ──1:N── document_chunks
   （rag/quick_tools/suggest_agent/full_document），聊天编排据此选择问答流水线、
   轻工具或升级建议；无 LLM 时规则层用 quick_intent 正则兜底。
 
+**企业核查后置护栏（2026-12-04）**：`citation_guard_service` 在企业模式回答落库前核对
+显式 `[doc_id#p页码#c分块]` 锚点是否来自本轮证据池；普通 `[1]` 编号不能替代原文锚点。
+无证据或低分时拒答；纯代码计算可无文档引用，但只要同时引用了检索证据就必须给锚点。
+版本冲突按规范化标题与 `documents.doc_version` 判断，未命名文档不参与误报。
+
+`run_code` / `run_shell` / 后台 `job_status` 共用沙箱自愈状态机；同错栈、OOM 或累计失败
+触发熔断后同时收走两种执行工具。后台提交不算成功，完成结果只诊断一次；失败结果也保留给
+交付体检卡，且标记 `ok=false`，不会当作计算成功或引用证据。该护栏保证引用可追溯与执行有界，
+不等同于对每句自然语言结论做完整语义蕴涵判定。
+
 ---
 
 ## 6. 核心服务说明
@@ -695,6 +709,17 @@ Wiki 走内置关键词兜底），降级状态经 `retrieval_status` 出参带�
 `SEMANTIC_SCHOLAR_THROTTLE_INTERVAL_MS`、`GOOGLE_SCHOLAR_MIRROR_URL`、
 `ACADEMIC_BROWSER_*`。
 
+**全网与技术资料通道（`/search/htmx?channel=web`，2026-12-06）**：`search_web_general` 只查自建
+SearXNG（compose 服务 `searxng`，`categories=general`），不再并入 DuckDuckGo 库结果。等待上限由
+`search_service.SEARXNG_TIMEOUT_SECONDS`（8s）统一定义，必须大于 `searxng-settings.yml` 的
+`outgoing.max_request_timeout`——SearXNG 要等所有启用引擎返回或超时才应答，应答上限 =
+min(启用引擎超时的最大值, max_request_timeout)。该文件 `use_default_settings: true` 是与默认配置
+**合并**，关闭默认引擎须逐个写 `disabled: true`（不能用 `remove`，同族引擎引用其 network 会导致
+启动失败）；当前关闭 duckduckgo / brave / startpage / baidu。SearXNG 作为本地聚合器不参与来源冷却
+（`_run_source(cooldown=False)`）；来源状态经出参 `source_statuses` 交给页面，空结果时区分
+「搜索来源暂时不可用」与「未找到相关网页资料」。`search_searxng` 的异常原样上抛，由各调用方
+（RAG 问答、深度研究、Agent 的 `search_web`）自行降级。
+
 ### 6.5 recommendation_service — 文献推荐
 
 ```
@@ -785,10 +810,14 @@ embedding 指向本地时，rerank 精排需独立配置 `RAG_RERANK_*` 指回�
 经 `http://sandbox:8001` 调用。沙箱执行模型：
 
 - 鉴权：`X-Sandbox-Token` 头（`SANDBOX_TOKEN`），为空时 `run_code` 工具安全降级；
-- 隔离：容器 `read_only` + tmpfs 工作区（64MB）、`mem_limit 512m`、`cpus 0.5`、
+- 隔离：容器 `read_only` + tmpfs 工作区（512MB）、`mem_limit 1g`、`cpus 0.5`、
   `pids_limit 64`；子进程另有 RLIMIT_AS(1GB)/RLIMIT_CPU/RLIMIT_FSIZE 二道闸
   （RLIMIT_AS 限制虚拟地址空间，不能压到 400MB —— numpy 导入会被误伤卡死）；
 - 执行：每次一个独立工作目录，新进程组，超时 kill 全组；
+- 表格输入：`/execute` 与 `/execute/stream` 接受已鉴权的 `input_file`（≤50MB），
+  固定映射为 `input.csv` / `input.xlsx`，不接收路径，也不作为新产物回收；
+- 并发治理：前台代码/命令与后台命令均受单用户、全局、同会话工作区锁保护；
+  后台任务持有租约直到完成或超时；生产环境 Redis 故障时 fail-closed，开发单实例才降级内存锁。
 - 持久工作区（2B）：沙箱挂 `sandbox_workspace:/workspace`，按
   `<user_id>/<conversation_id>` 保留文件（跨轮次可打开旧文件增量修改）；
   只回收本次运行改动的文件；超过 `SANDBOX_WORKSPACE_RETENTION_DAYS`（默认 7 天）

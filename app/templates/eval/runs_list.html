@@ -1,21 +1,24 @@
-{% set has_active = false %}
+{% set ns = namespace(has_active=false) %}
 {% for r in runs %}
-  {% if r.status == 'pending' or r.status == 'running' %}{% set has_active = true %}{% endif %}
+  {% if r.status == 'pending' or r.status == 'running' %}{% set ns.has_active = true %}{% endif %}
 {% endfor %}
 
-<div class="mt-5"
-     {% if has_active %}
+<div class="ys-panel"
+     {% if ns.has_active %}
      hx-get="/eval/runs/htmx"
      hx-trigger="load, every 3s"
      hx-swap="outerHTML"
      {% endif %}>
-    <div class="section-heading">
-        <div><p class="section-label">RUNS</p><h2>运行记录</h2></div>
-        {% if has_active %}
-        <span class="badge bg-primary"><span class="spinner-border spinner-border-sm me-1"></span>评测运行中</span>
+    <div class="ys-panel-head">
+        <div>
+            <h2>运行记录</h2>
+            <p class="ys-panel-sub">点击任务名查看逐题指标与详细评测报告</p>
+        </div>
+        {% if ns.has_active %}
+        <span class="ys-pill accent"><span class="spinner-border spinner-border-sm" style="width:10px;height:10px;"></span>运行中</span>
         {% endif %}
     </div>
-    {% set badge_class = {'pending': 'bg-secondary', 'running': 'bg-primary', 'completed': 'bg-success', 'failed': 'bg-danger'} %}
+    {% set pill_tone = {'pending': '', 'running': 'accent', 'completed': 'ok', 'failed': 'danger'} %}
     {% if runs %}
     <div class="table-responsive">
         <table class="quiet-table">
@@ -23,37 +26,43 @@
                 <tr>
                     <th>名称</th>
                     <th>数据集</th>
-                    <th>问答</th>
+                    <th>模式</th>
                     <th>状态</th>
                     <th class="text-end">进度</th>
-                    <th>创建时间</th>
+                    <th class="text-end">创建时间</th>
+                    <th class="text-end">操作</th>
                 </tr>
             </thead>
             <tbody>
                 {% for r in runs %}
                 <tr>
-                    <td><a href="/eval/runs/{{ r.id }}" class="text-decoration-none">{{ r.name }}</a></td>
+                    <td><a href="/eval/runs/{{ r.id }}" class="fw-medium text-dark">{{ r.name }}</a></td>
                     <td><code>{{ r.dataset }}</code></td>
-                    <td>{% if r.include_qa %}<span class="badge bg-info text-dark">QA</span>{% else %}<span class="text-muted">-</span>{% endif %}</td>
+                    <td>{% if r.include_qa %}<span class="ys-pill teal">检索+QA</span>{% else %}<span class="ys-pill">仅检索</span>{% endif %}</td>
                     <td>
-                        <span class="badge {{ badge_class.get(r.status, 'bg-secondary') }}">
+                        <span class="ys-pill {{ pill_tone.get(r.status, '') }}">
                             {{ status_labels.get(r.status, r.status) }}
                         </span>
                     </td>
                     <td class="text-end">
-                        <div class="progress" style="height: 6px; min-width: 70px;" role="progressbar"
-                             aria-label="评测进度" aria-valuenow="{{ r.progress }}" aria-valuemin="0" aria-valuemax="100">
-                            <div class="progress-bar" style="width: {{ r.progress }}%"></div>
+                        <div class="d-inline-flex align-items-center gap-2">
+                            <div class="progress" style="height: 5px; width: 56px;" role="progressbar"
+                                 aria-label="评测进度" aria-valuenow="{{ r.progress }}" aria-valuemin="0" aria-valuemax="100">
+                                <div class="progress-bar" style="width: {{ r.progress }}%"></div>
+                            </div>
+                            <span class="small text-muted ys-num">{{ r.progress }}%</span>
                         </div>
-                        <small class="text-muted">{{ r.progress }}%</small>
                     </td>
-                    <td class="text-muted small">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '' }}</td>
+                    <td class="text-end text-muted small ys-num">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '' }}</td>
+                    <td class="text-end">
+                        <a href="/eval/runs/{{ r.id }}" class="btn btn-outline-secondary btn-sm py-0 px-2">查看详情</a>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
     {% else %}
-    <p class="empty-copy">还没有评测记录，从右侧表单发起第一次评测。</p>
+    <p class="empty-copy mb-0">还没有评测记录，从右侧表单发起第一次评测。</p>
     {% endif %}
 </div>

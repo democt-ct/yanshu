@@ -1,74 +1,78 @@
 {% extends "base.html" %}
 
-{% block title %}系统评测 - {{ app_name }}{% endblock %}
+{% block title %}评测中心 - {{ app_name }}{% endblock %}
 
 {% block page_header %}
 <section class="content-intro">
     <div>
         <p class="content-kicker">EVALUATION</p>
-        <h1>系统评测</h1>
-        <p>用评测集量化检索与问答质量：覆盖率、Recall@k、MRR@k、NDCG@k 与问答对比。</p>
+        <h1>评测中心</h1>
+        <p>用结构化评测集量化检索与问答质量（Recall@k、MRR@k、NDCG@k），联动 AgentLens 做全链路回归门禁。</p>
     </div>
-    <div class="content-context"><a href="/eval/agent">Agent 轨迹评测</a></div>
+    <div class="content-context">
+        <a href="/eval/agent">Agent 轨迹评测</a>
+        <a href="http://127.0.0.1:8800/experiments" target="_blank" rel="noopener noreferrer" class="btn btn-outline-secondary btn-sm">
+            AgentLens 工作台 <i class="bi bi-arrow-up-right ms-1" style="font-size:0.72rem;"></i>
+        </a>
+    </div>
 </section>
 {% endblock %}
 
 {% block content %}
-<div class="row g-5">
-    <!-- 评测集概览 -->
-    <div class="col-lg-7">
-        <div class="section-heading">
-            <div><p class="section-label">DATASETS</p><h2>评测集</h2></div>
+<div class="row g-4">
+    <!-- 左侧：评测集 + 运行记录 -->
+    <div class="col-lg-7 d-flex flex-column gap-4">
+        <div class="ys-panel">
+            <div class="ys-panel-head">
+                <div>
+                    <h2>评测集</h2>
+                    <p class="ys-panel-sub">不再绑定固定研究方向，按评测集与黄金标注统计覆盖情况</p>
+                </div>
+                <span class="ys-pill">{{ dataset_list | length }} 个数据集</span>
+            </div>
+            {% if dataset_list %}
+            <div class="table-responsive">
+                <table class="quiet-table">
+                    <thead>
+                        <tr>
+                            <th>数据集</th>
+                            <th class="text-end">题目数</th>
+                            <th class="text-end">黄金标注</th>
+                            <th class="text-end">来源</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for ds in dataset_list %}
+                        <tr>
+                            <td><code class="text-dark">{{ ds.key }}</code></td>
+                            <td class="text-end ys-num">{{ ds.total }}</td>
+                            <td class="text-end">
+                                {% if ds.with_golden %}
+                                <span class="ys-pill ok">{{ ds.with_golden }}</span>
+                                {% else %}
+                                <span class="ys-pill">0</span>
+                                {% endif %}
+                            </td>
+                            <td class="text-end">
+                                {% if ds.local %}
+                                <span class="ys-pill teal">本地</span>
+                                {% else %}
+                                <span class="ys-pill">内置</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="small text-muted mt-3 mb-0">
+                带 <code>expected_chunk_ids</code> / <code>expected_wiki_page_ids</code> 的条目自动计算 Recall@k、MRR@k 与 NDCG@k；
+                自定义真实语料评测集可放在 <code>eval/datasets/local/</code>。
+            </p>
+            {% else %}
+            <p class="empty-copy mb-0">未发现评测集文件（<code>eval/datasets/*.jsonl</code>）。</p>
+            {% endif %}
         </div>
-        {% if dataset_list %}
-        <div class="table-responsive">
-            <table class="quiet-table">
-                <thead>
-                    <tr>
-                        <th>数据集</th>
-                        <th class="text-center">题目数</th>
-                        <th class="text-center">黄金标注</th>
-                        <th>覆盖方向</th>
-                        <th class="text-center">来源</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for ds in dataset_list %}
-                    <tr>
-                        <td><code>{{ ds.key }}</code></td>
-                        <td class="text-center">{{ ds.total }}</td>
-                        <td class="text-center">
-                            {% if ds.with_golden %}
-                            <span class="badge bg-success">{{ ds.with_golden }}</span>
-                            {% else %}
-                            <span class="badge bg-light text-dark border">0</span>
-                            {% endif %}
-                        </td>
-                        <td>
-                            {% for d in ds.directions %}
-                            <span class="badge bg-light border text-dark me-1">{{ direction_label(d) or d }}</span>
-                            {% endfor %}
-                        </td>
-                        <td class="text-center">
-                            {% if ds.local %}
-                            <span class="badge bg-info text-dark">本地</span>
-                            {% else %}
-                            <span class="badge bg-light border text-muted">种子</span>
-                            {% endif %}
-                        </td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-        <p class="small text-muted mt-3 mb-0">
-            黄金标注指条目带 <code>expected_chunk_ids</code> / <code>expected_wiki_page_ids</code>，
-            可计算 Recall@k / MRR@k / NDCG@k；无标注时仍输出覆盖率、Wiki 使用率与问答质量对比。
-            基于真实语料的黄金集请放在 <code>eval/datasets/local/</code>（不入库）。
-        </p>
-        {% else %}
-        <p class="empty-copy">未发现评测集文件（<code>eval/datasets/*.jsonl</code>）。</p>
-        {% endif %}
 
         <!-- 运行记录 -->
         <div id="eval-runs-panel">
@@ -76,18 +80,21 @@
         </div>
     </div>
 
-    <!-- 触发评测 -->
+    <!-- 右侧：发起评测 -->
     <div class="col-lg-5">
-        <div class="form-sheet">
-            <div class="settings-heading">
-                <div><p class="section-label">RUN</p><h2>触发评测</h2><p>选择数据集与参数，发起一次检索 / 问答评测。</p></div>
+        <div class="ys-panel">
+            <div class="ys-panel-head">
+                <div>
+                    <h2>发起评测</h2>
+                    <p class="ys-panel-sub">选择评测集与检索参数，异步执行并追踪进度</p>
+                </div>
             </div>
             <form hx-post="/eval/runs"
                   hx-target="#eval-runs-panel"
                   hx-swap="innerHTML"
                   hx-indicator="#eval-run-indicator">
                 <div class="mb-3">
-                    <label class="form-label">评测数据集</label>
+                    <label class="form-label small fw-medium">评测数据集</label>
                     <select name="dataset" class="form-select" required>
                         {% for ds in dataset_list %}
                         <option value="{{ ds.key }}">{{ ds.key }}（{{ ds.total }} 题）</option>
@@ -95,45 +102,38 @@
                     </select>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label">运行名称（可选）</label>
+                    <label class="form-label small fw-medium">运行名称（可选）</label>
                     <input type="text" name="name" class="form-control"
-                           placeholder="例如：Wiki 对比 v1" maxlength="200">
-                </div>
-                <div class="form-check mb-3">
-                    <input class="form-check-input" type="checkbox" name="include_qa" value="on" id="eval-include-qa">
-                    <label class="form-check-label small" for="eval-include-qa">
-                        同时运行问答评测（LLM 生成 + 评审，成本较高）
-                    </label>
+                           placeholder="例如：Top-K=8 基线回归" maxlength="200">
                 </div>
                 <div class="row g-2 mb-3">
                     <div class="col-6">
-                        <label class="form-label">检索 Top-K</label>
-                        <input type="number" name="top_k" class="form-control"
+                        <label class="form-label small fw-medium">检索 Top-K</label>
+                        <input type="number" name="top_k" class="form-control ys-num"
                                value="8" min="1" max="20">
                     </div>
                     <div class="col-6">
-                        <label class="form-label">每篇分块上限</label>
-                        <input type="number" name="max_chunks_per_doc" class="form-control"
+                        <label class="form-label small fw-medium">每篇分块上限</label>
+                        <input type="number" name="max_chunks_per_doc" class="form-control ys-num"
                                value="5" min="1" max="10">
                     </div>
-                    <div class="col-12">
-                        <p class="form-text mb-0">
-                            调参对比示例：Top-K=8、每篇 5 块可提升片段级召回
-                            （0.47 → 0.53）与综合上下文覆盖率（0.43 → 0.68）。
-                        </p>
-                    </div>
+                </div>
+                <div class="form-check mb-3">
+                    <input class="form-check-input" type="checkbox" name="include_qa" value="on" id="eval-include-qa">
+                    <label class="form-check-label small text-secondary" for="eval-include-qa">
+                        同时运行问答生成与评审（消耗 LLM 额度）
+                    </label>
                 </div>
                 {% if not llm_key_configured %}
                 <div class="alert alert-warning py-2 small" role="alert">
-                    未配置 <code>LLM_API_KEY</code>：问答评测会返回占位回答并跳过评审，
-                    建议只运行检索评测。
+                    未配置 <code>LLM_API_KEY</code>：建议仅运行检索指标评测。
                 </div>
                 {% endif %}
                 <button type="submit" class="btn btn-primary w-100">
-                    <i class="bi bi-rocket-takeoff me-1"></i>开始评测
+                    开始评测
                 </button>
-                <div id="eval-run-indicator" class="htmx-indicator text-center py-2">
-                    <div class="spinner-border spinner-border-sm text-primary" role="status">
+                <div id="eval-run-indicator" class="htmx-indicator text-center pt-2">
+                    <div class="spinner-border spinner-border-sm text-secondary" role="status">
                         <span class="visually-hidden">提交中...</span>
                     </div>
                 </div>

@@ -21,6 +21,9 @@ services:
     environment:
       # 模型与检索配置均来自 .env；agent 循环内置（无外部运行时依赖）
       PYTHONUNBUFFERED: "1"
+      # AgentLens 可观测上报（默认关闭；需启用时配合 docker-compose.agentlens.yml 或在 .env 设为 1）
+      AGENTLENS_ENDPOINT: "${AGENTLENS_ENDPOINT:-http://host.docker.internal:8800}"
+      AGENTLENS_ENABLED: "${AGENTLENS_ENABLED:-0}"
     volumes:
       - uploads:/app/uploads
       - ./app:/app/app:ro

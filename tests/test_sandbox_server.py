@@ -3,6 +3,7 @@
 sandbox/server.py 是自包含模块（不依赖 app 包），用 importlib 按路径加载。
 """
 
+import base64
 import importlib.util
 import json
 import sys
@@ -29,6 +30,34 @@ def test_execute_returns_stdout_and_exit_code(sandbox_server):
     assert result.stdout.strip() == "42"
     assert result.timed_out is False
     assert result.artifacts == []
+
+
+def test_execute_input_file_is_readable_but_not_an_artifact(sandbox_server):
+    source = "设备,电压\nA-01,220\n".encode()
+    input_file = sandbox_server.SandboxInputFile(
+        filename="input.csv",
+        content_b64=base64.b64encode(source).decode("ascii"),
+    )
+    code = (
+        "import csv\n"
+        "with open('input.csv', encoding='utf-8') as f:\n"
+        "    rows = list(csv.reader(f))\n"
+        "print(rows[1][0], rows[1][1])"
+    )
+
+    result = sandbox_server.execute_code(code, timeout_s=10, input_file=input_file)
+
+    assert result.exit_code == 0
+    assert result.stdout.strip() == "A-01 220"
+    assert result.artifacts == []
+
+
+def test_execute_rejects_input_file_path(sandbox_server):
+    with pytest.raises(ValueError, match="input.csv"):
+        sandbox_server.SandboxInputFile(
+            filename="../input.csv",
+            content_b64=base64.b64encode(b"a,b\n").decode("ascii"),
+        )
 
 
 def test_execute_collects_artifacts_from_workdir(sandbox_server):
@@ -102,6 +131,24 @@ def test_stream_execute_yields_stdout_and_end_frame(sandbox_server):
     assert end["exit_code"] == 0
     assert end["timed_out"] is False
     assert end["artifacts"] == []
+
+
+def test_stream_execute_accepts_input_file(sandbox_server):
+    input_file = sandbox_server.SandboxInputFile(
+        filename="input.csv",
+        content_b64=base64.b64encode(b"name,value\na,42\n").decode("ascii"),
+    )
+    frames = _parse_frames(
+        sandbox_server._stream_execute_code(
+            "print(open('input.csv').read().splitlines()[1])",
+            10,
+            input_file=input_file,
+        )
+    )
+
+    stdout = "".join(f["data"] for f in frames if f["type"] == "stdout")
+    assert stdout.strip() == "a,42"
+    assert frames[-1]["artifacts"] == []
 
 
 def test_stream_execute_reports_stderr_and_exit_code(sandbox_server):

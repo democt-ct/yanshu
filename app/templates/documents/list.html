@@ -1,91 +1,149 @@
 {% extends "base.html" %}
 
-{% block title %}文献管理 - {{ app_name }}{% endblock %}
+{% block title %}知识库 - {{ app_name }}{% endblock %}
 
 {% block page_header %}
 <section class="content-intro">
     <div>
-        <p class="content-kicker">LIBRARY</p>
-        <h1>文献列表</h1>
-        <p>管理你的个人知识库：查看解析状态、按知识库筛选，或打包分享。</p>
+        <p class="content-kicker">KNOWLEDGE BASE</p>
+        <h1>知识库</h1>
+        <p>按文档类别与领域分组管理论文、技术规范与数据表格；未指定分组的新文档入库时会自动按内容语义归入已有分组或新建领域分组。</p>
     </div>
     <div class="content-context">
-        <a href="/libraries">知识库分组</a>
-        <a href="/shares">共享我的文献</a>
+        <a href="/libraries">管理分组</a>
+        <a href="/shares">共享</a>
         <a href="/documents/import">导入知识包</a>
-        <a href="/documents/export">打包导出</a>
-        <a href="/documents/upload" class="btn btn-primary btn-sm"><i class="bi bi-cloud-upload me-1"></i>上传文献</a>
+        <a href="/documents/export">导出</a>
+        <a href="/documents/upload" class="btn btn-primary btn-sm"><i class="bi bi-cloud-upload me-1"></i>上传文档</a>
     </div>
 </section>
 {% endblock %}
 
 {% block content %}
-{% from "macros/badges.html" import direction_badge, doc_status_badge %}
+{% from "macros/badges.html" import doc_status_badge %}
 {% from "macros/ui.html" import empty_state %}
 
 {% if imported or skipped %}
-<div class="alert alert-success">
+<div class="alert alert-success py-2 small">
     <i class="bi bi-check-circle me-2"></i>
-    知识包导入完成：新增 {{ imported }} 篇，跳过重复 {{ skipped }} 篇。文献会继续解析并建立索引。
+    知识包导入完成：新增 {{ imported }} 篇，跳过重复 {{ skipped }} 篇。文档会继续在后台解析并建立索引。
 </div>
 {% endif %}
 
-<div class="chip-row">
-    <a href="/documents" class="chip {% if not active_library %}active{% endif %}">全部</a>
-    {% for library in libraries %}
-    <a href="/documents?library_id={{ library.id }}"
-       class="chip {% if active_library == (library.id | string) %}active{% endif %}">{{ library.name }}</a>
-    {% endfor %}
-    <a href="/documents?library=none"
-       class="chip {% if active_library == 'none' %}active{% endif %}">未分类</a>
-    <a href="/libraries" class="chip ms-auto">管理知识库</a>
+{% if classified is not none %}
+<div class="alert alert-light border py-2 small">
+    <i class="bi bi-stars me-1" style="color:#c65d2a;"></i>
+    {% if classified > 0 %}
+    智能归类完成：已自动归档 <strong>{{ classified }}</strong> 篇文档{% if new_libs > 0 %}（新建 <strong>{{ new_libs }}</strong> 个领域分组）{% endif %}。
+    {% else %}
+    暂无可自动归类的未分组已完成文档（或当前未配置模型密钥 / 内容不足以判断）。
+    {% endif %}
+</div>
+{% endif %}
+
+{% set _lib_q = ('&library=' ~ active_library) if active_library else '' %}
+{% set _cat_q = ('&category=' ~ active_category) if active_category else '' %}
+
+<div class="kb-filter-stack">
+    <!-- 第一层：按文档类别筛选 -->
+    <nav class="kb-cat-tabs" aria-label="按文档类别筛选">
+        <a href="/documents{% if active_library %}?library={{ active_library }}{% endif %}"
+           class="kb-cat-tab {% if not active_category %}active{% endif %}">
+            <span>全部类别</span>
+            <span class="kb-cat-count">{{ total_in_scope | default(documents | length) }}</span>
+        </a>
+        {% for key, label in category_buckets | default([]) %}
+        <a href="/documents?category={{ key }}{{ _lib_q }}"
+           class="kb-cat-tab {% if active_category == key %}active{% endif %}">
+            <span>{{ label }}</span>
+            <span class="kb-cat-count">{{ (category_counts or {}).get(key, 0) }}</span>
+        </a>
+        {% endfor %}
+    </nav>
+
+    <!-- 第二层：按自定义知识库分组筛选 -->
+    <div class="kb-lib-row">
+        <span class="kb-lib-label">分组：</span>
+        <a href="/documents{% if active_category %}?category={{ active_category }}{% endif %}"
+           class="chip {% if not active_library %}active{% endif %}">全部分组</a>
+        {% for library in libraries %}
+        <a href="/documents?library={{ library.id }}{{ _cat_q }}"
+           class="chip {% if active_library == (library.id | string) %}active{% endif %}">{{ library.name }}</a>
+        {% endfor %}
+        <a href="/documents?library=none{{ _cat_q }}"
+           class="chip {% if active_library == 'none' %}active{% endif %}">未分组{% if unclassified_count %} ({{ unclassified_count }}){% endif %}</a>
+        <div class="ms-auto d-inline-flex align-items-center gap-2">
+            {% if unclassified_count and unclassified_count > 0 %}
+            <form action="/documents/auto-classify" method="post" class="d-inline"
+                  onsubmit="var b=this.querySelector('button'); b.disabled=true; b.textContent='正在归类…';">
+                <button type="submit" class="chip" style="border-color:rgba(198,93,42,0.35); color:#a64a1e; background:#fffdfb;"
+                        title="读取未分组文档标题与摘要，优先归入已有分组，新领域自动创建分组">
+                    <i class="bi bi-stars me-1"></i>智能归类未分组
+                </button>
+            </form>
+            {% endif %}
+            <a href="/libraries" class="chip">+ 管理分组</a>
+        </div>
+    </div>
 </div>
 
+{% set bucket_tone = {'paper': 'accent', 'spec': 'teal', 'sheet': 'ok', 'other': ''} %}
+
 {% if documents %}
-<div class="info-list" id="documents-grid">
-    {% for doc in documents %}
-    <div class="info-row document-card-wrapper">
-        <div class="row-main">
-            <h3 class="row-title"><a href="/documents/{{ doc.id }}">{{ doc.title }}</a></h3>
-            <div class="row-meta">
-                <span><i class="bi bi-file-earmark"></i>{{ doc.file_name }} · {{ (doc.file_size / 1024) | round(1) }} KB</span>
-                <span><i class="bi bi-person"></i>{% if doc.user_id == user.id %}我上传的{% else %}上传者：{{ doc.user.username if doc.user else '未知' }}（共享 · 只读）{% endif %}</span>
-                <span><i class="bi bi-clock"></i>{{ doc.created_at.strftime("%Y-%m-%d %H:%M") }}</span>
+<div class="ys-panel p-0 overflow-hidden" id="documents-grid">
+    <div class="info-list">
+        {% for doc in documents %}
+        {% set _id_str = doc.id | string %}
+        {% set _eff_cat = (doc_categories or {}).get(_id_str) or doc.doc_category or '通用文档' %}
+        {% set _bucket = (doc_buckets or {}).get(_id_str, 'other') %}
+        <div class="info-row document-card-wrapper px-3">
+            <div class="row-main">
+                <h3 class="row-title"><a href="/documents/{{ doc.id }}">{{ doc.title }}</a></h3>
+                <div class="row-meta">
+                    <span><i class="bi bi-file-earmark"></i>{{ doc.file_name }} · <span class="ys-num">{{ (doc.file_size / 1024) | round(1) }} KB</span></span>
+                    <span><i class="bi bi-person"></i>{% if doc.user_id == user.id %}个人文档{% else %}{{ doc.user.username if doc.user else '未知' }}（共享 · 只读）{% endif %}</span>
+                    <span class="ys-num"><i class="bi bi-clock"></i>{{ doc.created_at.strftime("%Y-%m-%d %H:%M") }}</span>
+                </div>
+                <div class="row-badges"
+                     {% if doc.status == 'processing' %}
+                     hx-get="/documents/{{ doc.id }}/status"
+                     hx-target="this"
+                     hx-trigger="every 2s"
+                     hx-swap="outerHTML"
+                     {% endif %}>
+                    <span class="ys-pill {{ bucket_tone.get(_bucket, '') }}">{{ _eff_cat }}</span>
+                    {{ doc_status_badge(doc.status) }}
+                    <span class="ys-pill">{{ doc.chunk_count }} 分块</span>
+                    {% if doc.doc_version %}
+                    <span class="ys-pill accent">版本 {{ doc.doc_version }}</span>
+                    {% endif %}
+                    {% if doc.library %}
+                    <span class="ys-pill"><i class="bi bi-folder2"></i>{{ doc.library.name }}</span>
+                    {% endif %}
+                </div>
             </div>
-            <div class="row-badges"
-                 {% if doc.status == 'processing' %}
-                 hx-get="/documents/{{ doc.id }}/status"
-                 hx-target="this"
-                 hx-trigger="every 2s"
-                 hx-swap="outerHTML"
-                 {% endif %}>
-                {{ doc_status_badge(doc.status) }}
-                <span class="badge bg-info text-dark">{{ doc.chunk_count }} 分块</span>
-                {{ direction_badge(doc.research_direction, show_icon=True) }}
-                {% if doc.library %}
-                <span class="badge bg-light text-dark border">{{ doc.library.name }}</span>
+            <div class="row-actions">
+                <a href="/documents/{{ doc.id }}" class="btn btn-outline-secondary btn-sm">详情</a>
+                {% if doc.user_id == user.id %}
+                <a href="/documents/export/{{ doc.id }}" class="btn btn-outline-secondary btn-sm" title="打包导出">
+                    <i class="bi bi-box-arrow-up"></i>
+                </a>
+                <button class="btn btn-outline-danger btn-sm" title="删除"
+                        hx-delete="/documents/{{ doc.id }}"
+                        hx-target="closest .document-card-wrapper"
+                        hx-swap="outerHTML"
+                        hx-confirm="确定要删除该文档吗？">
+                    <i class="bi bi-trash"></i>
+                </button>
                 {% endif %}
             </div>
         </div>
-        <div class="row-actions">
-            <a href="/documents/{{ doc.id }}" class="btn btn-outline-secondary btn-sm">查看详情</a>
-            {% if doc.user_id == user.id %}
-            <a href="/documents/export/{{ doc.id }}" class="btn btn-outline-secondary btn-sm" title="打包分享">
-                <i class="bi bi-box-arrow-up"></i>
-            </a>
-            <button class="btn btn-outline-danger btn-sm" title="删除"
-                    hx-delete="/documents/{{ doc.id }}"
-                    hx-target="closest .document-card-wrapper"
-                    hx-swap="outerHTML"
-                    hx-confirm="确定要删除该文献吗？">
-                <i class="bi bi-trash"></i>
-            </button>
-            {% endif %}
-        </div>
+        {% endfor %}
     </div>
-    {% endfor %}
 </div>
+{% elif active_category or active_library %}
+{{ empty_state('funnel', '当前筛选下没有文档', '试试切换其他文档类别或知识库分组，或直接上传新文档', '/documents', '清除筛选') }}
 {% else %}
-{{ empty_state('file-earmark-x', '暂无文献资料', '上传您的第一篇英文论文，开始构建个人文献库', '/documents/upload', '上传第一篇文献') }}
+{{ empty_state('file-earmark-x', '知识库还是空的', '上传 PDF、DOCX、TXT、CSV 或 XLSX 文档，系统将自动识别类别并建立索引', '/documents/upload', '上传第一份文档') }}
 {% endif %}
 {% endblock %}

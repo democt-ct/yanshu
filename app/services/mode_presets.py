@@ -12,7 +12,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.services.agent_tools import CHAT_AGENT_SYSTEM_PROMPT, CHAT_AGENT_TOOLS
+from app.services.agent_tools import (
+    CHAT_AGENT_SYSTEM_PROMPT,
+    CHAT_AGENT_TOOLS,
+    ENTERPRISE_AGENT_SYSTEM_PROMPT,
+    ENTERPRISE_AGENT_TOOLS,
+    ENTERPRISE_CORE_TOOLS,
+)
 
 # 链路类型
 KIND_QA = "qa"            # RAG 问答流水线（意图→检索→生成）
@@ -32,6 +38,9 @@ class ModePreset:
     legacy_aliases: tuple[str, ...] = ()
     system_prompt: str = ""
     tools: tuple[str, ...] = ()
+    core_tools: tuple[str, ...] = ()
+    post_guards: tuple[str, ...] = ()
+    placeholder: str = "输入你的问题或任务..."
     max_rounds: int | None = None
     budget_s: float | None = None
     token_budget: int | None = None
@@ -60,6 +69,7 @@ MODE_PRESETS: dict[str, ModePreset] = {
         icon="bi-lightning-charge",
         status="当前模式：快速问答",
         kind=KIND_QA,
+        placeholder="输入你的问题，基于知识库秒级作答...",
         reasoning_effort="low",
     ),
     "agent": ModePreset(
@@ -69,10 +79,25 @@ MODE_PRESETS: dict[str, ModePreset] = {
         icon="bi-robot",
         status="当前模式：工作模式（自主调用工具，逐步完成任务）",
         kind=KIND_AGENT,
+        placeholder="输入复杂任务：多步检索、文档精读、数据分析或生成文件...",
         system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
         tools=tuple(CHAT_AGENT_TOOLS),
         # 工作模式维持全局档位（默认 medium）；agent 的模型调用不走
         # stream_answer，这个字段只用于 QA 生成路径。
+    ),
+    "enterprise": ModePreset(
+        key="enterprise",
+        label="企业核查与分析",
+        menu_desc="规范强引用核查、低分拒答与沙箱精准计算",
+        icon="bi-shield-check",
+        status="当前模式：企业核查与分析（强引用溯源 + 沙箱计算自愈）",
+        kind=KIND_AGENT,
+        legacy_aliases=("audit", "enterprise_audit", "analysis"),
+        placeholder="输入规范条款核查、跨版本比对或表格沙箱计算任务...",
+        system_prompt=ENTERPRISE_AGENT_SYSTEM_PROMPT,
+        tools=ENTERPRISE_AGENT_TOOLS,
+        core_tools=ENTERPRISE_CORE_TOOLS,
+        post_guards=("citation_guard",),
     ),
     # 快速问答的轻工具通道（内部模式，不出现在菜单）：动作类小需求
     # （导出引用/存笔记/读全文/列文献）在快速问答里直接做掉，不切模式。
@@ -141,6 +166,7 @@ def presets_context() -> list[dict[str, str]]:
             "icon": p.icon,
             "status": p.status,
             "kind": p.kind,
+            "placeholder": p.placeholder,
         }
         for p in list_visible_presets()
     ]

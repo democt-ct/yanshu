@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +20,7 @@ from app.services.agent_tools import (
     ToolContext,
     is_safe_artifact_filename,
 )
+from app.services.agentlens_observability import start_trace_from_headers
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +53,13 @@ ALL_TOOLS = [
 
 @router.post("/run", response_model=AgentRunResponse)
 async def run_agent(
+    request: Request,
     payload: AgentRunRequest,
     current_user: User = Depends(get_current_user),
 ) -> AgentRunResponse:
     """执行一次 agent 循环（评测 Runner 与后续聊天入口共用的执行层）。"""
+    # AgentLens 缝合协议：评测器带来的 X-AgentLens-Trace-Id 优先作为本次轨迹 id（无则自动生成）
+    start_trace_from_headers(request.headers)
     # 独立会话：工具读写不与任何请求级事务耦合；循环结束即释放。
     async with AsyncSessionLocal() as session:
         ctx = ToolContext(

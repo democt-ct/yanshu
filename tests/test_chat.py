@@ -1466,6 +1466,50 @@ def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
     assert calls["mode"] == "agent"
 
 
+def test_enterprise_stream_rejects_unmapped_numeric_citation(monkeypatch):
+    from app.services.agent_loop import AgentLoopResult
+    from app.services.mode_presets import get_mode_preset
+
+    result = AgentLoopResult(
+        final_text="设备电压上限为 220V [1]。",
+        stopped_reason="final_answer",
+        tool_results=[
+            {
+                "tool": "search_knowledge",
+                "result": {
+                    "matches": [
+                        {
+                            "type": "chunk",
+                            "document_id": "12345678-aaaa-bbbb",
+                            "doc_title": "设备维护规范",
+                            "citation_anchor": "[12345678#p7#c4]",
+                            "page_num": 7,
+                            "version": "v2.1",
+                            "score": 0.82,
+                            "content": "设备电压上限为 220V",
+                        }
+                    ]
+                },
+            }
+        ],
+    )
+    calls = _agent_test_env(monkeypatch, result=result)
+
+    chunks = _collect_agent_stream(preset=get_mode_preset("enterprise"))
+
+    assert chunks
+    meta = calls["persist_kwargs"]["meta"]
+    card = meta["delivery_card"]
+    assert card["citation"]["passed"] is False
+    assert card["citation"]["missing_citation"] is True
+    assert card["citation"]["ungrounded_numeric_citations"] == ["1"]
+    assert card["anchors"]["12345678#p7#c4"]["version"] == "v2.1"
+    assert "合规核查提示" in calls["persist_kwargs"]["text"]
+    # conversations.mode 保留 agent 大类；企业子模式写入 qa_runs.answer_mode。
+    assert calls["mode"] == "agent"
+    assert calls["finalize"]["run_info"]["answer_mode"] == "enterprise"
+
+
 def test_agent_stream_stop_signal_interrupts(monkeypatch):
     from app.services.agent_loop import AgentLoopResult
 

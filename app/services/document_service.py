@@ -1,6 +1,7 @@
 """文献数据库操作服务。"""
 
 import logging
+import re
 from pathlib import Path
 from uuid import UUID
 
@@ -23,6 +24,74 @@ from app.services.embedding_service import embed_texts
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
+# 知识库列表页顶部的四大标准类别筛选桶
+DOC_CATEGORY_BUCKETS: tuple[tuple[str, str], ...] = (
+    ("paper", "学术论文"),
+    ("spec", "规范与手册"),
+    ("sheet", "数据表格"),
+    ("other", "资料与图像"),
+)
+
+_SPEC_KEYWORDS_RE = re.compile(
+    r"(规范|标准|规程|手册|制度|条例|指南|办法|守则|细则|章程|SOP|Specification|Manual|Standard|Guideline|Policy)",
+    re.IGNORECASE,
+)
+
+
+def infer_doc_category(
+    *,
+    file_type: str | None,
+    title: str | None = None,
+    file_name: str | None = None,
+    journal: str | None = None,
+    doi: str | None = None,
+    explicit_category: str | None = None,
+) -> str:
+    """按显式标注、文件扩展名与标题特征推断文档类别（存量旧记录与新上传共用）。"""
+    clean_explicit = (explicit_category or "").strip()[:40]
+    if clean_explicit:
+        return clean_explicit
+
+    ext = (file_type or "").strip().lower().lstrip(".")
+    if ext in ("csv", "xlsx"):
+        return "数据表格"
+    if ext in ("png", "jpg", "jpeg"):
+        return "图像资料"
+    if ext == "html":
+        return "网页资料"
+
+    probe = f"{title or ''} {file_name or ''}".strip()
+    if probe and _SPEC_KEYWORDS_RE.search(probe):
+        return "技术规范"
+    if (journal and journal.strip()) or (doi and doi.strip()) or ext == "pdf":
+        return "学术论文"
+    return "通用文档"
+
+
+def effective_doc_category(doc: object) -> str:
+    """获取文档用于展示的有效类别名（兼容 doc_category 为空的存量文档）。"""
+    return infer_doc_category(
+        file_type=getattr(doc, "file_type", None),
+        title=getattr(doc, "title", None),
+        file_name=getattr(doc, "file_name", None),
+        journal=getattr(doc, "journal", None),
+        doi=getattr(doc, "doi", None),
+        explicit_category=getattr(doc, "doc_category", None),
+    )
+
+
+def doc_category_bucket(doc: object) -> str:
+    """将文档归入知识库页顶部的四大筛选桶：paper / spec / sheet / other。"""
+    cat = effective_doc_category(doc)
+    ext = (getattr(doc, "file_type", None) or "").strip().lower().lstrip(".")
+    if cat == "数据表格" or ext in ("csv", "xlsx"):
+        return "sheet"
+    if cat in ("技术规范", "设备手册", "合规制度") or _SPEC_KEYWORDS_RE.search(cat):
+        return "spec"
+    if cat == "学术论文":
+        return "paper"
+    return "other"
+
 
 async def create_document_record(
     db: AsyncSession,
@@ -31,6 +100,8 @@ async def create_document_record(
     title: str | None,
     journal: str | None,
     description: str | None,
+    doc_version: str | None = None,
+    doc_category: str | None = None,
     file_path: Path,
     file_name: str,
     file_size: int,
@@ -52,6 +123,8 @@ async def create_document_record(
         title=title,
         journal=journal,
         description=description,
+        doc_version=(doc_version or "").strip()[:40] or None,
+        doc_category=(doc_category or "").strip()[:40] or None,
         file_path=str(file_path),
         file_name=file_name,
         file_size=file_size,
@@ -329,7 +402,7 @@ async def process_and_store_document(
         document.journal = parsed.metadata["journal"]
 
     # DOI → Crossref 元数据回填（仅补缺失字段；失败软降级，不阻断流水线）
-    if settings.metadata_enrichment_enabled:
+    if settings.metadata_enrichment_enabled and document.file_type not in {"csv", "xlsx"}:
         from app.services.metadata_enrichment_service import enrich_metadata, extract_doi
 
         # DOI 本身即使回填失败也应保存（溯源/去重用）
@@ -360,10 +433,11 @@ async def process_and_store_document(
     await _update_progress(db, document, "chunking", 30)
 
     # 语义分块（传入标题层级和文档标题以注入上下文前缀）
+    resolved_doc_title = parsed.metadata.get("title") or document.title or ""
     chunks = split_text_semantic(
         parsed.text,
         sections=parsed.sections,
-        doc_title=parsed.metadata.get("title") or "",
+        doc_title=resolved_doc_title,
     )
     if not chunks:
         raise DocumentParseError("未能生成有效文本块")
@@ -373,8 +447,20 @@ async def process_and_store_document(
     # 删除旧分块（重试时）
     await delete_document_chunks(db, document.id)
 
-    # 批量 embedding（只编码正文，不含 [标题] 前缀，避免重复标题稀释语义）
-    chunk_texts = [c.embed_content for c in chunks]
+    # 批量 embedding（Contextual Embedding：精简短标题<=60字 + 章节名 + 正文，
+    # 多文档库下保图表/分块文档归属，同时截断长标题防短块语义稀释）
+    def _contextual_embed_text(chunk) -> str:
+        parts: list[str] = []
+        clean_title = resolved_doc_title.strip()
+        if clean_title:
+            parts.append(f"[{clean_title[:60]}]")
+        heading = str((chunk.metadata or {}).get("heading") or "").strip()
+        if heading:
+            parts.append(f"[{heading[:40]}]")
+        body = chunk.embed_content or chunk.content
+        return f"{' '.join(parts)} {body}" if parts else body
+
+    chunk_texts = [_contextual_embed_text(c) for c in chunks]
     batch_size = settings.embedding_batch_size
     total_batches = max(1, (len(chunk_texts) + batch_size - 1) // batch_size)
     embeddings: list[list[float]] = []
@@ -394,8 +480,17 @@ async def process_and_store_document(
         # 合并分块元数据和解析元数据
         chunk_meta = dict(chunk.metadata)
         chunk_meta["source_type"] = document.file_type
-        if parsed.metadata.get("title"):
-            chunk_meta["doc_title"] = parsed.metadata["title"]
+        if document.doc_version:
+            chunk_meta["version"] = document.doc_version
+        if document.doc_category:
+            chunk_meta["doc_category"] = document.doc_category
+        doc_title = (
+            parsed.metadata.get("title")
+            or document.title
+            or Path(document.file_name).stem
+        )
+        if doc_title:
+            chunk_meta["doc_title"] = doc_title
         if parsed.metadata.get("author"):
             chunk_meta["doc_author"] = parsed.metadata["author"]
         # page 字段已由 split_text_semantic 通过 page_map 正确写入 chunk.metadata，

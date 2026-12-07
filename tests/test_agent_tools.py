@@ -1,6 +1,8 @@
 """Agent 工具层测试：schema 形状、执行安全网、权限隔离与序列化。"""
 
 import asyncio
+import base64
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -9,6 +11,7 @@ import pytest
 
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
+from app.services import agent_tools
 from app.services.agent_tools import (
     ToolContext,
     execute_tool,
@@ -69,6 +72,24 @@ def _no_artifact_registry(monkeypatch):
             return False
 
     monkeypatch.setattr(agent_tools, "AsyncSessionLocal", lambda: _Ctx())
+
+
+@pytest.fixture(autouse=True)
+def _mock_sandbox_guard():
+    """工具单测不写真实 Redis；锁语义由 test_distributed_lock 独立覆盖。"""
+
+    class Guard:
+        async def __aenter__(self):
+            return SimpleNamespace(backend="test", wait_ms=0, workspace_locked=True)
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    with patch(
+        "app.services.distributed_lock_service.acquire_sandbox_guard",
+        new=lambda *args, **kwargs: Guard(),
+    ):
+        yield
 
 
 # ---------------------------------------------------------------------------
@@ -476,6 +497,59 @@ async def test_run_code_saves_artifacts_and_returns_url(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_run_code_loads_owned_table_into_sandbox(tmp_path, monkeypatch):
+    ctx = _ctx()
+    document_id = uuid4()
+    source = "设备,电压\nA-01,220\n".encode()
+    path = tmp_path / "source.csv"
+    path.write_bytes(source)
+    document = SimpleNamespace(file_type="csv", file_path=str(path))
+    settings = _sandbox_settings(upload_dir=str(tmp_path))
+    settings.max_upload_size_bytes = 1024
+    monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
+    client = _sandbox_client(_sandbox_response())
+
+    with (
+        patch(
+            "app.services.document_service.get_document_by_id",
+            new=AsyncMock(return_value=document),
+        ) as get_document,
+        patch("app.services.agent_tools.httpx.AsyncClient", return_value=client),
+    ):
+        out = await execute_tool(
+            "run_code",
+            {"code": "print('ok')", "document_id": str(document_id)},
+            ctx,
+        )
+
+    assert out["ok"] is True
+    payload = client.post.call_args.kwargs["json"]
+    assert payload["input_file"]["filename"] == "input.csv"
+    assert base64.b64decode(payload["input_file"]["content_b64"]) == source
+    assert out["result"]["input_file"] == "input.csv"
+    assert get_document.call_args.kwargs["user_id"] == ctx.user_id
+
+
+@pytest.mark.asyncio
+async def test_run_code_rejects_table_without_permission(tmp_path, monkeypatch):
+    settings = _sandbox_settings(upload_dir=str(tmp_path))
+    monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
+
+    with patch(
+        "app.services.document_service.get_document_by_id",
+        new=AsyncMock(return_value=None),
+    ):
+        out = await execute_tool(
+            "run_code",
+            {"code": "print('should not run')", "document_id": str(uuid4())},
+            _ctx(),
+        )
+
+    assert out["ok"] is False
+    assert "无权访问" in out["error"]
+
+
+@pytest.mark.asyncio
 async def test_run_code_reports_timeout_and_errors(tmp_path, monkeypatch):
     from app.services import agent_tools
 
@@ -871,6 +945,51 @@ async def test_run_shell_calls_sandbox_endpoint(tmp_path, monkeypatch):
     assert out["result"]["stdout"] == "hi"
     assert client.post.call_args.args[0].endswith("/shell")
     assert client.post.call_args.kwargs["json"]["command"] == "echo hi"
+
+
+@pytest.mark.asyncio
+async def test_background_shell_holds_guard_until_job_finishes(tmp_path, monkeypatch):
+    ctx = _ctx()
+    settings = _llm_settings(upload_dir=str(tmp_path))
+    monkeypatch.setattr(agent_tools, "get_settings", lambda: settings)
+    events = []
+
+    class Guard:
+        async def __aenter__(self):
+            events.append("acquired")
+            return SimpleNamespace(backend="test")
+
+        async def __aexit__(self, exc_type, exc, tb):
+            events.append("released")
+
+    guard = Guard()
+    job_id = "a" * 32
+    with (
+        patch(
+            "app.services.distributed_lock_service.acquire_sandbox_guard",
+            return_value=guard,
+        ),
+        patch(
+            "app.services.agent_tools._sandbox_once",
+            new=AsyncMock(return_value={"job_id": job_id}),
+        ),
+        patch(
+            "app.services.agent_tools._sandbox_get",
+            new=AsyncMock(return_value={"status": "done"}),
+        ),
+    ):
+        out = await execute_tool(
+            "run_shell",
+            {"command": "python long_job.py", "background": True, "timeout_s": 30},
+            ctx,
+        )
+        task = agent_tools._background_guard_tasks.get(job_id)
+        assert task is not None
+        await task
+
+    assert out["ok"] is True
+    assert out["result"]["background"] is True
+    assert events == ["acquired", "released"]
 
 
 @pytest.mark.asyncio

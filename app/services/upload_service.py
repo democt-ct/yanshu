@@ -16,6 +16,7 @@ CONTENT_TYPES: dict[str, set[str]] = {
     "pdf": {"application/pdf"},
     "docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
     "txt": {"text/plain"},
+    "csv": {"text/csv", "application/csv", "text/plain", "application/vnd.ms-excel"},
     "zip": {"application/zip", "application/x-zip-compressed"},
     "pptx": {"application/vnd.openxmlformats-officedocument.presentationml.presentation"},
     "xlsx": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
@@ -74,14 +75,14 @@ def _validate_file_signature(path: Path, file_type: str) -> None:
     """Confirm that the on-disk payload matches its claimed type."""
     with path.open("rb") as payload:
         header = payload.read(8)
-        text_sample = payload.read(65528) if file_type in ("txt", "html") else b""
+        text_sample = payload.read(65528) if file_type in ("txt", "csv", "html") else b""
 
     if file_type == "pdf":
         if not header.startswith(b"%PDF-"):
             raise UploadValidationError("The uploaded file is not a valid PDF.")
         return
 
-    if file_type == "txt":
+    if file_type in ("txt", "csv"):
         sample = header + text_sample
         for encoding in ("utf-8", "utf-8-sig", "gb18030"):
             try:
@@ -111,7 +112,7 @@ def _validate_file_signature(path: Path, file_type: str) -> None:
                 "The HTML file must use UTF-8 or a supported GB encoding."
             ) from exc
 
-    if not header.startswith(b"PK\\x03\\x04"):
+    if not header.startswith(b"PK\x03\x04"):
         raise UploadValidationError(f"The uploaded file is not a valid .{file_type} archive.")
 
     try:

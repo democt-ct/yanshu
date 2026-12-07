@@ -1,5 +1,29 @@
 # 项目学习笔记
 
+## 2026-12-06 SearXNG 接入：五个"配置看着对、线上不生效"的坑
+
+1. **`use_default_settings: true` 是合并，不是替换**。`engines:` 里只写要开的引擎，默认
+   开启的那些仍然生效——配置意图是 4 个，实际启用了 14 个 general 引擎，其中连不上 /
+   被限流的引擎让聚合器等到全部超时才应答。关默认引擎要逐个写 `disabled: true`；
+   **不要用 `use_default_settings.engines.remove`**：同族 images / videos / news 引擎用
+   `network: <引擎名>` 引用它们的网络配置，移除后服务启动直接 `KeyError` 崩溃。
+2. **应用等待必须大于聚合器的应答上限**。SearXNG 等所有引擎返回或超时才应答，应答上限 =
+   min(启用引擎 timeout 的最大值, `outgoing.max_request_timeout`)，而引擎 timeout 可以
+   在默认配置里自带（360search 是 20s）。只看 `request_timeout` 会误判：本次 8s / 12s 的
+   错位表现为"搜到 44 条却在送达前被应用放弃"，页面显示未找到。
+3. **验证配置要跑与 `webapp.init()` 相同的 `searx.search.initialize()`**。只调
+   `engines.load_engines()` 能加载成功，抓不到第 1 条的网络引用错误。线上容器处于崩溃
+   重启循环时进不去，用一次性容器验证（脚本走 stdin）：
+   `docker compose run --rm --no-deps --entrypoint sh -e SEARXNG_SETTINGS_PATH=/etc/searxng/settings.yml searxng -c 'PYTHONPATH=/usr/local/searxng /usr/local/searxng/.venv/bin/python -'`。
+4. **本地聚合器不适用"来源冷却"**。外部 API 的 429 冷却合理，但 SearXNG 的一次超时
+   往往只与某个词命中的慢引擎有关，冷却 120s 会让之后本可成功的检索连坐成空结果；
+   `_run_source(cooldown=False)` 跳过读写。
+5. **"吞异常返回空列表"会把故障伪装成"没有结果"**。`search_searxng` 与 DuckDuckGo
+   备用通道此前都吞异常，来源状态被记成 `searched / 0 条`，日志里只剩一行 INFO。
+   来源函数应让异常上抛，由 `_run_source` 统一归类成 `failed`。附带教训：
+   `duckduckgo_search==7.5.1` 声明 `primp>=0.14.0` 无上限，重建镜像装到 2.0.1 后其
+   43 个 impersonate 名全部不被接受——未加上限的传递依赖会在重建时静默破坏功能。
+
 ## 2026-11-19 沙箱持久卷与后台任务：两个部署期才暴露的坑
 
 1. **命名卷会继承镜像目录的属主，但只对"空卷首次挂载"生效**。沙箱以非 root

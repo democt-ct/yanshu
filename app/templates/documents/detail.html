@@ -14,6 +14,8 @@
 <div class="mb-3">
     {{ doc_status_badge(document.status) }}
     <span class="badge bg-info text-dark">{{ document.chunk_count }} 分块</span>
+    {% if document.doc_version %}<span class="badge bg-light text-dark border">版本 {{ document.doc_version }}</span>{% endif %}
+    {% if document.doc_category %}<span class="badge bg-light text-dark border">{{ document.doc_category }}</span>{% endif %}
 </div>
 
 <div class="card border-0 shadow-sm mb-4">

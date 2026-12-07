@@ -40,9 +40,11 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 async def wait_ready(page, timeout=180_000):
+    """等待流真正收尾；旧 stage-text 状态条已从界面移除，不能再作为判据。"""
     await page.wait_for_function(
-        "() => { const el=document.getElementById('stage-text');"
-        " return el && el.textContent.trim()==='准备就绪'; }",
+        "() => { const btn=document.getElementById('send-btn');"
+        " return btn && !btn.disabled && btn.getAttribute('aria-label')==='发送'"
+        " && !window.activeEventSource && !window.preSSEActive; }",
         timeout=timeout,
     )
 

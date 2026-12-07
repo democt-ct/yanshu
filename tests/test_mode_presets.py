@@ -47,11 +47,29 @@ class TestPresets:
 
     def test_visible_list_hides_pipeline(self):
         keys = [p.key for p in list_visible_presets()]
-        assert keys == ["chat", "agent"]
+        assert keys == ["chat", "agent", "enterprise"]
 
     def test_context_json_friendly(self):
         ctx = presets_context()
-        assert [item["key"] for item in ctx] == ["chat", "agent"]
+        assert [item["key"] for item in ctx] == ["chat", "agent", "enterprise"]
         for item in ctx:
-            assert set(item) == {"key", "label", "desc", "icon", "status", "kind"}
+            assert set(item) == {
+                "key", "label", "desc", "icon", "status", "kind", "placeholder"
+            }
             assert all(isinstance(v, str) and v for v in item.values())
+
+    def test_enterprise_preset_excludes_academic_tools(self):
+        from app.services.agent_tools import ACADEMIC_RESEARCH_TOOLS, CORE_AGENT_TOOLS
+
+        preset = get_mode_preset("enterprise")
+        assert preset.kind == KIND_AGENT
+        assert normalize_mode("audit") == "enterprise"
+        assert normalize_mode("analysis") == "enterprise"
+        assert preset.post_guards == ("citation_guard",)
+        assert "run_code" in preset.tools
+        assert "run_code" in preset.core_tools
+        assert "search_knowledge" in preset.core_tools
+        assert "spawn_subagent" not in CORE_AGENT_TOOLS
+        assert "spawn_subagent" not in preset.tools
+        for academic_tool in ACADEMIC_RESEARCH_TOOLS:
+            assert academic_tool not in preset.tools

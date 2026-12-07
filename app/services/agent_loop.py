@@ -31,6 +31,16 @@ from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.services.agent_tools import TOOL_REGISTRY, ToolContext, execute_tool
 from app.services.agent_turn_state import EvidenceDelta, TurnBudget, TurnState
+from app.services.agentlens_observability import (
+    llm_span as _agentlens_llm_span,
+)
+from app.services.agentlens_observability import (
+    tool_span as _agentlens_tool_span,
+)
+from app.services.agentlens_observability import (
+    trace_scope as _agentlens_trace_scope,
+)
+from app.services.sandbox_self_correction import SandboxSelfCorrectionGuard
 from app.services.tool_render import build_tool_render, source_status_note
 
 logger = logging.getLogger(__name__)
@@ -102,6 +112,8 @@ class AgentLoopResult:
     # 回合台账快照（P0-1）：各工具实际执行次数 / 被拒次数 / 触发过的收工具原因。
     # 只做观测与「继续」时的上下文装配，不参与判定。
     turn_state: dict[str, Any] = field(default_factory=dict)
+    # AgentLens trace id（观测包装填入；AgentLens 停用/服务端未开时为 None）
+    trace_id: str | None = None
 
 
 def _parse_llm_message(data: dict[str, Any]) -> dict[str, Any]:
@@ -139,7 +151,7 @@ def _accumulate_usage(sink: dict[str, int] | None, data: dict[str, Any]) -> None
         pass
 
 
-async def chat_complete(
+async def _chat_complete_impl(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
     *,
@@ -148,7 +160,7 @@ async def chat_complete(
     timeout_s: float = LLM_TIMEOUT_S,
     usage_sink: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """非流式 LLM 调用：网络/超时/可重试状态码各重试一次，其余直接失败。"""
+    """非流式 LLM 调用实现：网络/超时/可重试状态码各重试一次，其余直接失败。"""
     settings = get_settings()
     if not settings.llm_api_key:
         raise AgentLLMError("LLM API key is not configured")
@@ -200,7 +212,50 @@ async def chat_complete(
     raise AgentLLMError(last_error)
 
 
-async def chat_stream(
+async def chat_complete(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+    *,
+    max_tokens: int = 8192,
+    temperature: float = 0.3,
+    timeout_s: float = LLM_TIMEOUT_S,
+    usage_sink: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """非流式 LLM 调用（AgentLens 打点包装）。
+
+    有活动 trace 时记一条 llm span（model/token 从响应 usage 回填）；
+    AgentLens 停用或无活动 trace 时零开销直通实现，打点异常不影响业务。
+    """
+    async with _agentlens_llm_span(
+        model=get_settings().llm_model, messages=messages, tools=tools
+    ) as llm_rec:
+        if llm_rec is None:
+            return await _chat_complete_impl(
+                messages,
+                tools,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                timeout_s=timeout_s,
+                usage_sink=usage_sink,
+            )
+        span_sink: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+        try:
+            result = await _chat_complete_impl(
+                messages,
+                tools,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                timeout_s=timeout_s,
+                usage_sink=span_sink,
+            )
+        finally:
+            llm_rec.record_usage(span_sink)
+            _merge_usage(span_sink, usage_sink)
+        llm_rec.finish_message(result)
+        return result
+
+
+async def _chat_stream_impl(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
     *,
@@ -211,7 +266,7 @@ async def chat_stream(
     on_token: Callable[[str], Awaitable[None]] | None = None,
     on_reasoning: Callable[[str, int], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
-    """流式 LLM 调用：内容 token 经 on_token 实时回调，返回与非流式同构的消息。
+    """流式 LLM 调用实现：内容 token 经 on_token 实时回调，返回与非流式同构的消息。
 
     OpenAI 兼容协议：tool_calls 增量按 index 合并；一旦出现 tool_call 增量，
     停止向 on_token 回传后续内容（工具轮的中间叙述不进最终回答）。
@@ -355,6 +410,71 @@ async def chat_stream(
     raise AgentLLMError(last_error)
 
 
+async def chat_stream(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+    *,
+    max_tokens: int = 8192,
+    temperature: float = 0.3,
+    timeout_s: float = LLM_TIMEOUT_S,
+    usage_sink: dict[str, int] | None = None,
+    on_token: Callable[[str], Awaitable[None]] | None = None,
+    on_reasoning: Callable[[str, int], Awaitable[None]] | None = None,
+) -> dict[str, Any]:
+    """流式 LLM 调用（AgentLens 打点包装）。
+
+    有活动 trace 时记一条 llm span（model/token 从流式 usage 回填）；
+    无 on_token 时实现内部会转调 chat_complete，由观测模块的 llm 深度计数
+    保证一次逻辑调用只记一条 span。AgentLens 停用时零开销直通。
+    """
+    async with _agentlens_llm_span(
+        model=get_settings().llm_model, messages=messages, tools=tools
+    ) as llm_rec:
+        if llm_rec is None:
+            return await _chat_stream_impl(
+                messages,
+                tools,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                timeout_s=timeout_s,
+                usage_sink=usage_sink,
+                on_token=on_token,
+                on_reasoning=on_reasoning,
+            )
+        span_sink: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+        try:
+            result = await _chat_stream_impl(
+                messages,
+                tools,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                timeout_s=timeout_s,
+                usage_sink=span_sink,
+                on_token=on_token,
+                on_reasoning=on_reasoning,
+            )
+        finally:
+            llm_rec.record_usage(span_sink)
+            _merge_usage(span_sink, usage_sink)
+        llm_rec.finish_message(result)
+        return result
+
+
+def _merge_usage(source: dict[str, int], target: dict[str, int] | None) -> None:
+    """把打点用的局部 usage sink 合并回调用方的累计 sink（观测口径不变）。"""
+    if target is None:
+        return
+    try:
+        target["prompt_tokens"] = int(target.get("prompt_tokens") or 0) + int(
+            source.get("prompt_tokens") or 0
+        )
+        target["completion_tokens"] = int(target.get("completion_tokens") or 0) + int(
+            source.get("completion_tokens") or 0
+        )
+    except Exception:  # noqa: BLE001 —— 成本观测失败不影响业务
+        pass
+
+
 def _tool_payload(tool_names: list[str]) -> list[dict[str, Any]]:
     """按白名单导出工具 schema；白名单之外的注册表成员不可见。"""
     return [
@@ -388,6 +508,77 @@ def _summary_reserve_s(budget_s: float) -> float:
 
 
 async def run_agent_loop(
+    ctx: ToolContext,
+    *,
+    system_prompt: str,
+    user_message: str,
+    tool_names: list[str],
+    initial_tool_names: list[str] | None = None,
+    allowed_tools: set[str] | None = None,
+    max_rounds: int | None = None,
+    total_budget_s: float | None = None,
+    total_token_budget: int | None = None,
+    max_tokens: int = 8192,
+    on_step: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+    before_tool: Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[bool]] | None = None,
+    confirm_tools: set[str] | None = None,
+    pause_tracker: dict[str, float] | None = None,
+    artifact_verifier: Callable[[list[dict[str, Any]]], Awaitable[list[str]]] | None = None,
+    interactive_tools: dict[str, Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]] | None = None,
+    context_messages: list[dict[str, str]] | None = None,
+    on_token: Callable[[str], Awaitable[None]] | None = None,
+    on_reasoning: Callable[[str, int], Awaitable[None]] | None = None,
+    on_round: Callable[[int], Awaitable[None]] | None = None,
+    on_notice: Callable[[str], Awaitable[None]] | None = None,
+    on_prose: Callable[[str], Awaitable[None]] | None = None,
+    check_aborted: Callable[[], Awaitable[bool]] | None = None,
+    result_out: AgentLoopResult | None = None,
+) -> AgentLoopResult:
+    """执行一次 agent 循环（AgentLens 观测包装）。
+
+    进入时开 AgentLens trace（user_query=本次任务，session_id=会话 id），
+    循环内 LLM/工具调用经 contextvar 自动挂到该 trace，退出时写 output 与
+    状态；AgentLens 停用/服务端未开时零开销直通，打点异常不影响业务。
+    业务异常（含取消）原样上抛，trace 标 ERROR；子智能体嵌套调用不另开
+    trace，span 归入父 trace 的 spawn_subagent 节点下。
+    """
+    with _agentlens_trace_scope(
+        user_query=user_message,
+        session_id=str(ctx.conversation_id) if ctx.conversation_id else None,
+        result_out=result_out,
+    ) as al_scope:
+        result = await _run_agent_loop_impl(
+            ctx,
+            system_prompt=system_prompt,
+            user_message=user_message,
+            tool_names=tool_names,
+            initial_tool_names=initial_tool_names,
+            allowed_tools=allowed_tools,
+            max_rounds=max_rounds,
+            total_budget_s=total_budget_s,
+            total_token_budget=total_token_budget,
+            max_tokens=max_tokens,
+            on_step=on_step,
+            before_tool=before_tool,
+            confirm_tools=confirm_tools,
+            pause_tracker=pause_tracker,
+            artifact_verifier=artifact_verifier,
+            interactive_tools=interactive_tools,
+            context_messages=context_messages,
+            on_token=on_token,
+            on_reasoning=on_reasoning,
+            on_round=on_round,
+            on_notice=on_notice,
+            on_prose=on_prose,
+            check_aborted=check_aborted,
+            result_out=result_out,
+        )
+        if al_scope is not None:
+            al_scope.finish(result)
+        return result
+
+
+async def _run_agent_loop_impl(
     ctx: ToolContext,
     *,
     system_prompt: str,
@@ -552,6 +743,10 @@ async def run_agent_loop(
 
     def elapsed_s() -> float:
         return state.elapsed_s()
+
+    # 沙箱代码/命令共用一个自愈状态机，防止 run_code 熔断后改用 shell 绕过。
+    sandbox_guard = SandboxSelfCorrectionGuard()
+    sandbox_guard_jobs: set[str] = set()
 
     # 台账状态行在消息里的位置：每轮原地替换，不在上下文里叠加多份
     state_line_idx: int | None = None
@@ -933,17 +1128,51 @@ async def run_agent_loop(
             tool_ctx = replace(
                 tool_ctx, progress=_progress, output=_output, nested=_nested
             )
+            diagnosed_sandbox = False
             try:
-                try:
-                    outcome = await asyncio.wait_for(
-                        execute_tool(name, arguments, tool_ctx), timeout=deadline
+                async with _agentlens_tool_span(name, arguments) as tool_rec:
+                    try:
+                        outcome = await asyncio.wait_for(
+                            execute_tool(name, arguments, tool_ctx), timeout=deadline
+                        )
+                    except TimeoutError:
+                        outcome = {"ok": False, "error": f"工具执行超过 {deadline:.0f}s 被终止"}
+                    result_payload = (
+                        outcome.get("result")
+                        if isinstance(outcome.get("result"), dict)
+                        else {}
                     )
-                except TimeoutError:
-                    outcome = {"ok": False, "error": f"工具执行超过 {deadline:.0f}s 被终止"}
+                    is_background_submission = (
+                        name == "run_shell" and bool(result_payload.get("background"))
+                    )
+                    job_id = str(result_payload.get("job_id") or "")
+                    is_new_job_completion = (
+                        name == "job_status"
+                        and result_payload.get("status") == "done"
+                        and bool(job_id)
+                        and job_id not in sandbox_guard_jobs
+                    )
+                    if (
+                        name in {"run_code", "run_shell"} and not is_background_submission
+                    ) or is_new_job_completion:
+                        outcome = sandbox_guard.apply(outcome)
+                        diagnosed_sandbox = True
+                        if is_new_job_completion:
+                            sandbox_guard_jobs.add(job_id)
+                    if tool_rec is not None:
+                        tool_rec.finish(outcome)
             finally:
                 if own_db is not None:
                     with contextlib.suppress(Exception):
                         await own_db.close()
+            if diagnosed_sandbox and sandbox_guard.circuit_broken:
+                state.disabled.update({"run_code", "run_shell"})
+                diag = outcome.get("diagnosis") or {}
+                await _notice(
+                    "沙箱代码/命令自愈已触发熔断"
+                    f"（{sandbox_guard.breaker_reason}，错因：{diag.get('category', 'unknown')}），"
+                    "已停止重试并收走 run_code / run_shell，请人工核对报错现场"
+                )
             if (
                 artifact_verifier is not None
                 and name == "run_code"
@@ -1005,6 +1234,18 @@ async def run_agent_loop(
                 count = _result_count(name, payload)
                 step["result_count"] = count
                 result.tool_results.append({"tool": name, "result": payload})
+            elif name in {"run_code", "run_shell", "job_status"} and isinstance(
+                outcome.get("result"), dict
+            ):
+                # 沙箱失败也要保留给交付体检卡；ok=False 防止被当作计算成功。
+                result.tool_results.append(
+                    {
+                        "tool": name,
+                        "result": outcome["result"],
+                        "ok": False,
+                        "error": outcome.get("error"),
+                    }
+                )
             messages.append(
                 {
                     "role": "tool",

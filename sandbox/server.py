@@ -30,9 +30,11 @@ from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 MAX_CODE_CHARS = 60000
+MAX_INPUT_FILE_BYTES = 50 * 1024 * 1024
+MAX_INPUT_FILE_B64_CHARS = 70_000_000
 MAX_OUTPUT_CHARS = 32768
 MAX_ARTIFACTS = 5
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
@@ -59,11 +61,37 @@ app = FastAPI(title="lab-sandbox", docs_url=None, redoc_url=None)
 EXPECTED_TOKEN = os.environ.get("SANDBOX_TOKEN", "")
 
 
+class SandboxInputFile(BaseModel):
+    """主应用已鉴权的表格输入；固定文件名，杜绝路径穿越与任意文件写入。"""
+
+    filename: str = Field(min_length=1, max_length=40)
+    content_b64: str = Field(min_length=1, max_length=MAX_INPUT_FILE_B64_CHARS)
+
+    @field_validator("filename")
+    @classmethod
+    def _validate_filename(cls, value: str) -> str:
+        if value not in {"input.csv", "input.xlsx"}:
+            raise ValueError("输入文件仅允许 input.csv / input.xlsx")
+        return value
+
+    @field_validator("content_b64")
+    @classmethod
+    def _validate_payload(cls, value: str) -> str:
+        try:
+            raw = base64.b64decode(value, validate=True)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("输入文件不是有效 base64") from exc
+        if not raw or len(raw) > MAX_INPUT_FILE_BYTES:
+            raise ValueError("输入文件为空或超过 50MB")
+        return value
+
+
 class ExecuteRequest(BaseModel):
     code: str = Field(min_length=1, max_length=MAX_CODE_CHARS)
     timeout_s: int = Field(default=DEFAULT_TIMEOUT_S, ge=1, le=MAX_TIMEOUT_S)
     # 持久工作区标识 <user_id>/<conversation_id>；为空则一次性 tmpfs
     workspace: str | None = Field(default=None, max_length=90)
+    input_file: SandboxInputFile | None = None
 
 
 class ShellRequest(BaseModel):
@@ -618,18 +646,33 @@ def _execute_command(
     )
 
 
+def _materialize_input_file(
+    workdir: Path, input_file: SandboxInputFile | None
+) -> set[str]:
+    """把已校验表格写入工作目录，并返回产物收集时应排除的文件名。"""
+    if input_file is None:
+        return set()
+    path = workdir / input_file.filename
+    path.write_bytes(base64.b64decode(input_file.content_b64, validate=True))
+    return {input_file.filename}
+
+
 def execute_code(
-    code: str, timeout_s: int, workspace: str | None = None
+    code: str,
+    timeout_s: int,
+    workspace: str | None = None,
+    input_file: SandboxInputFile | None = None,
 ) -> ExecuteResponse:
     """执行一段 Python 代码并收集输出与产物（核心逻辑，便于独立测试）。"""
     workdir, persistent = _resolve_workdir(workspace)
+    input_names = _materialize_input_file(workdir, input_file)
     script = workdir / "script.py"
     script.write_text(code, encoding="utf-8")
     try:
         return _execute_command(
             ["python", "-I", str(script)],
             timeout_s,
-            skip_names={"script.py"},
+            skip_names={"script.py", *input_names},
             workdir=workdir,
             persistent=persistent,
             modified_after=time.time() if persistent else None,
@@ -786,10 +829,14 @@ def _stream_command(
 
 
 def _stream_execute_code(
-    code: str, timeout_s: int, workspace: str | None = None
+    code: str,
+    timeout_s: int,
+    workspace: str | None = None,
+    input_file: SandboxInputFile | None = None,
 ) -> Iterator[str]:
     """流式执行 Python 代码（持久工作区保留文件，一次性工作区执行完即删）。"""
     workdir, persistent = _resolve_workdir(workspace)
+    input_names = _materialize_input_file(workdir, input_file)
     script = workdir / "script.py"
     script.write_text(code, encoding="utf-8")
     try:
@@ -797,7 +844,7 @@ def _stream_execute_code(
             ["python", "-I", str(script)],
             timeout_s,
             workdir,
-            skip_names={"script.py"},
+            skip_names={"script.py", *input_names},
             persistent=persistent,
             modified_after=time.time() if persistent else None,
         )
@@ -842,7 +889,7 @@ async def execute(
 ) -> ExecuteResponse:
     if not EXPECTED_TOKEN or x_sandbox_token != EXPECTED_TOKEN:
         raise HTTPException(status_code=401, detail="unauthorized")
-    return execute_code(request.code, request.timeout_s, request.workspace)
+    return execute_code(request.code, request.timeout_s, request.workspace, request.input_file)
 
 
 @app.post("/shell", response_model=ExecuteResponse)
@@ -884,7 +931,9 @@ def execute_stream(
     if not EXPECTED_TOKEN or x_sandbox_token != EXPECTED_TOKEN:
         raise HTTPException(status_code=401, detail="unauthorized")
     return StreamingResponse(
-        _stream_execute_code(request.code, request.timeout_s, request.workspace),
+        _stream_execute_code(
+            request.code, request.timeout_s, request.workspace, request.input_file
+        ),
         media_type="application/x-ndjson",
         headers=_stream_headers(),
     )

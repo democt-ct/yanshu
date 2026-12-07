@@ -193,8 +193,13 @@ async def _run_source(
     *,
     timeout: float | None = None,
     fresh: bool = False,
+    cooldown: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run one source within the shared search budget and return safe status."""
+    """Run one source within the shared search budget and return safe status.
+
+    cooldown=False：不读也不写该来源的冷却标记。用于本地聚合器（SearXNG）——
+    它的失败与查询词相关，冷却只会让之后本可成功的检索连坐成空结果。
+    """
     started = time.perf_counter()
     cache = get_search_cache()
     cooldown_key = f"search:cooldown:{source}"
@@ -212,7 +217,7 @@ async def _run_source(
     # fresh=True（用户主动“重新检索”）时跳过冷却读，强制全部来源重来。
     # 这是用户显式、低频的操作，不会像自动重试那样形成风暴；失败后仍会照常
     # 写冷却标记，保护后续自动请求。
-    if not fresh and await cache.get_json(cooldown_key):
+    if cooldown and not fresh and await cache.get_json(cooldown_key):
         # 命中冷却时不再 await 传入的协程：显式关闭，杜绝
         # "coroutine ... was never awaited" 警告与潜在资源泄漏。
         if asyncio.iscoroutine(operation):
@@ -243,17 +248,19 @@ async def _run_source(
             # 非限流（HTTP 5xx 等）：软冷却，避免一次瞬态失败长封禁。
             ttl = settings.search_source_soft_cooldown_seconds
             reason = type(exc).__name__
-        await cache.set_json(cooldown_key, {"reason": reason}, ttl=int(ttl))
+        if cooldown:
+            await cache.set_json(cooldown_key, {"reason": reason}, ttl=int(ttl))
         logger.warning("search_source_failed source=%s error=%s: %s", source, type(exc).__name__, exc)
         return [], status("failed")
     except (TimeoutError, httpx.HTTPError) as exc:
         # 超时/网络错误多为瞬态：软冷却给上游喘息，但不再 5 分钟长封禁，
         # 一次 dblp 超时不再让所有用户 5 分钟拿不到结果。
-        await cache.set_json(
-            cooldown_key,
-            {"reason": type(exc).__name__},
-            ttl=settings.search_source_soft_cooldown_seconds,
-        )
+        if cooldown:
+            await cache.set_json(
+                cooldown_key,
+                {"reason": type(exc).__name__},
+                ttl=settings.search_source_soft_cooldown_seconds,
+            )
         logger.warning("search_source_failed source=%s error=%s: %s", source, type(exc).__name__, exc)
         return [], status("failed")
     except Exception as exc:
@@ -1092,6 +1099,30 @@ async def _llm_response_text(response: Any) -> str:
     return content if isinstance(content, str) else ""
 
 
+async def _post_search_llm(payload: dict[str, Any], *, timeout: float = 6.0) -> Any:
+    """轻量检索辅助 LLM 调用：默认 low 思考档位，不支持的网关自动去参重试。"""
+    client = get_async_client()
+    body = dict(payload)
+    body.setdefault("reasoning_effort", "low")
+    resp = await client.post(
+        f"{settings.llm_base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+        json=body,
+        timeout=timeout,
+    )
+    if getattr(resp, "status_code", None) in (400, 404, 422) and "reasoning_effort" in body:
+        retry = dict(body)
+        retry.pop("reasoning_effort", None)
+        resp = await client.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+            json=retry,
+            timeout=timeout,
+        )
+    resp.raise_for_status()
+    return resp
+
+
 async def translate_query_to_english(keyword: str) -> list[str] | None:
     """用 LLM 把中文研究主题翻译为英文学术检索短语（2~3 个变体）。
 
@@ -1115,20 +1146,16 @@ async def translate_query_to_english(keyword: str) -> list[str] | None:
     try:
         from app.services.rag_service import strip_think_tags
 
-        client = get_async_client()
-        resp = await client.post(
-            f"{settings.llm_base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
-            json={
+        resp = await _post_search_llm(
+            {
                 "model": settings.llm_model,
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "temperature": 0.0,
-                "max_tokens": 600,
+                "max_tokens": 300,
             },
-            timeout=15.0,
+            timeout=6.0,
         )
-        resp.raise_for_status()
         content = strip_think_tags(await _llm_response_text(resp))
         queries = [
             q.strip()
@@ -1151,14 +1178,10 @@ _KEYWORD_EXTRACT_CACHE: dict[str, list[str]] = {}
 
 
 async def extract_search_keywords(query: str) -> list[str] | None:
-    """LLM 抽取 2~3 个学术实体词，用作语义缓存 key（任何语言；失败返回 None）。
+    """抽取 2~3 个学术实体词用作语义缓存 key。
 
-    与 translate_query_to_english 分工：翻译服务于"检索短语质量"（查得准），
-    抽取服务于"缓存 key 稳定"（同主题不同措辞 → 同一份缓存，阶段 2.2）。
-    "YOLOv8 相比 YOLOv5 有哪些改进？" 与 "讲讲 YOLOv8 和 YOLOv5 的区别"
-    翻译结果不同，但抽取词都是 {yolov8, yolov5} → 排序拼接后 key 一致。
-
-    失败/未配置 LLM 返回 None，调用方回退到词形 key（宁可漏命中，不错配）。
+    优化：对纯英文/数字短查询（不含中文且词数 <= 4，如 "amdetr" / "object detection"）
+    直接 0ms 本地切词，避免白等大模型 6~15 秒；仅对自然语言长句/中文问句走低思考档位 LLM。
     """
     import re as _re
 
@@ -1167,6 +1190,17 @@ async def extract_search_keywords(query: str) -> list[str] | None:
         return None
     if key in _KEYWORD_EXTRACT_CACHE:
         return _KEYWORD_EXTRACT_CACHE[key]
+
+    # 纯英文/数字短词直出：零 LLM 延迟
+    if not _re.search(r"[一-鿿]", key):
+        latin_tokens = [
+            t for t in _re.findall(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", key) if t not in _STOP_WORDS and len(t) >= 2
+        ]
+        if 1 <= len(latin_tokens) <= 4:
+            terms = list(dict.fromkeys(latin_tokens))[:3]
+            _KEYWORD_EXTRACT_CACHE[key] = terms
+            return terms
+
     if not settings.llm_api_key:
         return None
 
@@ -1178,20 +1212,16 @@ async def extract_search_keywords(query: str) -> list[str] | None:
     try:
         from app.services.rag_service import strip_think_tags
 
-        client = get_async_client()
-        resp = await client.post(
-            f"{settings.llm_base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
-            json={
+        resp = await _post_search_llm(
+            {
                 "model": settings.llm_model,
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "temperature": 0.0,
-                "max_tokens": 600,
+                "max_tokens": 300,
             },
-            timeout=15.0,
+            timeout=6.0,
         )
-        resp.raise_for_status()
         content = strip_think_tags(await _llm_response_text(resp))
         terms: list[str] = []
         for line in content.splitlines():
@@ -1322,25 +1352,66 @@ def top_text_relevance(texts: list[str], query: str) -> int:
     return best
 
 
+_COMPACT_MODEL_SUFFIX_RE = re.compile(
+    r"^([a-z0-9]{1,8})(detr|unet|yolo|bert|gpt|llm|rag|vit|sam|clip|nerf|gan|vae|gnn|cnn|rnn|lstm|former|net)$",
+    re.IGNORECASE,
+)
+
+
+def _expand_compact_academic_query(query: str) -> str | None:
+    """将无连字符的连写模型词展开为连字符变体（如 amdetr -> am-detr），解决上游倒排索引 0 召回。"""
+    tokens = (query or "").strip().split()
+    if not tokens or len(tokens) > 4:
+        return None
+    changed = False
+    out: list[str] = []
+    for tok in tokens:
+        if "-" in tok or "_" in tok:
+            out.append(tok)
+            continue
+        m = _COMPACT_MODEL_SUFFIX_RE.match(tok)
+        if m:
+            out.append(f"{m.group(1)}-{m.group(2)}")
+            changed = True
+        else:
+            out.append(tok)
+    return " ".join(out) if changed else None
+
+
+def _compact_alnum(text: str) -> str:
+    """去掉连字符/下划线/空格/标点，支持 amdetr <-> AM-DETR <-> AM DETR 紧凑模糊匹配。"""
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+
+def _token_in_text(token: str, raw_text: str, compact_text: str) -> bool:
+    """判断单个词项是否命中原文或去符号紧凑文本。"""
+    if token in raw_text:
+        return True
+    compact_tok = _compact_alnum(token)
+    return len(compact_tok) >= 4 and compact_tok in compact_text
+
+
 def score_paper_relevance(
     paper: dict[str, Any], query_groups: list[tuple[str, ...]]
 ) -> int:
     """按具体主题给论文打分；标题命中比摘要命中权重更高。
 
-    检索源经常只在标题中给出方法名、在摘要中补全任务名。要求所有
-    术语必须落在同一个字段会把这类正常记录过滤掉，因此仍要求完整
-    术语组命中，但允许标题和摘要共同满足该组。
+    同时支持紧凑去符号匹配（如 amdetr 命中 AM-DETR / AM DETR）。
     """
     if not query_groups:
         return 0
     title = (paper.get("title") or "").lower()
     # 网页快照来源没有 abstract，用 snippet 参与相关性判定，否则永远被严格过滤掉。
     abstract = (paper.get("abstract") or paper.get("snippet") or "").lower()
+    combined = f"{title} {abstract}"
+    compact_title = _compact_alnum(title)
+    compact_abstract = _compact_alnum(abstract)
+    compact_combined = f"{compact_title}{compact_abstract}"
     best_score = 0
     for group in query_groups:
-        title_hits = sum(token in title for token in group)
-        abstract_hits = sum(token in abstract for token in group)
-        all_hits = sum(token in f"{title} {abstract}" for token in group)
+        title_hits = sum(_token_in_text(token, title, compact_title) for token in group)
+        abstract_hits = sum(_token_in_text(token, abstract, compact_abstract) for token in group)
+        all_hits = sum(_token_in_text(token, combined, compact_combined) for token in group)
         # 必须完整命中一个具体术语组，才能进入严格结果；这能挡住泛化的目标检测论文。
         if title_hits == len(group):
             best_score = max(best_score, 20 + len(group))
@@ -1350,6 +1421,64 @@ def score_paper_relevance(
             # 标题和摘要合计完整命中：保留，但排序低于单字段完整命中。
             best_score = max(best_score, 10 + title_hits)
     return best_score
+
+
+def _fuzzy_relevance_score(
+    paper: dict[str, Any],
+    query_groups: list[tuple[str, ...]],
+    chinese_query: str = "",
+) -> int:
+    """模糊兜底打分：仅在严格匹配 0 结果时启用，避免把搜索引擎模糊召回全过滤成 0 篇。
+
+    支持：1) 多词部分命中（>= 50%）；2) 词干前缀/拼写近似（SequenceMatcher >= 0.78）；
+    3) 中文二字组宽松覆盖（>= 35%）。分数严格低于严格匹配档位（1~8 分）。
+    """
+    from difflib import SequenceMatcher
+
+    title = (paper.get("title") or "").lower()
+    abstract = (paper.get("abstract") or paper.get("snippet") or "").lower()
+    combined = f"{title} {abstract}"
+    words = set(re.findall(r"[a-z0-9]{3,}", combined))
+    compact_words = {_compact_alnum(w) for w in re.findall(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", combined)}
+
+    best = 0
+    for group in query_groups:
+        if not group:
+            continue
+        hits = 0.0
+        for token in group:
+            ctok = _compact_alnum(token)
+            if token in combined or (len(ctok) >= 4 and ctok in _compact_alnum(combined)):
+                hits += 1.0
+                continue
+            # 词干前缀或拼写近似匹配（如 amdetr vs mdert / detect vs detection）
+            if len(ctok) >= 4:
+                best_ratio = 0.0
+                for cand in compact_words:
+                    if not cand or abs(len(cand) - len(ctok)) > 4:
+                        continue
+                    if cand.startswith(ctok[:5]) or ctok.startswith(cand[:5]):
+                        best_ratio = max(best_ratio, 0.85)
+                        break
+                    r = SequenceMatcher(None, ctok, cand).ratio()
+                    if r > best_ratio:
+                        best_ratio = r
+                if best_ratio >= 0.78:
+                    hits += 0.8
+                elif len(token) >= 5 and any(w.startswith(token[:5]) for w in words):
+                    hits += 0.6
+        coverage = hits / len(group)
+        if coverage >= 0.5:
+            best = max(best, max(2, int(round(coverage * 8))))
+
+    if best == 0 and chinese_query:
+        phrase = re.sub(r"\s+", "", chinese_query)
+        q_grams = _cjk_bigrams(phrase)
+        if q_grams:
+            cov = len(q_grams & _cjk_bigrams(combined)) / len(q_grams)
+            if cov >= 0.35:
+                best = max(2, int(round(cov * 8)))
+    return best
 
 
 def add_paper_insight(paper: dict[str, Any]) -> None:
@@ -1604,26 +1733,31 @@ def _top_search_cache_key(
 
 BING_API_URL = "https://api.bing.microsoft.com/v7.0/search"
 
+# SearXNG 应答等待上限：HTTP 超时与外层 wait_for 共用同一个值，避免两处各写一个
+# 数字后慢慢对不上。它必须大于 searxng-settings.yml 的 outgoing.max_request_timeout
+# （聚合器最慢的应答时间），否则会出现「已搜到、送达前被应用放弃」。
+SEARXNG_TIMEOUT_SECONDS = 8.0
+
 
 async def search_searxng(
     query: str, limit: int = 5, time_range: str | None = None
 ) -> list[dict[str, Any]]:
+    """查询自建 SearXNG；连接、超时与响应格式异常原样抛出，由调用方决定如何降级。
+
+    此前异常在这里被吞成空列表，上层会把「搜索引擎故障」记成「搜过了、0 条」。
+    """
     # 普通网页检索只使用 general。science 会触发 PubMed 等学术引擎，
     # 既与本函数的用途不符，也会让普通问答受这些引擎的限流影响。
     params = {"q": query, "format": "json", "categories": "general"}
     if time_range:
         # SearXNG 时间过滤：day / month / year
         params["time_range"] = time_range
-    try:
-        client = get_async_client()
-        resp = await client.get(
-            "http://searxng:8080/search", params=params, timeout=10.0
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as exc:
-        logger.warning("SearXNG search failed: %s", exc)
-        return []
+    client = get_async_client()
+    resp = await client.get(
+        "http://searxng:8080/search", params=params, timeout=SEARXNG_TIMEOUT_SECONDS
+    )
+    resp.raise_for_status()
+    data = resp.json()
     results = []
     for item in data.get("results", [])[:limit]:
         results.append({
@@ -1640,51 +1774,50 @@ async def search_searxng(
     return results
 
 
-async def search_duckduckgo(query: str, limit: int = 5) -> list[dict[str, Any]]:
-    try:
-        from duckduckgo_search import DDGS
-        loop = asyncio.get_event_loop()
-        raw_results = await loop.run_in_executor(
-            None, lambda: list(DDGS().text(query, max_results=limit))
-        )
-    except Exception as exc:
-        logger.warning("DuckDuckGo search failed: %s", exc)
-        return []
-    results = []
-    for item in raw_results[:limit]:
-        results.append({
-            "source": "duckduckgo",
-            "paper_id": hashlib.sha256((item.get("href") or "").encode()).hexdigest()[:32],
-            "title": item.get("title", ""),
-            "authors": "",
-            "snippet": (item.get("body") or "")[:500],
-            "url": item.get("href", ""),
-            "published_at": "",
-        })
-    return results
-
-
 async def search_web_general(
-    query: str, limit: int = 5, time_range: str | None = None
+    query: str,
+    limit: int = 5,
+    time_range: str | None = None,
+    *,
+    source_statuses: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
+    """通用网页检索（自建 SearXNG 聚合必应 / 搜狗 / 360 等），返回标题 + 摘要 + 链接。
+
+    source_statuses：可选出参，带出各来源状态（searched / failed / cached），供页面
+    区分「搜索引擎故障」与「确实没有结果」；约定同 retrieve_context 的 retrieval_status。
+    """
     # 时间过滤会影响结果集，缓存 key 必须区分
     cache_key = build_search_cache_key("web", f"{time_range or 'all'}:{query}")
     cache = get_search_cache()
     cached = await cache.get_json(cache_key)
     if cached and isinstance(cached.get("results"), list):
         logger.info("web_search_cache_hit query=%r", query[:80])
-        return cached["results"][:limit]
+        results = cached["results"][:limit]
+        if source_statuses is not None:
+            source_statuses.append(
+                {
+                    "id": "cache",
+                    "label": "cache",
+                    "status": "cached",
+                    "result_count": len(results),
+                    "elapsed_ms": 0,
+                }
+            )
+        return results
 
-    searx_task = _run_source(
-        "searxng", search_searxng(query, limit=limit, time_range=time_range), timeout=8.0
+    # SearXNG 是本地聚合器，不是需要限流保护的外部 API：一次超时往往只与这个词命中的
+    # 慢引擎有关，按来源冷却（默认 120s）会让之后本可成功的检索直接变成空结果。
+    searx_results, searx_status = await _run_source(
+        "searxng",
+        search_searxng(query, limit=limit, time_range=time_range),
+        timeout=SEARXNG_TIMEOUT_SECONDS,
+        cooldown=False,
     )
-    ddg_task = _run_source("duckduckgo", search_duckduckgo(query, limit=limit), timeout=8.0)
-    (searx_results, searx_status), (ddg_results, ddg_status) = await asyncio.gather(
-        searx_task, ddg_task
-    )
+    if source_statuses is not None:
+        source_statuses.append(searx_status)
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in [*searx_results, *ddg_results]:
+    for item in searx_results:
         key = (item.get("url") or item.get("title") or "").strip().lower()
         if not key or key in seen:
             continue
@@ -1692,20 +1825,14 @@ async def search_web_general(
         results.append(item)
         if len(results) >= limit:
             break
+    # 空结果不写缓存，避免一次失败污染缓存。
     if results:
-        # 降级结果（任一来源 failed/cooldown）只缓存短 TTL，避免来源恢复后继续吐旧结果。
-        degraded = any(s["status"] != "searched" for s in [searx_status, ddg_status])
-        ttl = (
-            settings.search_cache_degraded_ttl_seconds
-            if degraded
-            else settings.search_cache_ttl_seconds
-        )
         await cache.set_json(
             cache_key,
-            {"results": results, "source_statuses": [searx_status, ddg_status]},
-            ttl=ttl,
+            {"results": results, "source_statuses": [searx_status]},
+            ttl=settings.search_cache_ttl_seconds,
         )
-    logger.info("web_search_complete results=%d statuses=%s", len(results), [searx_status, ddg_status])
+    logger.info("web_search_complete results=%d statuses=%s", len(results), [searx_status])
     return results
 
 
@@ -1899,6 +2026,18 @@ def _filter_and_score_academic_papers(
         if paper.get("abstract"):
             add_paper_insight(paper)
         relevant.append(paper)
+
+    # 严格匹配 0 命中但候选池非空时，自动启用模糊兜底（拼写近似/词干/部分词命中）
+    if not relevant and merged_papers and query_groups:
+        for paper in merged_papers:
+            fuzzy_score = _fuzzy_relevance_score(paper, query_groups, chinese_query)
+            if fuzzy_score <= 0:
+                continue
+            paper["relevance_score"] = fuzzy_score
+            paper["match_reasons"] = ["模糊匹配"]
+            if paper.get("abstract"):
+                add_paper_insight(paper)
+            relevant.append(paper)
     return relevant
 
 
@@ -1938,13 +2077,13 @@ async def search_academic(
     progress：执行进度回调（聊天工具卡实时展示）；只在有真实阶段时上报。
     """
     await _notify_progress(progress, "正在理解检索意图…")
-    academic_query = (await build_academic_queries(query))[0]
     if search_mode not in SEARCH_MODES:
         search_mode = "structured"
     time_range = normalize_academic_time_range(time_range)
     from_year = academic_from_year(time_range)
-    external_links = build_external_academic_links(academic_query)
     if search_mode == "redirect":
+        academic_query = (await build_academic_queries(query))[0]
+        external_links = build_external_academic_links(academic_query)
         return {
             "papers": [],
             "total": 0,
@@ -1956,14 +2095,13 @@ async def search_academic(
             "time_range": time_range,
         }
 
-    # 检索短语与缓存抽取词并行取（都是 LLM 调用）：未命中缓存的请求
-    # 不为此多付串行等待（阶段 2.2）。放在 redirect 分支之后，
-    # 纯跳转模式不做任何 LLM 调用。
+    # 检索短语与缓存抽取词仅并发调用一次（修复此前先串行调一遍再并发调第二遍的耗时浪费）
     queries, cache_terms = await asyncio.gather(
         build_academic_queries(query),
         extract_search_keywords(query),
     )
     academic_query = queries[0]
+    external_links = build_external_academic_links(academic_query)
     # 中文请求：中文库用原话直查（翻译后的英文检索式在 X-MOL 上几乎召不回
     # 中文期刊），同时把中文原话喂给相关性打分，避免中文结果被英文术语过滤掉。
     chinese_query = chinese_search_text(query)
@@ -2120,7 +2258,31 @@ async def search_academic(
             _source_state(browser_source, status="not_needed", label=browser_source_label(browser_source))
         )
 
-    query_groups = _query_terms(await build_academic_queries(query))
+    # 兜底展开：当主查询在所有来源返回 0 篇且词形是无连字符缩写（如 amdetr -> am-detr）时，
+    # 补查一次 OpenAlex 连字符变体，解决上游倒排索引查不到连写词的问题。
+    if not all_papers:
+        expanded_query = _expand_compact_academic_query(academic_query)
+        if expanded_query and expanded_query.lower() != academic_query.lower():
+            try:
+                fallback_papers = await asyncio.wait_for(
+                    search_openalex(
+                        expanded_query,
+                        limit=min(candidate_limit, 25),
+                        from_publication_year=from_year,
+                    ),
+                    timeout=5.0,
+                )
+                if fallback_papers:
+                    all_papers.extend(fallback_papers)
+                    queries = [*queries, expanded_query]
+                    for st in source_statuses:
+                        if st.get("id") == "openalex":
+                            st["result_count"] = max(int(st.get("result_count") or 0), len(fallback_papers))
+                            break
+            except Exception:
+                logger.debug("连字符变体兜底检索失败 query=%s", expanded_query, exc_info=True)
+
+    query_groups = _query_terms(queries)
     await _notify_progress(
         progress, f"共 {len(all_papers)} 条候选，正在筛选排序…"
     )

@@ -14,7 +14,7 @@
     <!-- Alpine.js -->
     <script defer src="/static/vendor/alpinejs/cdn.min.js"></script>
 
-    <link rel="stylesheet" href="/static/css/style.css?v=14">
+    <link rel="stylesheet" href="/static/css/style.css?v=18">
     {% block extra_head %}{% endblock %}
 </head>
 <body class="{% if request.url.path.startswith('/chat') %}page-chat{% endif %}">
@@ -63,100 +63,85 @@
         </div>
     </header>
 
-    <!-- 侧边栏 -->
+    <!-- 侧边栏：收敛为 4 个核心入口 + 默认折叠的辅助功能 -->
     {% if user is defined and user and request.url.path != '/' %}
+    {% set _p = request.url.path %}
+    {% set _in_more = _p.startswith('/wiki') or _p.startswith('/library') or _p.startswith('/knowledge-graph') or _p.startswith('/bookmarks') or _p.startswith('/notes') or _p.startswith('/dashboard') or _p.startswith('/settings') or _p.startswith('/teacher') %}
     <aside class="sidebar" id="sidebar">
-        <!-- 智能问答 -->
+        <!-- 核心工作区 -->
         <div class="sidebar-section">
-            <div class="sidebar-section-title">智能问答</div>
-            <a href="/chat" class="sidebar-link {% if request.url.path.startswith('/chat') %}active{% endif %}" data-title="研枢问答">
+            <div class="sidebar-section-title">核心工作区</div>
+            <a href="/chat" class="sidebar-link {% if _p.startswith('/chat') %}active{% endif %}" data-title="工作台">
                 <span class="sidebar-icon"><i class="bi bi-chat-dots"></i></span>
-                <span class="sidebar-text">研枢问答</span>
+                <span class="sidebar-text">工作台</span>
             </a>
-
-            <a href="/search" class="sidebar-link {% if request.url.path.startswith('/search') %}active{% endif %}" data-title="学术搜索">
+            <a href="/search" class="sidebar-link {% if _p.startswith('/search') %}active{% endif %}" data-title="外部检索">
                 <span class="sidebar-icon"><i class="bi bi-search"></i></span>
-                <span class="sidebar-text">学术搜索</span>
+                <span class="sidebar-text">外部检索</span>
             </a>
-            <a href="/wiki" class="sidebar-link {% if request.url.path.startswith('/wiki') %}active{% endif %}" data-title="知识卡片">
-                <span class="sidebar-icon"><i class="bi bi-book"></i></span>
-                <span class="sidebar-text">知识卡片</span>
-            </a>
-            <a href="/library" class="sidebar-link {% if request.url.path.startswith('/library') %}active{% endif %}" data-title="文献库洞察">
-                <span class="sidebar-icon"><i class="bi bi-lightbulb"></i></span>
-                <span class="sidebar-text">文献库洞察</span>
-            </a>
-            <a href="/knowledge-graph" class="sidebar-link {% if request.url.path.startswith('/knowledge-graph') %}active{% endif %}" data-title="知识图谱">
-                <span class="sidebar-icon"><i class="bi bi-share"></i></span>
-                <span class="sidebar-text">知识图谱</span>
-            </a>
-        </div>
-
-        <!-- 文献管理 -->
-        <div class="sidebar-section">
-            <div class="sidebar-section-title">文献管理</div>
-            <a href="/documents" class="sidebar-link {% if request.url.path.startswith('/documents') %}active{% endif %}" data-title="文献列表">
+            <a href="/documents" class="sidebar-link {% if _p.startswith('/documents') %}active{% endif %}" data-title="知识库">
                 <span class="sidebar-icon"><i class="bi bi-journal-text"></i></span>
-                <span class="sidebar-text">文献列表</span>
+                <span class="sidebar-text">知识库</span>
             </a>
-            <a href="/documents/upload" class="sidebar-link {% if request.url.path == '/documents/upload' %}active{% endif %}" data-title="上传文献">
-                <span class="sidebar-icon"><i class="bi bi-cloud-upload"></i></span>
-                <span class="sidebar-text">上传文献</span>
-            </a>
-            <a href="/bookmarks" class="sidebar-link {% if request.url.path.startswith('/bookmarks') %}active{% endif %}" data-title="收藏论文">
-                <span class="sidebar-icon"><i class="bi bi-star"></i></span>
-                <span class="sidebar-text">收藏论文</span>
-            </a>
-            <a href="/notes" class="sidebar-link {% if request.url.path.startswith('/notes') %}active{% endif %}" data-title="我的笔记">
-                <span class="sidebar-icon"><i class="bi bi-pencil-square"></i></span>
-                <span class="sidebar-text">我的笔记</span>
-            </a>
-        </div>
-
-        <!-- 教师专区 -->
-        {% if user.role == "teacher" or user.role == "admin" %}
-        <div class="sidebar-section">
-            <div class="sidebar-section-title">教师专区</div>
-            <a href="/teacher/resources" class="sidebar-link {% if request.url.path.startswith('/teacher/resources') %}active{% endif %}" data-title="资料管理">
-                <span class="sidebar-icon"><i class="bi bi-folder-check"></i></span>
-                <span class="sidebar-text">资料管理</span>
-            </a>
-            <a href="/teacher/students" class="sidebar-link {% if request.url.path.startswith('/teacher/students') %}active{% endif %}" data-title="学生列表">
-                <span class="sidebar-icon"><i class="bi bi-people"></i></span>
-                <span class="sidebar-text">学生列表</span>
-            </a>
-        </div>
-        {% endif %}
-
-        <!-- 个人 -->
-        <div class="sidebar-section">
-            <div class="sidebar-section-title">个人</div>
-            <a href="/auth/profile" class="sidebar-link {% if request.url.path.startswith('/auth/profile') %}active{% endif %}" data-title="个人资料">
-                <span class="sidebar-icon"><i class="bi bi-person"></i></span>
-                <span class="sidebar-text">个人资料</span>
-            </a>
-        </div>
-
-        <!-- 概览 -->
-        <div class="sidebar-section">
-            <div class="sidebar-section-title">概览</div>
-            <a href="/dashboard" class="sidebar-link {% if request.url.path.startswith('/dashboard') %}active{% endif %}" data-title="仪表盘">
-                <span class="sidebar-icon"><i class="bi bi-speedometer2"></i></span>
-                <span class="sidebar-text">仪表盘</span>
-            </a>
-            <a href="/eval" class="sidebar-link {% if request.url.path.startswith('/eval') %}active{% endif %}" data-title="系统评测">
+            <a href="/eval" class="sidebar-link {% if _p.startswith('/eval') %}active{% endif %}" data-title="评测中心">
                 <span class="sidebar-icon"><i class="bi bi-clipboard-data"></i></span>
-                <span class="sidebar-text">系统评测</span>
+                <span class="sidebar-text">评测中心</span>
             </a>
-            <a href="/settings" class="sidebar-link {% if request.url.path.startswith('/settings') %}active{% endif %}" data-title="系统设置">
-                <span class="sidebar-icon"><i class="bi bi-sliders"></i></span>
-                <span class="sidebar-text">系统设置</span>
-            </a>
+        </div>
+
+        <!-- 辅助工具与管理（默认折叠，保持主导航清爽） -->
+        <div class="sidebar-section">
+            <details class="sidebar-more" {% if _in_more %}open{% endif %}>
+                <summary class="sidebar-more-summary" title="展开更多辅助功能与系统设置">
+                    <span class="sidebar-icon"><i class="bi bi-grid"></i></span>
+                    <span class="sidebar-text">更多功能</span>
+                    <i class="bi bi-chevron-right sidebar-more-caret" aria-hidden="true"></i>
+                </summary>
+                <div class="sidebar-more-body">
+                    <a href="/wiki" class="sidebar-link {% if _p.startswith('/wiki') %}active{% endif %}" data-title="知识卡片">
+                        <span class="sidebar-icon"><i class="bi bi-book"></i></span>
+                        <span class="sidebar-text">知识卡片</span>
+                    </a>
+                    <a href="/library" class="sidebar-link {% if _p.startswith('/library') %}active{% endif %}" data-title="知识库洞察">
+                        <span class="sidebar-icon"><i class="bi bi-lightbulb"></i></span>
+                        <span class="sidebar-text">知识库洞察</span>
+                    </a>
+                    <a href="/knowledge-graph" class="sidebar-link {% if _p.startswith('/knowledge-graph') %}active{% endif %}" data-title="知识图谱">
+                        <span class="sidebar-icon"><i class="bi bi-share"></i></span>
+                        <span class="sidebar-text">知识图谱</span>
+                    </a>
+                    <a href="/bookmarks" class="sidebar-link {% if _p.startswith('/bookmarks') %}active{% endif %}" data-title="收藏夹">
+                        <span class="sidebar-icon"><i class="bi bi-star"></i></span>
+                        <span class="sidebar-text">收藏夹</span>
+                    </a>
+                    <a href="/notes" class="sidebar-link {% if _p.startswith('/notes') %}active{% endif %}" data-title="我的笔记">
+                        <span class="sidebar-icon"><i class="bi bi-pencil-square"></i></span>
+                        <span class="sidebar-text">我的笔记</span>
+                    </a>
+                    <a href="/dashboard" class="sidebar-link {% if _p.startswith('/dashboard') %}active{% endif %}" data-title="仪表盘">
+                        <span class="sidebar-icon"><i class="bi bi-speedometer2"></i></span>
+                        <span class="sidebar-text">仪表盘</span>
+                    </a>
+                    <a href="/settings" class="sidebar-link {% if _p.startswith('/settings') %}active{% endif %}" data-title="系统设置">
+                        <span class="sidebar-icon"><i class="bi bi-sliders"></i></span>
+                        <span class="sidebar-text">系统设置</span>
+                    </a>
+                    {% if user.role == "teacher" or user.role == "admin" %}
+                    <a href="/teacher/resources" class="sidebar-link {% if _p.startswith('/teacher/resources') %}active{% endif %}" data-title="资料管理">
+                        <span class="sidebar-icon"><i class="bi bi-folder-check"></i></span>
+                        <span class="sidebar-text">资料管理</span>
+                    </a>
+                    <a href="/teacher/students" class="sidebar-link {% if _p.startswith('/teacher/students') %}active{% endif %}" data-title="学生列表">
+                        <span class="sidebar-icon"><i class="bi bi-people"></i></span>
+                        <span class="sidebar-text">学生列表</span>
+                    </a>
+                    {% endif %}
+                </div>
+            </details>
         </div>
 
         <!-- 快捷键提示 -->
         <div class="sidebar-section mt-auto">
-            <div class="sidebar-section-title">帮助</div>
             <a href="#" class="sidebar-link" onclick="toggleShortcutsPanel(); return false;" data-title="快捷键">
                 <span class="sidebar-icon"><i class="bi bi-keyboard"></i></span>
                 <span class="sidebar-text">快捷键 <kbd class="ms-1" style="font-size:0.65rem;">?</kbd></span>
@@ -179,7 +164,7 @@
 
     <!-- Bootstrap 5 JS -->
     <script src="/static/vendor/bootstrap/bootstrap.bundle.min.js"></script>
-    <script src="/static/js/app.js?v=9"></script>
+    <script src="/static/js/app.js?v=10"></script>
     {% block extra_js %}{% endblock %}
 </body>
 </html>

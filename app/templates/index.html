@@ -4,450 +4,341 @@
 
 {% block extra_head %}
 <style>
-/* 智能体系统首页 */
-.agent-home {
-    --home-bg: #0f0f12;
-    --home-surface: rgba(255, 255, 255, 0.04);
-    --home-text: #f5f5f7;
-    --home-muted: #a0a0ab;
-    --home-accent: #e07b3c;
-    --home-accent-glow: rgba(224, 123, 60, 0.35);
-}
-
-.agent-page {
-    position: relative;
+/* 极简编辑风首页：大留白、强排版、1px 细线、零冗余装饰 */
+.ys-minimal {
+    --m-bg: #fcfbf9;
+    --m-ink: #161514;
+    --m-ink-2: #5c5852;
+    --m-ink-3: #8c867e;
+    --m-line: #e9e5de;
+    --m-line-strong: #d4cec4;
+    --m-accent: #c65d2a;
     min-height: calc(100vh - 56px);
-    background: var(--home-bg);
-    overflow: hidden;
-}
-
-.agent-page::before {
-    content: '';
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background:
-        radial-gradient(circle at 20% 30%, rgba(224, 123, 60, 0.12) 0%, transparent 35%),
-        radial-gradient(circle at 80% 70%, rgba(195, 74, 34, 0.08) 0%, transparent 35%),
-        radial-gradient(circle at 50% 90%, rgba(224, 123, 60, 0.05) 0%, transparent 40%);
-    pointer-events: none;
-    z-index: 0;
-}
-
-.agent-page::after {
-    content: '';
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background-image:
-        linear-gradient(rgba(255,255,255,0.015) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255,255,255,0.015) 1px, transparent 1px);
-    background-size: 40px 40px;
-    pointer-events: none;
-    z-index: 0;
-    mask-image: radial-gradient(circle at center, black 0%, transparent 70%);
-    -webkit-mask-image: radial-gradient(circle at center, black 0%, transparent 70%);
-}
-
-.agent-content {
-    position: relative;
-    z-index: 1;
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 2rem;
-}
-
-/* Hero */
-.agent-hero {
+    background: var(--m-bg);
+    color: var(--m-ink);
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    min-height: calc(100vh - 120px);
-    text-align: center;
-    animation: fadeInUp 0.8s ease;
 }
 
-.agent-core {
-    position: relative;
-    width: 96px;
-    height: 96px;
-    margin-bottom: 2rem;
-}
-
-.agent-core .core-ring {
-    position: absolute;
-    inset: 0;
-    border-radius: 50%;
-    border: 1px solid rgba(224, 123, 60, 0.35);
-    animation: pulseRing 2.5s ease-in-out infinite;
-}
-
-.agent-core .core-ring:nth-child(2) {
-    inset: 12px;
-    border-color: rgba(224, 123, 60, 0.25);
-    animation-delay: 0.5s;
-}
-
-.agent-core .core-center {
-    position: absolute;
-    inset: 24px;
-    border-radius: 50%;
-    background: linear-gradient(135deg, #e07b3c 0%, #c65d2a 100%);
+.ys-m-wrap {
+    width: 100%;
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 0 2rem;
+    flex: 1;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    color: white;
-    font-size: 1.75rem;
-    font-weight: 700;
-    box-shadow: 0 0 40px var(--home-accent-glow);
-    animation: pulseGlow 2s ease-in-out infinite;
+    flex-direction: column;
 }
 
-.agent-core .core-dot {
-    position: absolute;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--home-accent);
-    top: 0;
-    left: 50%;
-    transform: translateX(-50%);
-    animation: orbit 4s linear infinite;
+/* 顶部留白与主视觉 */
+.ys-m-hero {
+    padding: clamp(4.5rem, 11vh, 7.5rem) 0 clamp(3.5rem, 8vh, 5.5rem);
+    max-width: 720px;
 }
 
-@keyframes pulseRing {
-    0%, 100% { transform: scale(1); opacity: 0.6; }
-    50% { transform: scale(1.12); opacity: 0.2; }
+.ys-m-label {
+    font-family: "Cascadia Mono", ui-monospace, Consolas, monospace;
+    font-size: 0.72rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--m-ink-3);
+    margin-bottom: 1.5rem;
 }
 
-@keyframes pulseGlow {
-    0%, 100% { box-shadow: 0 0 30px rgba(224, 123, 60, 0.35); }
-    50% { box-shadow: 0 0 60px rgba(224, 123, 60, 0.55); }
+.ys-m-title {
+    font-size: clamp(2.15rem, 4.2vw, 3.35rem);
+    font-weight: 650;
+    letter-spacing: -0.035em;
+    line-height: 1.15;
+    color: var(--m-ink);
+    margin: 0 0 1.35rem;
 }
 
-@keyframes orbit {
-    0% { transform: translateX(-50%) rotate(0deg) translateX(48px) rotate(0deg); }
-    100% { transform: translateX(-50%) rotate(360deg) translateX(48px) rotate(-360deg); }
-}
-
-.agent-hero h1 {
-    font-size: 3.5rem;
-    font-weight: 700;
-    color: var(--home-text);
-    letter-spacing: -0.02em;
-    margin-bottom: 1rem;
-}
-
-.agent-hero h1 span {
-    color: var(--home-accent);
-    font-weight: 800;
-}
-
-.agent-hero .hero-desc {
-    font-size: 1.15rem;
-    color: var(--home-muted);
+.ys-m-sub {
+    font-size: 1.05rem;
+    line-height: 1.72;
+    color: var(--m-ink-2);
+    font-weight: 400;
+    margin: 0 0 2.25rem;
     max-width: 560px;
-    line-height: 1.7;
-    margin-bottom: 2.5rem;
 }
 
-.agent-hero .hero-actions {
+.ys-m-actions {
     display: flex;
-    gap: 1rem;
     flex-wrap: wrap;
-    justify-content: center;
-    margin-bottom: 3rem;
+    align-items: center;
+    gap: 0.9rem;
 }
 
-.agent-btn {
+.ys-m-btn-primary {
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-    padding: 0.9rem 1.75rem;
-    border-radius: 2rem;
+    height: 44px;
+    padding: 0 1.5rem;
+    border-radius: 999px;
+    background: var(--m-ink);
+    color: #ffffff;
+    font-size: 0.9rem;
     font-weight: 500;
     text-decoration: none;
-    transition: all 0.25s;
-    border: none;
-    cursor: pointer;
+    transition: background-color 0.18s ease, transform 0.18s ease;
 }
 
-.agent-btn-primary {
-    background: linear-gradient(135deg, #e07b3c 0%, #c65d2a 100%);
-    color: white;
-    box-shadow: 0 4px 20px rgba(224, 123, 60, 0.4);
+.ys-m-btn-primary:hover {
+    background: var(--m-accent);
+    color: #ffffff;
+    transform: translateY(-1px);
 }
 
-.agent-btn-primary:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 30px rgba(224, 123, 60, 0.55);
-    color: white;
-}
-
-.agent-btn-ghost {
-    background: var(--home-surface);
-    color: var(--home-text);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    backdrop-filter: blur(8px);
-}
-
-.agent-btn-ghost:hover {
-    background: rgba(255, 255, 255, 0.08);
-    color: white;
-}
-
-/* 功能网格 */
-.agent-features {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 1.25rem;
-    max-width: 1000px;
-    margin: 0 auto;
-}
-
-.agent-feature {
-    background: var(--home-surface);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 1rem;
-    padding: 1.5rem;
-    text-decoration: none;
-    color: var(--home-text);
-    transition: all 0.3s;
-    backdrop-filter: blur(8px);
-    position: relative;
-    overflow: hidden;
-}
-
-.agent-feature::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 2px;
-    background: linear-gradient(90deg, transparent, var(--home-accent), transparent);
-    opacity: 0;
-    transition: opacity 0.3s;
-}
-
-.agent-feature:hover {
-    transform: translateY(-4px);
-    border-color: rgba(224, 123, 60, 0.3);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
-}
-
-.agent-feature:hover::before {
-    opacity: 1;
-}
-
-.agent-feature .feature-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 0.75rem;
-    display: flex;
+.ys-m-btn-ghost {
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    font-size: 1.1rem;
-    margin-bottom: 1rem;
-    background: rgba(224, 123, 60, 0.12);
-    color: var(--home-accent);
+    gap: 0.45rem;
+    height: 44px;
+    padding: 0 1.35rem;
+    border-radius: 999px;
+    border: 1px solid var(--m-line-strong);
+    background: transparent;
+    color: var(--m-ink);
+    font-size: 0.9rem;
+    font-weight: 500;
+    text-decoration: none;
+    transition: border-color 0.18s ease, background-color 0.18s ease;
 }
 
-.agent-feature .feature-title {
+.ys-m-btn-ghost:hover {
+    border-color: var(--m-ink);
+    background: rgba(22, 21, 20, 0.03);
+    color: var(--m-ink);
+}
+
+/* 极细线能力矩阵：无阴影卡片、无多余图标，靠留白和字重呼吸 */
+.ys-m-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-top: 1px solid var(--m-line);
+    border-bottom: 1px solid var(--m-line);
+}
+
+.ys-m-cell {
+    display: flex;
+    flex-direction: column;
+    padding: 2rem 1.5rem 2rem 0;
+    text-decoration: none;
+    color: inherit;
+    position: relative;
+    transition: opacity 0.18s ease;
+}
+
+.ys-m-cell + .ys-m-cell {
+    padding-left: 1.5rem;
+    border-left: 1px solid var(--m-line);
+}
+
+.ys-m-cell:last-child {
+    padding-right: 0;
+}
+
+.ys-m-num {
+    font-family: "Cascadia Mono", ui-monospace, Consolas, monospace;
+    font-size: 0.72rem;
+    color: var(--m-ink-3);
+    margin-bottom: 1.1rem;
+    transition: color 0.18s ease;
+}
+
+.ys-m-cell:hover .ys-m-num {
+    color: var(--m-accent);
+}
+
+.ys-m-cell-title {
     font-size: 1rem;
     font-weight: 600;
-    margin-bottom: 0.35rem;
-}
-
-.agent-feature .feature-desc {
-    font-size: 0.85rem;
-    color: var(--home-muted);
-    line-height: 1.5;
-    margin-bottom: 0;
-}
-
-.agent-feature .feature-arrow {
-    position: absolute;
-    top: 1.5rem;
-    right: 1.25rem;
-    font-size: 0.85rem;
-    color: var(--home-muted);
-    opacity: 0;
-    transform: translateX(-4px);
-    transition: all 0.25s;
-}
-
-.agent-feature:hover .feature-arrow {
-    opacity: 1;
-    transform: translateX(0);
-    color: var(--home-accent);
-}
-
-/* 底部状态条 */
-.agent-status {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 44px;
-    background: rgba(15, 15, 18, 0.8);
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-    backdrop-filter: blur(12px);
-    z-index: 10;
+    letter-spacing: -0.01em;
+    color: var(--m-ink);
+    margin: 0 0 0.55rem;
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 1.5rem;
-    font-size: 0.78rem;
-    color: var(--home-muted);
+    justify-content: space-between;
+    gap: 0.5rem;
 }
 
-.agent-status .status-dot {
+.ys-m-arrow {
+    font-size: 0.85rem;
+    color: var(--m-ink-3);
+    transition: transform 0.18s ease, color 0.18s ease;
+}
+
+.ys-m-cell:hover .ys-m-arrow {
+    color: var(--m-accent);
+    transform: translateX(3px);
+}
+
+.ys-m-cell-desc {
+    font-size: 0.84rem;
+    line-height: 1.65;
+    color: var(--m-ink-2);
+    margin: 0;
+}
+
+/* 极简页脚 */
+.ys-m-footer {
+    margin-top: auto;
+    padding: 1.75rem 0 2rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    font-size: 0.78rem;
+    color: var(--m-ink-3);
+}
+
+.ys-m-footer-links {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+}
+
+.ys-m-footer a {
+    color: var(--m-ink-3);
+    text-decoration: none;
+    transition: color 0.15s ease;
+}
+
+.ys-m-footer a:hover {
+    color: var(--m-ink);
+}
+
+.ys-m-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #22c55e;
-    box-shadow: 0 0 8px #22c55e;
-    animation: statusPulse 2s infinite;
+    background: #16a34a;
+    display: inline-block;
+    margin-right: 0.45rem;
+    vertical-align: middle;
 }
 
-@keyframes statusPulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.4; }
+@media (max-width: 960px) {
+    .ys-m-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .ys-m-cell {
+        padding: 1.5rem 1.25rem;
+    }
+    .ys-m-cell:nth-child(odd) {
+        padding-left: 0;
+        border-left: none;
+    }
+    .ys-m-cell:nth-child(n+3) {
+        border-top: 1px solid var(--m-line);
+    }
 }
 
-.agent-status a {
-    color: var(--home-muted);
-    text-decoration: none;
-}
-
-.agent-status a:hover {
-    color: var(--home-accent);
-}
-
-/* 响应式 */
-@media (max-width: 992px) {
-    .agent-features { grid-template-columns: repeat(2, 1fr); }
-}
-
-@media (max-width: 768px) {
-    .agent-content { padding: 1.25rem; }
-    .agent-hero h1 { font-size: 2.25rem; }
-    .agent-hero .hero-desc { font-size: 1rem; }
-    .agent-features { grid-template-columns: 1fr; }
-    .agent-core { width: 76px; height: 76px; }
-    .agent-core .core-center { inset: 18px; font-size: 1.35rem; }
-    .agent-status { gap: 0.75rem; font-size: 0.72rem; }
+@media (max-width: 600px) {
+    .ys-m-wrap { padding: 0 1.25rem; }
+    .ys-m-grid { grid-template-columns: 1fr; }
+    .ys-m-cell,
+    .ys-m-cell + .ys-m-cell {
+        padding: 1.35rem 0;
+        border-left: none;
+    }
+    .ys-m-cell + .ys-m-cell {
+        border-top: 1px solid var(--m-line);
+    }
 }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="agent-page">
-    <div class="agent-content">
-
-        <!-- Hero -->
-        <div class="agent-hero">
-            <div class="agent-core">
-                <div class="core-ring"></div>
-                <div class="core-ring"></div>
-                <div class="core-center">AI</div>
-                <div class="core-dot"></div>
-            </div>
-
-            <h1>{{ app_name }}</h1>
-            <p class="hero-desc">
-                面向课题组的 AI 科研助手。文献问答、学术检索、知识库沉淀与研究工作流，全链路一体化。
+<div class="ys-minimal">
+    <div class="ys-m-wrap">
+        <section class="ys-m-hero">
+            <div class="ys-m-label">{{ app_name }} · RESEARCH &amp; VERIFICATION WORKBENCH</div>
+            <h1 class="ys-m-title">
+                结论可溯源，<br>计算可复现。
+            </h1>
+            <p class="ys-m-sub">
+                面向严谨核查与科研分析的一体化工作台。融合原文锚点核验、隔离沙箱数据计算、权威期刊分区检索与全链路回归评测。
             </p>
-
-            <div class="hero-actions">
+            <div class="ys-m-actions">
                 {% if user is defined and user %}
-                <a href="/chat" class="agent-btn agent-btn-primary">
-                    开始对话
+                <a href="/chat?preset=enterprise" class="ys-m-btn-primary">
+                    进入工作台 <span aria-hidden="true">→</span>
+                </a>
+                <a href="/search" class="ys-m-btn-ghost">
+                    学术检索
                 </a>
                 {% else %}
-                <a href="/auth/login" class="agent-btn agent-btn-primary">
-                    登录后开始对话
+                <a href="/auth/login" class="ys-m-btn-primary">
+                    登录进入工作台 <span aria-hidden="true">→</span>
                 </a>
-                <a href="/auth/register" class="agent-btn agent-btn-ghost">
+                <a href="/auth/register" class="ys-m-btn-ghost">
                     注册账号
                 </a>
                 {% endif %}
             </div>
+        </section>
 
-            <!-- 功能网格 -->
-            <div class="agent-features">
-                <a href="/chat" class="agent-feature">
-                    <div class="feature-arrow">→</div>
-                    <div class="feature-icon">
-                        <span class="bi bi-chat-square-dots"></span>
-                    </div>
-                    <div class="feature-title">AI 文献问答</div>
-                    <p class="feature-desc">基于本地文献与学术数据库，提供专业学术问答</p>
-                </a>
+        <section class="ys-m-grid" aria-label="核心工作区">
+            <a href="/chat?preset=enterprise" class="ys-m-cell">
+                <span class="ys-m-num">01</span>
+                <h2 class="ys-m-cell-title">
+                    文档核查与溯源
+                    <span class="ys-m-arrow" aria-hidden="true">→</span>
+                </h2>
+                <p class="ys-m-cell-desc">
+                    结论直连页码与分块锚点，自动核对多版本规范差异，证据不足主动拒答。
+                </p>
+            </a>
 
-                <a href="/search" class="agent-feature">
-                    <div class="feature-arrow">→</div>
-                    <div class="feature-icon">
-                        <span class="bi bi-search"></span>
-                    </div>
-                    <div class="feature-title">联网学术搜索</div>
-                    <p class="feature-desc">对接 arXiv、Semantic Scholar 等学术源</p>
-                </a>
+            <a href="/chat?preset=enterprise" class="ys-m-cell">
+                <span class="ys-m-num">02</span>
+                <h2 class="ys-m-cell-title">
+                    隔离沙箱计算
+                    <span class="ys-m-arrow" aria-hidden="true">→</span>
+                </h2>
+                <p class="ys-m-cell-desc">
+                    原始 CSV 与 XLSX 直挂隔离环境执行 Python 统计，内置报错诊断自愈与硬熔断。
+                </p>
+            </a>
 
-                <a href="/documents" class="agent-feature">
-                    <div class="feature-arrow">→</div>
-                    <div class="feature-icon">
-                        <span class="bi bi-journal-text"></span>
-                    </div>
-                    <div class="feature-title">文献管理</div>
-                    <p class="feature-desc">上传 PDF/DOCX，自动解析、分块、向量入库</p>
-                </a>
+            <a href="/search" class="ys-m-cell">
+                <span class="ys-m-num">03</span>
+                <h2 class="ys-m-cell-title">
+                    权威分区检索
+                    <span class="ys-m-arrow" aria-hidden="true">→</span>
+                </h2>
+                <p class="ys-m-cell-desc">
+                    融合开放学术库与已绑定外部来源，基于本地 21,771 刊数据直补中科院分区与影响因子。
+                </p>
+            </a>
 
-                <a href="/notes" class="agent-feature">
-                    <div class="feature-arrow">→</div>
-                    <div class="feature-icon">
-                        <span class="bi bi-pencil-square"></span>
-                    </div>
-                    <div class="feature-title">笔记系统</div>
-                    <p class="feature-desc">Markdown 笔记，支持标签分类与全文检索</p>
-                </a>
+            <a href="/eval" class="ys-m-cell">
+                <span class="ys-m-num">04</span>
+                <h2 class="ys-m-cell-title">
+                    可观测与评测
+                    <span class="ys-m-arrow" aria-hidden="true">→</span>
+                </h2>
+                <p class="ys-m-cell-desc">
+                    有界回合治理防止工具失控，联动 AgentLens 瀑布轨迹与分桶回归评测门禁。
+                </p>
+            </a>
+        </section>
 
-                <a href="/wiki" class="agent-feature">
-                    <div class="feature-arrow">→</div>
-                    <div class="feature-icon">
-                        <span class="bi bi-book"></span>
-                    </div>
-                    <div class="feature-title">知识卡片</div>
-                    <p class="feature-desc">把笔记和对话里的结论沉淀成可检索的个人知识</p>
-                </a>
-
-                <a href="/documents/import" class="agent-feature">
-                    <div class="feature-arrow">→</div>
-                    <div class="feature-icon">
-                        <span class="bi bi-box-arrow-in-down"></span>
-                    </div>
-                    <div class="feature-title">知识包</div>
-                    <p class="feature-desc">打包导出个人文献与卡片，别人可一键导入</p>
-                </a>
+        <footer class="ys-m-footer">
+            <div>
+                <span class="ys-m-dot"></span>服务运行中
             </div>
-        </div>
-
-    </div>
-
-    <!-- 底部状态 -->
-    <div class="agent-status">
-        <span class="d-flex align-items-center gap-2">
-            <span class="status-dot"></span>
-            系统运行中
-        </span>
-        <a href="/health" target="_blank">API 健康 /health</a>
-        <span>按 ? 查看快捷键</span>
+            <div class="ys-m-footer-links">
+                <a href="/documents">知识库</a>
+                <a href="/wiki">知识卡片</a>
+                <a href="/notes">笔记</a>
+                <a href="/health" target="_blank" rel="noopener noreferrer">健康检查</a>
+            </div>
+        </footer>
     </div>
 </div>
 {% endblock %}
@@ -455,7 +346,6 @@
 {% block extra_js %}
 <script>
 (function(){
-    // 快捷键提示面板绑定
     document.addEventListener('keydown', function(e) {
         if (e.key === '?' && !['INPUT','TEXTAREA'].includes(e.target.tagName)) {
             var panel = document.getElementById('shortcuts-panel');

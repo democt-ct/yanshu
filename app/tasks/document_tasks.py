@@ -123,6 +123,14 @@ async def _process_document_async(document_id: str) -> dict:
                 # 正式文档：完整流水线（分块+embedding+审核+Wiki）
                 await document_service.process_and_store_document(db, document)
 
+                # 动态语义自动归类：上传时未手动指定分组的正式文档，自动匹配已有分组或受控新建领域分组
+                if not document.is_temporary and document.library_id is None:
+                    from app.services.document_auto_classify_service import (
+                        auto_classify_document,
+                    )
+
+                    await auto_classify_document(db, document)
+
                 # 纯个人知识库：共享池停用，跳过方向审核
                 if document.visibility == "shared":
                     from app.services.document_audit_service import (

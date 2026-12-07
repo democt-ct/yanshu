@@ -2058,3 +2058,284 @@ button.chip { cursor: pointer; }
         border: 1px solid #dee2e6;
     }
 }
+
+/* ===== 现代工程工作台视觉提纯层 (v15) ===== */
+:root {
+    --primary-color: #c65d2a;
+    --primary-dark: #a64a1e;
+    --secondary-color: #6b635b;
+    --accent-color: #c65d2a;
+    --bg-light: #faf8f5;
+    --card-shadow: 0 1px 3px rgba(28, 25, 23, 0.05), 0 1px 2px rgba(28, 25, 23, 0.03);
+    --card-shadow-hover: 0 8px 24px rgba(28, 25, 23, 0.08);
+}
+
+html, body {
+    background-color: #faf8f5;
+    color: #1c1917;
+    font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+}
+
+.top-navbar {
+    background: rgba(255, 255, 255, 0.9);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid #e7e2da;
+    box-shadow: 0 1px 2px rgba(28, 25, 23, 0.03);
+}
+
+.top-navbar .navbar-brand {
+    color: #1c1917;
+    letter-spacing: -0.02em;
+}
+
+.top-navbar .sidebar-toggle {
+    color: #57534e;
+}
+
+.top-navbar .sidebar-toggle:hover {
+    background-color: #f3efe9;
+    color: #1c1917;
+}
+
+.sidebar {
+    background: #fcfbf9;
+    border-right: 1px solid #e7e2da;
+}
+
+.sidebar-section-title {
+    color: #8c857d;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+}
+
+.sidebar-link {
+    border-radius: 0.5rem;
+    color: #44403c;
+}
+
+.sidebar-link:hover {
+    background: #f3efe9;
+    color: #1c1917;
+}
+
+.sidebar-link.active {
+    background: rgba(198, 93, 42, 0.1);
+    color: #a64a1e;
+    font-weight: 600;
+}
+
+.card, .form-sheet {
+    border-color: #e7e2da;
+    box-shadow: var(--card-shadow);
+}
+
+.btn-primary {
+    background-color: #1c1917;
+    border-color: #1c1917;
+}
+
+.btn-primary:hover, .btn-primary:focus {
+    background-color: #c65d2a;
+    border-color: #c65d2a;
+}
+
+.form-control, .form-select {
+    border-color: #dfd9cf;
+}
+
+.form-control:focus, .form-select:focus {
+    border-color: #c65d2a;
+    box-shadow: 0 0 0 3px rgba(198, 93, 42, 0.14);
+}
+
+/* 侧边栏折叠次级区（更多功能） */
+.sidebar-more-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    padding: 0.55rem 0.75rem;
+    border-radius: 0.5rem;
+    color: #78716c;
+    font-size: 0.875rem;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.sidebar-more-summary::-webkit-details-marker {
+    display: none;
+}
+
+.sidebar-more-summary:hover {
+    background: #f3efe9;
+    color: #1c1917;
+}
+
+.sidebar-more-caret {
+    margin-left: auto;
+    font-size: 0.72rem;
+    transition: transform 0.18s ease;
+}
+
+.sidebar-more[open] > .sidebar-more-summary .sidebar-more-caret {
+    transform: rotate(90deg);
+}
+
+.sidebar-more-body {
+    margin-top: 0.2rem;
+    padding-left: 0.35rem;
+}
+
+.sidebar.collapsed .sidebar-more-caret {
+    display: none;
+}
+
+/* 现代极简徽标与细线面板（知识库 / 评测中心共用） */
+.ys-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.14rem 0.52rem;
+    border-radius: 0.38rem;
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1.4;
+    background: #f3efe9;
+    color: #57534e;
+    border: 1px solid #e7e2da;
+    font-variant-numeric: tabular-nums;
+}
+
+.ys-pill.ok {
+    background: rgba(22, 163, 74, 0.09);
+    color: #15803d;
+    border-color: rgba(22, 163, 74, 0.24);
+}
+
+.ys-pill.accent {
+    background: rgba(198, 93, 42, 0.09);
+    color: #a64a1e;
+    border-color: rgba(198, 93, 42, 0.24);
+}
+
+.ys-pill.teal {
+    background: rgba(14, 116, 144, 0.09);
+    color: #0e7490;
+    border-color: rgba(14, 116, 144, 0.22);
+}
+
+.ys-pill.danger {
+    background: rgba(220, 38, 38, 0.08);
+    color: #b91c1c;
+    border-color: rgba(220, 38, 38, 0.24);
+}
+
+.ys-panel {
+    background: #ffffff;
+    border: 1px solid #e7e2da;
+    border-radius: 0.85rem;
+    padding: 1.25rem 1.35rem;
+    box-shadow: 0 1px 3px rgba(22, 21, 20, 0.03);
+}
+
+.ys-panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+
+.ys-panel-head h2 {
+    font-size: 1rem;
+    font-weight: 600;
+    color: #161514;
+    margin: 0;
+}
+
+.ys-panel-sub {
+    font-size: 0.78rem;
+    color: #78716c;
+    margin: 0.2rem 0 0;
+}
+
+.ys-num {
+    font-family: "Cascadia Mono", ui-monospace, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 知识库双层分类筛选栏 */
+.kb-filter-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    margin-bottom: 1.15rem;
+}
+
+.kb-cat-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    padding-bottom: 0.65rem;
+    border-bottom: 1px solid #ebe7e0;
+}
+
+.kb-cat-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.36rem 0.8rem;
+    border-radius: 0.5rem;
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: #5c5852;
+    text-decoration: none;
+    background: transparent;
+    border: 1px solid transparent;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.kb-cat-tab:hover {
+    background: #f3efe9;
+    color: #161514;
+}
+
+.kb-cat-tab.active {
+    background: #ffffff;
+    color: #161514;
+    font-weight: 600;
+    border-color: #dfd9cf;
+    box-shadow: 0 1px 2px rgba(22, 21, 20, 0.05);
+}
+
+.kb-cat-count {
+    font-family: "Cascadia Mono", ui-monospace, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.72rem;
+    padding: 0.04rem 0.38rem;
+    border-radius: 999px;
+    background: #f1ede7;
+    color: #78716c;
+}
+
+.kb-cat-tab.active .kb-cat-count {
+    background: rgba(198, 93, 42, 0.12);
+    color: #a64a1e;
+}
+
+.kb-lib-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.78rem;
+}
+
+.kb-lib-label {
+    color: #8c867e;
+    margin-right: 0.2rem;
+}

@@ -209,6 +209,15 @@ async def _flow_bridge_stream(
     from app.services.chat_workflow_bridge import flow_detail_url
     from app.services.workflow_store import WorkflowStore
 
+    # AgentLens：工作流在后台任务里跑，收尾时拿不到循环返回值；
+    # 先取本次请求的轨迹 id（后台任务继承当前上下文，循环入口用同一个 id 开 trace），收尾随 [RUN] 带给前端
+    try:
+        from app.services.agentlens_observability import ensure_trace_id as _al_ensure_trace_id
+
+        _al_trace_id = _al_ensure_trace_id()
+    except Exception:  # noqa: BLE001 —— 观测不可用不影响业务
+        _al_trace_id = None
+
     definition = flow_match.definition
     task = str(flow_match.task or "").strip()
     run_info["workflow_key"] = definition.key
@@ -259,6 +268,8 @@ async def _flow_bridge_stream(
             f"{json.dumps({'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
         )
         run_payload = await _complete_despite_cancellation(_finalize_qa_run(run_info, status))
+        if _al_trace_id:
+            run_payload["agentlens_trace_id"] = _al_trace_id
         yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
 
@@ -449,7 +460,8 @@ async def _agent_event_stream(
         effective_request_id, conversation_id, query, True, current_user
     )
     run_info["intent_category"] = "agent"
-    run_info["answer_mode"] = "agent"
+    mode_preset = preset or get_mode_preset("agent")
+    run_info["answer_mode"] = "agent" if mode_preset.key == "agent" else mode_preset.key
     if recorder is not None:
         recorder.attach_run_info(run_info)
 
@@ -459,7 +471,6 @@ async def _agent_event_stream(
     # 预设解析（P2）：提示词/工具/预算一次性取出，数值字段缺省回落 settings。
     # 聊天页交互式等待上限用 agent_chat_budget_s（2026-11-16 决定 300→120s）；
     # 评测 / /agent/run 等非交互入口仍走各自入口的 agent_total_budget_s。
-    mode_preset = preset or get_mode_preset("agent")
     preset_budget_s = (
         mode_preset.budget_s
         if mode_preset.budget_s is not None
@@ -504,8 +515,9 @@ async def _agent_event_stream(
     else:
         from app.services.agent_tools import CORE_AGENT_TOOLS
 
+        core_set = mode_preset.core_tools or CORE_AGENT_TOOLS
         initial_tool_names = [
-            name for name in preset_tools if name in CORE_AGENT_TOOLS
+            name for name in preset_tools if name in core_set
         ]
         cached_tools = await tool_cache_service.get_loaded(
             current_user.id, conversation_id
@@ -1254,6 +1266,141 @@ async def _agent_event_stream(
                 final_text = f"{final_text}{resume_hint}"
             run_info["error_stage"] = "generation"
 
+        # 声明式后置护栏与结构化交付体检卡（2026-12-04）：
+        # 按 mode_preset.post_guards 驱动，消除 if mode == 'enterprise' 硬编码，
+        # 同时汇总引用核查、沙箱自愈/熔断与锚点原文映射供前端渲染体检卡与右侧溯源。
+        kb_matches: list[dict[str, Any]] = []
+        anchor_map: dict[str, dict[str, Any]] = {}
+        sandbox_attempts = 0
+        sandbox_recovered = False
+        sandbox_circuit_broken = False
+        sandbox_breaker_reason: str | None = None
+        sandbox_error_cats: list[str] = []
+        sandbox_history: list[dict[str, Any]] = []
+        has_code_comp = False
+        sandbox_passed = False
+        sandbox_seen_jobs: set[str] = set()
+
+        for tr in (result.tool_results if result else []):
+            tname = tr.get("tool")
+            res_obj = tr.get("result")
+            if tname == "search_knowledge" and isinstance(res_obj, dict):
+                for m in (res_obj.get("matches") or []):
+                    if not isinstance(m, dict):
+                        continue
+                    kb_matches.append(m)
+                    raw_anchor = str(m.get("citation_anchor") or "").strip()
+                    anchor_key = raw_anchor[1:-1] if raw_anchor.startswith("[") and raw_anchor.endswith("]") else raw_anchor
+                    if anchor_key and anchor_key not in anchor_map:
+                        anchor_map[anchor_key] = {
+                            "doc_title": str(m.get("doc_title") or ""),
+                            "document_id": str(m.get("document_id") or ""),
+                            "page_num": m.get("page_num"),
+                            "version": m.get("version"),
+                            "block_type": m.get("block_type") or "text",
+                            "content": str(m.get("content") or "")[:1200],
+                        }
+            elif tname in {"run_code", "run_shell", "job_status"} and isinstance(res_obj, dict):
+                if res_obj.get("background") or (
+                    tname == "job_status" and res_obj.get("status") != "done"
+                ):
+                    continue
+                job_id = str(res_obj.get("job_id") or "")
+                if tname == "job_status" and job_id:
+                    if job_id in sandbox_seen_jobs:
+                        continue
+                    sandbox_seen_jobs.add(job_id)
+                sandbox_attempts += 1
+                succeeded = tr.get("ok", True) is not False and res_obj.get("exit_code") == 0
+                if succeeded:
+                    sandbox_passed = True
+                    if tname == "run_code":
+                        has_code_comp = True
+                sc = res_obj.get("self_correction")
+                diag = res_obj.get("diagnosis") if isinstance(res_obj.get("diagnosis"), dict) else {}
+                step_entry: dict[str, Any] = {
+                    "attempt": sandbox_attempts,
+                    "tool": tname,
+                    "job_id": job_id or None,
+                    "exit_code": res_obj.get("exit_code"),
+                    "status": "passed" if succeeded else "failed",
+                }
+                if isinstance(sc, dict):
+                    step_entry["status"] = str(sc.get("status") or step_entry["status"])
+                    if sc.get("recovered"):
+                        sandbox_recovered = True
+                    if sc.get("circuit_broken"):
+                        sandbox_circuit_broken = True
+                        sandbox_breaker_reason = sc.get("breaker_reason") or sandbox_breaker_reason
+                    cat = sc.get("error_category") or diag.get("category")
+                    if cat:
+                        step_entry["error_category"] = str(cat)
+                        if str(cat) not in sandbox_error_cats:
+                            sandbox_error_cats.append(str(cat))
+                if diag.get("stderr_summary"):
+                    step_entry["stderr_summary"] = str(diag["stderr_summary"])[:300]
+                elif res_obj.get("stderr"):
+                    step_entry["stderr_summary"] = str(res_obj["stderr"])[:300]
+                if diag.get("repair_hint"):
+                    step_entry["repair_hint"] = str(diag["repair_hint"])[:200]
+                if res_obj.get("stdout"):
+                    step_entry["stdout_preview"] = str(res_obj["stdout"])[:200]
+                sandbox_history.append(step_entry)
+
+        delivery_card: dict[str, Any] = {}
+        if (
+            "citation_guard" in mode_preset.post_guards
+            and not client_gone
+            and not stopped
+            and final_text.strip()
+        ):
+            from app.services.citation_guard_service import verify_answer_citations
+
+            guard = verify_answer_citations(
+                final_text,
+                kb_matches,
+                strict=True,
+                has_code_computation=has_code_comp,
+            )
+            final_text = guard.final_answer
+            delivery_card["citation"] = guard.to_dict()
+            guard_frame = _trace_event(
+                trace,
+                {
+                    "phase": "agent",
+                    "step": "citation_guard",
+                    "status": "ok" if guard.passed else "warn",
+                    "detail": (
+                        "引用与合规核查通过"
+                        if guard.passed
+                        else "；".join(guard.warnings[:3]) or "触发合规核查提示"
+                    ),
+                },
+                trace_enabled,
+            )
+            if guard_frame:
+                yield guard_frame
+
+        if sandbox_attempts > 0:
+            delivery_card["sandbox"] = {
+                "attempts": sandbox_attempts,
+                "passed": sandbox_passed,
+                "recovered": sandbox_recovered,
+                "repair_steps": sum(
+                    1
+                    for entry in sandbox_history
+                    if entry.get("status") in {"failed", "retryable_error", "circuit_broken"}
+                ),
+                "circuit_broken": sandbox_circuit_broken,
+                "breaker_reason": sandbox_breaker_reason,
+                "error_categories": sandbox_error_cats,
+                "history": sandbox_history,
+            }
+        if anchor_map:
+            delivery_card["anchors"] = anchor_map
+        if delivery_card:
+            run_info["delivery_card"] = delivery_card
+
         # 引用卡：智能体工具结果 → 引用区 + 右侧资料栏（与深度研究同一通路）
         citations = _agent_citations_from_tool_results(
             result.tool_results if result else [], answer_text=final_text
@@ -1420,6 +1567,8 @@ async def _agent_event_stream(
             meta["progress_summary"] = progress_summary
         if artifacts:
             meta["artifacts"] = artifacts
+        if delivery_card:
+            meta["delivery_card"] = delivery_card
         message = await _persist_agent_message(
             conversation_id=conversation_id,
             text=final_text,
@@ -1463,6 +1612,13 @@ async def _agent_event_stream(
         run_payload = await _complete_despite_cancellation(
             _finalize_qa_run(run_info, status)
         )
+        # AgentLens 执行轨迹 id（新增字段，向后兼容）：前端据此显示「执行轨迹」抽屉；
+        # 快速问答/工作流路径无 trace，不带此字段
+        _al_trace_id = getattr(result, "trace_id", None) or getattr(
+            partial_result, "trace_id", None
+        )
+        if _al_trace_id:
+            run_payload["agentlens_trace_id"] = _al_trace_id
         yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
     except asyncio.CancelledError:

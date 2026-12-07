@@ -473,45 +473,7 @@ Closes #12
 
 ## 11. 工程约定
 
-### 11.1 分层
-
-- Router 只做请求 / 响应、鉴权、参数校验和调用 service；业务规则、外部调用、检索排序、文件处理一律放 `app/services/`。
-- 新模块按 models → schemas → services → routers → templates → Alembic migration → tests 的顺序落地；只有确实需要持久化的数据才新增模型和迁移。
-- 单个 service / router 超过约 400 行且承担多个职责时按职责拆分（如来源客户端、标准化排序、检索上下文、流式编排各自独立）。
-
-### 11.2 数据库与迁移
-
-- SQLAlchemy 2.0 风格：`select()`、`AsyncSession`，新模型用 `Mapped` / `mapped_column`。
-- 字段、索引、约束或向量维度变化必须附带 Alembic 迁移；迁移必须能从空库升级到 head，revision 链不分叉。
-- 删除记录前先处理其文件、向量、关联记录和权限边界；操作可重试，不留悬挂资源。
-
-### 11.3 外部调用、Celery 与流式接口
-
-- 外部调用封装在 service 并使用共享 HTTP client：设置超时与有限重试，429 / 5xx 降级；日志不泄露供应商响应与密钥。
-- Celery 任务必须幂等：重复投递、重试、worker 重启不应重复写入；任务的异步数据库工作与 Web 请求隔离事件循环和连接；长任务不放进 HTTP 请求。
-- SSE 用 `StreamingResponse`（`text/event-stream`），`data: [DONE]` 正常结束、`data: [ERROR]` 表示可展示错误；处理用户停止、客户端断线和上游异常，不把模型 reasoning 字段或内部错误推给前端。
-- 缓存与限流优先用 Redis；内存实现只作为单实例降级。
-
-### 11.4 上传与内容安全
-
-- 上传同时校验扩展名、MIME / 文件头、可解析性、大小限制和授权；大文件流式写入；存储名用 UUID。
-- 删除操作校验资源所有权、角色与实际路径。
-- 认证 Cookie 保持 `HttpOnly` 与明确的 `SameSite`，HTTPS 部署启用 `Secure`；写操作有 Origin 同源校验。
-- 生产启动拒绝默认密钥（`change-me`）；配置值和令牌不进日志与模板。
-
-### 11.5 前端
-
-- 页面继承 `base.html`，页面专用样式与脚本放 `extra_head` / `extra_js`。
-- HTMX 请求声明 `hx-target` 和 `hx-swap`；静态路径用 `url_for('static', path='...')`，改动 JS / CSS 后升级模板里的 `?v=` 版本号。
-- Markdown 用 `marked.js + DOMPurify` 渲染，不把未净化的 HTML 直接插入 DOM。
-- 新的异步界面要有 loading、空态、失败态和重复点击保护。
-
-### 11.6 测试与交付
-
-- 优先跑受影响模块的测试；涉及共享核心（聊天编排、检索、鉴权、模型）或交付前再跑全量。
-- 外部 API、LLM、浏览器请求一律 mock；SSE、Celery、上传、迁移和删除路径必须有回归测试。
-- 功能完成后在 `PROJECT_LOG.md` 记录用户可见变化与验证结果；可复用的技术决策写 `LEARNING.md`。
-- 交付前跑 `git diff --check`，只保留与任务相关的改动。
+> 编码、迁移、安全与前端约束已统一由 `ruff`（`pyproject.toml`）与 `tests/test_architecture_guardrails.py` 强制执行；最小运行与工作区边界见根目录 `AGENTS.md`。
 
 ## 附录：推荐阅读
 

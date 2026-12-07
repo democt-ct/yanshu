@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 
-{% block title %}上传文献 - {{ app_name }}{% endblock %}
+{% block title %}上传文档 - {{ app_name }}{% endblock %}
 
 {% block page_header %}
 <section class="content-intro">
     <div>
         <p class="content-kicker">UPLOAD</p>
-        <h1>上传文献</h1>
-        <p>支持 PDF、DOCX、TXT、PNG、JPG；文献存入个人知识库，仅自己可见。</p>
+        <h1>上传文档</h1>
+        <p>支持技术规范、设备手册、学术论文、表格与图片（PDF、DOCX、TXT、CSV、XLSX、PNG、JPG）；存入个人知识库，仅自己可见。</p>
     </div>
     <div class="content-context"><a href="/documents">返回列表</a></div>
 </section>
@@ -23,14 +23,14 @@
                 <div>
                     <p class="section-label">FILE</p>
                     <h2>文献文件</h2>
-                    <p>PDF、DOCX、TXT 不超过 50MB；PNG、JPG 不超过 10MB。系统自动提取期刊名称和文章标题作为显示名称。</p>
+                    <p>PDF、DOCX、TXT、CSV、XLSX 不超过 50MB；PNG、JPG 不超过 10MB。论文自动提取标题，表格使用原始文件名。</p>
                 </div>
             </div>
             <div class="drop-zone" id="drop-zone">
                 {{ icon('cloud-arrow-up', size=1) }}
                 <p class="mb-1">点击或拖拽文件到此处上传</p>
-                <p class="small mb-2">PDF / DOCX / TXT / PNG / JPG</p>
-                <input type="file" class="form-control d-none" id="file" name="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" required>
+                <p class="small mb-2">PDF / DOCX / TXT / CSV / XLSX / PNG / JPG</p>
+                <input type="file" class="form-control d-none" id="file" name="file" accept=".pdf,.docx,.txt,.csv,.xlsx,.png,.jpg,.jpeg" required>
                 <button type="button" class="btn btn-outline-secondary btn-sm" onclick="document.getElementById('file').click()">选择文件</button>
             </div>
             <div id="file-info" class="mt-2" style="display: none; max-width: 640px;">
@@ -72,9 +72,26 @@
                 </select>
                 <div class="form-text"><a href="/libraries">管理知识库</a></div>
             </div>
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <label for="doc_version" class="form-label">文档版本号（可选，用于跨版本冲突核查）</label>
+                    <input type="text" class="form-control" id="doc_version" name="doc_version" maxlength="40" placeholder="例如：v2.1 / 2026-RevA">
+                </div>
+                <div class="col-md-6">
+                    <label for="doc_category" class="form-label">文档类别（可选，留空自动识别）</label>
+                    <select class="form-select" id="doc_category" name="doc_category">
+                        <option value="">自动识别（按文件格式与标题归类）</option>
+                        <option value="学术论文">学术论文 / 科研资料</option>
+                        <option value="技术规范">技术规范 / 工艺标准</option>
+                        <option value="设备手册">设备维护手册</option>
+                        <option value="合规制度">安全 / 合规制度</option>
+                        <option value="数据表格">数据表格（CSV / XLSX）</option>
+                    </select>
+                </div>
+            </div>
             <div class="mb-0">
                 <label for="description" class="form-label">描述</label>
-                <textarea class="form-control" id="description" name="description" rows="3" maxlength="2000" placeholder="简要描述文献内容..."></textarea>
+                <textarea class="form-control" id="description" name="description" rows="3" maxlength="2000" placeholder="简要描述文档用途、适用型号或核心内容..."></textarea>
             </div>
         </section>
         <div class="d-flex gap-2 py-3">

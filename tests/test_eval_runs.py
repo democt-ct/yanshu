@@ -177,7 +177,7 @@ class TestEvalPages:
         mock_db.get.return_value = run
         response = db_client.get(f"/eval/runs/{run.id}")
         assert response.status_code == 200
-        assert "检索质量：Wiki 使用对比" in response.text
+        assert "检索质量：文献与 Wiki 对比" in response.text
         assert "综合上下文覆盖率" in response.text
 
     def test_detail_json_returns_metrics(self, db_client, mock_db):

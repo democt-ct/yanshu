@@ -1,4 +1,4 @@
-"""文档解析服务：从 PDF/DOCX/TXT 中提取结构化文本（含段落、页码、标题层级）。"""
+"""文档解析服务：从 PDF/DOCX/TXT/CSV/XLSX 中提取结构化文本。"""
 
 import logging
 import re
@@ -47,7 +47,7 @@ def parse_document(
 
     Args:
         file_path: 文件路径
-        file_type: 文件类型（pdf/docx/txt）
+        file_type: 文件类型（pdf/docx/txt/csv/xlsx）
         describe_figures: PDF 解析时是否对图块调用视觉模型生成描述（仅主流水线启用，
             上传元数据提取/审核/Wiki 重解析保持关闭以省开销）
 
@@ -80,13 +80,16 @@ def extract_paper_metadata(file_path: Path, file_type: str) -> dict[str, str | N
 
     Args:
         file_path: 文件路径
-        file_type: 文件类型（pdf/docx/txt）
+        file_type: 文件类型（pdf/docx/txt/csv/xlsx）
 
     Returns:
         {"title": ..., "journal": ...}，未找到时值为 None
     """
     # 元数据提取保持轻量：始终用内置解析器（PDF 后端切换不影响上传响应速度）
     parsed = _parse_pdf(file_path) if file_type.lower() == "pdf" else parse_document(file_path, file_type)
+    if file_type.lower() in {"csv", "xlsx"}:
+        # 表格首行通常是字段名而不是文档标题；展示名回退到用户原始文件名。
+        return {"title": None, "journal": None}
     text = parsed.text
 
     # 标题：优先使用 PDF 元数据标题，否则从文本提取
@@ -1060,10 +1063,25 @@ def _parse_image(file_path: Path) -> ParsedDocument:
     )
 
 
+def _parse_csv(file_path: Path) -> ParsedDocument:
+    """延迟导入，避免表格解析器与 ParsedDocument 定义互相依赖。"""
+    from app.services.spreadsheet_parser import parse_csv_document
+
+    return parse_csv_document(file_path)
+
+
+def _parse_xlsx(file_path: Path) -> ParsedDocument:
+    from app.services.spreadsheet_parser import parse_xlsx_document
+
+    return parse_xlsx_document(file_path)
+
+
 _PARSERS = {
     "pdf": _parse_pdf,
     "docx": _parse_docx,
     "txt": _parse_txt,
+    "csv": _parse_csv,
+    "xlsx": _parse_xlsx,
     "html": _parse_html,
     "png": _parse_image,
     "jpg": _parse_image,
