@@ -37,28 +37,20 @@ flowchart LR
 
 ## 界面预览
 
-| 工作模式（智能体轨迹 + 产物） | 智能问答 |
+| 智能体工作台 | 知识库与多模态解析 |
 |---|---|
-| ![工作模式](docs/screenshots/work-mode.png) | ![智能问答](docs/screenshots/chat-answer.png) |
+| ![智能体工作台](docs/screenshots/work-mode.png) | ![知识库与多模态解析](docs/screenshots/documents.png) |
 
-| 运行观测 | 文献管理与知识包 |
+| 评测中心（3 组阶梯消融） | RAG 消融详情（MRR 0.818） |
 |---|---|
-| ![运行观测](docs/screenshots/observability.png) | ![文献管理](docs/screenshots/documents.png) |
-
-| RAG 消融评测（12 篇分层集 · MRR 0.818） | |
-|---|---|
-| ![RAG 消融评测](docs/screenshots/eval-rag-ablation.png) | |
+| ![评测中心](docs/screenshots/eval-center.png) | ![RAG 消融详情](docs/screenshots/eval-rag-ablation.png) |
 
 <details>
-<summary>展开更多界面截图（工作台 / 知识卡片 / 文献库洞察）</summary>
+<summary>展开更多界面截图（外部学术检索 / 仪表盘）</summary>
 
-| 工作台 | 知识卡片 |
+| 外部学术检索 | 仪表盘 |
 |---|---|
-| ![工作台](docs/screenshots/dashboard.png) | ![知识卡片](docs/screenshots/knowledge-cards.png) |
-
-| 知识卡片详情 | 文献库洞察 |
-|---|---|
-| ![知识卡片详情](docs/screenshots/knowledge-card-detail.png) | ![文献库洞察](docs/screenshots/insights.png) |
+| ![外部学术检索](docs/screenshots/search.png) | ![仪表盘](docs/screenshots/dashboard.png) |
 
 </details>
 
