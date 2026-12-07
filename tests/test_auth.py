@@ -183,7 +183,7 @@ class TestTestLoginEndpoint:
         with self._client_with_demo_user(monkeypatch, user) as client:
             resp = client.post("/auth/test-login")
         assert resp.status_code == 200
-        assert resp.headers["HX-Redirect"] == "/dashboard"
+        assert resp.headers["HX-Redirect"] == "/chat"
         token = resp.cookies.get("access_token")
         assert token and token.count(".") == 2  # JWT 三段结构
 
