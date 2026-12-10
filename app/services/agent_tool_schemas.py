@@ -133,6 +133,33 @@ def build_tool_registry(
             handler=handlers["list_documents"],
             timeout=15.0,
         ),
+        "search_conversation_history": tool_spec_cls(
+            name="search_conversation_history",
+            description=(
+                "回查本会话早期对话原文（只读）。仅当对话记忆卡与最近几轮原文"
+                "不足以核对早期精确原话、数字、代码、报错或条款细节时才调用；"
+                "记忆卡里已有的信息不要查。keywords 一次传 1~6 个词，"
+                "同义词/编号/具体数字一起给可提高命中（如 [\"违约金\", \"上限\", \"1%\"]）。"
+                "命中消息会连带前后各一条一起返回，按时间正序。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "keywords": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "1~6 个搜索词（同义词/编号/数字）",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "返回命中组数，默认 3，最大 5",
+                    },
+                },
+            },
+            handler=handlers["search_conversation_history"],
+            timeout=15.0,
+            idempotent=True,
+        ),
         "search_web": tool_spec_cls(
             name="search_web",
             description=(

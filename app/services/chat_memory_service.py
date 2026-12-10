@@ -39,16 +39,28 @@ COMPRESS_INPUT_CHARS = 6000     # 单次压缩输入上限（超出截断并标�
 
 
 def card_to_message(card: dict[str, Any] | None) -> dict[str, str] | None:
-    """记忆卡 dict → 注入上下文的 system 消息。"""
+    """记忆卡 dict → 注入上下文的 system 消息。
+
+    2026-12-10 泛化为领域无关 6 字段（topic/key_entities/constraints/
+    conclusions/open_questions/summary）；存量旧卡的 methods/datasets
+    兜底并入 key_entities 渲染——零迁移，旧卡照常可用。
+    """
     if not isinstance(card, dict):
         return None
     parts: list[str] = []
     if card.get("topic"):
         parts.append(f"主题：{card['topic']}")
-    if card.get("methods"):
-        parts.append("讨论方法：" + "、".join(map(str, card["methods"])))
-    if card.get("datasets"):
-        parts.append("数据集：" + "、".join(map(str, card["datasets"])))
+    entities = [str(e) for e in (card.get("key_entities") or []) if str(e).strip()]
+    # 旧卡兼容：methods / datasets 兜底并入实体清单（去重、保持原顺序）
+    for legacy in ("methods", "datasets"):
+        for item in card.get(legacy) or []:
+            text = str(item).strip()
+            if text and text not in entities:
+                entities.append(text)
+    if entities:
+        parts.append("关键对象：" + "、".join(entities))
+    if card.get("constraints"):
+        parts.append("用户约束与已否决方案：" + "；".join(map(str, card["constraints"])))
     if card.get("conclusions"):
         parts.append("已确认结论：" + "；".join(map(str, card["conclusions"])))
     if card.get("open_questions"):
@@ -98,14 +110,15 @@ async def compress_memory_card(
 
     existing_json = json.dumps(existing, ensure_ascii=False) if existing else "（无，首张卡）"
     prompt = (
-        "你是实验室问答的对话记忆整理器。下面是已有记忆卡与新增的一段早期对话，"
-        "请合并成更新后的记忆卡，只输出 JSON（不要 markdown 代码块）：\n"
+        "你是对话记忆整理器（领域无关：科研问答与企业核查对话通用）。"
+        "下面是已有记忆卡与新增的一段早期对话，请合并成更新后的记忆卡，"
+        "只输出 JSON（不要 markdown 代码块）：\n"
         "{"
         '\n  "topic": "这段对话讨论的主题（一句话）",'
-        '\n  "methods": ["讨论过的具体方法/模型名（保留原文）"],'
-        '\n  "datasets": ["提到的数据集名"],'
-        '\n  "conclusions": ["已达成的结论或事实，优先保留具体数值"],'
-        '\n  "open_questions": ["尚未解决的问题"],'
+        '\n  "key_entities": ["关键对象、术语、模型/数据集、合同/标段/条款或文档版本号（保留原文）"],'
+        '\n  "constraints": ["用户明确约束、计算口径约定、已否决的方案（重点保留，防止长对话后遗忘或重复试错）"],'
+        '\n  "conclusions": ["已达成的结论或事实，优先保留具体数值与引用锚点"],'
+        '\n  "open_questions": ["尚未解决的问题或待办"],'
         '\n  "summary": "300字以内的连贯摘要，保留关键数值"'
         "\n}"
         "\n\n规则：新对话与旧卡冲突时以新信息为准；只依据给定内容，不要杜撰；"

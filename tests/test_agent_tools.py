@@ -124,6 +124,7 @@ def test_to_openai_tools_schema_shape():
         "load_skill",
         "read_skill_file",
         "spawn_subagent",
+        "search_conversation_history",
     }
     # 动态注入（自定义/MCP 工具）会在运行期注册进同一注册表：内置全在即可，
     # 额外项只允许 custom_/mcp_ 前缀（演示数据或前序测试注册的真库工具）

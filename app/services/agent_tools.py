@@ -22,6 +22,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -332,6 +333,7 @@ CHAT_AGENT_TOOLS = [
     "load_skill",
     "read_skill_file",
     "load_tools",
+    "search_conversation_history",
     "spawn_subagent",
 ]
 
@@ -386,6 +388,7 @@ TOOL_LABELS: dict[str, str] = {
     "load_skill": "加载技能",
     "read_skill_file": "读技能分片",
     "load_tools": "加载工具",
+    "search_conversation_history": "回查会话历史",
     "spawn_subagent": "派子智能体",
     "list_artifacts": "列历史产物",
     "render_preview": "渲染预览",
@@ -2006,6 +2009,121 @@ async def _export_citation(
     }
 
 
+async def _search_conversation_history(
+    ctx: ToolContext,
+    keywords: list[str],
+    limit: int = 3,
+) -> dict[str, Any]:
+    """按关键词回查本会话早期消息原文（只读，零向量成本）。
+
+    设计（2026-12-10 混合记忆方案）：记忆卡管「压缩摘要」，本工具管
+    「精确原话按需回查」——仅当卡与最近原文不够核对早期数字/代码/报错/
+    条款细节时才用。PostgreSQL ILIKE 多关键词 OR 命中、按命中词数打分、
+    时间倒序破平局；命中消息连带前后各 1 条展开（上下文完整），去重后
+    按原始时间正序返回。严格限定当前会话 + 校验会话归属，防越权。
+    """
+    words = [str(k).strip() for k in (keywords or []) if str(k).strip()]
+    words = list(dict.fromkeys(words))[:6]
+    if not words:
+        return {"ok": False, "error": "keywords 不能为空（1~6 个搜索词）"}
+    if ctx.conversation_id is None:
+        return {"ok": False, "error": "当前上下文没有会话 ID（快速问答或非会话路径不可用）"}
+    limit = max(1, min(int(limit or 3), 5))
+
+    from app.models.conversation import Conversation
+    from app.models.message import Message
+
+    # 会话归属校验：只查本人的会话，防跨用户越权
+    conv_row = await ctx.db.execute(
+        select(Conversation.id).where(
+            Conversation.id == ctx.conversation_id,
+            Conversation.user_id == ctx.user_id,
+        )
+    )
+    if conv_row.scalar_one_or_none() is None:
+        return {"ok": False, "error": "会话不存在或不属于当前用户"}
+
+    # 命中打分：命中关键词个数（ILIKE OR 全量取回后内存计分，量级=本会话消息数）
+    filters = [Message.content.ilike(f"%{w}%") for w in words]
+    rows = (
+        (
+            await ctx.db.execute(
+                select(Message.id, Message.role, Message.content, Message.created_at)
+                .where(Message.conversation_id == ctx.conversation_id)
+                .where(or_(*filters))
+                .order_by(Message.created_at.asc(), Message.id.asc())
+            )
+        )
+        .all()
+    )
+    if not rows:
+        return {
+            "ok": True,
+            "found": 0,
+            "groups": [],
+            "note": "本会话早期消息未命中这些关键词；可换同义词/编号/具体数字再试一次，"
+            "或确认信息是否只在文档里（那应改用 read_document / search_knowledge）。",
+        }
+
+    def score(content: str) -> int:
+        return sum(1 for w in words if w.lower() in str(content).lower())
+
+    scored = sorted(
+        ((score(r.content), i, r) for i, r in enumerate(rows)),
+        key=lambda x: (-x[0], -x[1]),  # 命中词数降序，同分取更晚（时间倒序破平局）
+    )
+    if not scored or scored[0][0] <= 0:
+        # SQL 命中但打分全 0（大小写/空白归一边界）：按无命中处理，不返回空组
+        return {
+            "ok": True,
+            "found": 0,
+            "groups": [],
+            "note": "本会话早期消息未命中这些关键词；可换同义词/编号/具体数字再试一次，"
+            "或确认信息是否只在文档里（那应改用 read_document / search_knowledge）。",
+        }
+    picked_indices: list[int] = []
+    for hit_count, row_index, _row in scored:
+        if len(picked_indices) >= limit * 3:  # 展开 3 条/组，组间去重后自然收敛
+            break
+        if hit_count <= 0:
+            break
+        for offset in (row_index - 1, row_index, row_index + 1):
+            if 0 <= offset < len(rows) and offset not in picked_indices:
+                picked_indices.append(offset)
+        if len({rows[i].id for i in picked_indices}) >= limit:
+            break
+
+    # 命中消息时间正序输出；单条保头保尾裁剪（与全局上下文裁剪同一口径）
+    ordered = sorted(set(picked_indices))
+
+    def clip(text: str, head: int = 700, tail: int = 300) -> str:
+        text = str(text or "")
+        if len(text) <= head + tail + 20:
+            return text
+        return text[:head] + "\n…[中段省略]…\n" + text[-tail:]
+
+    groups = [
+        {
+            "index": idx,
+            "role": str(rows[idx].role),
+            "created_at": rows[idx].created_at.isoformat() if rows[idx].created_at else "",
+            "content": clip(rows[idx].content),
+            "matched_keywords": [w for w in words if w.lower() in str(rows[idx].content).lower()],
+        }
+        for idx in ordered
+    ]
+    hit_ids = {rows[i].id for i in ordered if score(rows[i].content) > 0}
+    return {
+        "ok": True,
+        "found": len(groups),
+        "keywords_used": words,
+        "groups": groups,
+        "note": "以上为本会话早期原文（时间正序，含命中消息前后各一条）；"
+        "引用早期结论时以此为准，不要凭记忆卡复述具体数值。",
+        "hit_message_count": len(hit_ids),
+    }
+
+
 async def _load_tools(ctx: ToolContext, names: list[str]) -> dict[str, Any]:
     """按需展开目录外工具的完整定义：加载后从下一轮起可调用。"""
     requested = [str(name).strip() for name in (names or []) if str(name).strip()]
@@ -2355,6 +2473,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = build_tool_registry(
         "ask_user": _ask_user,
         "spawn_subagent": _spawn_subagent,
         "load_tools": _load_tools,
+        "search_conversation_history": _search_conversation_history,
         "load_skill": _load_skill,
         "read_skill_file": _read_skill_file,
     },

@@ -19,18 +19,19 @@ def test_merge_card_creates_profile_from_empty():
         },
     )
     assert profile["topics"] == ["PCB 缺陷检测"]
-    assert profile["methods"] == ["YOLOv8", "DETR"]
-    assert profile["datasets"] == ["NEU-DET"]
+    # 2026-12-10 泛化：旧卡 methods/datasets 兜底并入 key_entities
+    assert profile["key_entities"] == ["YOLOv8", "DETR", "NEU-DET"]
+    assert "methods" not in profile
     assert profile["conversations_count"] == 1
 
 
 def test_merge_dedupes_case_and_whitespace():
     profile = merge_card_into_profile(
-        {"methods": ["YOLOv8", "yolov8"], "datasets": [], "topics": [], "open_questions": []},
-        {"methods": ["  YOLOv8 ", "DETR"], "topic": "检测"},
+        {"key_entities": ["YOLOv8", "yolov8"], "topics": [], "open_questions": []},
+        {"key_entities": ["  YOLOv8 ", "DETR"], "topic": "检测"},
     )
     # 大小写/空白不同视为同一项
-    assert profile["methods"] == ["YOLOv8", "DETR"]
+    assert profile["key_entities"] == ["YOLOv8", "DETR"]
 
 
 def test_topics_keep_newest_first_and_capped():
@@ -59,5 +60,5 @@ def test_render_profile_line_handles_empty_and_full():
             "open_questions": ["漏检"],
         }
     )
-    assert "常问主题" in line and "关注方法" in line
+    assert "常问主题" in line and "关注对象" in line
     assert len(line) <= 260

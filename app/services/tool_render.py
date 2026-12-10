@@ -519,6 +519,9 @@ _BUILDERS = {
     "load_skill": lambda payload: _render_meta("load_skill", payload),
     "read_skill_file": lambda payload: _render_meta("read_skill_file", payload),
     "ask_user": lambda payload: _render_meta("ask_user", payload),
+    "search_conversation_history": lambda payload: _render_meta(
+        "search_conversation_history", payload
+    ),
     "spawn_subagent": _render_subagent,
 }
 

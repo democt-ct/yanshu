@@ -1,9 +1,14 @@
 """跨会话对话画像服务。
 
-数据来源：会话记忆卡（chat_memory_service 增量压缩产物，含 topic/methods/
-datasets/open_questions/summary）。规则化合并（不额外调 LLM，零成本、幂等）：
+数据来源：会话记忆卡（chat_memory_service 增量压缩产物，2026-12-10 起为
+领域无关 6 字段：topic/key_entities/constraints/conclusions/open_questions/
+summary；存量旧卡仍是 methods/datasets，合并时兜底）。规则化合并
+（不额外调 LLM，零成本、幂等）：
 - topics 保留最近 5 个（新在前）
-- methods / datasets / open_questions 去重后保留最近 N 个（超出丢最旧）
+- key_entities / open_questions 去重后保留最近 N 个（超出丢最旧）；
+  旧卡 methods/datasets 一并入 key_entities
+- 企业核查类会话不并入长期画像（长对话多为单项目核查，会污染科研画像），
+  通过会话 mode 判断跳过
 - 按记忆卡 updated_at 判断某会话是否有新内容，避免重复合并
 - 渲染成一行注入 Agent 系统提示（≤260 字）
 """
@@ -24,8 +29,13 @@ from app.models.conversation import Conversation
 
 logger = logging.getLogger(__name__)
 
-_LIST_CAPS = {"methods": 30, "datasets": 20, "open_questions": 10}
+# 画像上限：实体（含旧卡 methods/datasets 兜底）更宽松，问题更少
+_LIST_CAPS = {"key_entities": 30, "open_questions": 10}
 _TOPICS_CAP = 5
+
+# 企业核查类会话 mode：不并入长期科研画像（单项目核查内容会污染画像）。
+# 只排除 enterprise；agent 是科研工作模式，并入画像（12-10 验收修正）。
+_PROFILE_EXCLUDED_MODES = {"enterprise"}
 
 
 def _norm(value: Any) -> str:
@@ -46,6 +56,17 @@ def _merge_list(existing: list[str], incoming: list[str], cap: int) -> list[str]
     return merged[-cap:] if len(merged) > cap else merged
 
 
+def card_entities(card: dict) -> list[str]:
+    """从记忆卡取实体清单：新卡 key_entities 优先，旧卡 methods/datasets 兜底。"""
+    entities = [str(e).strip() for e in (card.get("key_entities") or []) if str(e).strip()]
+    for legacy in ("methods", "datasets"):
+        for item in card.get(legacy) or []:
+            text = str(item).strip()
+            if text and text not in entities:
+                entities.append(text)
+    return entities
+
+
 def merge_card_into_profile(profile: dict | None, card: dict) -> dict:
     """纯函数：把一张记忆卡合并进画像（不触碰数据库，便于单测）。"""
     base = dict(profile or {})
@@ -55,9 +76,12 @@ def merge_card_into_profile(profile: dict | None, card: dict) -> dict:
         topics = [topic] + [t for t in topics if _norm(t) != _norm(topic)]
     base["topics"] = topics[:_TOPICS_CAP]
     for field, cap in _LIST_CAPS.items():
+        incoming = card_entities(card) if field == "key_entities" else [
+            str(x) for x in (card.get(field) or [])
+        ]
         base[field] = _merge_list(
             [str(x) for x in (base.get(field) or [])],
-            [str(x) for x in (card.get(field) or [])],
+            incoming,
             cap,
         )
     base["conversations_count"] = int(base.get("conversations_count") or 0) + 1
@@ -72,14 +96,23 @@ async def _get_row(db: AsyncSession, user_id: UUID) -> ChatProfile | None:
 
 
 async def maybe_merge_profile(user_id: UUID, conversation_id: UUID) -> bool:
-    """会话收尾钩子：记忆卡有更新则合并进用户画像（幂等、失败不影响主流程）。"""
+    """会话收尾钩子：记忆卡有更新则合并进用户画像（幂等、失败不影响主流程）。
+
+    企业核查类会话（conversation.mode 在排除名单）跳过合并——
+    其长对话多为单项目核查（合同/标书/报价），并入会污染长期科研画像。
+    """
     try:
         async with AsyncSessionLocal() as db:
-            card_row = await db.execute(
-                select(Conversation.memory_card).where(Conversation.id == conversation_id)
+            row_info = await db.execute(
+                select(Conversation.memory_card, Conversation.mode).where(
+                    Conversation.id == conversation_id
+                )
             )
-            card = card_row.scalar_one_or_none()
+            info = row_info.first()
+            card = info.memory_card if info else None
             if not isinstance(card, dict) or not card:
+                return False
+            if str(info.mode or "") in _PROFILE_EXCLUDED_MODES:
                 return False
             marker = str(card.get("updated_at") or "")
             if not marker:
@@ -120,12 +153,14 @@ def render_profile_line(profile: dict | None) -> str:
     topics = [str(t) for t in (data.get("topics") or []) if str(t).strip()][:3]
     if topics:
         parts.append("常问主题：" + "、".join(topics))
-    methods = [str(t) for t in (data.get("methods") or []) if str(t).strip()][-6:]
-    if methods:
-        parts.append("关注方法：" + "、".join(methods))
-    datasets = [str(t) for t in (data.get("datasets") or []) if str(t).strip()][-4:]
-    if datasets:
-        parts.append("常用数据集：" + "、".join(datasets))
+    entities = [str(t) for t in (data.get("key_entities") or []) if str(t).strip()][-6:]
+    # 旧画像兼容：存量 methods/datasets 字段照常渲染
+    if not entities:
+        legacy = [str(t) for t in (data.get("methods") or []) if str(t).strip()][-4:]
+        legacy_ds = [str(t) for t in (data.get("datasets") or []) if str(t).strip()][-2:]
+        entities = legacy + legacy_ds
+    if entities:
+        parts.append("关注对象：" + "、".join(entities))
     questions = [str(t) for t in (data.get("open_questions") or []) if str(t).strip()][-2:]
     if questions:
         parts.append("待解决问题：" + "、".join(questions))
