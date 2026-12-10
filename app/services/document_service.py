@@ -444,25 +444,6 @@ async def process_and_store_document(
 
     chunks = chunks[: settings.max_chunks_per_doc]
 
-    # 结构化事实块（第 2 层，2026-12-10）：入库时把写死的确定性信息（数量/金额/
-    # 期限/★ 分布）整理成一张带页码的直查清单。模型问数直接命中，不再全文翻找。
-    # 论文不生成：科研检索不需要，且避免污染既有评测口径。
-    if (document.doc_category or "") != "学术论文":
-        from app.services.document_chunker import Chunk
-        from app.services.document_facts_service import FACTS_HEADER, extract_document_facts
-
-        fact_lines = extract_document_facts(parsed, resolved_doc_title)
-        if fact_lines:
-            facts_text = FACTS_HEADER + "\n" + "\n".join(fact_lines)
-            chunks.append(
-                Chunk(
-                    content=facts_text,
-                    embed_content=facts_text,
-                    kind="facts",
-                    metadata={"kind": "facts", "page": 1, "heading": "结构化事实"},
-                )
-            )
-
     # 删除旧分块（重试时）
     await delete_document_chunks(db, document.id)
 

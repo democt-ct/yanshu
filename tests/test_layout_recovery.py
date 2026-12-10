@@ -321,44 +321,6 @@ class TestUploadTitleResolution:
         assert not looks_like_structural_heading("一种用于工业缺陷检测的多级动态自蒸馏网络")
 
 
-class TestDocumentFacts:
-    def _parsed(self, sections):
-        from app.services.document_parser import ParsedDocument
-
-        return ParsedDocument(text="\n".join(s.get("text", "") for s in sections),
-                              metadata={}, sections=sections)
-
-    def test_quantity_money_term_star(self):
-        from app.services.document_facts_service import extract_document_facts
-
-        sections = [
-            {"type": "paragraph", "page": 1, "text": "采购包预算金额（元）: 1,188,000.00 采购包最高限价（元）: 1,188,000.00"},
-            {
-                "type": "paragraph",
-                "page": 6,
-                "kind": "table",
-                "text": "| ★ | 参数 | 序号 |\n（补录·行名）5 图形工作站二\n（补录·采购数量）20台",
-            },
-            {"type": "paragraph", "page": 12, "kind": "table", "text": "| 6 | ★ | 质量保修范围 | 质保期：自验收合格之日起，整机质保三年 |"},
-        ]
-        lines = extract_document_facts(self._parsed(sections), doc_title="图形工作站")
-        assert any("图形工作站二" in ln and "20台" in ln and "第6页" in ln for ln in lines), lines
-        assert any("1,188,000.00" in ln and "第1页" in ln for ln in lines), lines
-        assert any("质保" in ln and "第12页" in ln for ln in lines), lines
-        assert any("★" in ln and ("6" in ln and "12" in ln) for ln in lines), lines
-
-    def test_dedupe_and_cap(self):
-        from app.services.document_facts_service import extract_document_facts
-
-        sections = [
-            {"type": "paragraph", "page": i + 1, "text": f"第{i}行 服务期限：自合同签订之日起180日内完成"}
-            for i in range(60)
-        ]
-        lines = extract_document_facts(self._parsed(sections))
-        assert len(lines) <= 40
-        assert len(set(lines)) == len(lines)
-
-
 class TestRenderReadingView:
     def test_pages_anchors_and_next_page(self):
         from app.services.agent_tools import render_reading_view
