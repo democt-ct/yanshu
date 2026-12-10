@@ -1300,6 +1300,40 @@ async def _agent_event_stream(
                             "block_type": m.get("block_type") or "text",
                             "content": str(m.get("content") or "")[:1200],
                         }
+            elif tname == "read_document" and isinstance(res_obj, dict):
+                # 精读锚点纳入证据池（2026-12-10）：企业模式要求模型读原文取证，
+                # 引用核查必须认这条路径的锚点，否则必误报「未落地锚点」。
+                for cc in (res_obj.get("cited_chunks") or [])[:40]:
+                    if not isinstance(cc, dict) or not cc.get("anchor"):
+                        continue
+                    anchor = str(cc["anchor"])
+                    key = (
+                        anchor[1:-1]
+                        if anchor.startswith("[") and anchor.endswith("]")
+                        else anchor
+                    )
+                    if not key:
+                        continue
+                    kb_matches.append(
+                        {
+                            "citation_anchor": anchor,
+                            "score": 1.0,
+                            "doc_title": str(res_obj.get("title") or ""),
+                            "document_id": str(res_obj.get("document_id") or ""),
+                            "page_num": cc.get("page"),
+                            "block_type": "read",
+                            "content": str(cc.get("content") or "")[:1200],
+                        }
+                    )
+                    if key not in anchor_map:
+                        anchor_map[key] = {
+                            "doc_title": str(res_obj.get("title") or ""),
+                            "document_id": str(res_obj.get("document_id") or ""),
+                            "page_num": cc.get("page"),
+                            "version": None,
+                            "block_type": "read",
+                            "content": str(cc.get("content") or "")[:1200],
+                        }
             elif tname in {"run_code", "run_shell", "job_status"} and isinstance(res_obj, dict):
                 if res_obj.get("background") or (
                     tname == "job_status" and res_obj.get("status") != "done"

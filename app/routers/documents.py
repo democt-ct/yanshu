@@ -56,6 +56,31 @@ def _build_display_file_name(title: str | None, file_type: str, fallback_name: s
     return fallback_name or f"{uuid.uuid4()}.{file_type}"
 
 
+def _resolve_upload_title(
+    extracted_title: str | None,
+    filename: str | None,
+    explicit_category: str | None,
+) -> str:
+    """上传标题裁决（2026-12-10）：文档名必须能区分文档，不许拿章节名当标题。
+
+    - 提取到的标题是章节名/字段行（「第三章…」「采购单位：…」）→ 用用户文件名；
+    - 显式选了非论文类别（业务文档）→ 用户文件名优先（提取器按论文长相猜，
+      对业务文档天然不可靠）；
+    - 其余保留提取标题（论文链路行为不变）。
+    """
+    from app.services.document_parser import looks_like_structural_heading
+
+    title = (extracted_title or "").strip()
+    stem = Path(filename or "").stem.strip()
+    if not title:
+        return stem or title
+    if looks_like_structural_heading(title):
+        return stem or title
+    if explicit_category and explicit_category != "学术论文" and stem:
+        return stem
+    return title
+
+
 def _extract_file_type(filename: str) -> str:
     """从文件名提取小写扩展名。"""
     return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
@@ -266,6 +291,18 @@ async def upload_document(
             else status.HTTP_400_BAD_REQUEST
         )
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+    # 内容重判（2026-12-10）：签名核验发现「.pdf 实为 Word/Excel」时按真实格式入库，
+    # 换存储扩展名，后续解析走正确后端。
+    if stored_upload.file_type and stored_upload.file_type != file_type:
+        reclassified = stored_upload.file_type
+        new_stored = f"{uuid.uuid4()}.{reclassified}"
+        new_path = upload_dir / new_stored
+        file_path.rename(new_path)
+        file_path = new_path
+        stored_filename = new_stored
+        file_type = reclassified
+
     # 图片不在这里提取元数据（视觉解析由 Celery 任务完成），回退到文件名
     if file_type in ("png", "jpg", "jpeg"):
         extracted = {"title": None, "journal": None}
@@ -277,17 +314,19 @@ async def upload_document(
             file_path.unlink(missing_ok=True)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="The uploaded file could not be parsed.",
+                detail="文件内容无法解析，请确认文件未损坏。",
             ) from exc
     extracted_title = _fix_encoding(extracted.get("title") or "")
     extracted_journal = _fix_encoding(extracted.get("journal") or "")
 
+    # 标题裁决（2026-12-10）：章节名/字段行不是文档名，业务文档以用户文件名为准
+    resolved_title = _resolve_upload_title(extracted_title, filename, clean_cat)
+
     # 构建展示用文件名：只保留标题，不再拼接期刊名
     display_file_name = _build_display_file_name(
-        extracted_title, file_type, filename or stored_filename
+        resolved_title, file_type, filename or stored_filename
     )
 
-    resolved_title = extracted_title or Path(filename or stored_filename).stem
     resolved_category = document_service.infer_doc_category(
         file_type=file_type,
         title=resolved_title,

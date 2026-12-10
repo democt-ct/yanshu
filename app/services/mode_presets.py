@@ -98,6 +98,11 @@ MODE_PRESETS: dict[str, ModePreset] = {
         tools=ENTERPRISE_AGENT_TOOLS,
         core_tools=ENTERPRISE_CORE_TOOLS,
         post_guards=("citation_guard",),
+        # 场景预算上限（2026-12-10）：核查要求系统走完一份文件，但绝不许无限翻找。
+        # 摸底实测无上限时单题可烧 24 轮/35 分钟；封顶后到点如实汇报未查到。
+        max_rounds=10,
+        budget_s=300,
+        token_budget=300_000,
     ),
     # 快速问答的轻工具通道（内部模式，不出现在菜单）：动作类小需求
     # （导出引用/存笔记/读全文/列文献）在快速问答里直接做掉，不切模式。

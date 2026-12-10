@@ -154,7 +154,8 @@ async def test_save_upload_file_rejects_invalid_pdf_signature(tmp_path):
     destination = tmp_path / "paper.pdf"
     upload = make_upload("paper.pdf", "application/pdf", b"not a pdf")
 
-    with pytest.raises(UploadValidationError, match="valid PDF"):
+    # 2026-12-10：校验报错改中文（英文报错用户看不懂）
+    with pytest.raises(UploadValidationError, match="不是有效的 PDF"):
         await save_upload_file(
             upload,
             destination,
@@ -164,6 +165,27 @@ async def test_save_upload_file_rejects_invalid_pdf_signature(tmp_path):
         )
 
     assert not destination.exists()
+
+
+@pytest.mark.asyncio
+async def test_save_upload_file_reclassifies_fake_pdf_as_docx(tmp_path):
+    """政府网站常见「Word 内容存成 .pdf 扩展名」：按内容重判为 docx。"""
+    payload = make_office_payload("word/document.xml")
+    destination = tmp_path / "tender.pdf"
+    upload = make_upload("tender.pdf", "application/pdf", payload)
+
+    stored = await save_upload_file(
+        upload,
+        destination,
+        file_type="pdf",
+        allowed_extensions={"pdf", "docx"},
+        max_size_bytes=1024 * 1024,
+    )
+
+    # 返回按内容核验后的类型；存储文件名保持调用方传入的路径
+    assert stored.file_type == "docx"
+    assert stored.path == destination
+    assert destination.exists()
 
 
 @pytest.mark.asyncio

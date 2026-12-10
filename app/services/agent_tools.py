@@ -50,7 +50,7 @@ from app.services.agent_tool_helpers import (  # noqa: F401 —— 兼容重导�
 from app.services.agent_tool_schemas import build_tool_registry
 from app.services.document_service import list_documents
 from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
-from app.services.rag_service import retrieve_context, retrieve_full_document
+from app.services.rag_service import retrieve_context
 from app.services.search_service import search_academic
 
 logger = logging.getLogger(__name__)
@@ -291,7 +291,9 @@ ENTERPRISE_AGENT_SYSTEM_PROMPT = (
     "若触发最大重试上限或同错熔断，立刻停止并向用户如实汇报已执行步骤、报错根因与建议人工介入点，严禁伪造计算结果。\n"
     "4. 【高危/歧义人工确认】遇到高危操作建议、缺失文档版本号导致适用范围不明、或关键参数存在多种解释时，"
     "先调用 `ask_user` 请用户确认后再继续。\n"
-    "5. 每次调用工具前先用一句话（≤40 字）告知当前动作；输出 Markdown 表格时保证表头与数据列数一致。"
+    "5. 每次调用工具前先用一句话（≤40 字）告知当前动作；输出 Markdown 表格时保证表头与数据列数一致。\n"
+    "6. 【按页精读与锚点引用】read_document 返回的每段自带 [doc#p页#c块] 引用锚点，引用时照抄，"
+    "不要自行编造锚点格式；读到 truncated=true 时用 start_page 续读，不要回头用检索凑页码。"
 )
 
 # 聊天 Agent 工具白名单（决策 2：run_code 默认开；沙箱不可用时该工具返回
@@ -842,16 +844,102 @@ async def _list_documents(ctx: ToolContext, limit: int = 50) -> dict[str, Any]:
     return payload
 
 
+def render_reading_view(
+    entries: list[tuple[int, str, int | None]],
+    doc_id: str,
+    max_chars: int,
+    start_page: int = 1,
+) -> dict[str, Any]:
+    """按页渲染分块：每段带「第N页·块M」行首与 [doc#pN#cM] 引用锚点。
+
+    精读与引用锚点用同一份库内内容（设计第 4 层衔接）——摸底实测
+    「读全文 → 再检索凑页码」的两步弯路是轮数与 token 暴涨的主因。
+    """
+    short_id = doc_id.split("-")[0]
+    parts: list[str] = []
+    pages: list[int] = []
+    used = 0
+    next_page: int | None = None
+    used_entries: list[dict[str, Any]] = []
+    for idx, content, page in entries:
+        p = page if isinstance(page, int) and page > 0 else 0
+        if p and p < start_page:
+            continue
+        anchor = f"[{short_id}#p{p}#c{idx}]"
+        line = f"｜第{p if p else '?'}页·块{idx}｜{anchor} {content}"
+        if used + len(line) > max_chars and parts:
+            next_page = p if p else (start_page + 1)
+            break
+        parts.append(line)
+        used += len(line)
+        if p and p not in pages:
+            pages.append(p)
+        used_entries.append({"anchor": anchor, "chunk_index": idx, "page": p or None,
+                              "content": content[:400]})
+    pages_read = f"第{pages[0]}–{pages[-1]}页" if pages else "未标注页码"
+    return {
+        "text": "\n".join(parts),
+        "pages_read": pages_read,
+        "next_page": next_page,
+        "truncated": next_page is not None,
+        "used": used_entries,
+    }
+
+
+async def _fetch_doc_chunks(
+    db: Any,
+    doc_uuid: UUID,
+    user_id: UUID,
+) -> tuple[Any, list[tuple[int, str, int | None]]]:
+    """按页精读的取数接缝：返回 (Document 记录, [(chunk_index, content, page)])。
+
+    单独成函数是为了可测与可替换（评测/测试 patch 这里，不碰 SQL）。
+    """
+    from sqlalchemy import select
+
+    from app.models.document import Document
+    from app.models.document_chunk import DocumentChunk
+    from app.services.document_service import visibility_gate_clause
+
+    doc_result = await db.execute(
+        select(Document).where(
+            Document.id == doc_uuid,
+            visibility_gate_clause(None, user_id),
+            Document.status == "completed",
+        )
+    )
+    doc = doc_result.scalar_one_or_none()
+    if doc is None:
+        return None, []
+    rows = (
+        (
+            await db.execute(
+                select(
+                    DocumentChunk.chunk_index,
+                    DocumentChunk.content,
+                    DocumentChunk.chunk_metadata,
+                )
+                .where(DocumentChunk.document_id == doc_uuid)
+                .order_by(DocumentChunk.chunk_index)
+            )
+        )
+        .all()
+    )
+    chunks = [(r[0], r[1] or "", (r[2] or {}).get("page")) for r in rows]
+    return doc, chunks
+
+
 async def _read_document(
     ctx: ToolContext,
     document_id: str,
     max_chars: int = 10000,
+    start_page: int = 1,
 ) -> dict[str, Any]:
-    """精读一篇本地文献：重解析原文件返回全文（含章节结构）。
+    """按页精读：直接读库内分块，每段自带页码与引用锚点，长文可续读。
 
-    向量检索只给得到零散分块，精读要看到完整的方法/实验章节——这是
-    "检索 → 精读 → 综合"多步任务的关键一环。解析结果进程内缓存 10 分钟，
-    同一篇短时间重复精读不再重复解析。
+    旧实现每次重解析原文件返回无页码全文（上限 1.2 万字符、不可翻页），
+    模型读完还要靠检索凑页码。现在读的就是入库的同一份内容，页码/锚点
+    原生存在；超预算返回 next_page，用 start_page 继续。
     """
     try:
         doc_uuid = UUID(str(document_id).strip())
@@ -860,29 +948,39 @@ async def _read_document(
             "document_id 格式无效（应为 UUID，可先用 list_documents / search_knowledge 获取）"
         ) from exc
     max_chars = max(2000, min(int(max_chars), 12000))
+    start_page = max(1, int(start_page or 1))
     now = time.monotonic()
-    cache_key = (str(doc_uuid), max_chars)
+    cache_key = (str(doc_uuid), max_chars, start_page)
     cached = _doc_cache.get(cache_key)
     if cached and now - cached[0] < _DOC_CACHE_TTL_S:
         return dict(cached[1])
-    await _report(ctx, "正在解析文档全文…")
-    formatted, title = await retrieve_full_document(
-        ctx.db, [doc_uuid], ctx.user_id, max_chars=max_chars
-    )
-    if formatted is None:
+
+    doc, chunk_rows = await _fetch_doc_chunks(ctx.db, doc_uuid, ctx.user_id)
+    if doc is None:
         return {
             "found": False,
             "error": "未找到该文献（可能不属于你、尚未完成解析或文件已移除）",
         }
+    if not chunk_rows:
+        return {
+            "found": False,
+            "error": "该文献没有可读分块（可能解析失败——例如扫描件无文本层）",
+        }
+    view = render_reading_view(chunk_rows, str(doc_uuid), max_chars, start_page)
     payload = {
         "found": True,
         "document_id": str(doc_uuid),
-        "title": title,
-        "full_text": formatted,
-        "chars": len(formatted),
-        # retrieve_full_document 超预算时会带"[全文已截断]"标记；此处再显式
-        # 告知模型，避免把截断全文当成完整证据。
-        "truncated": len(formatted) >= max_chars - 64,
+        "title": doc.title or "",
+        "full_text": view["text"],
+        "pages_read": view["pages_read"],
+        "next_page": view["next_page"],
+        "truncated": view["truncated"],
+        # 引用核查与右侧溯源认这条路径的锚点（chat_agent_stream 汇入证据池）
+        "cited_chunks": view["used"][:40],
+        "reading_note": (
+            "每段行首的 [doc#p页#c块] 是引用锚点，回答时照抄即可；"
+            "若 next_page 不为空，说明还有后续页，用 start_page=next_page 继续读。"
+        ),
     }
     if len(_doc_cache) >= _DOC_CACHE_MAX:
         _doc_cache.pop(next(iter(_doc_cache)))

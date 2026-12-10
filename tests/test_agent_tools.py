@@ -589,10 +589,15 @@ async def test_run_code_degrades_when_unconfigured(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_read_document_returns_full_text():
+    """按页精读（2026-12-10）：直接读库内分块，每段带页码与 [doc#pN#cM] 锚点。"""
+    from types import SimpleNamespace
+
+    doc = SimpleNamespace(title="Test Paper")
+    rows = [(0, "方法部分内容A", 1), (1, "实验部分内容B", 5)]
     with patch(
-        "app.services.agent_tools.retrieve_full_document",
-        new=AsyncMock(return_value=("《Test Paper》\n\nfull text ...", "Test Paper")),
-    ) as retrieve:
+        "app.services.agent_tools._fetch_doc_chunks",
+        new=AsyncMock(return_value=(doc, rows)),
+    ):
         out = await execute_tool(
             "read_document", {"document_id": str(uuid4())}, _ctx()
         )
@@ -600,15 +605,18 @@ async def test_read_document_returns_full_text():
     assert out["ok"] is True
     assert out["result"]["found"] is True
     assert out["result"]["title"] == "Test Paper"
-    assert out["result"]["full_text"].startswith("《Test Paper》")
-    retrieve.assert_awaited_once()
+    assert "#p1#c0" in out["result"]["full_text"]
+    assert "#p5#c1" in out["result"]["full_text"]
+    assert "方法部分内容A" in out["result"]["full_text"]
+    # 锚点清单给引用核查（chat_agent_stream 汇入证据池）
+    assert out["result"]["cited_chunks"][0]["page"] == 1
 
 
 @pytest.mark.asyncio
 async def test_read_document_not_found_is_soft_failure():
     with patch(
-        "app.services.agent_tools.retrieve_full_document",
-        new=AsyncMock(return_value=(None, None)),
+        "app.services.agent_tools._fetch_doc_chunks",
+        new=AsyncMock(return_value=(None, [])),
     ):
         out = await execute_tool(
             "read_document", {"document_id": str(uuid4())}, _ctx()
@@ -617,6 +625,24 @@ async def test_read_document_not_found_is_soft_failure():
     assert out["ok"] is True
     assert out["result"]["found"] is False
     assert "未找到" in out["result"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_read_document_empty_chunks_is_soft_failure():
+    """文档在库但解析零分块（扫描件）——按可读失败返回，不抛异常。"""
+    from types import SimpleNamespace
+
+    with patch(
+        "app.services.agent_tools._fetch_doc_chunks",
+        new=AsyncMock(return_value=(SimpleNamespace(title="扫描合同"), [])),
+    ):
+        out = await execute_tool(
+            "read_document", {"document_id": str(uuid4())}, _ctx()
+        )
+
+    assert out["ok"] is True
+    assert out["result"]["found"] is False
+    assert "没有可读分块" in out["result"]["error"]
 
 
 @pytest.mark.asyncio
@@ -629,18 +655,20 @@ async def test_read_document_rejects_invalid_id():
 
 @pytest.mark.asyncio
 async def test_read_document_second_call_uses_cache():
-    """同一篇短时间重复精读不再重复解析（进程内 TTL 缓存）。"""
-    retrieve = AsyncMock(
-        return_value=("《P》\n\nfull text", "P")
+    """同一篇短时间重复精读不再重复查库（进程内 TTL 缓存）。"""
+    from types import SimpleNamespace
+
+    fetch = AsyncMock(
+        return_value=(SimpleNamespace(title="P"), [(0, "内容", 1)])
     )
-    with patch("app.services.agent_tools.retrieve_full_document", new=retrieve):
+    with patch("app.services.agent_tools._fetch_doc_chunks", new=fetch):
         doc_id = str(uuid4())
         first = await execute_tool("read_document", {"document_id": doc_id}, _ctx())
         second = await execute_tool("read_document", {"document_id": doc_id}, _ctx())
 
     assert first["ok"] and second["ok"]
     assert second["result"]["title"] == "P"
-    retrieve.assert_awaited_once()
+    fetch.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -156,10 +156,10 @@ def build_tool_registry(
         "read_document": tool_spec_cls(
             name="read_document",
             description=(
-                "精读本地文献库中的一篇文献：返回重解析后的全文（含章节结构），"
-                "默认约 1 万字符，超过预算会带 truncated=true 标记。"
+                "按页精读本地文献库中的一篇文献：每段自带「第N页·块M」与引用锚点 [doc#pN#cM]，"
+                "回答引用时直接照抄该锚点。超过预算时返回 next_page，"
+                "用 start_page=next_page 继续读后续页，不要改用检索凑页码。"
                 "先用 list_documents 或 search_knowledge 拿到 document_id 再调用。"
-                "适合摘要不够、需要方法/实验/结论细节的场景。"
             ),
             parameters={
                 "type": "object",
@@ -167,7 +167,11 @@ def build_tool_registry(
                     "document_id": {"type": "string", "description": "文献 ID（UUID）"},
                     "max_chars": {
                         "type": "integer",
-                        "description": "全文字符预算，默认 10000，最大 12000",
+                        "description": "字符预算，默认 10000，最大 12000",
+                    },
+                    "start_page": {
+                        "type": "integer",
+                        "description": "从第几页开始读（续读时传上次返回的 next_page），默认 1",
                     },
                 },
             },
