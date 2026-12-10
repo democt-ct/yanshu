@@ -53,6 +53,11 @@ SKILL_LABELS = {
     "nature-statistics": "统计方法",
     "nature-paper-card": "论文要点卡片",
     "nature-ref-verifier": "参考文献验证",
+    # 企业核查域（2026-12-10）：与科研域互不串味
+    "bid-disqualify-check": "废标条款提取",
+    "bid-param-diff": "技术参数偏离比对",
+    "bid-quote-verify": "报价与工期沙箱验算",
+    "contract-redline-audit": "合同红线风控",
 }
 
 # 短别名（斜杠命令高频场景）：/ppt → nature-paper2ppt 等
@@ -69,13 +74,38 @@ SKILL_ALIASES = {
     "统计": "nature-statistics",
     "卡片": "nature-paper-card",
     "验证": "nature-ref-verifier",
+    # 企业核查域别名
+    "废标": "bid-disqualify-check",
+    "偏离": "bid-param-diff",
+    "报价": "bid-quote-verify",
+    "合同红线": "contract-redline-audit",
 }
 ALIAS_TO_SKILL = {**SKILL_ALIASES}
+
+# 技能域（2026-12-10）：SKILL.md frontmatter 的 domain 字段决定归属；
+# 缺省 research——存量 nature-* 技能无需改动。
+DOMAIN_RESEARCH = "research"
+DOMAIN_ENTERPRISE = "enterprise"
+DEFAULT_DOMAIN = DOMAIN_RESEARCH
 
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _NAME_RE = re.compile(r"^name:\s*[\"']?([^\"'\n]+?)[\"']?\s*$", re.MULTILINE)
 _DESC_RE = re.compile(r"^description:\s*[\"']?(.*?)[\"']?\s*$", re.MULTILINE | re.DOTALL)
+_DOMAIN_RE = re.compile(r"^domain:\s*[\"']?([A-Za-z0-9_-]+)[\"']?\s*$", re.MULTILINE)
+
+
+def _parse_domain(body: str, fallback_name: str) -> str:
+    """读 frontmatter 的 domain 字段；缺省 research（存量 nature-* 不用改）。"""
+    m = _DOMAIN_RE.search(body)
+    if m:
+        value = m.group(1).strip().lower()
+        if value:
+            return value
+    # 目录名约定：bid-*/contract-* 视为企业域（防 SKILL.md 漏写 domain）
+    if fallback_name.startswith(("bid-", "contract-")):
+        return DOMAIN_ENTERPRISE
+    return DEFAULT_DOMAIN
 
 
 class SkillRegistry:
@@ -97,8 +127,12 @@ class SkillRegistry:
             return path
         return None
 
-    def catalog(self) -> list[dict[str, Any]]:
-        """全部技能清单：name + description（供工具描述与提示词使用）。"""
+    def catalog(self, domain: str | None = None) -> list[dict[str, Any]]:
+        """技能清单：name + description + domain（供工具描述与提示词使用）。
+
+        domain 参数按域过滤（None = 全部）；企业与科研两域互不串味——
+        企业模式的提示词只注入 enterprise 域，科研模式只注入 research 域。
+        """
         items: list[dict[str, Any]] = []
         if not self.root.is_dir():
             return items
@@ -111,13 +145,18 @@ class SkillRegistry:
             body = m.group(1) if m else text[:2000]
             name_m = _NAME_RE.search(body)
             desc_m = _DESC_RE.search(body)
+            skill_name = name_m.group(1).strip() if name_m else skill_md.parent.name
+            skill_domain = _parse_domain(body, skill_md.parent.name)
+            if domain is not None and skill_domain != domain:
+                continue
             items.append(
                 {
-                    "name": name_m.group(1).strip() if name_m else skill_md.parent.name,
+                    "name": skill_name,
                     "dir": skill_md.parent.name,
+                    "domain": skill_domain,
                     "label": SKILL_LABELS.get(
-                        name_m.group(1).strip() if name_m else skill_md.parent.name,
-                        "科研技能",
+                        skill_name,
+                        "企业核查技能" if skill_domain == DOMAIN_ENTERPRISE else "科研技能",
                     ),
                     "description": (desc_m.group(1).strip() if desc_m else "")[:160],
                 }
@@ -125,7 +164,11 @@ class SkillRegistry:
         return items
 
     def load(self, name: str) -> dict[str, Any]:
-        """加载技能路由器：SKILL.md 内容 + 可用分片文件清单。"""
+        """加载技能路由器：SKILL.md 内容 + 可用分片文件清单。
+
+        科研域注入 ADAPTATION_PREAMBLE（通用科研技能的工具适配说明）；
+        企业域技能本来就为本系统工具编写，不拼科研适配文案。
+        """
         skill_dir = self._skill_dir(name)
         if skill_dir is None:
             return {
@@ -143,10 +186,13 @@ class SkillRegistry:
             for p in sorted(skill_dir.rglob("*"))
             if p.is_file() and p.name != "SKILL.md" and p.suffix in {".md", ".yaml", ".yml", ".py", ".json"}
         ]
+        m = _FRONTMATTER_RE.match(content)
+        domain = _parse_domain(m.group(1) if m else "", skill_dir.name)
         return {
             "found": True,
             "skill": name,
-            "adaptation": ADAPTATION_PREAMBLE,
+            "domain": domain,
+            "adaptation": ADAPTATION_PREAMBLE if domain == DOMAIN_RESEARCH else "",
             "content": content,
             "truncated": truncated,
             "files": files,

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+# 科研域技能清单（2026-12-10 起按场景隔离）：仅 research 域技能。
+# 企业域技能清单见 ENTERPRISE_SKILL_LIST_HINT，两份清单互不掺和。
 SKILL_LIST_HINT = (
     "- nature-academic-search（文献检索策略/引文核对/检索式）\n"
     "- nature-citation（引用格式与引文管理）\n"
@@ -18,6 +20,14 @@ SKILL_LIST_HINT = (
     "- nature-reviewer（审稿视角分析/找问题）\n"
     "- nature-statistics（统计方法与结果报告）\n"
     "- nature-writing（学术论文写作）"
+)
+
+# 企业核查域技能清单（仅 enterprise 域；触发时机写给企业核查模式）
+ENTERPRISE_SKILL_LIST_HINT = (
+    "- bid-disqualify-check（废标条款提取：★/▲ 强制条款、资格门槛、废标条件清单）\n"
+    "- bid-param-diff（技术参数偏离比对：招标规格 vs 投标应答逐项对齐与风险分级）\n"
+    "- bid-quote-verify（报价与工期沙箱验算：单价×数量、合税勾稽、限价比对、工期倒排）\n"
+    "- contract-redline-audit（合同红线风控：预付款/质保期/违约金上限/验收付款周期）"
 )
 
 
@@ -515,17 +525,20 @@ def build_tool_registry(
         "load_skill": tool_spec_cls(
             name="load_skill",
             description=(
-                "加载一个科研技能：返回路由器 + manifest.always_load 声明的核心方法论"
+                "加载一个技能：返回路由器 + manifest.always_load 声明的核心方法论"
                 "（一次到位，不必再逐个读 core 文件）；参考材料/片段用 read_skill_file 按需补读。"
-                "可用技能与触发时机：\n"
-                + SKILL_LIST_HINT
-                + "\n遇到上述任务时先 load_skill 对应技能，按其方法论执行；"
+                "可用技能以当前模式的系统提示中列出的技能名为准（不同模式挂不同域的技能），"
+                "传入未列出的名字会返回 available 清单。\n遇到清单中列出的任务时先 load_skill "
+                "对应技能，按其方法论执行；"
                 "路由器里引用的分片文件用 read_skill_file 读取。"
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "技能名，如 nature-paper2ppt"},
+                    "name": {
+                        "type": "string",
+                        "description": "技能名（以当前模式系统提示列出的清单为准）",
+                    },
                 },
             },
             handler=handlers["load_skill"],

@@ -47,7 +47,7 @@ from app.services.agent_tool_helpers import (  # noqa: F401 —— 兼容重导�
     summarize_item,
     summarize_paper,
 )
-from app.services.agent_tool_schemas import build_tool_registry
+from app.services.agent_tool_schemas import SKILL_LIST_HINT, build_tool_registry
 from app.services.document_service import list_documents
 from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
 from app.services.rag_service import retrieve_context
@@ -104,8 +104,9 @@ CHAT_AGENT_SYSTEM_PROMPT = (
     "\n回答直接面向提问的用户：用中文、结构清晰、先给结论；"
     "用到的来源在结尾以列表形式给出标题与链接。"
     "\n\n科研任务（做PPT/检索策略/引文/精读/审稿/写作/润色/图表/统计等）开工前，"
-    "先用 load_skill 加载对应技能（工具说明里有完整清单与触发时机），按技能方法论执行；"
-    "技能是经过打磨的专家工作流，优先于你自己拟的草稿方案——不要凭记忆套固定页数、"
+    "先用 load_skill 加载对应技能，按技能方法论执行。以下为本模式可用的科研技能清单：\n"
+    + SKILL_LIST_HINT
+    + "\n技能是经过打磨的专家工作流，优先于你自己拟的草稿方案——不要凭记忆套固定页数、"
     "固定脚本或固定结构。"
     "\n用户点名某个具体技能名（如『用 ppt-master 做』）而它不在已装清单时：先 load_skill "
     "确认；未找到就按工具返回的引导处理——公开技能先用 search_web 搜它的方法论来执行"
@@ -258,6 +259,8 @@ ENTERPRISE_CORE_TOOLS: tuple[str, ...] = (
     "read_artifact",
     "list_artifacts",
     "load_tools",
+    "load_skill",
+    "read_skill_file",
 )
 
 ENTERPRISE_AGENT_TOOLS: tuple[str, ...] = (
@@ -274,6 +277,8 @@ ENTERPRISE_AGENT_TOOLS: tuple[str, ...] = (
     "ask_user",
     "job_status",
     "load_tools",
+    "load_skill",
+    "read_skill_file",
 )
 
 ENTERPRISE_AGENT_SYSTEM_PROMPT = (
@@ -293,7 +298,13 @@ ENTERPRISE_AGENT_SYSTEM_PROMPT = (
     "先调用 `ask_user` 请用户确认后再继续。\n"
     "5. 每次调用工具前先用一句话（≤40 字）告知当前动作；输出 Markdown 表格时保证表头与数据列数一致。\n"
     "6. 【按页精读与锚点引用】read_document 返回的每段自带 [doc#p页#c块] 引用锚点，引用时照抄，"
-    "不要自行编造锚点格式；读到 truncated=true 时用 start_page 续读，不要回头用检索凑页码。"
+    "不要自行编造锚点格式；读到 truncated=true 时用 start_page 续读，不要回头用检索凑页码。\n"
+    "7. 【本模式可用技能（企业核查域）】遇到下列任务先 `load_skill` 加载对应技能按其方法论执行：\n"
+    "- bid-disqualify-check：用户要列出★/▲实质条款、废标条件、资格门槛（别名 /废标）；\n"
+    "- bid-param-diff：用户要招标规格与投标应答逐项比对、出偏离表（别名 /偏离）；\n"
+    "- bid-quote-verify：用户要验算报价合价/大小写/限价/工期倒排（别名 /报价）；\n"
+    "- contract-redline-audit：用户要审合同预付款/质保期/违约金/验收付款（别名 /合同红线）。\n"
+    "本清单即全部可用技能，不包含论文/科研类技能。"
 )
 
 # 聊天 Agent 工具白名单（决策 2：run_code 默认开；沙箱不可用时该工具返回

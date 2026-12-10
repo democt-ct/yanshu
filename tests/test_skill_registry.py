@@ -76,8 +76,12 @@ async def test_load_skill_tool_wrapper():
 
 
 def test_skills_in_registry_and_whitelist_alignment():
+    from app.services.agent_tool_schemas import SKILL_LIST_HINT
     from app.services.agent_tools import CHAT_AGENT_TOOLS
 
     assert {"load_skill", "read_skill_file"} <= set(CHAT_AGENT_TOOLS)
     assert {"load_skill", "read_skill_file"} <= set(TOOL_REGISTRY)
-    assert "nature-paper2ppt" in TOOL_REGISTRY["load_skill"].description
+    # 2026-12-10 按场景隔离：公共描述场景中性；科研技能清单保留在
+    # SKILL_LIST_HINT（拼进工具描述），企业域清单在 ENTERPRISE_SKILL_LIST_HINT
+    assert "nature-paper2ppt" in SKILL_LIST_HINT
+    assert "当前模式" in TOOL_REGISTRY["load_skill"].description
