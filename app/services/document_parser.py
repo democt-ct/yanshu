@@ -2,6 +2,7 @@
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -58,21 +59,47 @@ def parse_document(
     if parser is None:
         raise DocumentParseError(f"不支持的文件类型: {file_type}")
 
+    parsed: ParsedDocument
     # PDF 支持可插拔后端：PDF_PARSE_BACKEND=marker 时优先走 pdf-struct 结构化解析，
-    # 失败则回退内置解析（保证流水线不中断）
+    # 失败则回退内置解析（保证流水线不中断）；内置失败统一抛 DocumentParseError
     if file_type.lower() == "pdf" and _pdf_backend_is("marker"):
         try:
-            return _parse_pdf_marker(file_path)
+            return _normalize_compat_exit(_parse_pdf_marker(file_path))
         except Exception as exc:
             logger.warning("marker 后端解析失败，回退内置解析: %s", exc)
-
     try:
         if file_type.lower() == "pdf":
-            return _parse_pdf(file_path, describe_figures=describe_figures)
-        return parser(file_path)
+            parsed = _parse_pdf(file_path, describe_figures=describe_figures)
+        else:
+            parsed = parser(file_path)
     except Exception as exc:
         logger.exception("解析文档失败: %s", file_path)
         raise DocumentParseError(f"解析文档失败: {exc}") from exc
+    return _normalize_compat_exit(parsed)
+
+
+def _normalize_compat_exit(parsed: ParsedDocument) -> ParsedDocument:
+    """解析出口的部首归一 + 返回（marker/内置共用同一出口纪律）。"""
+    _normalize_parsed_compat_chars(parsed)
+    return parsed
+
+
+def _normalize_parsed_compat_chars(parsed: ParsedDocument) -> None:
+    """部首形字符归一（无损：只动部首两区，①与全角标点保持原样）。
+
+    PDF 文本层常把「人/长/工」等抽成部首形（字体 cmap 映射问题），导致
+    关键词检索漏召回（搜「采购人」命中不了「采购⼈」）。在解析出口统一归一，
+    所有下游（分块/嵌入/精读/事实抽取）共用同一份正文。
+    """
+    parsed.text = normalize_compat_chars(parsed.text)
+    parsed.header_footer_text = normalize_compat_chars(parsed.header_footer_text)
+    if parsed.metadata.get("title"):
+        parsed.metadata["title"] = normalize_compat_chars(parsed.metadata["title"])
+    for section in parsed.sections:
+        if isinstance(section, dict):
+            for key, value in section.items():
+                if isinstance(value, str):
+                    section[key] = normalize_compat_chars(value)
 
 
 def extract_paper_metadata(file_path: Path, file_type: str) -> dict[str, str | None]:
@@ -87,6 +114,7 @@ def extract_paper_metadata(file_path: Path, file_type: str) -> dict[str, str | N
     """
     # 元数据提取保持轻量：始终用内置解析器（PDF 后端切换不影响上传响应速度）
     parsed = _parse_pdf(file_path) if file_type.lower() == "pdf" else parse_document(file_path, file_type)
+    _normalize_parsed_compat_chars(parsed)
     if file_type.lower() in {"csv", "xlsx"}:
         # 表格首行通常是字段名而不是文档标题；展示名回退到用户原始文件名。
         return {"title": None, "journal": None}
@@ -162,8 +190,8 @@ def _tag_reference_sections(sections: list[dict[str, Any]]) -> list[dict[str, An
 
 
 def _table_to_markdown(rows: list[list[str]]) -> str:
-    """把表格单元格矩阵转为 Markdown 表格（空行丢弃、行宽补齐）。"""
-    rows = [[str(c or "").replace("\n", " ").strip() for c in row] for row in rows]
+    """把表格单元格矩阵转为 Markdown 表格（空行丢弃、行宽补齐、单元格换行拼接）。"""
+    rows = [[_join_cell_lines(str(c or "")) for c in row] for row in rows]
     rows = [row for row in rows if any(row)]
     if not rows:
         return ""
@@ -195,6 +223,277 @@ def _looks_like_table_row(line: str) -> bool:
     return len(line) < 90 and len(line.split()) >= 2
 
 
+# ── 无损版面还原（2026-12-10）───────────────────────────────────────────────
+# 设计原则：页面上的字必须有归属（表格内 / 表格旁 / 页脚 / 正文），禁止静默丢弃。
+# 以下判定只看几何位置与文本形态，不做任何文档类型猜测，论文/公文/报表共用。
+
+# PDF 文本层常见的部首形字符：逐字归一为正常汉字。
+# 两类来源（2026-12-10 实测真实采购需求 PDF）：
+# - 康熙部首区（2F00–2FDF，44 种）：NFKC 有归一映射，直接用 NFKC；
+# - 简化部首区（2E80–2EFF）：NFKC 基本无效（115 个里只有 2 个有效），
+#   且这些码位在文本层里就是当整字用的（「⺠⺠医院」「-第19⻚-」），
+#   按官方字符名建显式映射表（CJK RADICAL C-SIMPLIFIED X → 对应简体字）。
+# ①②③、全角标点不在映射内，保持原样——引用必须与原文逐字一致，禁止全局 NFKC。
+_RADICAL_CHAR_MAP = {
+    "⺠": "民", "⻅": "见", "⻆": "角", "⻉": "贝", "⻋": "车",
+    "⻓": "长", "⻔": "门", "⻘": "青", "⻙": "韦", "⻚": "页",
+    "⻛": "风", "⻜": "飞", "⻝": "食", "⻞": "食", "⻟": "食", "⻠": "食",
+    "⻢": "马", "⻥": "鱼", "⻦": "鸟", "⻧": "卤", "⻨": "麦",
+    "⻩": "黄", "⻪": "黾", "⻬": "齐", "⻗": "雨", "⻊": "足", "⻁": "虎",
+}
+_CJK_RADICAL_RANGES = ((0x2E80, 0x2EFF), (0x2F00, 0x2FDF))
+
+# 底部页脚判定：形如页码的短文本（-第19页-、19、19/24）
+_PAGE_FOOTER_RE = re.compile(r"^[\s\-–—·.]*第?\s*\d{1,5}\s*页?\s*[\s\-–—·.]*$|^\d{1,5}\s*/\s*\d{1,5}$")
+
+# 贴边认领的形态上限：长段是正文，不是表格旁注
+_CLAIM_MAX_CHARS = 60
+# 距表格边线的最大认领距离（pt）
+_CLAIM_GAP_PT = 40.0
+
+# 结构化开头：这类行是章节名/字段行，不是文档标题。
+# 冒号规则只对中文短标签生效（「采购单位：…」「来源：…」），英文标题不受影响。
+_STRUCTURAL_TITLE_RE = re.compile(
+    r"^(第\s*[一二三四五六七八九十百千0-9]+\s*[章节篇部分]"
+    r"|[一二三四五六七八九十]+\s*[、.．]"
+    r"|chapter\s+\d"
+    r"|（"
+    r"|[\u4e00-\u9fff]{1,6}[:：])"
+)
+
+
+def normalize_compat_chars(text: str) -> str:
+    """把部首形字符归一为正常汉字（如「⼈→人」「⻚→页」）；其余字符一律不动。"""
+    if not text:
+        return text
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if any(lo <= code <= hi for lo, hi in _CJK_RADICAL_RANGES):
+            out.append(_RADICAL_CHAR_MAP.get(ch) or unicodedata.normalize("NFKC", ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def looks_like_structural_heading(text: str) -> bool:
+    """判断一行是否是章节名/字段行等结构化开头（不适合当文档标题）。"""
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(_STRUCTURAL_TITLE_RE.match(t)) or "（元）" in t
+
+
+def _join_cell_lines(text: str) -> str:
+    """单元格内换行的拼接：数字接数字、汉字接汉字直接连，只有英文单词间留空格。
+
+    旧实现一律把换行换成空格，把「700,000.\\n00」拆成「700,000. 00」、
+    序号「1\\n0」拆成「1 0」，对金额验算与行号识别是致命的。
+    """
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return ""
+    joined = lines[0]
+    for nxt in lines[1:]:
+        a = joined[-1]
+        b = nxt[0]
+        if a.isascii() and a.isalpha() and b.isascii() and b.isalpha():
+            joined += " " + nxt  # 英文单词边界
+        else:
+            joined += nxt  # 数字、汉字、标点一律直接拼
+    return joined
+
+
+def _text_covered_by_table(block_text: str, table_text: str) -> bool:
+    """块的文本是否已被表格 markdown 承载。
+
+    比较前把空白与竖线分隔符一并压掉：片段常横跨多个单元格
+    （「1 ★ 教师讲台桌」在表里是「1|★|教师讲台桌」），不压竖线永远对不上，
+    会导致整行被重复补录（实测 ★ 计数从 72 翻倍到 133）。
+    长片段再做字符二元组覆盖率判定：网格常把同一行的多个单元格裁开
+    或乱序拼接，平铺包含比对不上，但内容确在表里——覆盖率 ≥70% 视为已收录。
+    """
+    flat = re.sub(r"[\s|]+", "", block_text or "")
+    if not flat:
+        return True
+    if len(flat) <= 1:
+        return False  # 单字符几乎必能碰巧匹配，宁可认领也不丢
+    table_flat = re.sub(r"[\s|]+", "", table_text or "")
+    if flat in table_flat:
+        return True
+    if len(flat) >= 20:
+        bigrams = {flat[i : i + 2] for i in range(len(flat) - 1)}
+        hits = sum(1 for bg in bigrams if bg in table_flat)
+        if hits / len(bigrams) >= 0.7:
+            return True
+    return False
+
+
+def _match_table_column(
+    cx: float, block_bbox: tuple[float, float, float, float], columns: list[tuple[str, float, float]]
+) -> str | None:
+    """块的水平位置落在表格哪一列（列名来自表头单元格位置）。"""
+    for name, x0, x1 in columns:
+        if x0 - 10 <= cx <= x1 + 10:
+            return name
+        # 块整体在列宽范围内也算
+        if block_bbox[0] >= x0 - 10 and block_bbox[2] <= x1 + 10:
+            return name
+    return None
+
+
+def _x_overlap_ratio(a, b) -> float:
+    """两 bbox 水平交集占较窄者宽度的比例（竖排字聚类用）。"""
+    inter = min(a[2], b[2]) - max(a[0], b[0])
+    if inter <= 0:
+        return 0.0
+    width = min(a[2] - a[0], b[2] - b[0])
+    return inter / width if width else 0.0
+
+
+def _y_gap(a, b) -> float:
+    """两 bbox 的垂直空隙（重叠时为 0）。"""
+    return max(a[1] - b[3], b[1] - a[3], 0.0)
+
+
+def _cluster_vertical_fragments(
+    entries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """把同列相邻的散字块聚成词组（竖排表头「参/数/性/质」、数量「9/台」）。
+
+    真实版式里竖排字是一个字一个文本块；按单块判断「是否已收录」
+    必然误判（单字总能在长表里碰巧找到）。先按位置拼回词组，再判断。
+    """
+    clusters: list[list[dict[str, Any]]] = []
+    for e in sorted(entries, key=lambda x: (x["bbox"][1], x["bbox"][0])):
+        target = None
+        for c in clusters:
+            if any(
+                _x_overlap_ratio(e["bbox"], m["bbox"]) >= 0.5
+                and _y_gap(e["bbox"], m["bbox"]) <= 15.0
+                for m in c
+            ):
+                target = c
+                break
+        if target is None:
+            clusters.append([e])
+        else:
+            target.append(e)
+    merged: list[dict[str, Any]] = []
+    for c in clusters:
+        c.sort(key=lambda x: x["bbox"][1])
+        text = _join_cell_lines("\n".join(m["text"] for m in c))
+        bbox = (
+            min(m["bbox"][0] for m in c),
+            min(m["bbox"][1] for m in c),
+            max(m["bbox"][2] for m in c),
+            max(m["bbox"][3] for m in c),
+        )
+        merged.append({"bbox": bbox, "text": text})
+    return merged
+
+
+def _claim_adjacent_text(
+    blocks: list[dict[str, Any]],
+    tables: list[dict[str, Any]],
+) -> tuple[list[list[str]], list[tuple[float, float, float, float]]]:
+    """贴边认领：把线框外的短文本归回所属表格（设计：字必须有归属）。
+
+    判定只看几何与形态，不看文档类型：
+    - 先按表分组候选块（线框内/紧贴上下缘/左右侧）；
+    - 同表候选块按列聚类拼回词组（竖排表头、拆行数量都还原成词）；
+    - 词组内容已在表格 markdown 里（表头竖字）→ 跳过；不在（漏收的
+      数量/行名）→ 补录，能对上表头列名则带「（补录·列名）」标签。
+    图注与「Table N presents…」类正文不认领；无边框表（无 columns）不参与。
+
+    Returns:
+        (每张表的补录行, 被认领的块 bbox 列表)
+    """
+    per_table: list[list[dict[str, Any]]] = [[] for _ in tables]
+    claimed: list[tuple[float, float, float, float]] = []
+    for block in blocks:
+        # 单元格式拼接：块内折行按「数字接数字、汉字接汉字」规则并回
+        text = _join_cell_lines(block.get("text") or "").strip()
+        if not text or len(text) > _CLAIM_MAX_CHARS:
+            continue
+        if (
+            _TABLE_CAPTION_RE.match(text)
+            or _FIGURE_CAPTION_RE.match(text)
+            or _TABLE_PROSE_VERB_RE.search(text)
+        ):
+            continue
+        bb = tuple(block["bbox"])
+        cx = (bb[0] + bb[2]) / 2
+        for ti, table in enumerate(tables):
+            if not table.get("columns"):
+                # 无边框表（全宽 bbox）：参与认领会把下方正文卷进表格，跳过
+                continue
+            tb = table["bbox"]
+            inside = _rect_overlap_ratio(bb, tb) >= 0.6
+            below = (
+                tb[3] - 5 <= bb[1] <= tb[3] + _CLAIM_GAP_PT
+                and tb[0] - 20 <= cx <= tb[2] + 20
+            )
+            # 上方不认领：论文表格上方常是正文段落（无真实上方补录场景）
+            left = (
+                bb[2] <= tb[0] + 15
+                and bb[3] >= tb[1] - _CLAIM_GAP_PT
+                and bb[1] <= tb[3] + _CLAIM_GAP_PT
+            )
+            right = (
+                bb[0] >= tb[2] - 15
+                and bb[3] >= tb[1] - _CLAIM_GAP_PT
+                and bb[1] <= tb[3] + _CLAIM_GAP_PT
+            )
+            if inside or below or left or right:
+                per_table[ti].append({"bbox": bb, "text": text})
+                claimed.append(bb)
+                break
+
+    merged_lists: list[list[str]] = []
+    for ti, entries in enumerate(per_table):
+        lines: list[str] = []
+        for group in _cluster_vertical_fragments(entries):
+            text = group["text"].strip()
+            if not text:
+                continue
+            stripped = re.sub(r"\s+", "", text)
+            if not re.sub(r"[\W_]+", "", stripped) and "★" not in stripped and "▲" not in stripped:
+                continue  # 纯标点/符号组（表格边缘的「。」等）：不是内容，不产出补录
+            if _text_covered_by_table(text, tables[ti].get("text") or ""):
+                continue  # 竖排表头等已在表格里的内容，不重复补录
+            gb = group["bbox"]
+            if gb[2] <= tables[ti]["bbox"][0] + 15:
+                label: str | None = "行名"
+            else:
+                label = _match_table_column((gb[0] + gb[2]) / 2, gb,
+                                            tables[ti].get("columns") or [])
+                if label and (len(label) <= 1 or label.strip().isdigit()):
+                    # 续表常把数据行误判成表头（列名是「6」「★」这类单字）——不当列名
+                    label = None
+            lines.append(f"（补录·{label}）{text}" if label else f"（补录）{text}")
+        merged_lists.append(lines)
+    return merged_lists, claimed
+
+
+def _collect_repeated_bottom_texts(doc) -> set[str]:
+    """预扫全部页面：底部区域里跨页重复出现的文本（真正的页脚）。
+
+    单页出现的内容（如行名）不因位于页底而被丢弃——这是旧版一刀切
+    50pt 页脚规则的根因修复。键先做部首归一（真实页脚常见「第19⻚-」）。
+    """
+    counts: dict[str, int] = {}
+    for page in doc:
+        height = page.rect.height
+        for b in page.get_text("blocks"):
+            if b[1] > height - 50:
+                key = re.sub(r"\s+", "", normalize_compat_chars(b[4] or ""))
+                if key and len(key) <= 80:
+                    counts[key] = counts.get(key, 0) + 1
+    return {k for k, c in counts.items() if c >= 2}
+
+
 def _detect_page_tables(page, blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """混合检测结构化表格：有线表格走 PyMuPDF find_tables，无边框表格按图注锚点抓取。
 
@@ -209,7 +508,7 @@ def _detect_page_tables(page, blocks: list[dict[str, Any]]) -> list[dict[str, An
     result: list[dict[str, Any]] = []
 
     # 1) 有线表格（PyMuPDF 内置，输出 Markdown 网格）
-    bordered: list[tuple[tuple[float, float, float, float], str]] = []
+    bordered: list[dict[str, Any]] = []
     try:
         found = page.find_tables()
         seen: set[tuple[float, float, float, float]] = set()
@@ -227,12 +526,38 @@ def _detect_page_tables(page, blocks: list[dict[str, Any]]) -> list[dict[str, An
                 continue
             markdown = _table_to_markdown(rows)
             if markdown:
-                bordered.append((bbox, markdown))
+                # 表头列名 + 列位置（供贴边认领做列对齐）
+                columns: list[tuple[str, float, float]] = []
+                try:
+                    header = table.header
+                    names = [_join_cell_lines(str(n or "")) for n in (header.names or [])]
+                    for name, cell in zip(names, header.cells or [], strict=False):
+                        if name and cell:
+                            columns.append((name, cell[0], cell[2]))
+                except Exception:
+                    columns = []
+                bordered.append({"bbox": bbox, "text": markdown, "columns": columns})
     except Exception:
         logger.debug("有线表格检测失败 page=%s", getattr(page, "number", None), exc_info=True)
 
-    for bbox, markdown in bordered:
-        result.append({"bbox": bbox, "top": bbox[1], "text": markdown, "exclude_bboxes": ()})
+    # 贴边认领（2026-12-10）：线框外的短文本归回所属表格，杜绝「数量列整列消失」
+    # 只认下方/左右/框内（论文表格上方常有正文段落，不做上方认领）
+    claim_lines, claimed_bboxes = _claim_adjacent_text(blocks, bordered)
+    for entry, lines in zip(bordered, claim_lines, strict=True):
+        if lines:
+            entry["text"] = entry["text"] + "\n" + "\n".join(lines)
+
+    for entry in bordered:
+        result.append(
+            {
+                "bbox": entry["bbox"],
+                "top": entry["bbox"][1],
+                "text": entry["text"],
+                "exclude_bboxes": (),
+                "claimed_bboxes": tuple(claimed_bboxes),
+                "columns": entry["columns"],
+            }
+        )
 
     # 2) 无边框表格：以 Table 图注为锚点抓取区域（避免与有线表重复）。
     # 注意 PyMuPDF 常把「图注 + 表格行」合并进同一文本块：块首行为图注，其余行视为表体。
@@ -243,7 +568,7 @@ def _detect_page_tables(page, blocks: list[dict[str, Any]]) -> list[dict[str, An
             continue
         cbbox = tuple(cblock["bbox"])
         # 图注区域已由有线表覆盖则跳过
-        if any(_rect_overlap_ratio(cbbox, tbbox) > 0.3 for tbbox, _ in bordered):
+        if any(_rect_overlap_ratio(cbbox, t["bbox"]) > 0.3 for t in bordered):
             continue
         cap_lines = [ln.strip() for ln in ctext.splitlines() if ln.strip()]
         caption = cap_lines[0]
@@ -410,6 +735,10 @@ def _parse_pdf(file_path: Path, *, describe_figures: bool = False) -> ParsedDocu
         metadata["subject"] = pdf_meta.get("subject") or ""
         metadata["page_count"] = len(doc)
 
+        # 底部页脚预扫（2026-12-10）：只有「跨页重复」的底部文本才是真正的页脚。
+        # 单页出现的内容（如表格行名）不因位于页底而被静默丢弃。
+        footer_repeats = _collect_repeated_bottom_texts(doc)
+
         for page_num, page in enumerate(doc, start=1):
             blocks = _extract_page_blocks(page)
             if not blocks:
@@ -428,11 +757,33 @@ def _parse_pdf(file_path: Path, *, describe_figures: bool = False) -> ParsedDocu
 
             page_height = page.rect.height
 
+            # 页眉/页脚分离（无损原则）：顶部 50pt 维持原行为（论文页眉区）；
+            # 底部只有「跨页重复」或「形如页码」才算页脚，其余交给正文/表格认领。
+            # 页脚匹配先做部首归一（真实页脚常见「第19⻚-」部首形）。
+            kept_blocks: list[dict[str, Any]] = []
+            for block in blocks:
+                y0, y1 = block["bbox"][1], block["bbox"][3]
+                if y1 < 50:
+                    header_footer_texts.append(block["text"])
+                elif y0 > page_height - 50:
+                    flat = normalize_compat_chars(block["text"])
+                    if _PAGE_FOOTER_RE.match(flat.strip()) or (
+                        re.sub(r"\s+", "", flat) in footer_repeats
+                    ):
+                        header_footer_texts.append(block["text"])
+                    else:
+                        kept_blocks.append(block)
+                else:
+                    kept_blocks.append(block)
+            blocks = kept_blocks
+
             # 结构化表格：有线表走 PyMuPDF，无边框表按 Table 图注锚点抓取；表格承载的
             # 文本块从正文排除（避免重复），表格以 kind='table' 的 section 按阅读序输出。
             tables = _detect_page_tables(page, blocks)
             table_excluded_bboxes = {
-                eb for t in tables for eb in t["exclude_bboxes"]
+                eb
+                for t in tables
+                for eb in (*t["exclude_bboxes"], *t.get("claimed_bboxes", ()))
             }
             # 结构化图片：内嵌图片 + 就近图注配对为 kind='figure'；图注不再以普通段落输出
             figures = _detect_page_figures(
@@ -440,17 +791,13 @@ def _parse_pdf(file_path: Path, *, describe_figures: bool = False) -> ParsedDocu
             )
             caption_bboxes = {f["caption_bbox"] for f in figures}
 
-            # 页眉/页脚区域（页面顶部或底部约 50pt 内）
             body_blocks = []
             for block in blocks:
-                x0, y0, x1, y1 = block["bbox"]
-                if y1 < 50 or y0 > page_height - 50:
-                    header_footer_texts.append(block["text"])
-                elif tuple(block["bbox"]) in caption_bboxes:
+                if tuple(block["bbox"]) in caption_bboxes:
                     # 图注由 kind='figure' 结构化块承载，跳过正文重复输出
                     continue
                 elif tuple(block["bbox"]) in table_excluded_bboxes:
-                    # 无边框表的行文本由结构化表格承载，跳过正文重复输出
+                    # 无边框表的行文本 / 贴边认领的字由结构化表格承载
                     continue
                 elif any(
                     _rect_overlap_ratio(block["bbox"], t["bbox"]) >= 0.6 for t in tables
@@ -738,6 +1085,7 @@ def _extract_title_from_text(text: str) -> str:
             and len(line) < 200
             and not line.startswith("http")
             and not re.match(r"^(Abstract|Introduction|Keywords|摘要|关键词)", line, re.I)
+            and not looks_like_structural_heading(line)
         ):
             return line
     return ""
@@ -847,22 +1195,48 @@ def _normalize_journal_name(name: str) -> str:
     return name
 
 
+def _iter_docx_block_items(doc):
+    """按文档原始顺序产出段落与表格（python-docx 1.x 无 iter_inner_content）。
+
+    只读段落会整表丢失（实测一份采购需求 Word 的三张★表全没了）——
+    版面还原要求正文与表格保持原有先后关系。
+    """
+    from docx.oxml.ns import qn
+    from docx.table import Table as DocxTable
+    from docx.text.paragraph import Paragraph as DocxParagraph
+
+    for child in doc.element.body.iterchildren():
+        if child.tag == qn("w:p"):
+            yield DocxParagraph(child, doc)
+        elif child.tag == qn("w:tbl"):
+            yield DocxTable(child, doc)
+
+
 def _parse_docx(file_path: Path) -> ParsedDocument:
-    """使用 python-docx 解析 Word 文档，保留标题层级。"""
+    """使用 python-docx 解析 Word 文档：段落与表格按原顺序，表格转 Markdown 网格。"""
     from docx import Document
+    from docx.table import Table as DocxTable
 
     doc = Document(file_path)
-    text_parts = []
-    sections = []
+    text_parts: list[str] = []
+    sections: list[dict[str, Any]] = []
     metadata = {"source": "docx"}
 
-    for para in doc.paragraphs:
-        text = para.text.strip()
+    for item in _iter_docx_block_items(doc):
+        if isinstance(item, DocxTable):
+            rows = [[cell.text or "" for cell in row.cells] for row in item.rows]
+            markdown = _table_to_markdown(rows)
+            if markdown:
+                sections.append({"type": "paragraph", "kind": "table", "text": markdown})
+                text_parts.append(markdown)
+            continue
+        # 段落
+        text = item.text.strip()
         if not text:
             continue
 
         # 检测标题样式
-        style_name = para.style.name if para.style else ""
+        style_name = item.style.name if item.style else ""
         is_heading = style_name.startswith("Heading")
         level = 0
         if is_heading:
