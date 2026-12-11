@@ -2437,6 +2437,126 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // 安全交付与执行体检卡（2026-12-04）：在回答下方渲染确定性核查/自愈徽章，
     // 点击 [doc#p#c] 锚点直接在右侧阅读栏定位原文片段（AI-Native 可核验交互）。
+    function formatShortDocTitle(title, maxLen) {
+        var t = String(title || '').replace(/\.(pdf|docx?|xlsx?|csv|txt)$/i, '').trim();
+        if (!t) return '';
+        var limit = maxLen || 10;
+        return t.length > limit ? (t.slice(0, limit) + '…') : t;
+    }
+
+    function buildAnchorLabel(key, info, multiDoc) {
+        var pageText = info && info.page_num ? ('第' + info.page_num + '页') : '';
+        if (!pageText) {
+            var pm = String(key || '').match(/#p(\d+)/i);
+            if (pm) pageText = '第' + pm[1] + '页';
+        }
+        var chunkMatch = String(key || '').match(/#c(\d+)/i);
+        var fallback = pageText || (chunkMatch ? ('片段' + chunkMatch[1]) : '原文');
+        if (multiDoc && info && info.doc_title) {
+            var shortName = formatShortDocTitle(info.doc_title, 10);
+            return shortName ? (shortName + ' · ' + fallback) : fallback;
+        }
+        return fallback;
+    }
+
+    function openAnchorReading(key, info) {
+        var titleParts = [(info && info.doc_title) || key];
+        if (info && info.version) titleParts.push(info.version);
+        if (info && info.page_num) titleParts.push('第' + info.page_num + '页');
+        openReading({
+            title: titleParts.join(' · '),
+            text: (info && info.content) || '暂无片段正文',
+            document_id: (info && info.document_id) || undefined,
+        });
+    }
+
+    // 把正文里裸露的 [doc_id#p页#c块]（含反引号包裹的）美化成可点击小胶囊（2026-12-11）
+    function linkifyInlineAnchors(scopeEl, anchors) {
+        if (!scopeEl || !anchors || typeof anchors !== 'object') return;
+        var keys = Object.keys(anchors);
+        if (!keys.length) return;
+        var docSet = {};
+        keys.forEach(function (k) {
+            var d = (anchors[k] && (anchors[k].document_id || anchors[k].doc_title)) || k.split('#')[0];
+            docSet[d] = true;
+        });
+        var multiDoc = Object.keys(docSet).length > 1;
+        var anchorPattern = /\[([a-f0-9]{6,12}#(?:p\d+#)?c\d+)\]/gi;
+        var exactCodePattern = /^\[?([a-f0-9]{6,12}#(?:p\d+#)?c\d+)\]?$/i;
+
+        function makePill(rawKey) {
+            var key = String(rawKey || '');
+            var info = anchors[key] || anchors[key.toLowerCase()];
+            if (!info) return null;
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'inline-anchor-pill';
+            btn.textContent = buildAnchorLabel(key, info, multiDoc);
+            btn.title = (info.doc_title || '查看原文片段')
+                + (info.page_num ? (' · 第' + info.page_num + '页') : '')
+                + (info.version ? (' · ' + info.version) : '')
+                + '  [' + key + ']';
+            btn.addEventListener('click', function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                openAnchorReading(key, info);
+            });
+            return btn;
+        }
+
+        // 1) 先处理反引号包裹的 `[doc#p#c]`（marked 渲染为 <code>，跳过 <pre> 代码块）
+        var codes = Array.prototype.slice.call(scopeEl.querySelectorAll('code'));
+        codes.forEach(function (codeEl) {
+            if (codeEl.closest('pre, .delivery-audit-card')) return;
+            var txt = (codeEl.textContent || '').trim();
+            var m = txt.match(exactCodePattern);
+            if (!m) return;
+            var pill = makePill(m[1]);
+            if (pill && codeEl.parentNode) {
+                codeEl.parentNode.replaceChild(pill, codeEl);
+            }
+        });
+
+        // 2) 再处理普通文本节点里的 [doc#p#c]
+        var walker = document.createTreeWalker(scopeEl, NodeFilter.SHOW_TEXT, null);
+        var textNodes = [];
+        var node;
+        while ((node = walker.nextNode())) {
+            if (!node.nodeValue || node.nodeValue.indexOf('#') === -1) continue;
+            var parent = node.parentElement;
+            if (!parent || parent.closest('pre, code, button, .delivery-audit-card')) continue;
+            if (anchorPattern.test(node.nodeValue)) {
+                textNodes.push(node);
+            }
+            anchorPattern.lastIndex = 0;
+        }
+        textNodes.forEach(function (tn) {
+            var text = tn.nodeValue || '';
+            anchorPattern.lastIndex = 0;
+            var frag = document.createDocumentFragment();
+            var lastIdx = 0;
+            var matched = false;
+            var m;
+            while ((m = anchorPattern.exec(text)) !== null) {
+                var pill = makePill(m[1]);
+                if (!pill) continue;
+                matched = true;
+                if (m.index > lastIdx) {
+                    frag.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
+                }
+                frag.appendChild(pill);
+                lastIdx = m.index + m[0].length;
+            }
+            if (!matched) return;
+            if (lastIdx < text.length) {
+                frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+            }
+            if (tn.parentNode) {
+                tn.parentNode.replaceChild(frag, tn);
+            }
+        });
+    }
+
     function renderDeliveryAuditCard(card, hostEl) {
         if (!card || !hostEl) return;
         var hasCit = !!card.citation;
@@ -2445,8 +2565,20 @@ document.addEventListener('DOMContentLoaded', function () {
         var anchorKeys = Object.keys(anchors);
         if (!hasCit && !hasSb && !anchorKeys.length) return;
 
-        var box = document.createElement('div');
+        // 同步美化当前消息正文里的行内 [doc#p#c] 锚点为可点击胶囊
+        var msgScope = hostEl.closest('.chat-message, .message-content, .agent-timeline') || hostEl;
+        linkifyInlineAnchors(msgScope, anchors);
+
+        // 默认折叠（<details>），仅展示一行精简摘要，点击再展开徽章与溯源清单
+        var box = document.createElement('details');
         box.className = 'delivery-audit-card';
+
+        var summaryParts = [];
+        var summaryEl = document.createElement('summary');
+        summaryEl.className = 'delivery-audit-summary';
+
+        var bodyWrap = document.createElement('div');
+        bodyWrap.className = 'delivery-audit-body';
 
         var badgesRow = document.createElement('div');
         badgesRow.className = 'delivery-audit-badges';
@@ -2485,14 +2617,19 @@ document.addEventListener('DOMContentLoaded', function () {
             };
             if (cit.should_abstain) {
                 addChip('⛔ 触发无证据拒答保护', 'warn', openCitDetail, '点击查看核查详情');
+                summaryParts.push('⛔ 无证据拒答保护');
             } else if (cit.passed) {
                 var cnt = (cit.cited_anchors || []).length;
-                addChip(cnt > 0 ? ('✓ 引用核查通过（' + cnt + ' 处锚点）') : '✓ 引用核查通过', 'ok', openCitDetail, '点击查看核查详情');
+                var okLabel = cnt > 0 ? ('✓ 引用核查通过（' + cnt + ' 处）') : '✓ 引用核查通过';
+                addChip(okLabel, 'ok', openCitDetail, '点击查看核查详情');
+                summaryParts.push(okLabel);
             } else {
                 addChip('⚠ 引用核查告警', 'warn', openCitDetail, '点击查看核查告警详情');
+                summaryParts.push('⚠ 引用核查告警');
             }
             if (cit.version_conflicts && cit.version_conflicts.length) {
                 addChip('⚠ 检测到跨版本冲突（' + cit.version_conflicts.length + '）', 'danger', openCitDetail, '点击查看冲突版本');
+                summaryParts.push('⚠ 版本冲突(' + cit.version_conflicts.length + ')');
             }
         }
 
@@ -2524,50 +2661,66 @@ document.addEventListener('DOMContentLoaded', function () {
             };
             if (sb.circuit_broken) {
                 addChip('⛔ 沙箱触发硬熔断（' + (sb.breaker_reason || 'circuit_broken') + '）', 'danger', openSbDetail, '点击查看熔断与错因诊断');
+                summaryParts.push('⛔ 沙箱熔断');
             } else if (sb.recovered) {
                 addChip('⚡ 沙箱自愈通过（修复 ' + (sb.repair_steps || 1) + ' 次）', 'ok', openSbDetail, '点击查看逐轮报错与自愈过程');
+                summaryParts.push('⚡ 沙箱自愈通过');
             } else if (sb.passed) {
                 addChip('✓ 沙箱一次通过（Pass@1）', 'ok', openSbDetail, '点击查看沙箱执行详情');
+                summaryParts.push('✓ 沙箱通过');
             } else {
                 addChip('⚠ 沙箱执行未通过（尝试 ' + (sb.attempts || 1) + ' 次）', 'warn', openSbDetail, '点击查看沙箱报错详情');
+                summaryParts.push('⚠ 沙箱未通过');
             }
         }
 
         if (badgesRow.childNodes.length) {
-            box.appendChild(badgesRow);
+            bodyWrap.appendChild(badgesRow);
         }
 
-        if (anchorKeys.length) {
+        // 优先只展示正文实际引用到的锚点，并去掉 8 位哈希，改为「文档短名 · 第N页」
+        var citedList = (hasCit && Array.isArray(card.citation.cited_anchors))
+            ? card.citation.cited_anchors.map(function (k) {
+                return String(k || '').replace(/^\[|\]$/g, '');
+            }).filter(function (k) { return !!anchors[k]; })
+            : [];
+        var displayKeys = citedList.length ? citedList : anchorKeys;
+        if (displayKeys.length) {
             var anchorRow = document.createElement('div');
             anchorRow.className = 'delivery-audit-anchors';
             var label = document.createElement('span');
             label.className = 'audit-anchor-label';
-            label.textContent = '溯源锚点：';
+            label.textContent = '溯源原文：';
             anchorRow.appendChild(label);
-            anchorKeys.slice(0, 6).forEach(function (key) {
+            displayKeys.slice(0, 8).forEach(function (key) {
                 var info = anchors[key] || {};
                 var btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'audit-anchor-btn';
-                btn.textContent = '[' + key + ']';
+                btn.textContent = buildAnchorLabel(key, info, true);
                 btn.title = (info.doc_title || '查看原文片段')
                     + (info.page_num ? (' · 第' + info.page_num + '页') : '')
-                    + (info.version ? (' · ' + info.version) : '');
+                    + (info.version ? (' · ' + info.version) : '')
+                    + '  [' + key + ']';
                 btn.addEventListener('click', function () {
-                    var titleParts = [info.doc_title || key];
-                    if (info.version) titleParts.push(info.version);
-                    if (info.page_num) titleParts.push('第' + info.page_num + '页');
-                    openReading({
-                        title: titleParts.join(' · '),
-                        text: info.content || '暂无片段正文',
-                        document_id: info.document_id || undefined,
-                    });
+                    openAnchorReading(key, info);
                 });
                 anchorRow.appendChild(btn);
             });
-            box.appendChild(anchorRow);
+            bodyWrap.appendChild(anchorRow);
         }
 
+        var sumText = document.createElement('span');
+        sumText.className = 'delivery-audit-summary-text';
+        sumText.textContent = summaryParts.length ? summaryParts.join(' · ') : ('核查与溯源（' + displayKeys.length + ' 处）');
+        var sumHint = document.createElement('span');
+        sumHint.className = 'delivery-audit-summary-hint';
+        sumHint.textContent = '详情';
+        summaryEl.appendChild(sumText);
+        summaryEl.appendChild(sumHint);
+
+        box.appendChild(summaryEl);
+        box.appendChild(bodyWrap);
         hostEl.appendChild(box);
     }
 

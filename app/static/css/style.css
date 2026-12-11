@@ -1474,7 +1474,7 @@ button.chip { cursor: pointer; }
 
 .form-sheet .form-label { font-size: .8rem; color: #6f665f; margin-bottom: .35rem; font-weight: 600; }
 .form-sheet .form-text { color: #81776f; font-size: .78rem; }
-.form-sheet .form-control, .form-sheet .form-select { border-color: #dcd8d2; border-radius: .3rem; background: #fff; font-size: .9rem; max-width: 640px; }
+.form-sheet .form-control, .form-sheet .form-select { border-color: #dcd8d2; border-radius: .3rem; background-color: #fff; font-size: .9rem; max-width: 640px; }
 .form-sheet .form-control:focus, .form-sheet .form-select:focus { border-color: var(--primary-color); box-shadow: 0 0 0 .2rem rgba(111, 73, 54, .08); }
 .form-sheet .form-check-input:checked { background-color: var(--primary-color); border-color: var(--primary-color); }
 .drop-zone { border: 1.5px dashed #cfc8c0; border-radius: .45rem; background: #fbfaf8; padding: 2rem 1rem; text-align: center; color: #766d66; transition: border-color .15s ease, background .15s ease; max-width: 640px; }
@@ -2148,6 +2148,16 @@ html, body {
 .form-control:focus, .form-select:focus {
     border-color: #c65d2a;
     box-shadow: 0 0 0 3px rgba(198, 93, 42, 0.14);
+}
+
+/* 新版 Chrome/Edge 隐藏原生 ::picker-icon，避免与 Bootstrap .form-select 自定义箭头重叠成双箭头 */
+select.form-select {
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+select.form-select::picker-icon {
+    display: none;
 }
 
 /* 侧边栏折叠次级区（更多功能） */

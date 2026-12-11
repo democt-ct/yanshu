@@ -1340,17 +1340,73 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
     gap: 0.45rem;
 }
 
-/* ── AI-Native 安全交付与执行体检卡（2026-12-04）── */
+/* ── AI-Native 安全交付与执行体检卡（默认折叠 + 行内锚点胶囊，2026-12-11）── */
 .chat-theme .delivery-audit-card {
-    margin-top: 0.65rem;
-    padding: 0.55rem 0.75rem;
+    margin-top: 0.55rem;
     border: 1px solid var(--chat-border, #e5e7eb);
     border-radius: 10px;
-    background: rgba(249, 250, 251, 0.85);
+    background: rgba(249, 250, 251, 0.78);
+    font-size: 0.75rem;
+    overflow: hidden;
+}
+.chat-theme .delivery-audit-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.42rem 0.7rem;
+    cursor: pointer;
+    user-select: none;
+    color: var(--chat-text-secondary, #57534e);
+}
+.chat-theme .delivery-audit-summary::-webkit-details-marker {
+    display: none;
+}
+.chat-theme .delivery-audit-summary:hover {
+    background: rgba(243, 244, 246, 0.9);
+}
+.chat-theme .delivery-audit-summary-text {
+    font-weight: 500;
+    color: #374151;
+}
+.chat-theme .delivery-audit-summary-hint {
+    font-size: 0.7rem;
+    color: #78716c;
+    flex-shrink: 0;
+}
+.chat-theme .delivery-audit-summary-hint::after {
+    content: ' ▾';
+}
+.chat-theme .delivery-audit-card[open] .delivery-audit-summary-hint::after {
+    content: ' ▴';
+}
+.chat-theme .delivery-audit-body {
+    padding: 0.45rem 0.7rem 0.6rem;
+    border-top: 1px solid var(--chat-border, #e5e7eb);
     display: flex;
     flex-direction: column;
     gap: 0.4rem;
-    font-size: 0.75rem;
+}
+.chat-theme .inline-anchor-pill {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: baseline;
+    margin: 0 0.16rem;
+    padding: 0.04rem 0.42rem;
+    border: 1px solid #dbeafe;
+    border-radius: 999px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1.45;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.chat-theme .inline-anchor-pill:hover {
+    background: #dbeafe;
+    border-color: #93c5fd;
 }
 .chat-theme .delivery-audit-badges,
 .chat-theme .delivery-audit-anchors {
@@ -1397,10 +1453,9 @@ body.rightbar-resizing .chat-rightbar { transition: none; }
     border: 1px solid #dbeafe;
     background: #eff6ff;
     color: #1d4ed8;
-    border-radius: 6px;
-    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    padding: 0.12rem 0.5rem;
     font-size: 0.72rem;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     cursor: pointer;
     transition: all 0.12s ease;
 }

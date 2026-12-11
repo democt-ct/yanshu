@@ -1386,6 +1386,7 @@ async def _agent_event_stream(
             "citation_guard" in mode_preset.post_guards
             and not client_gone
             and not stopped
+            and not run_info.get("error_stage")
             and final_text.strip()
         ):
             from app.services.citation_guard_service import verify_answer_citations
@@ -1624,6 +1625,14 @@ async def _agent_event_stream(
                 tail = final_text[len(streamed_text):]
                 if tail:
                     yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
+            else:
+                # 撞轮数上限等场景（2026-12-11 修复）：强制总结轮走非流式生成，
+                # 产出与已流式正文不连续的全新 final_text——此前两个分支都不覆盖，
+                # 最终结论被静默吞掉（已落库但 SSE 不下发，前端表现为"卡住没结论"）。
+                # 这里整段补发；前面已有流式正文时前置换行分隔。
+                payload = f"\n\n{final_text}" if streamed_text else final_text
+                for i in range(0, len(payload), 24):
+                    yield f"data: {json.dumps(payload[i:i + 24], ensure_ascii=False)}\n\n"
         else:
             for i in range(0, len(final_text), 24):
                 yield f"data: {json.dumps(final_text[i:i + 24], ensure_ascii=False)}\n\n"
