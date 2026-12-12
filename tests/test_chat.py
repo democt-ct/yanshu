@@ -2727,3 +2727,47 @@ def test_agent_stream_all_permissions_disables_confirm(monkeypatch):
     _agent_test_env(monkeypatch, run_impl=run_capture)
     _collect_agent_stream(confirm_gate=False)
     assert captured["confirm_tools"] is None
+
+
+def test_agent_stream_forced_summary_not_swallowed(monkeypatch):
+    """撞轮数上限后的强制总结轮走非流式生成：全新 final_text 必须整段补发（2026-12-11）。
+
+    回归背景：收尾分支只处理「final_text 以 streamed_text 开头（补尾部）」与
+    「完全没有流式正文（全量分片）」两种情况；撞上限时总结轮非流式产出与已流式
+    正文不连续的全新 final_text，两个分支都不覆盖——结论已落库却不下发，
+    前端表现为「跑满轮数后卡住没结论」。
+    """
+    from app.services.agent_loop import AgentLoopResult
+
+    streamed = "已流式下发的过程正文：正在逐项验算报价……"
+    summary = "## 结论\n报价表第 5 行合价少计 4,000 元，总价未超最高限价。"
+
+    async def run_with_forced_summary(ctx, **kwargs):
+        # 过程轮 token 已流式下发；撞上限后的总结轮非流式产出全新 final_text
+        if kwargs.get("on_token"):
+            await kwargs["on_token"](streamed)
+        steps = [{"idx": 1, "round": 1, "tool": "run_code", "status": "ok"}]
+        if kwargs.get("on_step"):
+            await kwargs["on_step"](steps)
+        return AgentLoopResult(
+            final_text=summary,
+            steps=steps,
+            rounds_used=10,
+            stopped_reason="rounds_exhausted",
+            tool_results=[],
+        )
+
+    _agent_test_env(monkeypatch, run_impl=run_with_forced_summary)
+    chunks = _collect_agent_stream()
+
+    tokens = [
+        json.loads(line[len("data: "):])
+        for chunk in chunks
+        for line in chunk.splitlines()
+        if line.startswith("data: ") and not line.startswith("data: [")
+    ]
+    body = "".join(tokens)
+
+    assert streamed in body, "已流式正文应保留"
+    assert summary in body, "非流式总结必须补发，不能被 SSE 静默吞掉"
+    assert body.index(streamed) < body.index(summary), "总结应接在流式正文之后"
