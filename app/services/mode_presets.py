@@ -74,12 +74,12 @@ MODE_PRESETS: dict[str, ModePreset] = {
     ),
     "agent": ModePreset(
         key="agent",
-        label="工作模式",
-        menu_desc="自主检索、精读、生成文件，多轮完成任务",
+        label="科研工作模式",
+        menu_desc="论文检索、文献精读、科研绘图与产物生成",
         icon="bi-robot",
-        status="当前模式：工作模式（自主调用工具，逐步完成任务）",
+        status="当前模式：科研工作模式（自主调用科研工具与技能，多轮完成任务）",
         kind=KIND_AGENT,
-        placeholder="输入复杂任务：多步检索、文档精读、数据分析或生成文件...",
+        placeholder="输入科研任务：文献调研、精读对比、数据绘图或生成报告...",
         system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
         tools=tuple(CHAT_AGENT_TOOLS),
         # 工作模式维持全局档位（默认 medium）；agent 的模型调用不走
@@ -88,9 +88,9 @@ MODE_PRESETS: dict[str, ModePreset] = {
     "enterprise": ModePreset(
         key="enterprise",
         label="企业核查与分析",
-        menu_desc="规范强引用核查、低分拒答与沙箱精准计算",
+        menu_desc="招投标/合同合规核查、原表沙箱验算与高危审批",
         icon="bi-shield-check",
-        status="当前模式：企业核查与分析（强引用溯源 + 沙箱计算自愈）",
+        status="当前模式：企业核查与分析（强引用溯源 + 原表沙箱验算 + 高危挂起审批）",
         kind=KIND_AGENT,
         legacy_aliases=("audit", "enterprise_audit", "analysis"),
         placeholder="输入规范条款核查、跨版本比对或表格沙箱计算任务...",
