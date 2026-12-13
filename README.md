@@ -1,4 +1,4 @@
-# 研枢（Yanshu）· 自研 Agent 运行时的科研问答系统
+# 研枢（Yanshu）· 自研可控 Agent 基座（招投标/合同合规核查 + 科研问答双域隔离）
 
 > 不依赖重型 Agent 框架：从零实现可控工具调用循环（`TurnState` 防失控治理）、Hybrid RAG 检索评测闭环、物理断网 Docker 代码沙箱与全链路可观测，支持在线体验与一键 Docker Compose 部署。
 
@@ -6,16 +6,17 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169e1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker%20Compose-full%20stack-2496ed?logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-1360%20cases-3fa34d)
+![Tests](https://img.shields.io/badge/tests-1458%20cases-3fa34d)
 
 ## 30 秒看懂核心工程亮点
 
 | 维度 | 痛点与设计 | 量化结果 |
 | :--- | :--- | :--- |
-| **Agent 防失控运行时** | 解决同一主题反复换词检索失控（实测峰值 29 次），将分散计数器收口为统一回合状态 `TurnState`（检索池上限 6 + 同词去重拦截 + 连续无进展熔断） | 支持 `eval_governance_ab.py` 一键复现 A/B 对比；24 条黄金任务零成本回归门禁 |
-| **Hybrid RAG 检索闭环** | 多模态异步解析（标题硬边界 + 表格/图解/公式原子块）+ 精简前缀向量化（Contextual Embedding）+ BGE-Reranker 精排 | 12 篇同领域分层集 5 路消融：**文献命中 90.9%→100% · Recall 0.606→0.682 · MRR 0.500→0.818 · NDCG 0.476→0.640（图解召回 100%）** |
-| **产物生成与沙箱隔离** | 文献转 PPT 全链路重构 + 物理断网 Docker 代码沙箱（只读文件系统 / 非 root / 1GB 限额 / 高危人工审批） | 文献转 PPT **302s → 16s** |
-| **上下文与流式可靠性** | 工具/技能按需加载、记忆卡增量压缩（每轮省 1 次模型调用）、工具结果保头保尾裁剪、SSE 中断/停止后可靠落库 | 1360 条 pytest 用例 + 8 场景 Playwright 浏览器冒烟 |
+| **一基座多域隔离与防失控运行时** | `ModePreset` 声明式场景配置 + `domain` 隔离 Skill 注册表（科研 / 企业核查互不串味，守护测试锁死零串味）；`TurnState` 预算封顶（企业核查 10 轮 / 300s / 30 万 Token）+ 6 字段通用记忆卡（约束与已否决方案防遗忘）+ `search_conversation_history` 按需回查早期原话 | 企业核查模式真机验证：撞限额如实报"未查到"不再空转；同类任务从 35 分钟失控降至 1–2 分钟内出结论 |
+| **脏业务文档无损解析与按页带锚点精读** | 针对真实政府采购标书根治解析硬伤：Word 表格按原顺序读全（16 处 ★ 全保留，旧版仅 6 处）、PDF 表格框外数量列贴边认领找回（9/20/15 台）、单元格换行拼接（金额不再拆半）、部首怪字归一（搜"采购人"能命中）、假 `.pdf`（实为 Word）按内容重判；`read_document` 按页输出 `[doc#p页#c块]` 锚点并汇入证据池 | 真实标书 ★ 条款零丢失；金额检索不再因"700,000. 00"拆分漏召回 |
+| **确定性兜底与人机协同（招投标/合同 4 Skill）** | 落地 `bid-disqualify-check` / `bid-param-diff` / `bid-quote-verify` / `contract-redline-audit` 四个企业核查 Skill（聚焦与收手纪律：只查点名文件、算完即收手）；报价算术强制进断网只读 Docker Python 沙箱；超红线条款触发 `ask_user` 异步挂起等待人工选「标红阻断 / 带条件放行」 | 真机实测：报价表揪出 436,000 应为 440,000（差 4,000 元）并核对限价余量；合同四要素核查触发挂起；未约定条款带页码明确拒答 |
+| **高并发工程与可观测评测闭环** | Redis 分布式锁 + ZSET 多租户并发信号量 + 本地零费用压测脚本（`scripts/load_test_local.py`，20 并发接口 / 6 并发沙箱与分布式锁）；无缝接入 AgentLens，60 题真实标书/合同五桶评测集（★ 废标 / 报价沙箱 / 合同红线 / 未约定拒答 / 科研回归） | 压测实测：20 并发接口成功率 100%（P95 563ms）、6 并发沙箱 100%（P50 59ms）、结束后 Redis 锁键归零无死锁；pytest 1458 条全绿 |
+| **科研问答零退化回归** | Hybrid RAG 检索闭环（多模态解析 + Contextual Embedding + BGE-Reranker 精排）与科研回归桶随招投标评测同批验证 | 12 篇同领域分层集 5 路消融：文献命中 90.9%→100% · MRR 0.500→0.818 · NDCG 0.476→0.640 |
 
 ## Agent 运行时与系统架构
 
@@ -112,7 +113,7 @@ flowchart LR
 - **个人知识库隔离**：统一用户角色 + 隐藏管理员；会话、文献、知识卡片按 `user_id` 隔离；
   聊天指定文献、Wiki 检索、知识卡片编辑都会校验归属，不跨用户读取；
 - 观测：每次任务的状态、各阶段耗时、检索命中、错误环节均可追溯；
-- 评测三层：**1360 个自动化测试**（pytest）；**24 条 Agent 黄金任务** mock 门禁（断言该调/禁调工具、
+- 评测三层：**1458 个自动化测试**（pytest）；**24 条 Agent 黄金任务** mock 门禁（断言该调/禁调工具、
   步数上限，零成本回归）；**浏览器冒烟 8 场景一条命令**（真实点击验证真流式、轨迹、
   侧栏、命令菜单与外部源可用性）；
 - 意图分流与检索黄金集，qa_runs 指标（好评率 / 出错环节分布）。
@@ -183,8 +184,10 @@ docker compose exec app alembic upgrade head
 - 账号：`test@313070.xyz`
 - 密码：`yanshu-test`
 
-测试号里预置了 9 篇目标检测（PCB/工业缺陷检测）领域文献，可直接体验 RAG 问答与
-Agent 工作模式。这些文献由作者账号**按篇共享**（只读、可随时撤销）：作者新增文献后，
+测试号里预置了 9 篇目标检测（PCB/工业缺陷检测）领域文献与 8 份真实政府采购标书/
+合同样本（四川政府采购网公开文件），企业核查与分析模式顶部有 4 张快捷卡片
+（报价表沙箱算术验算 / ★ 废标条款提取 / 合同红线风控 / 未约定条款合规拒答），
+点卡片直接发起对应核查。这些文献由作者账号**按篇共享**（只读、可随时撤销）：作者新增文献后，
 在「文献列表 → 共享我的文献」里勾选共享，测试号才会看到；这样不同领域的文献不会
 混进对方的检索结果。测试号受每用户每日 200 次问答额度（`USER_DAILY_CHAT_LIMIT`）约束。
 
@@ -196,7 +199,7 @@ make test ARGS="-q tests/test_documents.py"                 # 只跑指定测试
 docker compose exec -T app python /app/gui-test/smoke.py    # 浏览器冒烟（8 场景 / 约 30s）
 ```
 
-当前基线：1360 passed / 1 skipped（约 70 秒）。提交前钩子用 `make hooks` 安装（只跑 ruff，几秒完成）。
+当前基线：1458 passed / 1 skipped（约 70 秒）。提交前钩子用 `make hooks` 安装（只跑 ruff，几秒完成）。
 
 ## 运维
 
