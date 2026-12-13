@@ -2,7 +2,8 @@
 
 全部采用确定性规则实现，零额外 LLM 成本：
 - 锚点格式：`[doc_id#p页码#c分块]` 或 `[doc_id#c分块]`；
-- 低分拒答：检索无命中或最高相似度低于阈值时建议拒答；
+- 低分拒答：零命中或最高相似度 < 0.20 时强制拒答；[0.20, 0.35) 低相关带
+  保留正文仅加低置信告警与顶部温和提示，交人工复核；
 - 跨版本冲突：同一标题/规范编号存在多个不同 `version` 时标出冲突；
 - 后置核查：校验回答里的引用锚点是否全部真实存在于检索证据池中。
 """
@@ -14,6 +15,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 DEFAULT_MIN_EVIDENCE_SCORE = 0.35
+# 强制拒答的硬下限（2026-12-13 分级改造）：零命中或最高分低于该值才覆盖为拒答；
+# [0.20, min_score) 的低相关带改为「保留正文 + 低置信告警 + 顶部温和提示」，
+# 交人工复核——原「一低于 0.35 就销毁好回答」的口径误杀率过高。
+FORCED_ABSTAIN_SCORE = 0.20
 
 # 支持 [abc12345#p3#c2]、[doc-01#c0] 等锚点格式
 ANCHOR_RE = re.compile(r"\[([A-Za-z0-9_-]{2,64}(?:#p\d+)?#c\d+)\]")
@@ -207,6 +212,8 @@ def verify_answer_citations(
     strict: bool = False,
     min_score: float = DEFAULT_MIN_EVIDENCE_SCORE,
     has_code_computation: bool = False,
+    has_non_retrieval_evidence: bool = False,
+    skip_forced_abstain: bool = False,
 ) -> CitationVerificationResult:
     """对最终回答执行确定性后置引用与合规核查。
 
@@ -216,6 +223,11 @@ def verify_answer_citations(
         strict: 企业核查模式下为 True，启用未拒答拦截与强引用告警。
         min_score: 检索最低相关性阈值。
         has_code_computation: 本轮是否通过沙箱代码完成了独立计算（纯数据表计算不强制要求文档检索命中）。
+        has_non_retrieval_evidence: 本轮是否有非文本检索的合法事实/上下文来源
+            （`list_documents` / `analyze_image` / `search_conversation_history` 成功调用），
+            视为有据，不再触发「无证据拒答」误杀。
+        skip_forced_abstain: 跳过强制拒答覆盖（纯寒暄/系统能力询问轮）；
+            锚点真伪、编号引用等其余核查照常执行。
     """
     assessment = assess_retrieval_evidence(matches, min_score=min_score)
     abstained = is_abstention_answer(answer)
@@ -233,10 +245,19 @@ def verify_answer_citations(
     warnings: list[str] = []
     final_answer = answer or ""
 
+    # 两档分级：零命中或 top < FORCED_ABSTAIN_SCORE 才强制拒答；
+    # 有命中且 [FORCED_ABSTAIN_SCORE, min_score) 属低相关带——保留正文只告警。
+    hard_insufficient = assessment.match_count == 0 or (
+        assessment.top_score is not None
+        and assessment.top_score < FORCED_ABSTAIN_SCORE
+    )
+    soft_low_relevance = (not assessment.sufficient) and not hard_insufficient
     should_abstain = (
         strict
+        and not skip_forced_abstain
         and not has_code_computation
-        and not assessment.sufficient
+        and not has_non_retrieval_evidence
+        and hard_insufficient
     )
 
     if should_abstain and not abstained:
@@ -257,6 +278,24 @@ def verify_answer_citations(
             warnings=warnings,
             final_answer=final_answer,
         )
+
+    # 低相关带：只在「原本会被销毁」的场景下加温和提示；模型自己已拒答、
+    # 或有代码计算/非检索证据兜底时保持原样，不叠加新告警。
+    low_confidence_notice = (
+        strict
+        and not abstained
+        and soft_low_relevance
+        and not skip_forced_abstain
+        and not has_code_computation
+        and not has_non_retrieval_evidence
+    )
+    if low_confidence_notice:
+        hint = (
+            f"检索最高相关度 {assessment.top_score:.3f} 低于置信阈值 {min_score:.2f}，"
+            "以下回答与知识库证据相关性较弱，请人工复核后再采用。"
+        )
+        warnings.append(hint)
+        final_answer = f"> ⚠️ **低相关度核查提示**：{hint}\n\n{final_answer}"
 
     if ungrounded:
         warnings.append(
@@ -295,6 +334,9 @@ def verify_answer_citations(
         final_answer = f"{final_answer.rstrip()}\n\n---\n**合规核查提示**：\n{notice}"
 
     passed = (not ungrounded) and (not numeric_citations) and (not missing_citation)
+    if low_confidence_notice:
+        # 低相关带不算通过：保留正文供人工复核，但不放行为「已核实」结论。
+        passed = False
     return CitationVerificationResult(
         passed=passed,
         cited_anchors=cited,

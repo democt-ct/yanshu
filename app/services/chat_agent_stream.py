@@ -60,6 +60,7 @@ from app.services.conversation_service import (
     get_messages,
     set_conversation_mode,
 )
+from app.services.intent_service import _NON_KNOWLEDGE_REGEX, is_capability_request
 from app.services.kg_service import profile_prompt
 from app.services.mode_presets import ModePreset, get_mode_preset
 from app.services.pipeline_observability import PipelineRecorder
@@ -430,6 +431,40 @@ async def _flow_bridge_stream(
     }
     async for chunk in _finish_and_stream(final_text, qa_status, meta):
         yield chunk
+
+
+# 引用护栏的合法非检索证据来源（2026-12-13）：查文档目录、看图、回查对话历史
+# 属于事实/上下文来源，本轮成功调用即视为有据，不再触发「无证据拒答」误杀。
+_NON_RETRIEVAL_EVIDENCE_TOOLS = frozenset(
+    {"list_documents", "analyze_image", "search_conversation_history"}
+)
+# 业务检索工具：只要命中其一，即便问题形似寒暄也按业务轮走严格拒答核查，
+# 绝不因「像闲聊」放水（业务/条款提问 0 工具调用仍走严格核查）。
+_CITATION_GUARD_RETRIEVAL_TOOLS = frozenset(
+    {
+        "search_knowledge",
+        "read_document",
+        "search_web",
+        "search_web_papers",
+        "fetch_web_page",
+        "spawn_subagent",
+    }
+)
+
+
+def _is_casual_no_retrieval_turn(query: str, executed_tools: Any) -> bool:
+    """纯寒暄/系统能力询问且本轮未调任何业务检索工具 → 跳过强制拒答覆盖。
+
+    判定复用意图层的高精度规则（寒暄黑名单 + 能力询问匹配），只放行
+    「明确」的闲聊/用法询问；空输入与业务检索工具命中一律按业务轮处理。
+    """
+    tools = {name for name in (executed_tools or []) if name}
+    if tools & _CITATION_GUARD_RETRIEVAL_TOOLS:
+        return False
+    text = (query or "").strip()
+    if not text:
+        return False
+    return bool(is_capability_request(text) or _NON_KNOWLEDGE_REGEX.search(text))
 
 
 async def _agent_event_stream(
@@ -1278,6 +1313,7 @@ async def _agent_event_stream(
         sandbox_error_cats: list[str] = []
         sandbox_history: list[dict[str, Any]] = []
         has_code_comp = False
+        has_non_retrieval_evidence = False
         sandbox_passed = False
         sandbox_seen_jobs: set[str] = set()
 
@@ -1380,6 +1416,9 @@ async def _agent_event_stream(
                 if res_obj.get("stdout"):
                     step_entry["stdout_preview"] = str(res_obj["stdout"])[:200]
                 sandbox_history.append(step_entry)
+            elif tname in _NON_RETRIEVAL_EVIDENCE_TOOLS and tr.get("ok", True) is not False:
+                # 查文档目录/看图/回查历史成功：合法事实/上下文来源，计为有据
+                has_non_retrieval_evidence = True
 
         delivery_card: dict[str, Any] = {}
         if (
@@ -1396,6 +1435,11 @@ async def _agent_event_stream(
                 kb_matches,
                 strict=True,
                 has_code_computation=has_code_comp,
+                has_non_retrieval_evidence=has_non_retrieval_evidence,
+                skip_forced_abstain=_is_casual_no_retrieval_turn(
+                    query,
+                    [tr.get("tool") for tr in (result.tool_results if result else [])],
+                ),
             )
             final_text = guard.final_answer
             delivery_card["citation"] = guard.to_dict()

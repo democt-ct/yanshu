@@ -150,6 +150,88 @@ def test_pure_code_computation_can_answer_without_document_citation():
     assert verdict.missing_citation is False
 
 
+def test_zero_hits_still_forces_abstention_without_any_evidence():
+    """业务提问 + 0 工具调用/0 命中：强制拒答不放水。"""
+    verdict = verify_answer_citations(
+        "该型号安全阀的整定压力为 1.25 MPa。",
+        [],
+        strict=True,
+    )
+
+    assert verdict.passed is False
+    assert verdict.should_abstain is True
+    assert verdict.abstained is True
+    assert "当前文档未覆盖该依据" in verdict.final_answer
+
+
+def test_non_retrieval_evidence_prevents_forced_abstention():
+    """list_documents / analyze_image / search_conversation_history 属合法
+    事实/上下文来源：查目录、看图、回查历史不被误杀成「无证据拒答」。"""
+    answer = "当前文档库共收录 12 份规范，其中 3 份涉及安全阀校验。"
+    verdict = verify_answer_citations(
+        answer,
+        [],
+        strict=True,
+        has_non_retrieval_evidence=True,
+    )
+
+    assert verdict.passed is True
+    assert verdict.should_abstain is False
+    assert verdict.final_answer == answer  # 正文未被改写
+
+
+def test_soft_low_score_keeps_answer_with_low_relevance_notice():
+    """有命中且 0.20 <= top_score < 0.35：保留正文，只加低置信告警。"""
+    soft_matches = [
+        {
+            "type": "chunk",
+            "doc_title": "设备维护规范",
+            "citation_anchor": "[doc9#p1#c0]",
+            "score": 0.27,
+            "version": "v1.0",
+        }
+    ]
+    answer = "该规范建议的校验周期约为 12 个月。"
+    verdict = verify_answer_citations(answer, soft_matches, strict=True)
+
+    assert verdict.passed is False
+    assert verdict.should_abstain is False
+    assert answer in verdict.final_answer  # 原回答未被销毁
+    assert "低相关度核查提示" in verdict.final_answer  # 顶部温和提示
+    assert any("低于置信阈值" in w for w in verdict.warnings)
+
+
+def test_score_at_forced_floor_boundary_enters_soft_zone():
+    """top_score == 0.20 属低相关带（>= 0.20），不再强制拒答。"""
+    boundary_matches = [
+        {
+            "type": "chunk",
+            "doc_title": "设备维护规范",
+            "citation_anchor": "[doc9#p2#c1]",
+            "score": 0.20,
+            "version": "v1.0",
+        }
+    ]
+    verdict = verify_answer_citations("周期约为 12 个月。", boundary_matches, strict=True)
+
+    assert verdict.should_abstain is False
+    assert "低相关度核查提示" in verdict.final_answer
+
+
+def test_skip_forced_abstain_still_intercepts_fabricated_anchors():
+    """寒暄轮跳过强制拒答，但伪造锚点无论何种情况照常拦截告警。"""
+    verdict = verify_answer_citations(
+        "你好！依据 [fake99#p9#c9] 一切正常。",
+        [],
+        strict=True,
+        skip_forced_abstain=True,
+    )
+
+    assert verdict.should_abstain is False  # 不强制拒答
+    assert verdict.ungrounded_anchors == ["fake99#p9#c9"]  # 伪造锚点照常拦
+    assert verdict.passed is False
+
+
 def test_code_computation_does_not_erase_retrieval_citation_requirement():
     verdict = verify_answer_citations(
         "代码计算结果为 660V，规范允许该数值。",

@@ -270,3 +270,29 @@ def test_record_merges_subagent_ledger():
     assert state.searched["uavdetection"] == "subagent"
     # 子循环的检索不计入父级检索池
     assert state.searches_used == 0
+
+
+# ---------------------------------------------------------------------------
+# 工具上限提示领域中性化（2026-12-13）：search_knowledge 超限不再引导
+# 去调企业核查模式下不存在的 search_web_papers
+# ---------------------------------------------------------------------------
+
+
+def test_search_knowledge_limit_hint_is_domain_neutral():
+    from app.services.agent_turn_state import _TOOL_LIMIT_HINTS
+
+    hint = _TOOL_LIMIT_HINTS["search_knowledge"]
+    assert "search_web_papers" not in hint
+    assert "read_document" in hint
+
+    # 行为面：单工具超限的拒绝理由带新文案，不再漏出科研专有工具名
+    state = _state(per_tool_limits={"search_knowledge": 1})
+    first = state.admit("search_knowledge", {"query": "规范 A"})
+    assert first.allow
+    state.record(
+        "search_knowledge", {"query": "规范 A"}, ok=True, payload={}, result_count=1
+    )
+    denied = state.admit("search_knowledge", {"query": "规范 B"})
+    assert not denied.allow
+    assert "read_document" in denied.reason
+    assert "search_web_papers" not in denied.reason

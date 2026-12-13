@@ -2771,3 +2771,54 @@ def test_agent_stream_forced_summary_not_swallowed(monkeypatch):
     assert streamed in body, "已流式正文应保留"
     assert summary in body, "非流式总结必须补发，不能被 SSE 静默吞掉"
     assert body.index(streamed) < body.index(summary), "总结应接在流式正文之后"
+
+
+# ---------------------------------------------------------------------------
+# 引用护栏：纯寒暄/能力询问轮跳过强制拒答（2026-12-13 治本修复）
+# ---------------------------------------------------------------------------
+
+
+def test_citation_guard_casual_turn_classification():
+    """纯寒暄/能力询问放行；业务提问与命中业务检索工具的轮次绝不放水。"""
+    from app.services.chat_agent_stream import _is_casual_no_retrieval_turn
+
+    # 明确的纯寒暄/能力询问且 0 业务检索工具 → 跳过强制拒答
+    assert _is_casual_no_retrieval_turn("你好", []) is True
+    assert _is_casual_no_retrieval_turn("hi", []) is True
+    assert _is_casual_no_retrieval_turn("在吗", []) is True
+    assert _is_casual_no_retrieval_turn("谢谢", []) is True
+    assert _is_casual_no_retrieval_turn("你能做什么", []) is True
+    assert _is_casual_no_retrieval_turn("这个系统怎么使用", []) is True
+
+    # 业务/事实/条款提问：即使 0 工具调用依然走严格核查
+    assert (
+        _is_casual_no_retrieval_turn("ISO 9001 中安全阀整定压力的要求是什么", [])
+        is False
+    )
+    assert _is_casual_no_retrieval_turn("", []) is False
+
+    # 寒暄但本轮调了业务检索工具 → 按业务轮处理，不放水
+    assert _is_casual_no_retrieval_turn("你好", ["search_knowledge"]) is False
+    assert _is_casual_no_retrieval_turn("你好", ["read_document"]) is False
+
+    # 合法非检索来源（查目录/看图/回查历史）不改变寒暄判定
+    assert _is_casual_no_retrieval_turn("你好", ["list_documents"]) is True
+    assert _is_casual_no_retrieval_turn("在吗", ["analyze_image"]) is True
+    assert (
+        _is_casual_no_retrieval_turn("hi", ["search_conversation_history"]) is True
+    )
+
+
+def test_non_retrieval_evidence_tools_set_membership():
+    """三个合法证据来源工具确在护栏白名单内，业务检索工具不在。"""
+    from app.services.chat_agent_stream import (
+        _CITATION_GUARD_RETRIEVAL_TOOLS,
+        _NON_RETRIEVAL_EVIDENCE_TOOLS,
+    )
+
+    assert {
+        "list_documents",
+        "analyze_image",
+        "search_conversation_history",
+    } == _NON_RETRIEVAL_EVIDENCE_TOOLS
+    assert _NON_RETRIEVAL_EVIDENCE_TOOLS.isdisjoint(_CITATION_GUARD_RETRIEVAL_TOOLS)

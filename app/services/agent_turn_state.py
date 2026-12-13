@@ -35,7 +35,11 @@ DEFAULT_POOL_TOOLS = DEFAULT_RETRIEVAL_TOOLS | {"search_web"}
 # 单工具总量超限时的"下一步该干什么"提示：只写替代动作，不写次数规则
 # （次数已经在拒绝原因里，重复表述会让模型把两句话当成两个约束）。
 _TOOL_LIMIT_HINTS: dict[str, str] = {
-    "search_knowledge": "请改用 search_web_papers 检索外部文献，或直接基于已有资料作答。",
+    # 领域中性（2026-12-13）：不再硬引导去调外部文献工具（企业核查模式没有它）
+    "search_knowledge": (
+        "本地知识库检索已达本轮上限，请改用 read_document 按页精读已定位文档，"
+        "或基于已有资料直接作答。"
+    ),
     "fetch_web_page": "请停止继续抓取网页，基于已获得的信息直接作答或生成文件。",
 }
 
