@@ -82,7 +82,13 @@ services:
         condition: service_started
     networks:
       - lab-network
-    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    # 2026-12-14 事故：2 核 2G 小机上 --concurrency=2 两篇大 PDF 多模态解析并行
+    # （11 篇重投同队列），内存被榨干整机卡死数小时（SSH/HTTP 全无应答仅 ping 通）。
+    # 治理：并发降为 1 串行化重任务；容器内存硬顶 1G，即便单篇超限也只 OOM 杀
+    # 解析容器（文档记 failed 可重试），app / 数据库 / 主机不再受连累。
+    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--concurrency=1"]
+    mem_limit: 1g
+    memswap_limit: 1g
     healthcheck:
       disable: true
     restart: unless-stopped
