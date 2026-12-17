@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   ConversationItem,
   DocumentExcerptResponse,
+  ScenarioInfo,
   WorkspaceFileItem,
 } from './types'
 
@@ -45,6 +46,12 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T
 }
 
+export async function listScenarios(): Promise<{
+  scenarios: ScenarioInfo[]
+}> {
+  return apiFetch('/api/v2/scenarios')
+}
+
 export async function listConversations(q?: string): Promise<{
   conversations: ConversationItem[]
   active_runs: ActiveRunInfo[]
@@ -62,7 +69,7 @@ export async function createConversation(payload?: {
 }): Promise<ConversationItem> {
   return apiFetch('/api/v2/conversations', {
     method: 'POST',
-    body: JSON.stringify(payload || { mode: 'agent' }),
+    body: JSON.stringify(payload || { mode: 'general_agent' }),
   })
 }
 

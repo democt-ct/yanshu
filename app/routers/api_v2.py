@@ -25,6 +25,8 @@ from app.services.conversation_service import (
     list_conversations,
     set_conversation_mode,
 )
+from app.services.runtime.scenario import list_scenario_packs
+from app.services.runtime.scenario_loader import get_scenario_registry
 
 router = APIRouter(prefix="/api/v2", tags=["api-v2"])
 
@@ -32,15 +34,24 @@ _VALID_MODES = {"chat", "agent", "enterprise", "deep", "deep_research"}
 _SHORT_HEX_RE = re.compile(r"^[0-9a-fA-F]{6,12}$")
 
 
+def _is_valid_mode(mode: str | None) -> bool:
+    if not mode:
+        return False
+    cleaned = mode.strip().lower()
+    if cleaned in _VALID_MODES:
+        return True
+    return get_scenario_registry().get(cleaned) is not None
+
+
 class CreateConversationRequest(BaseModel):
     title: str | None = Field(default=None, max_length=500)
-    mode: str = Field(default="agent", max_length=32)
+    mode: str = Field(default="general_agent", max_length=64)
     document_ids: list[UUID] | None = None
 
 
 class UpdateConversationRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=500)
-    mode: str | None = Field(default=None, max_length=32)
+    mode: str | None = Field(default=None, max_length=64)
     document_ids: list[UUID] | None = None
 
 
@@ -138,6 +149,27 @@ async def _validate_user_doc_ids(
     return [d for d in doc_ids if d in owned]
 
 
+@router.get("/scenarios")
+async def api_list_scenarios(
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """返回所有可见的声明式场景包列表，供工作台顶栏动态切换。"""
+    _ = current_user
+    packs = list_scenario_packs(visible_only=True)
+    return {
+        "scenarios": [
+            {
+                "id": pack.key,
+                "label": pack.label,
+                "subtitle": pack.subtitle,
+                "manifest_hash": pack.manifest_hash,
+                "aliases": list(pack.aliases),
+            }
+            for pack in packs
+        ]
+    }
+
+
 @router.get("/conversations")
 async def api_list_conversations(
     q: str | None = Query(None, max_length=200),
@@ -176,7 +208,7 @@ async def api_create_conversation(
         title=(payload.title or "").strip() or "新对话",
         document_ids=owned_docs,
     )
-    mode = payload.mode if payload.mode in _VALID_MODES else "agent"
+    mode = payload.mode.strip() if _is_valid_mode(payload.mode) else "general_agent"
     if mode != conv.mode:
         await set_conversation_mode(db, conv.id, mode)
         await db.refresh(conv)
@@ -200,9 +232,9 @@ async def api_update_conversation(
             raise HTTPException(status_code=400, detail="会话标题不能为空")
         conv.title = cleaned
     if payload.mode is not None:
-        if payload.mode not in _VALID_MODES:
+        if not _is_valid_mode(payload.mode):
             raise HTTPException(status_code=400, detail="不支持的对话模式")
-        conv.mode = payload.mode
+        conv.mode = payload.mode.strip()
     if payload.document_ids is not None:
         conv.document_ids = await _validate_user_doc_ids(
             db, current_user.id, payload.document_ids

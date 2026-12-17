@@ -1,17 +1,18 @@
 import { useState } from 'react'
 import { Activity, FolderOpen, Globe, PanelLeft } from 'lucide-react'
-import type { ChatMode } from '../api/types'
+import type { ChatMode, ScenarioInfo } from '../api/types'
 import { useChatStore } from '../store/chatStore'
 
-const MODE_OPTIONS: Array<{ value: ChatMode; label: string }> = [
-  { value: 'chat', label: '快速问答' },
-  { value: 'deep', label: '深度研究' },
-  { value: 'agent', label: '智能体' },
-  { value: 'enterprise', label: '企业核查' },
+const FALLBACK_SCENARIOS: ScenarioInfo[] = [
+  { id: 'general_agent', label: '通用助手', subtitle: '通用问答、联网与文档检索及代码辅助', manifest_hash: '' },
+  { id: 'research', label: '科研工作', subtitle: '论文检索、文献精读、科研绘图与综述分析', manifest_hash: '' },
+  { id: 'enterprise', label: '企业核查', subtitle: '招投标与合同合规核查、原表沙箱验算与强引用溯源', manifest_hash: '' },
+  { id: 'learning_tutor', label: '架构教学', subtitle: '第一性原理拆解、生活直觉类比与费曼反问式精讲', manifest_hash: '' },
 ]
 
 export function TopBar() {
   const {
+    scenarios,
     conversations,
     activeConversationId,
     sessions,
@@ -25,9 +26,10 @@ export function TopBar() {
   const [editing, setEditing] = useState(false)
   const [draftTitle, setDraftTitle] = useState('')
 
+  const scenarioOptions = scenarios.length > 0 ? scenarios : FALLBACK_SCENARIOS
   const conv = conversations.find((c) => c.id === activeConversationId) || null
   const session = activeConversationId ? sessions[activeConversationId] : undefined
-  const currentMode: ChatMode = session?.mode || 'agent'
+  const currentMode: ChatMode = session?.mode || scenarioOptions[0]?.id || 'general_agent'
   const includeWeb = session?.includeWeb ?? true
   const traceId = session?.agentlensTraceId || null
 
@@ -85,15 +87,18 @@ export function TopBar() {
       {/* Right: Mode Selector + Web Search + On-Demand Trace */}
       <div className="flex items-center gap-2 shrink-0">
         <div className="flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-subtle)]">
-          {MODE_OPTIONS.map((opt) => {
-            const active = currentMode === opt.value
+          {scenarioOptions.map((opt) => {
+            const active =
+              currentMode === opt.id ||
+              (opt.aliases || []).includes(currentMode)
             return (
               <button
-                key={opt.value}
+                key={opt.id}
                 type="button"
+                title={opt.subtitle || opt.label}
                 onClick={() => {
                   if (activeConversationId) {
-                    void setMode(activeConversationId, opt.value)
+                    void setMode(activeConversationId, opt.id)
                   }
                 }}
                 className={`px-2.5 py-1 rounded-md text-[12px] transition-colors cursor-pointer ${

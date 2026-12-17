@@ -1,4 +1,12 @@
-export type ChatMode = 'chat' | 'deep' | 'agent' | 'enterprise'
+export type ChatMode = string
+
+export interface ScenarioInfo {
+  id: string
+  label: string
+  subtitle: string
+  manifest_hash: string
+  aliases?: string[]
+}
 
 export interface ConversationItem {
   id: string

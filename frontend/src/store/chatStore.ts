@@ -5,6 +5,7 @@ import {
   getConversationDetail,
   listActiveRuns,
   listConversations,
+  listScenarios,
   stopGeneration,
   submitAskChoice,
   submitConfirmDecision,
@@ -20,6 +21,7 @@ import type {
   ChatMode,
   ConversationItem,
   DrawerState,
+  ScenarioInfo,
   ToolTraceStep,
 } from '../api/types'
 
@@ -36,7 +38,7 @@ export interface SessionState {
   loaded: boolean
 }
 
-function emptySession(mode: ChatMode = 'agent'): SessionState {
+function emptySession(mode: ChatMode = 'general_agent'): SessionState {
   return {
     messages: [],
     attachedDocs: [],
@@ -51,10 +53,22 @@ function emptySession(mode: ChatMode = 'agent'): SessionState {
   }
 }
 
-function normalizeMode(raw?: string): ChatMode {
-  if (raw === 'chat' || raw === 'deep' || raw === 'agent' || raw === 'enterprise') return raw
-  if (raw === 'deep_research') return 'deep'
-  return 'agent'
+function resolveScenarioMode(raw: string | undefined, scenarios: ScenarioInfo[]): ChatMode {
+  const cleaned = (raw || '').trim().toLowerCase()
+  if (cleaned) {
+    const exact = scenarios.find((s) => s.id.toLowerCase() === cleaned)
+    if (exact) return exact.id
+    const aliased = scenarios.find((s) =>
+      (s.aliases || []).some((a) => a.toLowerCase() === cleaned)
+    )
+    if (aliased) return aliased.id
+    if (cleaned === 'deep_research') {
+      const general = scenarios.find((s) => s.id === 'general_agent')
+      if (general) return general.id
+    }
+    return raw!.trim()
+  }
+  return scenarios[0]?.id || 'general_agent'
 }
 
 // Active EventSource belongs outside serializable store state; switching conversations
@@ -76,6 +90,7 @@ function genRequestId(): string {
 }
 
 interface ChatStore {
+  scenarios: ScenarioInfo[]
   conversations: ConversationItem[]
   activeConversationId: string | null
   sessions: Record<string, SessionState>
@@ -86,6 +101,7 @@ interface ChatStore {
   loadingList: boolean
 
   init: () => Promise<void>
+  loadScenarios: () => Promise<void>
   refreshConversations: (q?: string) => Promise<void>
   pollActiveRuns: () => Promise<void>
   setSearchQuery: (q: string) => void
@@ -350,6 +366,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
   }
 
   return {
+    scenarios: [],
     conversations: [],
     activeConversationId: null,
     sessions: {},
@@ -359,8 +376,19 @@ export const useChatStore = create<ChatStore>((set, get) => {
     drawer: { open: false },
     loadingList: false,
 
+    loadScenarios: async () => {
+      try {
+        const res = await listScenarios()
+        if (Array.isArray(res.scenarios) && res.scenarios.length > 0) {
+          set({ scenarios: res.scenarios })
+        }
+      } catch {
+        // 保持当前场景列表或默认兜底
+      }
+    },
+
     init: async () => {
-      await get().refreshConversations()
+      await Promise.all([get().loadScenarios(), get().refreshConversations()])
       const convs = get().conversations
       if (convs.length > 0) {
         await get().selectConversation(convs[0].id)
@@ -419,7 +447,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         ...prev,
         messages: detail.messages,
         attachedDocs: detail.attached_documents,
-        mode: normalizeMode(detail.conversation.mode),
+        mode: resolveScenarioMode(detail.conversation.mode, get().scenarios),
         agentlensTraceId: latestTrace,
         loaded: true,
         isStreaming: Boolean(detail.active_run),
@@ -444,13 +472,14 @@ export const useChatStore = create<ChatStore>((set, get) => {
 
     newConversation: async (mode?: ChatMode) => {
       closeCurrentSubscription()
-      const conv = await createConversation({ mode: mode || 'agent' })
+      const targetMode = mode || get().scenarios[0]?.id || 'general_agent'
+      const conv = await createConversation({ mode: targetMode })
       set((s) => ({
         conversations: [conv, ...s.conversations],
         activeConversationId: conv.id,
         sessions: {
           ...s.sessions,
-          [conv.id]: { ...emptySession(normalizeMode(conv.mode)), loaded: true },
+          [conv.id]: { ...emptySession(resolveScenarioMode(conv.mode, get().scenarios)), loaded: true },
         },
         drawer: { open: false },
       }))
