@@ -485,14 +485,15 @@ class ApprovalHook(RuntimeHook):
             bucket["reason"] = reason
 
     async def before_tool(self, state: RunState, call: ToolCallItem) -> HookDecision:
-        if call.name not in self.approval_tools:
-            return HookDecision.allow()
-
         bucket = state.ensure_hook_bucket(self.name)
         waiting_id = bucket.get("waiting_call_id")
         decision_raw = bucket.get("decision")
+        is_resuming_target = waiting_id == call.call_id and decision_raw is not None
 
-        if waiting_id == call.call_id and decision_raw is not None:
+        if not is_resuming_target and call.name not in self.approval_tools:
+            return HookDecision.allow()
+
+        if is_resuming_target:
             decision = str(decision_raw).strip().lower()
             reason = bucket.get("reason")
             history = bucket.setdefault("history", [])

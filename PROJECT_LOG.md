@@ -1,5 +1,50 @@
 # 项目修改日志
 
+## 2026-12-17 feat(runtime-v2)：Phase C 第二阶段——流式 SSE 接入聊天页与真机容器重启续跑验证
+
+- **背景（Why）**：Phase C-1 已打通非流式 `/agent/run` 灰度切流，但网页聊天页的工作模式和企业核查模式需要逐字打字机输出、思考过程流式展示（`[THINK]`）、过程说明（`[PROSE]`）以及工具执行实时步骤与确认弹窗。本阶段补齐 Runtime v2 的流式 LLM 回调与聊天流适配层，并在真实 `docker restart lab-app` 重启场景下验证断点续跑闭环。
+- **设计与改动（What & How）**：
+  - **怎么在网页里开关体验**：
+    1. 默认保持 `AGENT_RUNTIME_V2_ENABLED=false`，网页聊天页全部工作流和科研/企业模式 100% 走原 `agent_loop.py`，线上零风险；
+    2. 想在网页端体验 Runtime v2：只需在 `.env` 里把 `AGENT_RUNTIME_V2_ENABLED=true`，重启应用容器（`docker compose up -d app`）后打开聊天页，切到「科研工作模式」或「企业核查与分析」发送任务，即可实时看到与旧版一致的思考折叠行（`[THINK]`）、工具步骤时间线与逐字打字机回答；同时本次运行会自动把每一步消息和书签快照落进 Postgres `agent_runs`/`agent_run_messages`/`agent_checkpoints` 三张表（`meta.turn_state.runtime == "v2"`）。如需回退，改回 `false` 重启即可。
+  - **流式适配与聊天入口编排**（`app/services/runtime/adapter.py` + `app/services/runtime/__init__.py`）：
+    - 升级 `build_yanshu_llm_caller`：支持 `stream=True` 或传入 `on_token` / `on_reasoning` 时自动走 `chat_stream`，同时向前端回传逐字增量并向 `on_event` 发射 `RuntimeEvent("llm_token")` / `RuntimeEvent("llm_reasoning")`；同步扩展 `run_agent_v2` / `approve_and_resume_agent_v2`。
+    - 新增 `run_chat_agent_v2(...) -> AgentLoopResult`：把聊天流原有的上下文消息、`on_round`、`on_prose`、`on_step`、`on_notice`、`on_token`、`on_reasoning`、交互式确认桥接（`before_tool` + `confirm_tools`）、`ask_user` 交互钩子与客户端断连探测（`check_aborted`）完整接到 Runtime v2 微内核 Hook 链与三表存档上，返回与旧循环完全兼容的 `AgentLoopResult`。
+  - **聊天流最小侵入切换**（`app/services/chat_agent_stream.py`）：仅在 `_agent_event_stream` 发起 `run_agent_loop(...)` 处加一处 `if settings.agent_runtime_v2_enabled:` 分支路由到 `run_chat_agent_v2(...)`，其余 SSE 推流、草稿落库与企业引用护栏逻辑一字未改；旧 `app/services/agent_loop.py` 保持零改动。
+  - **流式与切流测试**（新增 `tests/test_runtime_v2_streaming.py`，4 条测试）：覆盖 `build_yanshu_llm_caller` 流式/非流式双路径、`run_agent_v2` 挂起后流式续跑、`run_chat_agent_v2` 全回调与断连/确认拒绝路径，以及 `_agent_event_stream` 在开关开/关时的正确分流与 `[THINK]`/`[PROSE]`/token 输出。
+- **改前 vs 改后对比**：
+  - 改前：Runtime v2 仅支持非流式 `/agent/run` 一次性返回，聊天页只能走旧 `agent_loop.py`。
+  - 改后：Runtime v2 同时打通 `chat_stream` 打字机流式推送与聊天页工作/企业模式 SSE 编排，并经真实 `docker restart lab-app` 验证跨容器重启后 `call_01` 不重跑、`call_02` 续跑并流式吐出最终回答。
+- **验证结果**：
+  - 静态检查：`python -m ruff check app tests` 与 `docker exec lab-app python -m ruff check app tests` 均输出 `All checks passed!`。
+  - 流式/聊天专项回归：`docker exec lab-app python -m pytest tests/test_runtime_v2_streaming.py tests/test_runtime_v2_canary.py tests/test_runtime_v2_core.py tests/test_runtime_v2_postgres.py tests/test_chat.py -q` → `104 passed, 12 warnings in 13.56s`。
+  - 全量回归：`docker exec lab-app python -m pytest -q` → `1491 passed, 1 skipped, 44 warnings in 61.80s`（原 1487 + 新增 4 = 1491 全绿，1 skipped 为既有 `test_layout_recovery.py` 本机样本跳过）。
+  - 真机容器重启续跑验证：容器内执行 `run_agent_v2`（`stream=True`）使 `search_knowledge` 完成并暂停在 `save_note`（Postgres 落库 `PAUSED`）→ 执行 `docker restart lab-app`（5s 后恢复 `healthy`）→ 重启后新容器内调用 `approve_and_resume_agent_v2` 批准续跑，真实输出 `RESUME_OK status=COMPLETED executed=['save_note'] tokens=['重启后', '续跑成功']`（`search_knowledge` 未重跑，临时测试用户已级联清理）。
+- **未做项与下一步**：
+  - 默认开关仍为 `false`，旧 `agent_loop.py` 及其白盒单测暂保留作灰度回退安全网；聊天页前端尚未单独增加可视化 `PAUSED` 审批恢复按钮（当前可通过 `/agent/runs/{run_id}/approve` 恢复）。
+  - 下一步：在开启 `AGENT_RUNTIME_V2_ENABLED=true` 跑过完整一轮 AgentLens 60 题与多轮人工体验稳定后，再推进最终全面切流与旧循环退役。
+
+## 2026-12-17 feat(runtime-v2)：Phase C 第一阶段灰度切流——`/agent/run` 接通新核与审批恢复接口
+
+- **背景（Why）**：前两个阶段已经把新微内核（Phase A）和 Postgres 三表存档（Phase B）建好了，但业务入口还没接进来，等于修好了新高速路却还没有开匝道。为了零风险验证新核跑真实工具和大模型的效果，先用一个默认关闭的总开关把 `/agent/run` 灰度接进来，同时补上人工审批恢复接口，有问题随时一键切回旧版 `agent_loop.py`。
+- **设计与改动（What & How）**：
+  - **怎么开关体验**：在 `app/config.py` 和 `.env.example` 新增 `AGENT_RUNTIME_V2_ENABLED`（默认 `false`，不改 `.env` 时所有请求原封不动走旧循环）。把 `.env` 里改设为 `AGENT_RUNTIME_V2_ENABLED=true` 并重启 `app` 后，调 `POST /agent/run` 就会切到 Runtime v2 新核，返回体里的 `runtime` 字段会从 `"v1"` 变成 `"v2"`，并带回 `run_id` 与 `status`。如果请求里传了 `approval_tools`（或触发高危工具），接口会先存档返回 `status="PAUSED"` 和 `pause_payload`，之后只要调 `POST /agent/runs/{run_id}/approve`（传 `call_id` 和 `"approve"` / `"reject"`）就能从数据库断点接着往下跑。
+  - **新增适配层** `app/services/runtime/adapter.py`（并在 `__init__.py` 导出）：不改旧 `agent_loop.py` 一行代码，把研枢现有的 `chat_complete`、`execute_tool`、结果截断 `_tool_message_content`、结果计数 `_result_count` 以及预算/防重复/零结果熔断配置适配成新微内核的 `LLMCaller`、`ToolExecutor` 和 Hook 链，并封装 `run_agent_v2` / `approve_and_resume_agent_v2`。
+  - **接口与返回值兼容**：更新 `app/schemas/agent.py` 与 `app/routers/agent.py`——`AgentRunResponse` 保留全部原有字段（`answer`/`stopped_reason`/`rounds_used`/`steps`/`llm_error`），仅增量追加带默认值的 `run_id`/`status`/`pause_payload`/`runtime`；新增 `POST /agent/runs/{run_id}/approve`（校验归属权限、UUID 与 `call_id`）。同步微调 `ApprovalHook.before_tool`（`builtin_hooks.py`），让审批恢复入口无需重复传当初的 `approval_tools` 也能正确消费批准/拒绝决定。
+  - **灰度与护栏对齐测试**：新增 `tests/test_runtime_v2_canary.py`（4 条测试），验证开关关/开切流、HTTP 挂起→越权 403/错参 400/不存在 404→本人批准续跑不重跑已完成工具、LLM 报错返回 502，以及适配层保留连续零结果熔断与执行层重复拦截。
+- **改前 vs 改后对比**：
+  - 改前：`/agent/run` 只能走内存里的旧 `run_agent_loop`，没有外部开关，也无法中途暂停并在下次 HTTP 请求里续跑。
+  - 改后：默认行为 100% 保持不变（`runtime="v1"`）；打开 `AGENT_RUNTIME_V2_ENABLED=true` 即可让 `/agent/run` 走上可存档、可暂停、可按 `run_id` 审批续跑的新内核（`runtime="v2"`），旧 `agent_loop.py` 与 `chat_agent_stream.py` 仍保持零改动。
+- **验证结果**：
+  - 静态检查：`python -m ruff check app tests` 与 `docker exec lab-app python -m ruff check app tests` 均输出 `All checks passed!`。
+  - 开关关/开双模式回归（`test_agent_loop_guards` + `test_agent_turn_state` + `test_agent_loop` + `test_runtime_v2_core` + `test_runtime_v2_postgres` + `test_runtime_v2_canary`）：
+    - `AGENT_RUNTIME_V2_ENABLED=false`：`83 passed, 3 warnings in 11.40s`
+    - `AGENT_RUNTIME_V2_ENABLED=true`：`83 passed, 3 warnings in 11.34s`
+  - 全量回归：`docker exec lab-app python -m pytest -q` → `1487 passed, 1 skipped, 44 warnings in 60.73s`（原 1483 + 新增 4 = 1487 全绿，1 skipped 为既有 `test_layout_recovery.py` 本机样本跳过）。
+- **未做项与下一步**：
+  - 聊天页流式入口 `chat_agent_stream.py` 尚未切流，本阶段也暂未下线旧 `_run_agent_loop_impl` 与过时白盒单测。
+  - 下一步（Phase C 后续）：开启 `AGENT_RUNTIME_V2_ENABLED=true` 做真实容器重启续跑与 AgentLens 60 题评测验证，随后再平滑切换聊天流并退役旧循环。
+
 ## 2026-12-17 feat(runtime-v2)：Phase B Postgres 三表持久化 + 断点恢复与 Time-Travel Fork
 
 - **背景（Why）**：Phase A 已通过 `InMemoryCheckpointStore` 验证了微内核、Hook 优先级短路与部分工具挂起续跑语义，但快照仅存于进程内存，重启仍会丢失。本 Phase 按蓝图落地 PostgreSQL 三表模型与迁移、真实 `PostgresCheckpointStore` 及归属隔离的恢复/Fork 入口，打通"挂起落库 → 内存销毁 → DB 重建续跑"闭环，同时保持现有业务请求链路完全不变。

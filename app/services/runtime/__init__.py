@@ -1,5 +1,14 @@
 """Runtime v2 package exports."""
 
+from app.services.runtime.adapter import (
+    approve_and_resume_agent_v2,
+    build_yanshu_llm_caller,
+    build_yanshu_runtime_hooks,
+    build_yanshu_tool_executor,
+    build_yanshu_tool_schemas,
+    run_agent_v2,
+    run_chat_agent_v2,
+)
 from app.services.runtime.builtin_hooks import (
     AgentLensHook,
     ApprovalHook,
@@ -65,11 +74,18 @@ __all__ = [
     "ToolResultItem",
     "TurnBudgetConfig",
     "TurnBudgetHook",
+    "approve_and_resume_agent_v2",
     "build_default_hooks",
     "build_scenario_pack",
+    "build_yanshu_llm_caller",
+    "build_yanshu_runtime_hooks",
+    "build_yanshu_tool_executor",
+    "build_yanshu_tool_schemas",
     "fork_and_resume",
     "list_scenario_packs",
     "resume_run",
     "run_agent",
+    "run_agent_v2",
+    "run_chat_agent_v2",
     "submit_approval_and_resume",
 ]

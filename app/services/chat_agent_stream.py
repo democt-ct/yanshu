@@ -65,6 +65,7 @@ from app.services.kg_service import profile_prompt
 from app.services.mode_presets import ModePreset, get_mode_preset
 from app.services.pipeline_observability import PipelineRecorder
 from app.services.qa_run_service import STATUS_COMPLETED, STATUS_FAILED, STATUS_STOPPED
+from app.services.runtime.adapter import run_chat_agent_v2
 from app.services.stage_timer import record
 from app.services.stop_signal_service import StopSignal
 from app.services.tool_gate_service import get_tool_gate
@@ -1139,8 +1140,38 @@ async def _agent_event_stream(
                 streamed_parts.append(token)
                 queue.put_nowait(f"data: {json.dumps(token, ensure_ascii=False)}\n\n")
 
-            loop_task = asyncio.ensure_future(
-                run_agent_loop(
+            _agent_coro = (
+                run_chat_agent_v2(
+                    ctx,
+                    system_prompt=local_system_prompt,
+                    user_message=_agent_query_with_skill(
+                        workflow_query, skill, context_prefix=snapshot_text
+                    ),
+                    context_messages=agent_context or None,
+                    tool_names=preset_tools,
+                    mode_key=mode_preset.key,
+                    max_tokens=workflow_max_tokens,
+                    max_rounds=preset_max_rounds,
+                    total_budget_s=preset_budget_s,
+                    total_token_budget=preset_token_budget,
+                    on_step=on_step,
+                    on_round=on_round,
+                    on_notice=on_notice,
+                    on_prose=on_prose,
+                    before_tool=before_tool,
+                    confirm_tools=(
+                        {"run_code", "run_shell", "save_to_library", "move_documents"}
+                        if confirm_gate
+                        else None
+                    ),
+                    interactive_tools={"ask_user": ask_user_hook},
+                    on_token=_on_token,
+                    on_reasoning=_on_reasoning,
+                    check_aborted=_make_abort_check(request),
+                    result_out=partial_result,
+                )
+                if settings.agent_runtime_v2_enabled
+                else run_agent_loop(
                     ctx,
                     system_prompt=local_system_prompt,
                     user_message=_agent_query_with_skill(
@@ -1173,6 +1204,7 @@ async def _agent_event_stream(
                     result_out=partial_result,
                 )
             )
+            loop_task = asyncio.ensure_future(_agent_coro)
             _last_frame_at = time.perf_counter()
             while True:
                 if stop_signal is not None and stop_signal.is_set():
