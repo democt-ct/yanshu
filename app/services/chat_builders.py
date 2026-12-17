@@ -533,6 +533,8 @@ def _agent_tool_trace_payload(step: dict[str, Any]) -> dict[str, Any]:
             "round": step.get("round"),
             "tool": tool,
             "args_summary": args_summary,
+            "raw_args": str(step.get("raw_args") or "")[:4500],
+            "raw_output": str(step.get("raw_output") or "")[:8500],
             "ms": step.get("elapsed_ms"),
             "result_count": step.get("result_count"),
             "ok": step.get("ok"),

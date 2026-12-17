@@ -533,6 +533,20 @@ async def run_chat_agent_v2(
     raw_results_by_call_id: dict[str, dict[str, Any]] = {}
     t0_by_call_id: dict[str, float] = {}
 
+    def _format_raw_json(value: Any, limit: int) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            text = value
+        else:
+            try:
+                text = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+            except (TypeError, ValueError):
+                text = str(value)
+        if len(text) > limit:
+            return text[:limit] + "\n…（已截断）"
+        return text
+
     def _ensure_step(call_id: str, name: str, round_idx: int, args: dict[str, Any]) -> dict[str, Any]:
         step = step_by_call_id.get(call_id)
         if step is None:
@@ -543,6 +557,7 @@ async def run_chat_agent_v2(
                 "status": "running",
                 "started_at": int(time.time() * 1000),
                 "args_summary": _args_summary(args),
+                "raw_args": _format_raw_json(args, 4000) if args else "",
             }
             step_by_call_id[call_id] = step
             result_sink.steps.append(step)
@@ -595,6 +610,10 @@ async def run_chat_agent_v2(
                         name,
                         payload if ok else {"error": raw_outcome.get("error") or ""},
                     ),
+                    "raw_output": _format_raw_json(
+                        payload if ok else {"ok": False, "error": raw_outcome.get("error") or ""},
+                        8000,
+                    ),
                 }
             )
             if isinstance(payload, dict):
@@ -618,6 +637,7 @@ async def run_chat_agent_v2(
                     "ok": False,
                     "elapsed_ms": 0,
                     "result_preview": _clip_text(f"未执行：{reason}", 400),
+                    "raw_output": _format_raw_json({"ok": False, "rejected": True, "reason": reason}, 2000),
                 }
             )
             if on_step is not None:

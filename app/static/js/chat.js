@@ -3483,6 +3483,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 '<summary>' +
                     '<span class="tl-dot"></span>' +
                     '<span class="tl-name"></span>' +
+                    '<span class="tl-tool-code"></span>' +
                     '<span class="tl-args"></span>' +
                     '<span class="tl-meta"></span>' +
                 '</summary>' +
@@ -3503,6 +3504,12 @@ document.addEventListener('DOMContentLoaded', function () {
         row.querySelector('.tl-name').textContent = isAsk
             ? '询问你'
             : (isConfirm ? '需要你确认' : tlToolLabel(meta.tool));
+        var toolCodeEl = row.querySelector('.tl-tool-code');
+        if (toolCodeEl) {
+            var rawToolName = (!isAsk && !isConfirm && meta.tool) ? String(meta.tool) : '';
+            toolCodeEl.textContent = rawToolName;
+            toolCodeEl.hidden = !rawToolName;
+        }
         if ((isAsk || isConfirm) && status === 'running') {
             // 等待用户操作时：卡片滚到视野中间、底部状态条明示、输入框上方弹操作条
             try { row.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
@@ -3538,6 +3545,8 @@ document.addEventListener('DOMContentLoaded', function () {
         var oldTerm = body.querySelector('.tl-term');
         var termFollow = oldTerm ? oldTerm.dataset.follow !== '0' : true;
         var termScroll = oldTerm ? oldTerm.scrollTop : 0;
+        var oldRawIo = body.querySelector('.tl-raw-io');
+        var rawIoWasOpen = !!(oldRawIo && oldRawIo.hasAttribute('open'));
         body.textContent = '';
         body.className = 'tl-body';
         if (render) {
@@ -3585,6 +3594,51 @@ document.addEventListener('DOMContentLoaded', function () {
                     body.textContent = status === 'running' ? '正在执行…' : '这一步没有输出摘要';
                 }
             }
+        }
+        // 真实输入输出透明检视（Input / Output）：不美化、不黑盒，按需展开查看原始载荷
+        var rawArgsText = String(meta.raw_args || '').trim();
+        var rawOutText = String(meta.raw_output || '').trim();
+        if (!isAsk && !isConfirm && (rawArgsText || rawOutText)) {
+            if (body.classList.contains('tl-body-empty')) {
+                body.className = 'tl-body';
+                body.textContent = '';
+            }
+            var rawBox = document.createElement('details');
+            rawBox.className = 'tl-raw-io';
+            if (rawIoWasOpen) rawBox.setAttribute('open', '');
+            var rawSum = document.createElement('summary');
+            rawSum.textContent = '查看真实输入 / 返回';
+            rawBox.appendChild(rawSum);
+            var rawGrid = document.createElement('div');
+            rawGrid.className = 'tl-raw-io-grid';
+            if (rawArgsText) {
+                var inSec = document.createElement('div');
+                inSec.className = 'tl-raw-io-sec';
+                var inLbl = document.createElement('div');
+                inLbl.className = 'tl-raw-io-label';
+                inLbl.textContent = 'Input（真实入参）';
+                var inPre = document.createElement('pre');
+                inPre.className = 'tl-raw-io-pre';
+                inPre.textContent = rawArgsText;
+                inSec.appendChild(inLbl);
+                inSec.appendChild(inPre);
+                rawGrid.appendChild(inSec);
+            }
+            if (rawOutText) {
+                var outSec = document.createElement('div');
+                outSec.className = 'tl-raw-io-sec';
+                var outLbl = document.createElement('div');
+                outLbl.className = 'tl-raw-io-label';
+                outLbl.textContent = 'Output（真实返回）';
+                var outPre = document.createElement('pre');
+                outPre.className = 'tl-raw-io-pre';
+                outPre.textContent = rawOutText;
+                outSec.appendChild(outLbl);
+                outSec.appendChild(outPre);
+                rawGrid.appendChild(outSec);
+            }
+            rawBox.appendChild(rawGrid);
+            body.appendChild(rawBox);
         }
         // 子智能体：父卡里按子任务逐行显示状态/当前工具/步数
         if (childList.length) {
@@ -4841,9 +4895,26 @@ document.addEventListener('DOMContentLoaded', function () {
         if (ctxRow) ctxRow.hidden = true;
     });
 
-    // HTMX 加载会话消息后重新渲染并同步状态
+    // HTMX 加载会话消息后重新渲染并同步状态（切对话仅断开前端订阅，不中止后台运行）
     document.body.addEventListener('htmx:afterSwap', function (e) {
         if (e.detail.target.id === 'messages') {
+            if (window.activeEventSource) {
+                try { window.activeEventSource.close(); } catch (err) { /* ignore */ }
+                window.activeEventSource = null;
+            }
+            window.activeRequestId = null;
+            window.activeFlowRunId = null;
+            window.preSSEActive = false;
+            window.stopRequested = false;
+            if (sendBtn) {
+                sendBtn.disabled = false;
+                sendBtn.textContent = '↑';
+                sendBtn.title = '发送';
+                sendBtn.setAttribute('aria-label', '发送');
+                sendBtn.classList.remove('chat-stop-btn');
+            }
+            hideTyping();
+            setStageStatus('准备就绪', false);
             // 节点已被替换：重新绑定，否则后续流式渲染/追加都会写进旧节点（界面看着空白）
             messages = document.getElementById('messages');
             assistant = null;
@@ -4853,6 +4924,9 @@ document.addEventListener('DOMContentLoaded', function () {
             if (id) {
                 chatTheme.setAttribute('data-conversation-id', id);
                 updateActiveConversation(id);
+            }
+            if (typeof syncActiveRuns === 'function') {
+                syncActiveRuns(true);
             }
         }
     });
@@ -5065,4 +5139,154 @@ document.addEventListener('DOMContentLoaded', function () {
             e.preventDefault();
         });
     });
+
+    // ── 多会话后台并行状态同步与切回自动续接 ────────────────────────────────
+    var activeRunsPollTimer = null;
+
+    function updateSidebarRunningDots(runs) {
+        var runningMap = {};
+        (runs || []).forEach(function (r) {
+            if (r && r.conversation_id) runningMap[String(r.conversation_id)] = r;
+        });
+        document.querySelectorAll('#conv-list .conv-item').forEach(function (item) {
+            var href = item.getAttribute('href') || '';
+            var m = href.match(/conversation_id=([0-9a-fA-F-]+)/);
+            var cid = m ? m[1] : '';
+            var dot = item.querySelector('.conv-running-dot');
+            if (cid && runningMap[cid]) {
+                if (!dot) {
+                    dot = document.createElement('span');
+                    dot.className = 'conv-running-dot';
+                    dot.title = '后台运行中';
+                    item.insertBefore(dot, item.firstChild);
+                }
+            } else if (dot) {
+                dot.remove();
+            }
+        });
+        return runningMap;
+    }
+
+    function attachBackgroundRun(conversationId, requestId) {
+        if (!conversationId || !requestId || window.activeEventSource) return;
+        var resumeUrl = '/chat/conversations/' + encodeURIComponent(conversationId)
+            + '/stream/resume?request_id=' + encodeURIComponent(requestId)
+            + '&last_event_id=0';
+        var evtSource = new EventSource(resumeUrl);
+        window.activeEventSource = evtSource;
+        window.activeRequestId = requestId;
+        window.lastRequestId = requestId;
+        if (sendBtn) {
+            sendBtn.disabled = false;
+            sendBtn.textContent = '■';
+            sendBtn.title = '停止生成';
+            sendBtn.setAttribute('aria-label', '停止生成');
+            sendBtn.classList.add('chat-stop-btn');
+        }
+        setStageStatus('已恢复后台任务流式输出…', true);
+        var resumedRaw = '';
+        var resumedRun = null;
+
+        function finishResumed() {
+            try { evtSource.close(); } catch (e) { /* ignore */ }
+            if (window.activeEventSource === evtSource) {
+                window.activeEventSource = null;
+                window.activeRequestId = null;
+            }
+            if (sendBtn) {
+                sendBtn.disabled = false;
+                sendBtn.textContent = '↑';
+                sendBtn.title = '发送';
+                sendBtn.setAttribute('aria-label', '发送');
+                sendBtn.classList.remove('chat-stop-btn');
+            }
+            hideTyping();
+            setStageStatus('准备就绪', false);
+            tlStopTickerIfIdle();
+            syncActiveRuns(false);
+        }
+
+        evtSource.onmessage = function (event) {
+            var data = event.data || '';
+            if (data === '[DONE]') {
+                if (resumedRaw && assistant && assistant.content) {
+                    assistant.content.innerHTML = renderMarkdown(resumedRaw);
+                    if (typeof renderMathInElement === 'function') {
+                        try { renderMathInElement(assistant.content); } catch (e) { /* ignore */ }
+                    }
+                }
+                if (resumedRun && resumedRun.agentlens_trace_id) {
+                    showAgentlensTrace(resumedRun.agentlens_trace_id);
+                }
+                finishResumed();
+                return;
+            }
+            if (data.startsWith('[ERROR]')) {
+                finishResumed();
+                return;
+            }
+            if (data.startsWith('[TRACE]')) {
+                try { renderTraceStep(JSON.parse(data.substring(7))); } catch (e) { /* ignore */ }
+                return;
+            }
+            if (data.startsWith('[PROSE]')) {
+                try { tlAppendProse(JSON.parse(data.substring(7))); } catch (e) { /* ignore */ }
+                return;
+            }
+            if (data.startsWith('[THINK]')) {
+                try { tlAppendThinking(JSON.parse(data.substring(7))); } catch (e) { /* ignore */ }
+                return;
+            }
+            if (data.startsWith('[RUN]')) {
+                try { resumedRun = JSON.parse(data.substring(5)); } catch (e) { /* ignore */ }
+                return;
+            }
+            if (
+                data.startsWith('[CITATIONS]') ||
+                data.startsWith('[ARTIFACTS]') ||
+                data.startsWith('[MSG_ID]') ||
+                data.startsWith('[STEPS]') ||
+                data.startsWith('[PROGRESS]')
+            ) {
+                return;
+            }
+            var chunkText = data;
+            try { chunkText = JSON.parse(data); } catch (e) { /* plain text fallback */ }
+            if (typeof chunkText === 'string' && chunkText) {
+                resumedRaw += chunkText;
+                if (!assistant) assistant = appendAssistantMessage();
+                if (assistant && assistant.content) {
+                    assistant.content.innerHTML = renderMarkdown(resumedRaw);
+                }
+                if (autoScrollEnabled) scrollToBottom();
+            }
+        };
+        evtSource.onerror = function () {
+            finishResumed();
+        };
+    }
+
+    function syncActiveRuns(autoAttach) {
+        fetch('/chat/conversations/active-runs', { credentials: 'same-origin' })
+            .then(function (resp) { return resp.ok ? resp.json() : null; })
+            .then(function (data) {
+                if (!data || !Array.isArray(data.runs)) return;
+                var map = updateSidebarRunningDots(data.runs);
+                var currentCid = chatTheme ? (chatTheme.getAttribute('data-conversation-id') || '') : '';
+                if (autoAttach && currentCid && map[currentCid] && !window.activeEventSource) {
+                    attachBackgroundRun(currentCid, map[currentCid].request_id);
+                }
+                if (data.runs.length > 0 && !activeRunsPollTimer) {
+                    activeRunsPollTimer = setInterval(function () {
+                        syncActiveRuns(false);
+                    }, 4000);
+                } else if (data.runs.length === 0 && activeRunsPollTimer) {
+                    clearInterval(activeRunsPollTimer);
+                    activeRunsPollTimer = null;
+                }
+            })
+            .catch(function () { /* 静默忽略网络抖动 */ });
+    }
+
+    syncActiveRuns(true);
 });
