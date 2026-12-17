@@ -1,5 +1,30 @@
 # 项目修改日志
 
+## 2026-12-17 feat(scenarios)：Runtime v2 场景系统升级为声明式“目录即场景包”（`app/scenarios/`）
+
+- **背景（Why）**：此前场景配置硬编码在 Python 字典（`mode_presets.py` / `scenario.py`）中，新增业务场景需改代码且缺乏启动期强校验与版本指纹追踪。本次升级为声明式“目录即场景包”架构：在 `app/scenarios/<scenario_id>/` 下放置 `manifest.yaml` + `agent.md` + 可选 `skills/` 即可自动发现、校验并生效。
+- **设计与改动（What & How）**：
+  - **4 个声明式场景包**（新增 `app/scenarios/{general_agent,research,enterprise,learning_tutor}/`）：
+    - `general_agent`（通用助手，aliases: `chat`/`deep`，`citation_guard.strict: false`）；
+    - `research`（科研工作，aliases: `agent`，`skill_domain: research`，`citation_guard.strict: true`）；
+    - `enterprise`（企业核查，aliases: `enterprise`/`audit`/`enterprise_audit`/`analysis`，`skill_domain: enterprise`，`citation_guard.strict: true`，`approval.tools: [run_code, run_shell, ask_user]`）；
+    - `learning_tutor`（架构教学，aliases: `tutor`，仅开放只读检索/阅读类工具、关闭高危执行与审批、附带场景专属费曼教学技能 `skills/feynman-architecture-walkthrough.md`）。
+  - **底座加载器与安全底线校验**（新增 `app/services/runtime/scenario_loader.py`，改造 `app/services/runtime/{types,scenario,__init__,adapter,store,postgres_store}.py`、`app/models/agent_runtime.py`、`alembic/versions/f2a3b4c5d6e7_add_agent_run_scenario_metadata.py`、`app/main.py`）：
+    - Pydantic `ScenarioManifest`（`extra="forbid"`）在启动期 Fail-Fast 校验缺失文件、未知 Hook 名、别名冲突与超全局硬顶预算（`max_rounds <= 100` / `budget_s <= 600` / `token_budget <= 500000`）；
+    - 基于 `manifest.yaml` + `agent.md` 计算 16 位短 SHA-256 `manifest_hash`，并在 `agent_runs` 落库元数据中记录 `scenario_id` 与 `manifest_hash`；
+    - `build_default_hooks()` 强制挂载不可关闭的平台底线（`SecurityPolicyHook` / `TurnBudgetHook` / `AgentLensHook`），按 `manifest.yaml` 动态组装 `ApprovalHook` / `ContextOffloadHook` / `CitationGuardHook`；
+    - `mode_presets.py` 的 `get_mode_preset()` 保留旧 `chat`/`deep`/`agent`/`enterprise` 零回归兼容，同时为新声明式场景 ID 动态适配 `KIND_AGENT`。
+  - **后端接口与 `/studio` 动态切换**（`app/routers/api_v2.py`、`frontend/src/{api/types,api/client,store/chatStore,components/TopBar}.ts(x)` 及重建产物 `app/static/studio/`）：
+    - 新增 `GET /api/v2/scenarios` 返回全部可见场景包（`id`/`label`/`subtitle`/`manifest_hash`/`aliases`）；
+    - `/studio` 顶栏改为从 `GET /api/v2/scenarios` 动态加载选项并在 `/stream` 时传递 `mode=<scenario_id>`。
+  - **测试**（新增 `tests/test_scenario_loader.py`）：覆盖 4 个内置场景与旧别名映射、超预算/未知 Hook/缺 `agent.md` 的 Fail-Fast 拦截、零 Python 改动动态发现临时场景包及独立 Hook 链组装，以及 `GET /api/v2/scenarios` 接口测试。
+- **验证结果**：
+  - 数据库迁移：`docker exec lab-app alembic upgrade head` → `f2a3b4c5d6e7 (head)`；
+  - 前端构建：`cd frontend && npm run build` → `tsc -b && vite build` 成功；
+  - 静态检查：`docker exec lab-app python -m ruff check app tests` → `All checks passed!`；
+  - 全量单测：`docker exec lab-app python -m pytest -q` → `1502 passed, 1 skipped, 44 warnings in 61.58s`；
+  - 容器实测：重启 `lab-app` 后 `/health/ready` 返回 `200`，`/studio`（已登录 200 / 未登录 302）、`/chat`（未登录 401）正常，`GET /api/v2/scenarios` 返回全部 4 个场景包及各自 `manifest_hash`。
+
 ## 2026-12-17 test(runtime-v2)：修复 `.env` 默认开启 Runtime v2 时的旧测试兼容性与阶段收口
 
 - **背景（Why）**：本地 `.env` 开启 `AGENT_RUNTIME_V2_ENABLED=true` 后，直接执行 `pytest tests/test_chat.py` 时，13 条通过 `_agent_test_env` 桩测旧版 `run_agent_loop` 接线的用例因内存中伪造的 `User` UUID 不在 `users` 表而触发 `agent_runs_user_id_fkey` 外键报错。
