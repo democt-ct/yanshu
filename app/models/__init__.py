@@ -1,5 +1,6 @@
 """模型包。"""
 
+from app.models.agent_runtime import AgentCheckpoint, AgentRun, AgentRunMessage
 from app.models.app_setting import AppSetting
 from app.models.artifact import Artifact
 from app.models.blackboard import BlackboardEntry
@@ -28,6 +29,9 @@ from app.models.wiki_page import WikiPage
 from app.models.workflow import WorkflowRun, WorkflowStep
 
 __all__ = [
+    "AgentCheckpoint",
+    "AgentRun",
+    "AgentRunMessage",
     "AppSetting",
     "Artifact",
     "BlackboardEntry",

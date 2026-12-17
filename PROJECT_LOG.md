@@ -1,5 +1,28 @@
 # 项目修改日志
 
+## 2026-12-17 feat(runtime-v2)：Phase B Postgres 三表持久化 + 断点恢复与 Time-Travel Fork
+
+- **背景（Why）**：Phase A 已通过 `InMemoryCheckpointStore` 验证了微内核、Hook 优先级短路与部分工具挂起续跑语义，但快照仅存于进程内存，重启仍会丢失。本 Phase 按蓝图落地 PostgreSQL 三表模型与迁移、真实 `PostgresCheckpointStore` 及归属隔离的恢复/Fork 入口，打通"挂起落库 → 内存销毁 → DB 重建续跑"闭环，同时保持现有业务请求链路完全不变。
+- **设计与改动（What & How）**：
+  - 新增 `app/models/agent_runtime.py`（150 行）：新建独立三表模型 `AgentRun`（`agent_runs`，含 `user_id`、`conversation_id`、`status`、`latest_seq`、`parent_run_id`、`forked_from_seq` 与 `ck_agent_runs_status`）、`AgentRunMessage`（`agent_run_messages`，Append-Only `(run_id, seq)` 唯一约束，支持 `system`/`user`/`assistant`/`tool` 四角色，绝不污染旧 `messages` 表）、`AgentCheckpoint`（`agent_checkpoints`，仅存 `last_msg_seq` 书签与 `pending_tool_calls`/`hook_state`/`usage_totals`/`elapsed_s`/`pause_payload`，不重复拷贝历史消息）。同步在 `app/models/__init__.py` 与 `alembic/env.py` 注册。
+  - 新增 `alembic/versions/e8f9a0b1c2d3_add_agent_runtime_tables.py`（119 行）：基于 `d7e8f9a0b1c2` 创建三表及索引/约束，`downgrade()` 完整回滚。
+  - 新增 `app/services/runtime/postgres_store.py`（406 行）：实现 `PostgresCheckpointStore(CheckpointStore)`，每次存储操作使用短事务 `AsyncSessionLocal`（不跨 LLM 调用持锁），写入前强制 JSON 序列化深拷贝（拦截不可序列化资源），并实现 `load_run(run_id, step_seq=...)` 与 `fork_run(...)`。保持 `loop.py`/`hooks.py`/`types.py`/`store.py` 纯标准库零业务耦合。
+  - 新增 `app/services/runtime/resume.py`（129 行）并在 `app/services/runtime/__init__.py` 导出：`submit_approval_and_resume`、`resume_run`、`fork_and_resume`，强制校验 `user_id` 多租户归属与 `PAUSED`/`waiting_call_id` 合法性。
+  - 新增 `tests/test_runtime_v2_postgres.py`（5 条真实 `lab-postgres` 集成测试）：覆盖"多工具部分完成（`call_01` 完成、`call_02` 挂起）→ 销毁内存实例 → 新建 `PostgresCheckpointStore` 同意续跑（断言 `call_01` 仅调 1 次、Round 1 LLM 不重跑）"、"拒绝续跑"、"多租户 `user_id` 越权拒绝"、"真实 Postgres `fork_and_resume` 不重跑已完成工具且不改写父运行"以及"不可序列化 `hook_state` 拒绝落库"。
+- **改前 vs 改后对比**：
+  - 持久化能力：Phase A 仅内存 `InMemoryCheckpointStore` → Phase B 落地 Postgres 三表书签快照，挂起或容器重启后可从 `agent_checkpoints` + `agent_run_messages`（`seq <= last_msg_seq`）无损重建 `RunState` 续跑。
+  - 存储与锁开销：每次存档仅增量追加新消息并记录 `last_msg_seq` 整型书签，不重复拷贝全量对话；短事务提交即释放连接。
+  - 存量影响：旧请求链路仍走 `agent_loop.py` 与 `chat_agent_stream.py`，零改动旧代码与既有单测。
+- **验证结果**：
+  - 静态检查：`python -m ruff check app tests` 与 `docker exec lab-app python -m ruff check app tests` 均输出 `All checks passed!`。
+  - 增量迁移：`docker exec lab-app alembic upgrade head`（`d7e8f9a0b1c2 -> e8f9a0b1c2d3`）与 `alembic current`（`e8f9a0b1c2d3 (head)`）通过。
+  - 空库全链迁移：临时空库 `yanshu_empty_mig_test` 执行 `alembic upgrade head` → `alembic downgrade d7e8f9a0b1c2` → `alembic upgrade head` 全链往返通过并清理临时库。
+  - 专项与守护测试：`docker exec lab-app python -m pytest tests/test_runtime_v2_postgres.py tests/test_runtime_v2_core.py tests/test_architecture_guardrails.py -v` → `30 passed, 1 warning in 9.19s`。
+  - 全量回归：`docker exec lab-app python -m pytest -q` → `1483 passed, 1 skipped, 44 warnings in 61.59s`（原 1478 + 新增 5 = 1483 全绿，1 skipped 为既有 `test_layout_recovery.py` 本机样本跳过）。
+- **未做项与下一步**：
+  - 尚未接入灰度开关 `AGENT_RUNTIME_V2_ENABLED`、尚未将 `/agent/run` 或 `chat_agent_stream.py` 切流至新核，也未在真实容器重启后跑端到端 HTTP 审批恢复。
+  - 下一步进入 **Phase C**：接入灰度开关与行为回归轰炸、验证真实 `docker compose restart app` 续跑后，再下线旧 `_run_agent_loop_impl`。
+
 ## 2026-12-17 feat(runtime-v2)：Phase A 旁路建新核 + 无状态 Hook + 内存快照存储
 
 - **背景（Why）**：现有 `app/services/agent_loop.py`（1585 行）与 `app/services/chat_agent_stream.py`（1749 行）将 ReAct 循环、预算治理、人工挂起确认、结果裁剪与可观测打点紧耦合在单协程内存状态中，容器重启即丢失上下文且无法断点续跑或分叉调试。按 `docs/DESIGN-minimal-loop-and-checkpoints.md` 采用绞杀者模式（Strangler Fig），在 Phase A 旁路构建零业务耦合的极简微内核、无状态 Hook 链与可序列化快照存储，零改动旧链路。
