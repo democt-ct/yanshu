@@ -118,3 +118,7 @@ docker-compose.yml.bak*
 # 禁止入库的私有/会话临时目录
 .reasonix/
 .zcode/
+
+# 前端依赖目录（不入库）
+node_modules/
+frontend/node_modules/

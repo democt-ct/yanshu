@@ -3,10 +3,11 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from jose import JWTError, jwt
 from redis.asyncio import Redis
@@ -17,6 +18,7 @@ from app.database import AsyncSessionLocal
 from app.routers import (
     agent,
     agents,
+    api_v2,
     auth,
     bookmarks,
     chat,
@@ -277,6 +279,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 
 # 注册路由
 app.include_router(auth.router)
+app.include_router(api_v2.router)
 app.include_router(agent.router)
 app.include_router(agents.router)
 app.include_router(dashboard.router)
@@ -296,3 +299,20 @@ app.include_router(teacher.router)
 app.include_router(resources.router)
 app.include_router(shares.router)
 app.include_router(workflows.router)
+
+_STUDIO_INDEX = Path(__file__).resolve().parent / "static" / "studio" / "index.html"
+
+
+@app.get("/studio", response_class=HTMLResponse)
+@app.get("/studio/{full_path:path}", response_class=HTMLResponse)
+async def studio_spa(request: Request, full_path: str = "") -> Response:
+    """独立 React 工作台 SPA 入口（未登录跳转登录页，与 /chat 鉴权保持一致）。"""
+    user = await _get_current_user_or_none(request)
+    if user is None:
+        return RedirectResponse(url="/auth/login", status_code=302)
+    if not _STUDIO_INDEX.is_file():
+        return HTMLResponse(
+            content="<h3>Studio 前端尚未构建，请先在 frontend 目录执行 npm run build。</h3>",
+            status_code=503,
+        )
+    return FileResponse(_STUDIO_INDEX, media_type="text/html")
