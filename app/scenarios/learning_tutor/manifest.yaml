@@ -1,0 +1,28 @@
+id: learning_tutor
+label: 架构教学
+subtitle: 第一性原理拆解、生活直觉类比与费曼反问式精讲
+visible: true
+aliases:
+  - tutor
+tools:
+  - search_knowledge
+  - read_document
+  - list_documents
+  - search_web
+  - fetch_web_page
+  - ask_user
+hooks:
+  approval:
+    enabled: false
+    tools: []
+  context_offload:
+    enabled: true
+    max_chars: 12000
+  citation_guard:
+    enabled: false
+    strict: false
+budget:
+  max_rounds: 8
+  budget_s: 180
+  token_budget: 180000
+reasoning_effort: medium

@@ -241,6 +241,8 @@ class RunState:
     user_id: str = ""
     conversation_id: str | None = None
     mode_key: str = "agent"
+    scenario_id: str | None = None
+    manifest_hash: str | None = None
     status: RunStatus = RunStatus.RUNNING
     round_index: int = 0
     step_seq: int = 0
@@ -298,6 +300,8 @@ class RunRecord:
     user_id: str
     conversation_id: str | None = None
     mode_key: str = "agent"
+    scenario_id: str | None = None
+    manifest_hash: str | None = None
     status: RunStatus = RunStatus.RUNNING
     latest_seq: int = 0
     parent_run_id: str | None = None
@@ -345,12 +349,17 @@ class ScenarioPack:
 
     key: str
     label: str
+    subtitle: str = ""
+    manifest_hash: str = ""
+    visible: bool = True
+    aliases: tuple[str, ...] = ()
     system_prompt: str = ""
     tools: tuple[str, ...] = ()
     core_tools: tuple[str, ...] = ()
     post_guards: tuple[str, ...] = ()
     skill_domain: str | None = None
     skills: tuple[dict[str, Any], ...] = ()
+    hooks_config: dict[str, Any] = field(default_factory=dict)
     max_rounds: int | None = None
     budget_s: float | None = None
     token_budget: int | None = None

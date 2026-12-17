@@ -34,6 +34,7 @@ from app.services.runtime.hooks import RuntimeHook
 from app.services.runtime.loop import run_agent
 from app.services.runtime.postgres_store import PostgresCheckpointStore
 from app.services.runtime.resume import submit_approval_and_resume
+from app.services.runtime.scenario import build_scenario_pack
 from app.services.runtime.store import CheckpointStore
 from app.services.runtime.types import (
     EventSink,
@@ -386,11 +387,14 @@ async def run_agent_v2(
         initial_messages.append({"role": "system", "content": system_prompt})
     initial_messages.append({"role": "user", "content": user_message})
 
+    pack = build_scenario_pack(mode_key)
     state = RunState(
         run_id=run_id or str(uuid.uuid4()),
         user_id=str(ctx.user_id),
         conversation_id=str(ctx.conversation_id) if ctx.conversation_id else None,
         mode_key=mode_key,
+        scenario_id=pack.key,
+        manifest_hash=pack.manifest_hash,
         messages=initial_messages,
     )
     steps: list[dict[str, Any]] = []
@@ -519,11 +523,14 @@ async def run_chat_agent_v2(
                 initial_messages.append(dict(msg))
     initial_messages.append({"role": "user", "content": user_message})
 
+    pack = build_scenario_pack(mode_key)
     state = RunState(
         run_id=run_id or str(uuid.uuid4()),
         user_id=str(ctx.user_id),
         conversation_id=str(ctx.conversation_id) if ctx.conversation_id else None,
         mode_key=mode_key,
+        scenario_id=pack.key,
+        manifest_hash=pack.manifest_hash,
         messages=initial_messages,
     )
     result_sink = (

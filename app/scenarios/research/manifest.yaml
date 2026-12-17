@@ -1,0 +1,52 @@
+id: research
+label: 科研工作
+subtitle: 论文检索、文献精读、科研绘图与综述分析
+visible: true
+aliases:
+  - agent
+skill_domain: research
+tools:
+  - search_knowledge
+  - search_web
+  - list_documents
+  - search_web_papers
+  - read_document
+  - save_note
+  - run_code
+  - run_shell
+  - fetch_web_page
+  - analyze_image
+  - export_citation
+  - read_artifact
+  - list_artifacts
+  - render_preview
+  - manage_custom_tool
+  - job_status
+  - save_to_library
+  - move_documents
+  - ask_user
+  - load_skill
+  - read_skill_file
+  - load_tools
+  - search_conversation_history
+  - spawn_subagent
+hooks:
+  approval:
+    enabled: true
+    tools:
+      - run_code
+      - run_shell
+      - save_to_library
+      - move_documents
+      - ask_user
+  context_offload:
+    enabled: true
+    max_chars: 12000
+  citation_guard:
+    enabled: true
+    strict: true
+budget:
+  max_rounds: 20
+  budget_s: 300
+  token_budget: 350000
+reasoning_effort: medium

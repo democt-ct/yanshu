@@ -154,7 +154,39 @@ def normalize_mode(mode: str | None) -> str:
 
 
 def get_mode_preset(mode: str | None) -> ModePreset:
-    return MODE_PRESETS[normalize_mode(mode)]
+    raw = (mode or "chat").strip().lower()
+    if raw in MODE_PRESETS:
+        return MODE_PRESETS[raw]
+    if raw in _ALIAS_INDEX:
+        return MODE_PRESETS[_ALIAS_INDEX[raw]]
+
+    # 未命中旧版预设时，尝试从声明式场景包目录（app/scenarios/）动态适配为 KIND_AGENT 预设
+    from app.services.runtime.scenario_loader import get_scenario_registry
+
+    reg = get_scenario_registry()
+    loaded = reg.get(raw)
+    if loaded is not None:
+        pack = reg.to_scenario_pack(loaded)
+        return ModePreset(
+            key=pack.key,
+            label=pack.label,
+            menu_desc=pack.subtitle or pack.label,
+            icon="bi-layers",
+            status=f"当前模式：{pack.label}",
+            kind=KIND_AGENT,
+            visible=pack.visible,
+            legacy_aliases=pack.aliases,
+            system_prompt=pack.system_prompt,
+            tools=pack.tools,
+            core_tools=pack.core_tools,
+            post_guards=pack.post_guards,
+            max_rounds=pack.max_rounds,
+            budget_s=pack.budget_s,
+            token_budget=pack.token_budget,
+            reasoning_effort=pack.reasoning_effort,
+        )
+
+    return MODE_PRESETS["chat"]
 
 
 def list_visible_presets() -> list[ModePreset]:

@@ -42,6 +42,8 @@ class AgentRun(BaseModel):
         index=True,
     )
     mode_key = Column(String(40), nullable=False, default="agent")
+    scenario_id = Column(String(64), nullable=True)
+    manifest_hash = Column(String(32), nullable=True)
     status = Column(String(20), nullable=False, default="RUNNING", index=True)
     latest_seq = Column(Integer, nullable=False, default=0)
     parent_run_id = Column(

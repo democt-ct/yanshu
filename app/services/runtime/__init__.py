@@ -27,6 +27,13 @@ from app.services.runtime.scenario import (
     build_scenario_pack,
     list_scenario_packs,
 )
+from app.services.runtime.scenario_loader import (
+    ScenarioManifest,
+    ScenarioRegistry,
+    ScenarioValidationError,
+    get_scenario_registry,
+    reset_scenario_registry,
+)
 from app.services.runtime.store import CheckpointStore, InMemoryCheckpointStore
 from app.services.runtime.types import (
     CheckpointRecord,
@@ -67,7 +74,10 @@ __all__ = [
     "RunStatus",
     "RuntimeEvent",
     "RuntimeHook",
+    "ScenarioManifest",
     "ScenarioPack",
+    "ScenarioRegistry",
+    "ScenarioValidationError",
     "SecurityPolicyHook",
     "ToolCallItem",
     "ToolExecutor",
@@ -82,7 +92,9 @@ __all__ = [
     "build_yanshu_tool_executor",
     "build_yanshu_tool_schemas",
     "fork_and_resume",
+    "get_scenario_registry",
     "list_scenario_packs",
+    "reset_scenario_registry",
     "resume_run",
     "run_agent",
     "run_agent_v2",

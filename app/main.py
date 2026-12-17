@@ -44,6 +44,7 @@ from app.services import llm_profile_service
 from app.services.auth_service import get_user_by_id
 from app.services.cache_service import get_search_cache
 from app.services.http_client import close_async_client
+from app.services.runtime.scenario_loader import get_scenario_registry
 from app.templating import templates
 
 settings = get_settings()
@@ -65,6 +66,9 @@ async def lifespan(app: FastAPI):
     """应用生命周期上下文：启动时预热全局 HTTP client，关闭时释放资源。"""
     logger.info("%s 启动完成", settings.app_name)
     settings.validate_production_settings()
+    # 声明式场景包 Fail-Fast 校验：manifest.yaml / agent.md 异常在启动期即刻暴露
+    registry = get_scenario_registry()
+    logger.info("已加载 %d 个声明式场景包", len(registry.list_loaded(visible_only=False)))
     # 模型档案：启动即同步一次生效档案，再起轮询（其他进程切换后 ≤ 间隔秒数跟上）。
     # 间隔 0 = 关闭（测试环境 conftest 置 0，避免测试碰真实数据库）。
     llm_profile_task: asyncio.Task | None = None
