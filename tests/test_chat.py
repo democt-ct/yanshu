@@ -1298,7 +1298,11 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
     # 拆分批 3：agent 流迁至 chat_agent_stream——共享名同时镜像到两个命名空间
     # （chat_router 供 QA/路由路径，chat_agent_stream 供 agent 流自身；
     #   run_agent_loop/set_conversation_mode 已从 chat.py 移除，只在新模块打）
+    from app.config import get_settings
     from app.services import chat_agent_stream, chat_builders
+
+    # _agent_test_env 桩测旧版 run_agent_loop 接线契约，显式隔离 .env 中的 Runtime v2 灰度开关
+    monkeypatch.setattr(get_settings(), "agent_runtime_v2_enabled", False)
 
     get_conversation_mock = AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[]))
     add_message_mock = AsyncMock()

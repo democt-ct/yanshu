@@ -1,5 +1,63 @@
 # 项目修改日志
 
+## 2026-12-17 test(runtime-v2)：修复 `.env` 默认开启 Runtime v2 时的旧测试兼容性与阶段收口
+
+- **背景（Why）**：本地 `.env` 开启 `AGENT_RUNTIME_V2_ENABLED=true` 后，直接执行 `pytest tests/test_chat.py` 时，13 条通过 `_agent_test_env` 桩测旧版 `run_agent_loop` 接线的用例因内存中伪造的 `User` UUID 不在 `users` 表而触发 `agent_runs_user_id_fkey` 外键报错。
+- **改动（What & How）**：
+  - `tests/test_chat.py`：在 `_agent_test_env` 中显式设置 `monkeypatch.setattr(get_settings(), "agent_runtime_v2_enabled", False)`，确保旧链路契约单测与 `.env` 中的灰度开关解耦；
+  - `.gitignore`：补齐 `node_modules/` 与 `frontend/node_modules/`，防止前端依赖误入库。
+- **验证结果**：
+  - `docker exec lab-app python -m ruff check app tests` → `All checks passed!`；
+  - 不传任何环境变量覆盖直接运行 `docker exec lab-app python -m pytest -q` → `1496 passed, 1 skipped, 44 warnings in 65.49s`；
+  - 容器活体检查：`/health/ready` 返回 `200 {"status": "ready", "app": "研枢"}`，`/studio`（302 → `/auth/login`）、`/chat`（401）与 `/static/studio/index.html` 及其构建产物（200）全部正常。
+
+## 2026-12-17 feat(studio)：独立 React 极简工作台（`/studio`）+ 薄 JSON 接口（`/api/v2`）上线
+
+- **背景（Why）**：旧版 `/chat` 基于 Jinja2 + Bootstrap 5 + 5000+ 行 `chat.js`，界面层级偏重、难以继续演进高可读排版与按需抽屉交互。按"只重构核心聊天页、不碰旧版 `/chat` 及次级管理页"原则，旁路构建独立 React 19 + Vite + TypeScript + Tailwind 工作台挂载在 `/studio`，全部复用现有认证、SSE 后台流代理、工具审批与工作区产物能力。
+- **设计与改动（What & How）**：
+  - **后端薄 JSON 路由**（新增 `app/routers/api_v2.py` 并在 `app/main.py` 注册）：
+    - `GET/POST/PATCH/DELETE /api/v2/conversations` 与 `GET /api/v2/conversations/{id}`：提供会话列表/增删改/详情（含 `tool_trace` 原始 `raw_args`/`raw_output`、`attached_documents`、`active_run`），全部严格按 `current_user.id` 做多租户隔离；
+    - `GET /api/v2/documents` 与 `GET /api/v2/documents/{id}/excerpt`（支持完整 UUID 与 8 位短前缀 `[doc#p页#c块]` 锚点解析）：供输入框快选知识库文档与右侧抽屉原文上下文高亮；
+    - 在 `app/main.py` 挂载 `/studio` 与 `/studio/{full_path:path}` SPA 入口，复用 `_get_current_user_or_none` 鉴权（未登录 302 跳转 `/auth/login`），零改动 `/chat` 及其他既有页面。
+  - **独立 React 前端工程**（新增 `frontend/`，构建产物输出至 `app/static/studio/`，`base: '/static/studio/'`）：
+    - `frontend/src/api/{types,client,sse}.ts`：统一封装 `fetch`（401 跳登录）与完整 SSE 协议解析（`[THINK]`/`[PROSE]`/`[TRACE]`/`[STATUS]`/`[RUN]`/`[CITATIONS]`/`[ARTIFACTS]`/`[MSG_ID]`/`[CLARIFY]`/`[ERROR]`/`[DONE]` 与 JSON 编码 token）；
+    - `frontend/src/store/chatStore.ts`：Zustand 按 `conversationId` 分槽状态机，切换会话时静默关闭旧 `EventSource`（绝不调 `/stop`），切回后台运行中会话自动连 `/chat/conversations/{id}/stream/resume` 补帧续流；
+    - `frontend/src/components/{Sidebar,TopBar,MessageStream,ToolStepList,InlineCards,Composer,RightDrawer}.tsx`：全局零 Emoji、零底层实现词；工具调用运行中逐条显示等宽真工具名，完成后自动折叠为单行摘要，展开直接查看原始 `Input`/`Output`；按需滑出可拖拽调宽的 `RightDrawer`（引用溯源原文高亮、挂载文件/工作区产物预览、可选 AgentLens 执行轨迹 iframe）。
+  - **多租户与接口单测**（新增 `tests/test_api_v2.py`）：覆盖会话 CRUD、消息 `tool_trace` 原始入参/出参透传、用户 A/B 跨租户读写拦截（404）、完整 UUID 与 8 位前缀原文片段查询及 `/studio` 未登录 302 跳转。
+- **验证结果**：
+  - 前端构建：`cd frontend && npm run build`（`tsc -b && vite build`）通过，输出 `app/static/studio/index.html` 及静态资源；
+  - 静态检查：`docker exec lab-app python -m ruff check app tests` → `All checks passed!`；
+  - 核心回归：`docker exec -e AGENT_RUNTIME_V2_ENABLED=false lab-app python -m pytest tests/test_api_v2.py tests/test_stream_broker.py tests/test_runtime_v2_streaming.py tests/test_chat.py tests/test_architecture_guardrails.py -q` → `103 passed, 12 warnings in 16.70s`；
+  - 容器实测：`docker restart lab-app`（5s 恢复 `healthy`），容器内活体探测 `/studio`（未登录 302 → `/auth/login`）、`/api/v2/conversations`（未登录 401）、`/chat`（未登录 401）、`/static/studio/index.html` 与构建产物（全部 200）。
+
+## 2026-12-17 feat(stream-broker)：切页面不断连 + 多会话并行运行（单用户最多 5 个并发 + 切回自动续接）
+
+- **背景（Why）**：此前聊天 SSE 流与单次 HTTP 连接强绑定（`_make_abort_check` 在 `request.is_disconnected()` 时主动中止 Agent，且 Starlette 断连取消生成器），导致用户切换页面、切去其他会话时任务直接中断，且无法多会话并行运行。
+- **改动（What & How）**：
+  - **后台流式解耦代理**（新增 `app/services/stream_broker.py`）：将 `_qa_event_stream` / `_agent_event_stream` 托管进独立后台 `asyncio.Task`（默认单用户最多并行 5 个会话），每帧同步写入内存环与 Redis `sse_replay`，并支持零延迟实时订阅与按 `last_event_id` 续播；浏览器切页仅关闭前端订阅连接，后台任务继续运行并落库，仅用户主动点「停止」才中止。
+  - **路由接入**（`app/routers/chat.py`）：`chat_stream_with_history` 改走 `stream_broker.start_detached_stream`（传入 `request=None` 解除断连自杀）与 `stream_broker.subscribe`；新增 `GET /chat/conversations/active-runs` 返回当前用户所有运行中会话；`/stream/resume` 升级为直接订阅 `stream_broker`。
+  - **前端多会话切换与自动续接**（`app/static/js/chat.js` `v=152` + `app/static/css/chat.css` `v=81` + `app/templates/chat/chat.html`）：切换对话时静默关闭旧 `EventSource`（不发 `/stop`）并立刻解锁输入框以便并行发起新对话；左侧会话列表为所有后台运行中的会话点亮脉冲状态点（`.conv-running-dot`）；切回仍在运行的会话时自动连上 `/stream/resume` 续播实时吐字与工具步骤。
+  - **测试**（新增 `tests/test_stream_broker.py`）：验证订阅者中途断开后后台任务继续完成且可无损续播，以及同用户多会话并发运行。
+- **验证结果**：
+  - `node --check app/static/js/chat.js` → OK；
+  - `ruff check app/services/stream_broker.py app/routers/chat.py tests/test_stream_broker.py` → `All checks passed!`；
+  - `pytest tests/test_stream_broker.py tests/test_runtime_v2_streaming.py tests/test_chat.py -q` → `86 passed`。
+
+## 2026-12-17 feat(chat-ui)：开启 Runtime v2 灰度体验 + 聊天页增量视觉优化与工具真实入参/返回透明检视
+
+- **背景（Why）**：Runtime v2（极简循环 + 无状态 Hook + Postgres 书签快照）已完成 Phase A/B/C，需在本地真实环境开启验证；同时保留既有场景包与对话结构，对聊天页做增量视觉减压，并让每个工具步骤支持按需展开查看**未经二次美化的真实 Input / Output 原始载荷**。
+- **改动（What & How）**：
+  - **开启 Runtime v2**：提交 Phase C 灰度代码至 `feat/runtime-v2`（`4612b2e`），在本地 `.env` 设置 `AGENT_RUNTIME_V2_ENABLED=true` 并通过 `docker compose -f docker-compose.yml -f docker-compose.agentlens.yml up -d app` 生效。
+  - **透传真实工具 I/O**（`app/services/runtime/adapter.py` + `app/services/chat_builders.py`）：在 `run_chat_agent_v2` 步骤记录中新增有界格式化的 `raw_args`（≤4KB）与 `raw_output`（≤8KB），经 `_agent_tool_trace_payload` 下发给前端。
+  - **前端增量优化**（`app/static/js/chat.js` + `app/static/css/chat.css` + `app/templates/chat/chat.html` 升至 `chat.css?v=80` / `chat.js?v=151`）：
+    - 工具行新增等宽英文工具名徽章（`.tl-tool-code`），并在工具展开体内新增可折叠「查看真实输入 / 返回」（`.tl-raw-io`），流式刷新时保留展开态；
+    - 柔和化侧边栏与用户气泡底色、增加助手正文行高（1.74）与输入框轻阴影层次，保留全部既有 DOM 节点与交互功能。
+- **验证结果**：
+  - `node --check app/static/js/chat.js` → OK；
+  - `docker exec lab-app python -m ruff check app/services/runtime/adapter.py app/services/chat_builders.py` → `All checks passed!`；
+  - `docker exec -e AGENT_RUNTIME_V2_ENABLED=false lab-app python -m pytest tests/test_runtime_v2_streaming.py tests/test_runtime_v2_canary.py tests/test_chat.py -q` → `88 passed`；
+  - `lab-app` 已重启并验证 `AGENT_RUNTIME_V2_ENABLED=true` 与 Nginx → FastAPI 连通正常。
+
 ## 2026-12-17 feat(runtime-v2)：Phase C 第二阶段——流式 SSE 接入聊天页与真机容器重启续跑验证
 
 - **背景（Why）**：Phase C-1 已打通非流式 `/agent/run` 灰度切流，但网页聊天页的工作模式和企业核查模式需要逐字打字机输出、思考过程流式展示（`[THINK]`）、过程说明（`[PROSE]`）以及工具执行实时步骤与确认弹窗。本阶段补齐 Runtime v2 的流式 LLM 回调与聊天流适配层，并在真实 `docker restart lab-app` 重启场景下验证断点续跑闭环。
