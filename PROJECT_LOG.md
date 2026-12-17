@@ -1,5 +1,29 @@
 # 项目修改日志
 
+## 2026-12-17 feat(runtime-v2)：Phase A 旁路建新核 + 无状态 Hook + 内存快照存储
+
+- **背景（Why）**：现有 `app/services/agent_loop.py`（1585 行）与 `app/services/chat_agent_stream.py`（1749 行）将 ReAct 循环、预算治理、人工挂起确认、结果裁剪与可观测打点紧耦合在单协程内存状态中，容器重启即丢失上下文且无法断点续跑或分叉调试。按 `docs/DESIGN-minimal-loop-and-checkpoints.md` 采用绞杀者模式（Strangler Fig），在 Phase A 旁路构建零业务耦合的极简微内核、无状态 Hook 链与可序列化快照存储，零改动旧链路。
+- **设计与改动（What & How）**：
+  - 新增 `app/services/runtime/types.py`（374 行）：定义 `RunStatus`、`HookDecision`、`ToolCallItem`、`ToolResultItem`、`LLMResponse`、`RuntimeEvent`、`RunState`、`RunRecord`、`MessageRecord`、`CheckpointRecord`、`ScenarioPack` 及 `LLMCaller` / `ToolExecutor` / `EventSink` 协议；严禁非 JSON 可序列化对象进入状态。
+  - 新增 `app/services/runtime/hooks.py`（156 行）：定义 `RuntimeHook` 5 个标准生命周期挂载点（`before_llm` / `after_llm` / `before_tool` / `after_tool` / `before_finish`）与稳定优先级升序调度器 `HookChain`；`before_tool` 遇 `reject` / `pause` / `stop` 立即短路。
+  - 新增 `app/services/runtime/store.py`（282 行）：定义 `CheckpointStore` 抽象与 Append-Only `InMemoryCheckpointStore`，采用三表分离与 `last_msg_seq` 书签增量存储（不重复拷贝历史消息），写入强制 JSON 往返深拷贝校验，并支持 `load_run` 与 `fork_run`。
+  - 新增 `app/services/runtime/loop.py`（231 行，核心 `run_agent` 81 行）：零业务词汇微内核，覆盖 A（LLM 响应后）/ B（单工具完成后）/ C（PAUSED 或终态前）固定三处存档关卡；恢复执行时优先排空剩余 `pending_tool_calls`，不重跑已完成工具或当轮 LLM。
+  - 新增 `app/services/runtime/builtin_hooks.py`（684 行）：6 个无状态内置 Hook，状态全部分区读写 `RunState.hook_state`——`SecurityPolicyHook(10)`、`TurnBudgetHook(20)`（直接基于 `elapsed_s` 计时以免疫挂起等待与进程重启，被拒调用不扣预算）、`ApprovalHook(30)`（`pause`/`apply_decision` 挂起恢复）、`ContextOffloadHook(50)`、`CitationGuardHook(60)`、`AgentLensHook(90)`。
+  - 新增 `app/services/runtime/scenario.py`（101 行）与 `app/services/runtime/__init__.py`（69 行）：对接既有 `ModePreset` 与 `SkillRegistry`，实现科研/企业双域 `ScenarioPack` 适配与默认 Hook 链装配。
+  - 新增 `tests/test_runtime_v2_core.py`（11 条测试）：覆盖极简循环与书签快照、`before_tool` 优先级短路（10→20→30）、`TurnBudgetHook` 跨运行隔离与重启时钟续算、并发多工具部分完成后 pause 销毁内存并恢复续跑（`call_01` 仅调 1 次、不重跑当轮 LLM）、`fork_run`、非可序列化状态拦截、`ContextOffloadHook`/`CitationGuardHook`/`AgentLensHook`、`ScenarioPack` 域隔离以及内核零业务词/行数守护。
+- **改前 vs 改后对比**：
+  - 核心循环复杂度：旧 `agent_loop.py` 单函数 `_run_agent_loop_impl` 785 行强耦合循环 → 新 `runtime/loop.py` 核心 `run_agent` 81 行，业务词汇 0 个。
+  - 挂起恢复能力：旧版 `TurnState`/挂起态活在进程内存协程中，重启即断 → 新版每步按 A/B/C 关卡写入书签快照，`PAUSED` 即退出协程（零内存占用），重建 `RunState` 后直接从未完成的 `call_id` 续跑。
+  - 存量影响：零改动 `agent_loop.py`、`chat_agent_stream.py` 及所有既有 `tests/` 用例。
+- **验证结果**：
+  - 静态检查：`python -m ruff check app tests` 与 `docker exec lab-app python -m ruff check app tests` 均输出 `All checks passed!`。
+  - 定向单测：`docker exec lab-app python -m pytest tests/test_runtime_v2_core.py -v` → `11 passed, 1 warning in 2.05s`。
+  - 全量回归：`docker exec lab-app python -m pytest -q` → `1478 passed, 1 skipped, 44 warnings in 74.60s`（原 1467 + 新增 11 = 1478 全绿，1 skipped 为既有 `test_layout_recovery.py` 本机真实样本跳过）。
+  - 迁移检查：Phase A 仅使用 `InMemoryCheckpointStore`，无模型/DB 迁移改动（`test_architecture_guardrails.py` Alembic 单头检查通过）。
+- **未做项与下一步**：
+  - 尚未新增 PostgreSQL 三表模型（`app/models/agent_runtime.py`）、Alembic 迁移及 `PostgresCheckpointStore`；尚未将 `/agent/run` 或 `chat_agent_stream.py` 切流至新核。
+  - 下一步进入 **Phase B**：落地 Postgres 三表迁移与 `PostgresCheckpointStore`，并在真实 DB 会话销毁/重建场景下验证断点续跑与 `fork_run`。
+
 ## 2026-12-10 feat：读文件层无损版面还原（第一层）——表格丢列/Word 丢表/页脚误杀/部首形字符四处硬伤根治
 
 - **背景**：用四川省公共资源交易网 6 份真实招标需求 PDF/Word + 3 份合同扫描件实测企业模式（12 题），暴露读文件层按英文论文猜版式的系统性缺陷：图形工作站 PDF 的「采购数量」整列丢失（数量文字落在表格 bbox 外 13pt，PyMuPDF find_tables 收不进），问「各买多少台」模型翻找 35 分钟答不出；Word 文档三张 ★ 表全丢（15 处实质要求只剩 6）；5 份标书因「正文首行当标题」全叫《第三章 技术、服务及其他要求》；产品名「5 图形工作站二」落在页面底部被一刀切 50pt 页脚规则静默丢弃。
