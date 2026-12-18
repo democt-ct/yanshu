@@ -4,7 +4,7 @@
 
 {% block page_header %}
 {% from "macros/ui.html" import page_header %}
-{{ page_header('评测详情', [('系统评测', '/eval'), ('详情', '')], action='<a href="/eval/runs/' ~ run.id ~ '/json" class="btn btn-outline-primary btn-sm">导出 JSON</a>') }}
+{{ page_header('评测详情', [('系统评测', '/eval'), ('详情', '')], action='<a href="/eval/runs/' ~ run.id ~ '/json" class="btn btn-outline-secondary btn-sm"><i class="bi bi-download me-1"></i>导出 JSON</a>') }}
 {% endblock %}
 
 {% block content %}
@@ -12,51 +12,45 @@
 {% set ret = metrics.get('retrieval') %}
 {% set env = (metrics.get('summary') or {}).get('environment') or {} %}
 
+{% set pill_tone = {'pending': '', 'running': 'accent', 'completed': 'ok', 'failed': 'danger'} %}
 <div class="row g-3 mb-4">
-    <div class="col-md-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body">
-                <div class="small text-muted">状态</div>
-                {% set badge_class = {'pending': 'bg-secondary', 'running': 'bg-primary', 'completed': 'bg-success', 'failed': 'bg-danger'} %}
-                <span class="badge {{ badge_class.get(run.status, 'bg-secondary') }} fs-6">
+    <div class="col-6 col-md-3">
+        <div class="kpi-card">
+            <div class="kpi-label">运行状态</div>
+            <div class="mt-1">
+                <span class="ys-pill {{ pill_tone.get(run.status, '') }}">
                     {{ status_labels.get(run.status, run.status) }}
                 </span>
-                {% if run.status == 'running' %}
-                <div class="progress mt-2" style="height: 6px;">
-                    <div class="progress-bar" style="width: {{ run.progress }}%"></div>
-                </div>
-                <small class="text-muted">{{ run.progress }}%</small>
-                {% endif %}
             </div>
+            {% if run.status == 'running' %}
+            <div class="progress mt-2" style="height: 5px;">
+                <div class="progress-bar" style="width: {{ run.progress }}%"></div>
+            </div>
+            <div class="kpi-sub ys-num">{{ run.progress }}%</div>
+            {% endif %}
         </div>
     </div>
-    <div class="col-md-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body">
-                <div class="small text-muted">评测集 / 题目</div>
-                <div class="fs-5 fw-bold"><code>{{ run.dataset }}</code> / {{ (metrics.get('summary') or {}).get('total_queries', run.total_queries) }}</div>
-            </div>
+    <div class="col-6 col-md-3">
+        <div class="kpi-card">
+            <div class="kpi-label">评测集 / 题目</div>
+            <div class="kpi-value" style="font-size:1.1rem;"><code>{{ run.dataset }}</code> / {{ (metrics.get('summary') or {}).get('total_queries', run.total_queries) }}</div>
         </div>
     </div>
-    <div class="col-md-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body">
-                <div class="small text-muted">黄金标注</div>
-                <div class="fs-5 fw-bold">{{ (metrics.get('summary') or {}).get('golden_queries', '') or '-' }}</div>
-            </div>
+    <div class="col-6 col-md-3">
+        <div class="kpi-card">
+            <div class="kpi-label">黄金标注</div>
+            <div class="kpi-value">{{ (metrics.get('summary') or {}).get('golden_queries', '') or '-' }}</div>
         </div>
     </div>
-    <div class="col-md-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body">
-                {% if run.status == 'completed' and ret and ret.get('without_wiki') %}
-                <div class="small text-muted">核心排序 MRR@{{ ret.top_k }}</div>
-                <div class="fs-5 fw-bold text-primary">{{ '%.3f'|format(ret.without_wiki.chunk_mrr_at_k) }}</div>
-                {% else %}
-                <div class="small text-muted">Wiki 使用率</div>
-                <div class="fs-5 fw-bold">{{ '%.1f%%'|format(((ret or {}).get('wiki_usage_rate') or 0) * 100) }}</div>
-                {% endif %}
-            </div>
+    <div class="col-6 col-md-3">
+        <div class="kpi-card">
+            {% if run.status == 'completed' and ret and ret.get('without_wiki') %}
+            <div class="kpi-label">核心排序 MRR@{{ ret.top_k }}</div>
+            <div class="kpi-value">{{ '%.3f'|format(ret.without_wiki.chunk_mrr_at_k) }}</div>
+            {% else %}
+            <div class="kpi-label">Wiki 使用率</div>
+            <div class="kpi-value">{{ '%.1f%%'|format(((ret or {}).get('wiki_usage_rate') or 0) * 100) }}</div>
+            {% endif %}
         </div>
     </div>
 </div>
@@ -76,53 +70,47 @@
 {% if without %}
 <div class="row g-3 mb-4">
     <div class="col-6 col-md-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body py-3">
-                <div class="small text-muted">文献级命中率@{{ ret.top_k }}</div>
-                <div class="fs-4 fw-bold text-success">{{ '%.1f%%'|format((without.get('doc_recall_at_k') or 0) * 100) }}</div>
-            </div>
+        <div class="kpi-card">
+            <div class="kpi-label">文献级命中率@{{ ret.top_k }}</div>
+            <div class="kpi-value is-ok">{{ '%.1f%%'|format((without.get('doc_recall_at_k') or 0) * 100) }}</div>
         </div>
     </div>
     <div class="col-6 col-md-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body py-3">
-                <div class="small text-muted">分块 Recall@{{ ret.top_k }}</div>
-                <div class="fs-4 fw-bold">{{ '%.3f'|format(without.chunk_recall_at_k) }}</div>
-            </div>
+        <div class="kpi-card">
+            <div class="kpi-label">分块 Recall@{{ ret.top_k }}</div>
+            <div class="kpi-value">{{ '%.3f'|format(without.chunk_recall_at_k) }}</div>
         </div>
     </div>
     <div class="col-6 col-md-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body py-3">
-                <div class="small text-muted">排序精度 MRR@{{ ret.top_k }}</div>
-                <div class="fs-4 fw-bold text-primary">{{ '%.3f'|format(without.chunk_mrr_at_k) }}</div>
-            </div>
+        <div class="kpi-card">
+            <div class="kpi-label">排序精度 MRR@{{ ret.top_k }}</div>
+            <div class="kpi-value">{{ '%.3f'|format(without.chunk_mrr_at_k) }}</div>
         </div>
     </div>
     <div class="col-6 col-md-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body py-3">
-                <div class="small text-muted">综合排序 NDCG@{{ ret.top_k }}</div>
-                <div class="fs-4 fw-bold">{{ '%.3f'|format(without.chunk_ndcg_at_k) }}</div>
-            </div>
+        <div class="kpi-card">
+            <div class="kpi-label">综合排序 NDCG@{{ ret.top_k }}</div>
+            <div class="kpi-value">{{ '%.3f'|format(without.chunk_ndcg_at_k) }}</div>
         </div>
     </div>
 </div>
 {% endif %}
 
-<div class="card border-0 shadow-sm mb-4">
-    <div class="card-header bg-white border-0 py-3">
-        <h5 class="mb-0">
-            <i class="bi bi-graph-up me-2 text-primary"></i>
-            {% if has_wiki_gold %}检索质量：文献与 Wiki 对比{% else %}检索质量明细（文献主链路）{% endif %}
-        </h5>
+<div class="ys-panel mb-4">
+    <div class="ys-panel-head">
+        <div>
+            <h2>
+                <i class="bi bi-graph-up me-2 text-secondary"></i>
+                {% if has_wiki_gold %}检索质量：文献与 Wiki 对比{% else %}检索质量明细（文献主链路）{% endif %}
+            </h2>
+            <p class="ys-panel-sub">
+                Top-K = <strong class="ys-num">{{ env.get('top_k', ret.top_k) }}</strong> ·
+                每篇分块上限 = <strong class="ys-num">{{ env.get('max_chunks_per_doc', 3) }}</strong> ·
+                向量模型 = <strong>{{ env.get('embedding_model', '-') }}</strong>
+            </p>
+        </div>
     </div>
-    <div class="card-body pt-0">
-        <p class="small text-muted mb-2">
-            检索参数：Top-K = <strong>{{ env.get('top_k', ret.top_k) }}</strong>，
-            每篇分块上限 = <strong>{{ env.get('max_chunks_per_doc', 3) }}</strong>，
-            向量模型 = <strong>{{ env.get('embedding_model', '-') }}</strong>
-        </p>
+    <div>
         {% if has_wiki_gold or not without %}
         <div class="table-responsive">
             <table class="table table-sm align-middle">
@@ -359,64 +347,67 @@
 {% endif %}
 
 <!-- 逐题明细 -->
-<div class="card border-0 shadow-sm">
-    <div class="card-header bg-white border-0 py-3">
-        <h5 class="mb-0"><i class="bi bi-table me-2 text-primary"></i>逐题明细（{{ ret.total_queries }} 题）</h5>
+<div class="ys-panel">
+    <div class="ys-panel-head">
+        <div>
+            <h2><i class="bi bi-table me-2 text-secondary"></i>逐题明细（<span class="ys-num">{{ ret.total_queries }}</span> 题）</h2>
+            <p class="ys-panel-sub">展开任意题目查看无 Wiki / 有 Wiki 命中的原文分块列表</p>
+        </div>
     </div>
-    <div class="card-body pt-0">
-        <div class="table-responsive">
-            <table class="table table-sm align-middle">
-                <thead class="table-light">
-                    <tr>
-                        <th style="width: 32px;"></th>
-                        <th>问题</th>
-                        <th>方向</th>
-                        <th class="text-center">Wiki</th>
-                        <th class="text-end">无 Wiki 条目</th>
-                        <th class="text-end">有 Wiki 条目</th>
-                        <th class="text-end">耗时(无/有, ms)</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for q in ret.per_query %}
-                    <tr>
-                        <td>
-                            <button class="btn btn-sm btn-link p-0" type="button"
-                                    data-bs-toggle="collapse" data-bs-target="#q-{{ loop.index }}"
-                                    aria-expanded="false" aria-controls="q-{{ loop.index }}">
-                                <i class="bi bi-chevron-down"></i>
-                            </button>
-                        </td>
-                        <td class="small">{{ q.query }}</td>
-                        <td><span class="badge bg-light border text-dark">{{ direction_label(q.research_direction) or q.research_direction or '-' }}</span></td>
-                        <td class="text-center">
-                            {% if q.wiki_used %}<span class="badge bg-success">命中</span>{% else %}<span class="text-muted">-</span>{% endif %}
-                        </td>
-                        <td class="text-end">{{ q.chunk_titles_without|length }}</td>
-                        <td class="text-end">{{ q.chunk_titles_with|length }} + {{ q.wiki_titles_with|length }}</td>
-                        <td class="text-end small">{{ q.retrieve_ms_without }} / {{ q.retrieve_ms_with }}</td>
-                    </tr>
-                    <tr class="collapse" id="q-{{ loop.index }}">
-                        <td></td>
-                        <td colspan="6">
-                            <div class="small">
-                                <strong class="text-muted">无 Wiki 分块：</strong>
+    <div class="table-responsive">
+        <table class="quiet-table">
+            <thead>
+                <tr>
+                    <th style="width: 32px;"></th>
+                    <th>问题</th>
+                    <th>方向</th>
+                    <th class="text-center">Wiki</th>
+                    <th class="text-end">无 Wiki 条目</th>
+                    <th class="text-end">有 Wiki 条目</th>
+                    <th class="text-end">耗时(无/有, ms)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for q in ret.per_query %}
+                <tr>
+                    <td>
+                        <button class="btn btn-sm btn-link p-0 text-secondary" type="button"
+                                data-bs-toggle="collapse" data-bs-target="#q-{{ loop.index }}"
+                                aria-expanded="false" aria-controls="q-{{ loop.index }}">
+                            <i class="bi bi-chevron-down"></i>
+                        </button>
+                    </td>
+                    <td class="small text-break" style="max-width:420px;">{{ q.query }}</td>
+                    <td><span class="ys-pill">{{ direction_label(q.research_direction) or q.research_direction or '-' }}</span></td>
+                    <td class="text-center">
+                        {% if q.wiki_used %}<span class="ys-pill ok">命中</span>{% else %}<span class="text-muted">-</span>{% endif %}
+                    </td>
+                    <td class="text-end ys-num">{{ q.chunk_titles_without|length }}</td>
+                    <td class="text-end ys-num">{{ q.chunk_titles_with|length }} + {{ q.wiki_titles_with|length }}</td>
+                    <td class="text-end small ys-num">{{ q.retrieve_ms_without }} / {{ q.retrieve_ms_with }}</td>
+                </tr>
+                <tr class="collapse" id="q-{{ loop.index }}">
+                    <td></td>
+                    <td colspan="6">
+                        <div class="p-3 rounded-2 border" style="background: var(--bg-canvas); border-color: var(--border-subtle) !important;">
+                            <div class="small text-break">
+                                <strong class="text-dark">无 Wiki 分块：</strong>
                                 <span class="text-secondary">{{ q.chunk_titles_without|join('、') or '（无）' }}</span>
                             </div>
-                            <div class="small mt-1">
-                                <strong class="text-muted">有 Wiki 分块：</strong>
+                            <div class="small text-break mt-2 pt-2 border-top" style="border-color: var(--border-subtle) !important;">
+                                <strong class="text-dark">有 Wiki 分块：</strong>
                                 <span class="text-secondary">{{ q.chunk_titles_with|join('、') or '（无）' }}</span>
                             </div>
-                            <div class="small mt-1">
-                                <strong class="text-muted">Wiki 页面：</strong>
+                            <div class="small text-break mt-2 pt-2 border-top" style="border-color: var(--border-subtle) !important;">
+                                <strong class="text-dark">Wiki 页面：</strong>
                                 <span class="text-secondary">{{ q.wiki_titles_with|join('、') or '（无）' }}</span>
                             </div>
-                        </td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
     </div>
 </div>
 {% else %}

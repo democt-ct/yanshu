@@ -11,52 +11,50 @@
 {% from "macros/badges.html" import direction_badge, doc_status_badge %}
 {% from "macros/ui.html" import icon %}
 
-<div class="mb-3">
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     {{ doc_status_badge(document.status) }}
-    <span class="badge bg-info text-dark">{{ document.chunk_count }} 分块</span>
-    {% if document.doc_version %}<span class="badge bg-light text-dark border">版本 {{ document.doc_version }}</span>{% endif %}
-    {% if document.doc_category %}<span class="badge bg-light text-dark border">{{ document.doc_category }}</span>{% endif %}
+    <span class="ys-pill">{{ document.chunk_count }} 分块</span>
+    {% if document.doc_version %}<span class="ys-pill accent">版本 {{ document.doc_version }}</span>{% endif %}
+    {% if document.doc_category %}<span class="ys-pill">{{ document.doc_category }}</span>{% endif %}
 </div>
 
-<div class="card border-0 shadow-sm mb-4">
-    <div class="card-body">
-        <div class="row g-3">
-            <div class="col-sm-6 col-lg-3">
-                <div class="text-muted small mb-1">原始文件名</div>
-                <div class="fw-medium">{{ document.file_name }}</div>
-            </div>
-            <div class="col-sm-6 col-lg-3">
-                <div class="text-muted small mb-1">文件大小</div>
-                <div class="fw-medium">{{ (document.file_size / 1024) | round(1) }} KB</div>
-            </div>
-            <div class="col-sm-6 col-lg-3">
-                <div class="text-muted small mb-1">文件类型</div>
-                <div class="fw-medium">{{ document.file_type.upper() }}</div>
-            </div>
-            <div class="col-sm-6 col-lg-3">
-                <div class="text-muted small mb-1">上传时间</div>
-                <div class="fw-medium">{{ document.created_at.strftime("%Y-%m-%d %H:%M") }}</div>
-            </div>
+<div class="ys-panel mb-4">
+    <div class="row g-3">
+        <div class="col-sm-6 col-lg-3">
+            <div class="kpi-label">原始文件名</div>
+            <div class="fw-medium text-break">{{ document.file_name }}</div>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <div class="kpi-label">文件大小</div>
+            <div class="fw-medium ys-num">{{ (document.file_size / 1024) | round(1) }} KB</div>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <div class="kpi-label">文件类型</div>
+            <div class="fw-medium ys-num">{{ document.file_type.upper() }}</div>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <div class="kpi-label">上传时间</div>
+            <div class="fw-medium ys-num">{{ document.created_at.strftime("%Y-%m-%d %H:%M") }}</div>
         </div>
     </div>
 </div>
 
 {% if document.file_type in ['png', 'jpg', 'jpeg'] %}
-<div class="card border-0 shadow-sm mb-4">
-    <div class="card-body">
-        <h5 class="card-title fw-bold mb-3">图片预览</h5>
-        <img src="/documents/{{ document.id }}/file" alt="{{ document.file_name }}"
-             class="img-fluid rounded" style="max-height: 600px;">
+<div class="ys-panel mb-4">
+    <div class="ys-panel-head">
+        <h2>图片预览</h2>
     </div>
+    <img src="/documents/{{ document.id }}/file" alt="{{ document.file_name }}"
+         class="img-fluid rounded border" style="max-height: 600px;">
 </div>
 {% endif %}
 
 {% if document.description %}
-<div class="card border-0 shadow-sm mb-4">
-    <div class="card-body">
-        <h5 class="card-title fw-bold mb-3">描述</h5>
-        <p class="card-text text-muted mb-0">{{ document.description }}</p>
+<div class="ys-panel mb-4">
+    <div class="ys-panel-head">
+        <h2>描述</h2>
     </div>
+    <p class="doc-reading-body text-secondary mb-0">{{ document.description }}</p>
 </div>
 {% endif %}
 
@@ -75,37 +73,37 @@
 {% endif %}
 
 {% if document.status != "processing" %}
-<div class="card border-0 shadow-sm mb-4">
-    <div class="card-body">
-        <h5 class="card-title fw-bold mb-3">
-            分块详情（{{ document.chunk_count }} 块）
-        </h5>
-        <div id="chunks-container"
-             hx-get="/documents/{{ document.id }}/chunks"
-             hx-trigger="load"
-             hx-swap="innerHTML">
-            <div class="text-center text-muted py-3">
-                <div class="spinner-border spinner-border-sm" role="status"></div>
-                加载中...
-            </div>
+<div class="ys-panel mb-4">
+    <div class="ys-panel-head">
+        <h2>分块详情（<span class="ys-num">{{ document.chunk_count }}</span> 块）</h2>
+    </div>
+    <div id="chunks-container"
+         hx-get="/documents/{{ document.id }}/chunks"
+         hx-trigger="load"
+         hx-swap="innerHTML">
+        <div class="text-center text-muted py-3">
+            <div class="spinner-border spinner-border-sm" role="status"></div>
+            加载中...
         </div>
     </div>
 </div>
 {% endif %}
 
-<a href="/chat" class="btn btn-primary">
-    {{ icon('chat-dots', size=6) }}
-    去提问
-</a>
-{% if document.user_id == user.id %}
-<button class="btn btn-outline-danger ms-2"
-        hx-delete="/documents/{{ document.id }}"
-        hx-confirm="确定要删除该文献吗？"
-        hx-on::after-request="window.location.href = '/documents'">
-    {{ icon('trash', size=6) }}
-    删除
-</button>
-{% else %}
-<span class="badge bg-secondary ms-2 align-middle">共享 · 只读</span>
-{% endif %}
+<div class="d-flex align-items-center gap-2">
+    <a href="/studio" class="btn btn-primary btn-sm px-3">
+        {{ icon('chat-square-text', size=6) }}
+        去工作台提问
+    </a>
+    {% if document.user_id == user.id %}
+    <button class="btn btn-outline-danger btn-sm px-3"
+            hx-delete="/documents/{{ document.id }}"
+            hx-confirm="确定要删除该文献吗？"
+            hx-on::after-request="window.location.href = '/documents'">
+        {{ icon('trash', size=6) }}
+        删除
+    </button>
+    {% else %}
+    <span class="ys-pill">共享 · 只读</span>
+    {% endif %}
+</div>
 {% endblock %}

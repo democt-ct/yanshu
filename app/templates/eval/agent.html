@@ -16,76 +16,85 @@
 {% else %}
 <div class="row g-3 mb-4">
     <div class="col-6 col-lg-3">
-        <div class="card border-0 shadow-sm h-100"><div class="card-body">
-            <div class="text-muted small">通过率</div>
-            <div class="fs-4 fw-semibold">{{ (report.summary.success_rate * 100) | round(1) }}%</div>
-            <div class="small text-muted">{{ report.summary.passed }} / {{ report.summary.total }} 条</div>
-        </div></div>
+        <div class="kpi-card">
+            <div class="kpi-label">通过率</div>
+            <div class="kpi-value is-ok">{{ (report.summary.success_rate * 100) | round(1) }}%</div>
+            <div class="kpi-sub ys-num">{{ report.summary.passed }} / {{ report.summary.total }} 条</div>
+        </div>
     </div>
     <div class="col-6 col-lg-3">
-        <div class="card border-0 shadow-sm h-100"><div class="card-body">
-            <div class="text-muted small">平均步数</div>
-            <div class="fs-4 fw-semibold">{{ report.summary.avg_steps }}</div>
-            <div class="small text-muted">工具调用次数</div>
-        </div></div>
+        <div class="kpi-card">
+            <div class="kpi-label">平均步数</div>
+            <div class="kpi-value">{{ report.summary.avg_steps }}</div>
+            <div class="kpi-sub">工具调用次数</div>
+        </div>
     </div>
     <div class="col-6 col-lg-3">
-        <div class="card border-0 shadow-sm h-100"><div class="card-body">
-            <div class="text-muted small">平均 token</div>
-            <div class="fs-4 fw-semibold">{{ report.summary.avg_tokens }}</div>
-            <div class="small text-muted">P95 {{ report.summary.p95_elapsed_s }}s</div>
-        </div></div>
+        <div class="kpi-card">
+            <div class="kpi-label">平均 Token</div>
+            <div class="kpi-value">{{ report.summary.avg_tokens }}</div>
+            <div class="kpi-sub ys-num">P95 {{ report.summary.p95_elapsed_s }}s</div>
+        </div>
     </div>
     <div class="col-6 col-lg-3">
-        <div class="card border-0 shadow-sm h-100"><div class="card-body">
-            <div class="text-muted small">模式</div>
-            <div class="fs-4 fw-semibold">{{ report.mode }}</div>
-            <div class="small text-muted">{{ report.generated_at[:16].replace('T', ' ') }} UTC</div>
-        </div></div>
+        <div class="kpi-card">
+            <div class="kpi-label">评测模式</div>
+            <div class="kpi-value" style="font-size:1.15rem;">{{ report.mode }}</div>
+            <div class="kpi-sub ys-num">{{ report.generated_at[:16].replace('T', ' ') }} UTC</div>
+        </div>
     </div>
 </div>
 
 {% if report.summary.attribution %}
-<div class="alert alert-warning">
-    失败归因：{% for key, count in report.summary.attribution.items() %}<span class="badge text-bg-light me-1">{{ key }} × {{ count }}</span>{% endfor %}
+<div class="alert alert-light border py-2 small mb-4">
+    <strong class="me-2">失败归因：</strong>
+    {% for key, count in report.summary.attribution.items() %}<span class="ys-pill danger me-1">{{ key }} × {{ count }}</span>{% endfor %}
 </div>
 {% endif %}
 
-<div class="card border-0 shadow-sm">
-    <div class="card-header bg-white border-0 py-3">
-        <h6 class="mb-0"><i class="bi bi-list-check me-2"></i>任务明细</h6>
-    </div>
-    <div class="card-body pt-0">
-        <div class="table-responsive">
-            <table class="table table-sm align-middle mb-0">
-                <thead class="table-light">
-                    <tr>
-                        <th>任务</th><th>类别</th><th>结果</th><th>断言</th><th>工具</th><th>步数</th><th>token</th><th>耗时</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for task in report.tasks %}
-                    <tr>
-                        <td class="small font-monospace">{{ task.id }}</td>
-                        <td class="small">{{ task.category }}</td>
-                        <td>
-                            {% if task.passed %}<span class="badge text-bg-success">通过</span>
-                            {% else %}<span class="badge text-bg-danger">失败</span>{% endif %}
-                        </td>
-                        <td class="small">
-                            {% for name, ok in task.checks.items() %}
-                            <span class="badge {% if ok %}text-bg-light border{% else %}text-bg-danger{% endif %}">{{ name }}</span>
-                            {% endfor %}
-                        </td>
-                        <td class="small text-muted">{{ task.tools_called | join(', ') }}</td>
-                        <td class="small">{{ task.steps }}</td>
-                        <td class="small">{{ task.tokens }}</td>
-                        <td class="small">{{ task.elapsed_s }}s</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
+<div class="ys-panel">
+    <div class="ys-panel-head">
+        <div>
+            <h2><i class="bi bi-list-check me-2 text-secondary"></i>任务明细</h2>
+            <p class="ys-panel-sub">逐条核对断言通过情况、调用工具序列与耗时开销</p>
         </div>
+    </div>
+    <div class="table-responsive">
+        <table class="quiet-table mb-0">
+            <thead>
+                <tr>
+                    <th>任务</th>
+                    <th>类别</th>
+                    <th>结果</th>
+                    <th>断言</th>
+                    <th>工具</th>
+                    <th class="text-end">步数</th>
+                    <th class="text-end">Token</th>
+                    <th class="text-end">耗时</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for task in report.tasks %}
+                <tr>
+                    <td class="small ys-num">{{ task.id }}</td>
+                    <td class="small">{{ task.category }}</td>
+                    <td>
+                        {% if task.passed %}<span class="ys-pill ok">通过</span>
+                        {% else %}<span class="ys-pill danger">失败</span>{% endif %}
+                    </td>
+                    <td class="small">
+                        {% for name, ok in task.checks.items() %}
+                        <span class="ys-pill {% if not ok %}danger{% endif %} me-1">{{ name }}</span>
+                        {% endfor %}
+                    </td>
+                    <td class="small text-muted text-break">{{ task.tools_called | join(', ') }}</td>
+                    <td class="small text-end ys-num">{{ task.steps }}</td>
+                    <td class="small text-end ys-num">{{ task.tokens }}</td>
+                    <td class="small text-end ys-num">{{ task.elapsed_s }}s</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
     </div>
 </div>
 {% endif %}

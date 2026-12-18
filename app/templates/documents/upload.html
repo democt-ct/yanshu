@@ -34,10 +34,10 @@
                 <button type="button" class="btn btn-outline-secondary btn-sm" onclick="document.getElementById('file').click()">选择文件</button>
             </div>
             <div id="file-info" class="mt-2" style="display: none; max-width: 640px;">
-                <div class="d-flex align-items-center p-2 rounded-2" style="background: rgba(25, 135, 84, 0.05);">
-                    <i class="bi bi-file-earmark-text text-success me-2"></i>
-                    <span id="file-name" class="text-success small fw-medium flex-grow-1"></span>
-                    <span id="file-size" class="text-muted small me-2"></span>
+                <div class="d-flex align-items-center p-2 px-3 rounded-2 border" style="background: var(--bg-subtle); border-color: var(--border-subtle) !important;">
+                    <i class="bi bi-file-earmark-text me-2" style="color: var(--ok-text);"></i>
+                    <span id="file-name" class="small fw-medium flex-grow-1" style="color: var(--text-primary);"></span>
+                    <span id="file-size" class="text-muted small ys-num me-2"></span>
                     <button type="button" class="btn btn-sm btn-outline-danger" onclick="clearFile()">
                         <i class="bi bi-x-lg"></i>
                     </button>
@@ -47,7 +47,7 @@
             <div id="upload-progress" class="mt-2" style="display: none; max-width: 640px;">
                 <div class="d-flex justify-content-between small mb-1">
                     <span class="text-muted">上传中...</span>
-                    <span id="progress-text" class="text-primary fw-medium">0%</span>
+                    <span id="progress-text" class="fw-medium ys-num" style="color: var(--text-primary);">0%</span>
                 </div>
                 <div class="progress" style="height: 6px;">
                     <div id="progress-bar" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>

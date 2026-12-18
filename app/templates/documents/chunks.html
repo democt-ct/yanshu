@@ -11,35 +11,35 @@
 {% endfor %}
 
 <div class="d-flex flex-wrap gap-3 mb-3 small text-muted">
-  <span>📦 共 <strong>{{ total }}</strong> 个分块</span>
-  <span>🔢 向量维度 <strong>{{ vec_dim }}</strong></span>
+  <span><i class="bi bi-layers me-1"></i>共 <strong class="ys-num text-dark">{{ total }}</strong> 个分块</span>
+  <span><i class="bi bi-hash me-1"></i>向量维度 <strong class="ys-num text-dark">{{ vec_dim }}</strong></span>
   {% if pages_set %}
-  <span>📄 覆盖 <strong>{{ pages_set | length }}</strong> 页</span>
+  <span><i class="bi bi-file-earmark-text me-1"></i>覆盖 <strong class="ys-num text-dark">{{ pages_set | length }}</strong> 页</span>
   {% endif %}
 </div>
 
 {# ── 控制栏 ── #}
-<div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+<div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
   <input id="chunk-search" type="text" class="form-control form-control-sm"
-         style="max-width:220px" placeholder="搜索内容…" oninput="filterChunks()">
+         style="max-width:240px" placeholder="搜索分块内容…" oninput="filterChunks()">
   <select id="chunk-page-size" class="form-select form-select-sm" style="width:auto"
           onchange="changePage(1)">
     <option value="20">20 条/页</option>
     <option value="50">50 条/页</option>
     <option value="100">100 条/页</option>
   </select>
-  <span class="ms-auto small text-muted" id="chunk-range-label"></span>
+  <span class="ms-auto small text-muted ys-num" id="chunk-range-label"></span>
 </div>
 
 {# ── 切片表格 ── #}
 <div class="table-responsive">
   <table class="table table-sm table-hover align-middle mb-1" id="chunk-table">
-    <thead class="table-light">
+    <thead>
       <tr>
-        <th style="width:50px">#</th>
+        <th style="width:56px">#</th>
         <th>内容预览</th>
-        <th style="width:70px">页码</th>
-        <th style="width:75px">Tokens</th>
+        <th class="text-end" style="width:76px">页码</th>
+        <th class="text-end" style="width:82px">Tokens</th>
       </tr>
     </thead>
     <tbody>
@@ -51,35 +51,35 @@
       {% set tokens  = meta.get('token_count') %}
       {% set trunc   = meta.get('truncated') %}
       <tr class="chunk-row" data-content="{{ chunk.content | e }}">
-        <td class="text-muted fw-bold">{{ chunk.chunk_index }}</td>
+        <td class="text-muted fw-medium ys-num">{{ chunk.chunk_index }}</td>
         <td>
           {% if heading %}
-          <span class="badge bg-secondary me-1 text-truncate" style="max-width:200px"
+          <span class="ys-pill me-1 text-truncate" style="max-width:220px"
                 title="{{ heading | e }}">{{ heading[:35] }}{% if heading | length > 35 %}…{% endif %}</span>
           {% endif %}
           {% if trunc %}
-          <span class="badge bg-warning text-dark me-1">截断</span>
+          <span class="ys-pill danger me-1">截断</span>
           {% endif %}
           {# 折叠/展开预览 #}
-          <div class="chunk-preview text-truncate" style="max-width:560px;cursor:pointer"
+          <div class="chunk-preview doc-reading-body text-truncate" style="max-width:620px;cursor:pointer"
                title="点击展开/收起" onclick="toggleChunk(this)">
             {{ chunk.content[:180] | e }}{% if chunk.content | length > 180 %}…{% endif %}
           </div>
           <div class="chunk-full d-none">
-            <pre class="p-2 bg-light rounded small" style="white-space:pre-wrap;word-break:break-word;max-height:260px;overflow-y:auto">{{ chunk.content | e }}</pre>
-            <button class="btn btn-link btn-sm p-0 text-muted" onclick="toggleChunk(this.previousElementSibling.previousElementSibling)">▲ 收起</button>
+            <pre class="mb-1" style="white-space:pre-wrap;word-break:break-word;max-height:300px;overflow-y:auto">{{ chunk.content | e }}</pre>
+            <button type="button" class="btn btn-link btn-sm p-0 text-muted text-decoration-none" onclick="toggleChunk(this.previousElementSibling.previousElementSibling)"><i class="bi bi-chevron-up me-1"></i>收起</button>
           </div>
         </td>
-        <td class="text-center">
+        <td class="text-end">
           {% if page %}
-          <span class="badge bg-light text-dark border">p.{{ page }}</span>
+          <span class="ys-pill ys-num">p.{{ page }}</span>
           {% else %}
           <span class="text-muted">—</span>
           {% endif %}
         </td>
-        <td class="text-center">
+        <td class="text-end">
           {% if tokens %}
-          <span class="badge bg-light text-dark border">{{ tokens }}</span>
+          <span class="ys-pill ys-num">{{ tokens }}</span>
           {% else %}
           <span class="text-muted">—</span>
           {% endif %}

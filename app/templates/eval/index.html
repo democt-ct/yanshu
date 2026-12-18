@@ -19,6 +19,42 @@
 {% endblock %}
 
 {% block content %}
+{% set _kpi = namespace(total_q=0, golden_q=0) %}
+{% for ds in dataset_list %}
+    {% set _kpi.total_q = _kpi.total_q + (ds.total or 0) %}
+    {% set _kpi.golden_q = _kpi.golden_q + (ds.with_golden or 0) %}
+{% endfor %}
+<div class="row g-3 mb-4">
+    <div class="col-6 col-md-3">
+        <div class="kpi-card">
+            <div class="kpi-label">可用评测集</div>
+            <div class="kpi-value">{{ dataset_list | length }}</div>
+            <div class="kpi-sub">内置与本地语料集</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="kpi-card">
+            <div class="kpi-label">总评测题数</div>
+            <div class="kpi-value">{{ _kpi.total_q }}</div>
+            <div class="kpi-sub">覆盖全部已加载数据集</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="kpi-card">
+            <div class="kpi-label">黄金标注题数</div>
+            <div class="kpi-value is-ok">{{ _kpi.golden_q }}</div>
+            <div class="kpi-sub">支持 Recall / MRR / NDCG</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="kpi-card">
+            <div class="kpi-label">历史评测任务</div>
+            <div class="kpi-value">{{ runs | length if runs is defined else 0 }}</div>
+            <div class="kpi-sub">可逐题回溯与导出 JSON</div>
+        </div>
+    </div>
+</div>
+
 <div class="row g-4">
     <!-- 左侧：评测集 + 运行记录 -->
     <div class="col-lg-7 d-flex flex-column gap-4">

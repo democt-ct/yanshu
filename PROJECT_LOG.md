@@ -1,5 +1,23 @@
 # 项目修改日志
 
+## 2026-12-18 style(ui)：统一导航闭环及知识库/评测中心视觉语言对齐 `/studio`
+
+- **背景（Why）**：次级页面（`base.html` 导航栏、`/documents` 知识库、`/eval` 评测中心）沿用旧版暖橙/米黄配色与 56px 顶栏，且「工作台」仍指向旧版 `/chat`，与新版暖灰极简 `/studio` 工作台视觉割裂、导航无法一键闭环。
+- **改动（What & How）**：
+  - **统一设计令牌与全局导航闭环**（`app/static/css/style.css` `v=20`、`app/templates/base.html`）：
+    - 全面引入并映射 `/studio` 暖灰极简变量（`--bg-canvas: #fafaf9` / `--bg-surface: #ffffff` / `--bg-subtle: #f3f2ef` / `--border-subtle: #e7e5e4` / `--accent: #292524`），统一深炭灰主按钮、细边框次按钮、低饱和度状态徽章、11px 圆角卡片、表格行悬停与 `.kpi-card` / `.drop-zone` 样式；
+    - 顶栏精简为 48px 白底细边，新增紧凑主导航条（工作台 `/studio`、知识库 `/documents`、评测中心 `/eval`、设置 `/settings`），侧边栏主入口与用户下拉菜单默认回到 `/studio`，低调保留「旧版问答界面」指向 `/chat`。
+  - **知识库模板优化**（`app/templates/documents/{list,upload,detail,chunks}.html`）：
+    - 清除残留橙色行内样式与 `chunks.html` 中的 3 处 Emoji（改用 Bootstrap Icons 线性图标）；
+    - `detail.html` 改为 `.ys-panel` 卡片布局、阅读行高 `1.72`、「去工作台提问」直连 `/studio`；`list.html` 操作按钮平时低调、悬停清晰。
+  - **评测中心模板优化**（`app/templates/eval/{index,detail,agent}.html`）：
+    - `index.html` 顶部新增 4 格 `.kpi-card` 指标概览（数据集数、总题数、黄金标注题数、历史任务数，等宽 `tabular-nums`）；
+    - `detail.html` 与 `agent.html` 统一收口为 `.kpi-card` + `.ys-panel` + `.quiet-table`，数值列右对齐等宽字体，逐题展开详情区加柔和分隔与自动换行；所有后端路由、表单 `name`、HTMX `hx-*` 与 DOM `id` 零改动。
+- **验证结果**：
+  - `docker exec lab-app python -m ruff check app tests` → `All checks passed!`；
+  - `docker exec lab-app python -m pytest tests/test_eval_runs.py tests/test_agent_eval.py tests/test_document_audit.py tests/test_document_auto_classify.py tests/test_chat.py -q` → `115 passed`；
+  - 容器实测登录态访问 `/studio`、`/documents`、`/documents/upload`、`/eval`、`/eval/agent`、`/settings`、`/static/css/style.css?v=20` 全部返回 `200`。
+
 ## 2026-12-18 feat(runtime-v2)：补齐第 7 个内置 Hook `ContextCompactionHook`（长上下文两级主动压缩 + KV-Cache 前缀保护）
 
 - **背景（Why）**：多轮长对话与大工具输出容易推高上下文 Token 消耗甚至逼近模型窗口上限，而直接就地裁剪历史又会破坏可审计真值或频繁击穿 KV-Cache 前缀缓存。
