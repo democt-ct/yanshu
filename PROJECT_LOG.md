@@ -1,5 +1,17 @@
 # 项目修改日志
 
+## 2026-12-18 docs(runtime-v2)：阶段收官——实测框架开销沉淀、架构演进摘要与合入 `main`（`v2.0-runtime-scenarios`）
+
+- **背景（Why）**：`feat/runtime-v2` 分支已完成微内核、Postgres 三表断点恢复、流式切流、`stream_broker` 多会话并发、`/studio` 工作台与声明式场景包（`app/scenarios/`）全部落地与交互打磨。为便于后续维护与版本对照，需要补齐实测性能基线与一页式架构摘要，再合入 `main` 并打 `v2.0-runtime-scenarios` 标签。
+- **改动（What & How）**：
+  - 新增 `docs/RUNTIME_V2_SUMMARY.md`：汇总 v1 → v2 架构演进对比表、容器内隔离网络延迟的实测框架开销、4 个声明式场景包清单与零改代码扩展规范，以及 `v1.0-resume-baseline` / `v2.0-runtime-scenarios` 双标签回溯与 `AGENT_RUNTIME_V2_ENABLED` 灰度说明。
+- **实测与验收数据**：
+  - 纯框架单轮调度（`loop.py` + 6 个内置 Hook）：中位数 **0.31 ms**；
+  - Postgres 三表写快照（`append_messages` + `save_checkpoint`）：中位数 **8.92 ms**；断点恢复续跑（`resume_run`）：中位数 **17.93 ms**；
+  - `ScenarioRegistry` 冷启动扫描校验 4 个场景包：中位数 **34.64 ms**；
+  - 核心循环代码量：`app/services/runtime/loop.py` **231 行（有效 206 行）** vs 旧 `app/services/agent_loop.py` **1,584 行（有效 1,335 行）**；
+  - 合并前全量校验：`ruff check app tests` 0 报错，全量 `pytest` 全部通过，合入 `main` 并打标 `v2.0-runtime-scenarios`。
+
 ## 2026-12-18 fix(studio/scenarios)：/studio 交互与排版打磨 + 场景切换逻辑与 enterprise 路由优先级修复
 
 - **背景（Why）**：上线声明式场景包后发现 5 处体验与路由问题：`enterprise` 仍被旧硬编码 `MODE_PRESETS` 截胡；顶栏横排按钮过多偏挤；切换场景直接覆盖当前已有对话模式；流式吐字强制抢滚动条打断向上阅读；反问/审批卡片出现在正文上方、长选项被截断且 `prose` 未按 Markdown 渲染。
