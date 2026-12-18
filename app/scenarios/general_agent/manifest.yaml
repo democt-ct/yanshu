@@ -18,6 +18,10 @@ tools:
   - read_artifact
   - list_artifacts
 hooks:
+  context_compaction:
+    enabled: true
+    trigger_tokens: 48000
+    keep_recent_messages: 10
   approval:
     enabled: true
     tools:

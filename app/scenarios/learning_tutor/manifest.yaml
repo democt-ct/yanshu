@@ -12,6 +12,10 @@ tools:
   - fetch_web_page
   - ask_user
 hooks:
+  context_compaction:
+    enabled: true
+    trigger_tokens: 40000
+    keep_recent_messages: 10
   approval:
     enabled: false
     tools: []

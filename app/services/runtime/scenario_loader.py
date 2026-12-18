@@ -61,6 +61,14 @@ class ContextOffloadHookConfig(BaseModel):
     max_chars: int = Field(default=12_000, ge=1_000, le=200_000)
 
 
+class ContextCompactionHookConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    trigger_tokens: int = Field(default=48_000, ge=2_000, le=400_000)
+    keep_recent_messages: int = Field(default=10, ge=2, le=50)
+
+
 class CitationGuardHookConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -73,6 +81,9 @@ class ScenarioHooksConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    context_compaction: ContextCompactionHookConfig = Field(
+        default_factory=ContextCompactionHookConfig
+    )
     approval: ApprovalHookConfig = Field(default_factory=ApprovalHookConfig)
     context_offload: ContextOffloadHookConfig = Field(default_factory=ContextOffloadHookConfig)
     citation_guard: CitationGuardHookConfig = Field(default_factory=CitationGuardHookConfig)
@@ -222,7 +233,7 @@ def load_scenario_dir(directory: Path) -> LoadedScenario:
         )
 
     try:
-        system_prompt = agent_bytes.decode("utf-8").strip()
+        system_prompt = agent_bytes.decode("utf-8").replace("\r\n", "\n").strip()
     except UnicodeDecodeError as exc:
         raise ScenarioValidationError(f"agent.md 必须为 UTF-8 编码 ({agent_path}): {exc}") from exc
 

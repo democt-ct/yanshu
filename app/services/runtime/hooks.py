@@ -56,6 +56,10 @@ def _merge_continue_fields(
         disabled.extend(incoming.disable_tools)
     if incoming.force_answer:
         target.force_answer = True
+    if incoming.payload:
+        merged_payload = dict(target.payload or {})
+        merged_payload.update(incoming.payload)
+        target.payload = merged_payload
 
 
 def _finalize_merged(

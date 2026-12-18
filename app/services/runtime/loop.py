@@ -195,8 +195,16 @@ async def run_agent(
         if pre_dec.action == "stop":
             return await _finish_run(state, store, on_event, status=RunStatus.COMPLETED, reason=pre_dec.reason or "stopped")
 
+        override_msgs = (pre_dec.payload or {}).get("messages")
+        if isinstance(override_msgs, list) and override_msgs:
+            llm_messages = list(override_msgs)
+            if pre_dec.model_notice:
+                llm_messages.append({"role": "system", "content": pre_dec.model_notice})
+        else:
+            llm_messages = list(state.messages)
+
         try:
-            response = await llm(list(state.messages), not state.force_answer)
+            response = await llm(llm_messages, not state.force_answer)
         except Exception as exc:  # noqa: BLE001
             _flush_elapsed(state, seg_start)
             return await _finish_run(state, store, on_event, status=RunStatus.FAILED, reason=f"llm_error:{type(exc).__name__}")

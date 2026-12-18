@@ -37,6 +37,10 @@ tools:
   - load_skill
   - read_skill_file
 hooks:
+  context_compaction:
+    enabled: true
+    trigger_tokens: 64000
+    keep_recent_messages: 12
   approval:
     enabled: true
     tools:

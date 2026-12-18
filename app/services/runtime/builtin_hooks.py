@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,6 +94,168 @@ class SecurityPolicyHook(RuntimeHook):
                 user_notice=f"安全策略拦截：{call.name}",
             )
         return HookDecision.allow()
+
+
+def _estimate_text_tokens(text: str) -> int:
+    if not text:
+        return 0
+    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    non_ascii = len(text) - ascii_chars
+    return int(ascii_chars * 0.28 + non_ascii * 0.75) + 1
+
+
+def _estimate_messages_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
+    total = 0
+    for msg in messages:
+        total += 4
+        content = msg.get("content")
+        if isinstance(content, str):
+            total += _estimate_text_tokens(content)
+        elif content is not None:
+            total += _estimate_text_tokens(json.dumps(content, ensure_ascii=False, default=str))
+        reasoning = msg.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning:
+            total += _estimate_text_tokens(reasoning)
+        tool_calls = msg.get("tool_calls")
+        if tool_calls:
+            total += _estimate_text_tokens(json.dumps(tool_calls, ensure_ascii=False, default=str))
+    return total
+
+
+def _deterministic_compact_summary(messages: Sequence[Mapping[str, Any]], max_chars: int = 1800) -> str:
+    """无外部 LLM 依赖的确定性关键信息抽取，用于二级摘要或 summarizer 异常降级。"""
+    lines: list[str] = []
+    for msg in messages:
+        role = str(msg.get("role") or "")
+        raw_content = msg.get("content")
+        text = raw_content if isinstance(raw_content, str) else json.dumps(raw_content, ensure_ascii=False, default=str) if raw_content is not None else ""
+        text = " ".join(text.split())
+        if role == "user" and text:
+            lines.append(f"- 用户诉求：{_clip_line(text, 180)}")
+        elif role == "assistant":
+            tool_calls = msg.get("tool_calls") or []
+            if tool_calls:
+                names = [
+                    str((tc.get("function") or {}).get("name") or tc.get("name") or "tool")
+                    for tc in tool_calls
+                    if isinstance(tc, Mapping)
+                ]
+                lines.append(f"- 已调工具：{', '.join(names)}")
+            if text:
+                lines.append(f"- 阶段结论：{_clip_line(text, 180)}")
+        elif role == "tool":
+            tool_name = str(msg.get("name") or "tool")
+            lines.append(f"- 工具结果({tool_name})：{_clip_line(text, 140)}")
+    joined = "\n".join(lines) if lines else "- （早期交互已折叠）"
+    return _clip_line(joined, max_chars)
+
+
+@dataclass(slots=True)
+class ContextCompactionHook(RuntimeHook):
+    """Priority-15 stateless context compaction with KV-Cache prefix preservation.
+
+    仅通过 ``HookDecision.payload["messages"]`` 向本轮 LLM 提供压缩后的视图，
+    绝不修改 ``state.messages`` 或持久化消息表，保证真值完整可审计。
+    """
+
+    name: str = "context_compaction"
+    priority: int = 15
+    enabled: bool = True
+    trigger_tokens: int = 48_000
+    keep_recent_messages: int = 10
+    old_tool_max_chars: int = 600
+    summarizer: Callable[[list[dict[str, Any]]], Awaitable[str]] | None = None
+
+    async def before_llm(self, state: RunState) -> HookDecision:
+        if not self.enabled or not state.messages:
+            return HookDecision.allow()
+
+        est_before = _estimate_messages_tokens(state.messages)
+        if est_before <= self.trigger_tokens:
+            # KV-Cache 前缀保护：未超水位线时原样透传，不做任何修改
+            return HookDecision.allow()
+
+        msgs = state.messages
+        n = len(msgs)
+
+        # 1. 保留开头全部连续 system 消息（保护系统前缀缓存）
+        sys_end = 0
+        while sys_end < n and msgs[sys_end].get("role") == "system":
+            sys_end += 1
+
+        # 2. 计算尾部保留区起点，并向前对齐确保不拆散 assistant(tool_calls) 与 tool 消息配对
+        keep = max(1, int(self.keep_recent_messages))
+        tail_start = max(sys_end, n - keep)
+        while tail_start > sys_end and msgs[tail_start].get("role") == "tool":
+            tail_start -= 1
+
+        if tail_start <= sys_end:
+            return HookDecision.allow()
+
+        leading_system = [dict(m) for m in msgs[:sys_end]]
+        middle = [dict(m) for m in msgs[sys_end:tail_start]]
+        recent_tail = [dict(m) for m in msgs[tail_start:]]
+
+        # 3. 一级微压缩（零 LLM 成本）：仅折叠中间轮次过长的 tool 输出
+        micro_middle: list[dict[str, Any]] = []
+        micro_changed = False
+        for m in middle:
+            if m.get("role") == "tool":
+                raw = m.get("content")
+                text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, default=str) if raw is not None else ""
+                if len(text) > self.old_tool_max_chars:
+                    tool_name = str(m.get("name") or "tool")
+                    head = text[:240]
+                    tail = text[-120:] if len(text) > 360 else ""
+                    omitted = max(0, len(text) - len(head) - len(tail))
+                    compacted_text = (
+                        f"[工具 {tool_name} 早期输出已微压缩，原文 {len(text)} 字符]\n"
+                        f"{head}\n…（中间省略 {omitted} 字符）…\n{tail}"
+                    )
+                    m_copy = dict(m)
+                    m_copy["content"] = compacted_text
+                    micro_middle.append(m_copy)
+                    micro_changed = True
+                    continue
+            micro_middle.append(m)
+
+        view: list[dict[str, Any]] = [*leading_system, *micro_middle, *recent_tail]
+        est_after = _estimate_messages_tokens(view)
+        stage = "micro"
+
+        # 4. 二级摘要压缩：一级微压缩后仍超过水位线，则将中间历史合并为一条摘要消息
+        if est_after > self.trigger_tokens:
+            stage = "summary"
+            summary_text = ""
+            if self.summarizer is not None:
+                try:
+                    summary_text = str(await self.summarizer(middle) or "").strip()
+                except Exception:  # noqa: BLE001
+                    summary_text = ""
+            if not summary_text:
+                summary_text = _deterministic_compact_summary(middle)
+            summary_msg = {
+                "role": "system",
+                "content": f"[早期对话上下文摘要]（已压缩 {len(middle)} 条历史消息）\n{summary_text}",
+            }
+            view = [*leading_system, summary_msg, *recent_tail]
+            est_after = _estimate_messages_tokens(view)
+        elif not micro_changed:
+            return HookDecision.allow()
+
+        # 5. 无状态记账写入 state.hook_state["context_compaction"]
+        bucket = state.ensure_hook_bucket(self.name)
+        saved = max(0, est_before - est_after)
+        bucket["compactions_count"] = int(bucket.get("compactions_count", 0)) + 1
+        bucket["last_est_tokens_before"] = est_before
+        bucket["last_est_tokens_after"] = est_after
+        bucket["saved_tokens_total"] = int(bucket.get("saved_tokens_total", 0)) + saved
+        bucket["last_stage"] = stage
+
+        return HookDecision.allow(
+            payload={"messages": view},
+            user_notice=f"上下文已自动压缩（约 {est_before} → {est_after} tokens）",
+        )
 
 
 @dataclass(frozen=True, slots=True)

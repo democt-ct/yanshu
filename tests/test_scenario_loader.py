@@ -89,7 +89,13 @@ def test_builtin_four_scenarios_and_legacy_aliases():
     assert {"search_knowledge", "read_document", "list_documents"} <= set(tutor.tools)
     assert any(s.get("name") == "feynman-architecture-walkthrough" for s in tutor.skills)
     tutor_hooks = [h.name for h in build_default_hooks(tutor)]
-    assert tutor_hooks == ["security_policy", "turn_budget", "context_offload", "agentlens"]
+    assert tutor_hooks == [
+        "security_policy",
+        "context_compaction",
+        "turn_budget",
+        "context_offload",
+        "agentlens",
+    ]
 
 
 def test_mode_presets_backward_compatibility_and_dynamic_adaptation():
@@ -255,6 +261,7 @@ reasoning_effort: high
     # approval 被 manifest 关闭，citation_guard 按 manifest 启用
     assert hook_names == [
         "security_policy",
+        "context_compaction",
         "turn_budget",
         "context_offload",
         "citation_guard",

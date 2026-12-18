@@ -31,6 +31,10 @@ tools:
   - search_conversation_history
   - spawn_subagent
 hooks:
+  context_compaction:
+    enabled: true
+    trigger_tokens: 64000
+    keep_recent_messages: 12
   approval:
     enabled: true
     tools:

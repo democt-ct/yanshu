@@ -677,6 +677,7 @@ def test_scenario_pack_domain_isolation_and_default_hooks():
     assert priorities == sorted(priorities)
     assert [h.name for h in hooks] == [
         "security_policy",
+        "context_compaction",
         "turn_budget",
         "approval",
         "context_offload",

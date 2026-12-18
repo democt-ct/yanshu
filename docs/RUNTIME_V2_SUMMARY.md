@@ -7,7 +7,7 @@
 | 维度 | v1（`v1.0-resume-baseline`） | v2（`v2.0-runtime-scenarios`） | 核心工程收益 |
 | :--- | :--- | :--- | :--- |
 | **核心循环** | `app/services/agent_loop.py`（1,584 行 / 有效 1,335 行），业务规则、预算、审批、观测硬编码耦合在同一循环内 | `app/services/runtime/loop.py`（231 行 / 有效 206 行），零业务依赖的极简异步状态机微内核，零领域词耦合 | 内核体积缩减 84.6%，可独立单测与跨场景复用 |
-| **规则扩展（Hook 链）** | 散落在循环内外的 `if/else` 与回调参数 | `RuntimeHook` 优先级管线（6 个无状态内置 Hook：`SecurityPolicyHook` / `TurnBudgetHook` / `ApprovalHook` / `ContextOffloadHook` / `CitationGuardHook` / `AgentLensHook`），状态统一存 `RunState.hook_state` | 规则可热插拔、支持短路拦截与安全底线强制挂载 |
+| **规则扩展（Hook 链）** | 散落在循环内外的 `if/else` 与回调参数 | `RuntimeHook` 优先级管线（7 个无状态内置 Hook：`SecurityPolicyHook(10)` / `ContextCompactionHook(15)` / `TurnBudgetHook(20)` / `ApprovalHook(30)` / `ContextOffloadHook(40)` / `CitationGuardHook(50)` / `AgentLensHook(90)`），状态统一存 `RunState.hook_state`；其中 `ContextCompactionHook` 采用真值/视图分离，支持 KV-Cache 前缀保护与两级长上下文主动压缩 | 规则可热插拔、支持短路拦截、长会话上下文不溢出且持久化真值 100% 可审计 |
 | **状态与断点恢复** | 内存局部变量承载执行态，进程重启或审批挂起后上下文丢失 | Postgres 三表持久化（`agent_runs` / `agent_run_messages` / `agent_checkpoints`，含 `scenario_id` 与 `manifest_hash`）+ `resume_run()` / `POST /agent/runs/{run_id}/approve` | 支持审批挂起、进程重启后精准续跑，已完成工具不重跑 |
 | **场景扩展** | 硬编码 Python 字典（`mode_presets.py`），新增场景需改多处代码且无启动校验 | 目录即场景包（`app/scenarios/<id>/manifest.yaml` + `agent.md` + 可选 `skills/`），Pydantic 启动期 Fail-Fast 强校验 + SHA-256 指纹 | 新增场景无需改动任何 Python 代码，越界预算/非法 Hook 启动即拦截 |
 | **多会话并发与工作台** | SSE 与单次 HTTP 连接强绑定，切页即断流；旧版 Jinja2 `/chat` 页面承载 | `stream_broker.py` 后台独立任务 + Redis/内存补帧续流（单用户多会话并发）+ 独立 React 19 `/studio` 工作台与 `/api/v2` 薄 JSON 路由（旧版 `/chat` 零回归） | 切会话/切页面不断流、自动续接、原始工具入参/出参透明可查 |
@@ -23,7 +23,7 @@
 | **Postgres 断点恢复并续跑耗时** | `resume_run()` 加载最新 Checkpoint 与历史消息 + 重放 6-Hook 链 + 落库完成（10 次有效样本） | 中位数 **17.93 ms**（均值 18.15 ms，范围 16.29–22.18 ms） |
 | **`ScenarioRegistry` 冷启动扫描校验耗时** | 扫描 `app/scenarios/` 4 个目录、Pydantic 强校验、计算 `manifest_hash` 与局部 skills 索引（10 次样本） | 中位数 **34.64 ms**（均值 36.58 ms，范围 31.36–51.04 ms） |
 | **核心代码规模对比** | `app/services/runtime/loop.py` vs 旧 `app/services/agent_loop.py` | **231 行（有效 206 行）** vs **1,584 行（有效 1,335 行）** |
-| **自动化验证与静态检查** | `ruff check app tests` + 全量 `pytest`（含架构护栏、Postgres 持久化、流式、并发、场景加载单测） | `ruff` 0 报错；全量 `pytest` **1502 passed, 1 skipped** |
+| **自动化验证与静态检查** | `ruff check app tests` + 全量 `pytest`（含架构护栏、Postgres 持久化、流式、并发、场景加载与上下文压缩单测） | `ruff` 0 报错；全量 `pytest` **1507 passed, 1 skipped** |
 
 ## 3. 声明式场景包清单（`app/scenarios/`）
 
@@ -45,6 +45,7 @@
 - **Git 标签定位**：
   - `v1.0-resume-baseline`：合入 Runtime v2 之前的原版 `main` 稳定基线（纯 v1 `agent_loop.py` + Jinja2 `/chat`）。
   - `v2.0-runtime-scenarios`：完成 Runtime v2 微内核、Postgres 三表断点恢复、声明式场景包、`stream_broker` 多会话并发与 React `/studio` 工作台的里程碑版本。
+  - `v2.1-context-compaction`：补齐第 7 个无状态内置 Hook（`ContextCompactionHook`），通过真值与视图分离实现 KV-Cache 前缀保护与两级长上下文主动压缩。
 - **版本回溯命令**：
   - 对比两版差异：`git diff --stat v1.0-resume-baseline..v2.0-runtime-scenarios`
   - 临时检出旧基线验证：`git checkout v1.0-resume-baseline`（查看完切回 `git checkout main`）

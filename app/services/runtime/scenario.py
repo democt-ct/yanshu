@@ -10,6 +10,7 @@ from app.services.runtime.builtin_hooks import (
     AgentLensHook,
     ApprovalHook,
     CitationGuardHook,
+    ContextCompactionHook,
     ContextOffloadHook,
     SecurityPolicyHook,
     TurnBudgetConfig,
@@ -80,6 +81,11 @@ def build_default_hooks(
     )
 
     hooks_cfg: dict[str, Any] = dict(pack.hooks_config or {})
+    compaction_cfg = (
+        hooks_cfg.get("context_compaction")
+        if isinstance(hooks_cfg.get("context_compaction"), dict)
+        else {}
+    )
     approval_cfg = hooks_cfg.get("approval") if isinstance(hooks_cfg.get("approval"), dict) else {}
     offload_cfg = (
         hooks_cfg.get("context_offload")
@@ -94,8 +100,18 @@ def build_default_hooks(
 
     hooks: list[RuntimeHook] = [
         SecurityPolicyHook(allowed_tools=allowed),
-        TurnBudgetHook(config=budget_cfg),
     ]
+
+    if compaction_cfg.get("enabled", True):
+        hooks.append(
+            ContextCompactionHook(
+                enabled=True,
+                trigger_tokens=int(compaction_cfg.get("trigger_tokens", 48_000)),
+                keep_recent_messages=int(compaction_cfg.get("keep_recent_messages", 10)),
+            )
+        )
+
+    hooks.append(TurnBudgetHook(config=budget_cfg))
 
     approval_enabled = approval_cfg.get("enabled", True) if approval_tools is None else True
     if approval_enabled:

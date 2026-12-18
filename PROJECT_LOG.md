@@ -1,5 +1,22 @@
 # 项目修改日志
 
+## 2026-12-18 feat(runtime-v2)：补齐第 7 个内置 Hook `ContextCompactionHook`（长上下文两级主动压缩 + KV-Cache 前缀保护）
+
+- **背景（Why）**：多轮长对话与大工具输出容易推高上下文 Token 消耗甚至逼近模型窗口上限，而直接就地裁剪历史又会破坏可审计真值或频繁击穿 KV-Cache 前缀缓存。
+- **改动（What & How）**：
+  - **微内核真值/视图分离**（`app/services/runtime/loop.py`、`hooks.py`）：`HookChain._merge_continue_fields` 支持透传合并 `HookDecision.payload`；`run_agent` 在 `before_llm` 后若收到 `payload["messages"]` 则仅向本轮 LLM 传入该压缩视图，绝不修改 `state.messages` 或 Postgres `agent_run_messages`。
+  - **无状态 `ContextCompactionHook`**（`app/services/runtime/builtin_hooks.py`、`__init__.py`，`priority = 15`）：
+    - 未超 `trigger_tokens` 水位线时原样透传，保护 KV-Cache 前缀稳定；
+    - 一级微压缩（零 LLM 成本）：保留开头连续 `system` 消息与尾部 `keep_recent_messages` 条完整消息（自动向前对齐确保不拆散 `assistant(tool_calls)` / `tool` 配对），将中间更早轮次超过 `old_tool_max_chars` 的 `tool` 输出折叠为含工具名、原字数与首尾节选的紧凑占位；
+    - 二级摘要压缩：一级后仍超线时将中间历史合并为 `[早期对话上下文摘要]`，支持自定义异步 `summarizer` 及异常时的确定性关键信息抽取降级；
+    - 无状态记账写入 `state.hook_state["context_compaction"]`（`compactions_count` / `last_est_tokens_before` / `last_est_tokens_after` / `saved_tokens_total` / `last_stage`），随 Checkpoint 持久化并在恢复后自动续计。
+  - **声明式场景包接入**（`app/services/runtime/scenario_loader.py`、`scenario.py`、`app/scenarios/*/manifest.yaml`）：新增 `hooks.context_compaction` 配置项并为 4 个内置场景设置合理水位（`research`/`enterprise`: 64k/12 条，`general_agent`: 48k/10 条，`learning_tutor`: 40k/10 条）；同时在 `scenario_loader.py` 统一归一化 `agent.md` 的 CRLF 换行。
+  - **单测**（新增 `tests/test_context_compaction.py`，同步更新既有 Hook 列表断言）：覆盖未超线透传、一级微压缩与配对对齐、二级自定义摘要与降级、真值不变性、Checkpoint 挂起恢复记账保留 5 个核心场景。
+- **验证结果**：
+  - `docker exec lab-app python -m ruff check app tests` → `All checks passed!`；
+  - `docker exec lab-app python -m pytest -q` → `1507 passed, 1 skipped, 44 warnings in 62.08s`；
+  - 更新 `docs/RUNTIME_V2_SUMMARY.md` 并在 `main` 打标 `v2.1-context-compaction`。
+
 ## 2026-12-18 docs(runtime-v2)：阶段收官——实测框架开销沉淀、架构演进摘要与合入 `main`（`v2.0-runtime-scenarios`）
 
 - **背景（Why）**：`feat/runtime-v2` 分支已完成微内核、Postgres 三表断点恢复、流式切流、`stream_broker` 多会话并发、`/studio` 工作台与声明式场景包（`app/scenarios/`）全部落地与交互打磨。为便于后续维护与版本对照，需要补齐实测性能基线与一页式架构摘要，再合入 `main` 并打 `v2.0-runtime-scenarios` 标签。
