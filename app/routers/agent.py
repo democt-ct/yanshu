@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.database import AsyncSessionLocal, get_db
 from app.dependencies import get_current_user
 from app.models.user import User
-from app.schemas.agent import AgentRunRequest, AgentRunResponse
+from app.schemas.agent import AgentApprovalRequest, AgentRunRequest, AgentRunResponse
 from app.services.agent_loop import run_agent_loop
 from app.services.agent_tools import (
     AGENT_SYSTEM_PROMPT,
@@ -21,6 +21,8 @@ from app.services.agent_tools import (
     is_safe_artifact_filename,
 )
 from app.services.agentlens_observability import start_trace_from_headers
+from app.services.runtime.adapter import approve_and_resume_agent_v2, run_agent_v2
+from app.services.runtime.types import RunStatus
 
 logger = logging.getLogger(__name__)
 
@@ -57,9 +59,10 @@ async def run_agent(
     payload: AgentRunRequest,
     current_user: User = Depends(get_current_user),
 ) -> AgentRunResponse:
-    """执行一次 agent 循环（评测 Runner 与后续聊天入口共用的执行层）。"""
+    """执行一次 agent 循环（支持通过 AGENT_RUNTIME_V2_ENABLED 灰度切换至 Runtime v2）。"""
     # AgentLens 缝合协议：评测器带来的 X-AgentLens-Trace-Id 优先作为本次轨迹 id（无则自动生成）
     start_trace_from_headers(request.headers)
+    settings = get_settings()
     # 独立会话：工具读写不与任何请求级事务耦合；循环结束即释放。
     async with AsyncSessionLocal() as session:
         ctx = ToolContext(
@@ -67,6 +70,39 @@ async def run_agent(
             user_id=current_user.id,
             research_direction=current_user.research_direction,
         )
+        if settings.agent_runtime_v2_enabled:
+            state, steps = await run_agent_v2(
+                ctx,
+                system_prompt=AGENT_SYSTEM_PROMPT,
+                user_message=payload.message,
+                tool_names=ALL_TOOLS,
+                max_rounds=payload.max_rounds,
+                total_budget_s=payload.total_budget_s,
+                approval_tools=payload.approval_tools,
+            )
+            if state.status == RunStatus.FAILED and not steps:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"模型服务暂不可用：{state.stopped_reason}",
+                )
+            return AgentRunResponse(
+                answer=state.final_answer,
+                stopped_reason=(
+                    "awaiting_approval"
+                    if state.status == RunStatus.PAUSED
+                    else (state.stopped_reason or "final_answer")
+                ),
+                rounds_used=state.round_index,
+                steps=steps,
+                llm_error=(
+                    state.stopped_reason if state.status == RunStatus.FAILED else None
+                ),
+                run_id=state.run_id,
+                status=str(state.status),
+                pause_payload=state.pause_payload,
+                runtime="v2",
+            )
+
         result = await run_agent_loop(
             ctx,
             system_prompt=AGENT_SYSTEM_PROMPT,
@@ -83,6 +119,63 @@ async def run_agent(
         rounds_used=result.rounds_used,
         steps=result.steps,
         llm_error=result.llm_error,
+        runtime="v1",
+    )
+
+
+@router.post("/runs/{run_id}/approve", response_model=AgentRunResponse)
+async def approve_agent_run(
+    run_id: str,
+    payload: AgentApprovalRequest,
+    current_user: User = Depends(get_current_user),
+) -> AgentRunResponse:
+    """Runtime v2 人工审批恢复入口：按 run_id 校验归属并从持久化断点续跑。"""
+    try:
+        UUID(run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="无效的 run_id 格式") from exc
+
+    async with AsyncSessionLocal() as session:
+        ctx = ToolContext(
+            db=session,
+            user_id=current_user.id,
+            research_direction=current_user.research_direction,
+        )
+        try:
+            state, steps = await approve_and_resume_agent_v2(
+                ctx,
+                run_id=run_id,
+                call_id=payload.call_id,
+                decision=payload.decision,
+                reason=payload.reason,
+                tool_names=ALL_TOOLS,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="运行任务不存在") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="无权操作该运行任务") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if state.status == RunStatus.FAILED and not steps:
+        raise HTTPException(
+            status_code=502,
+            detail=f"模型服务暂不可用：{state.stopped_reason}",
+        )
+    return AgentRunResponse(
+        answer=state.final_answer,
+        stopped_reason=(
+            "awaiting_approval"
+            if state.status == RunStatus.PAUSED
+            else (state.stopped_reason or "final_answer")
+        ),
+        rounds_used=state.round_index,
+        steps=steps,
+        llm_error=state.stopped_reason if state.status == RunStatus.FAILED else None,
+        run_id=state.run_id,
+        status=str(state.status),
+        pause_payload=state.pause_payload,
+        runtime="v2",
     )
 
 

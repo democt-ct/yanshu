@@ -1,0 +1,56 @@
+id: enterprise
+label: 企业核查
+subtitle: 招投标与合同合规核查、原表沙箱验算与强引用溯源
+visible: true
+aliases:
+  - enterprise
+  - audit
+  - enterprise_audit
+  - analysis
+skill_domain: enterprise
+core_tools:
+  - search_knowledge
+  - read_document
+  - list_documents
+  - run_code
+  - analyze_image
+  - ask_user
+  - read_artifact
+  - list_artifacts
+  - load_tools
+  - load_skill
+  - read_skill_file
+tools:
+  - search_knowledge
+  - read_document
+  - list_documents
+  - run_code
+  - run_shell
+  - analyze_image
+  - read_artifact
+  - list_artifacts
+  - render_preview
+  - save_note
+  - ask_user
+  - job_status
+  - load_tools
+  - load_skill
+  - read_skill_file
+hooks:
+  approval:
+    enabled: true
+    tools:
+      - run_code
+      - run_shell
+      - ask_user
+  context_offload:
+    enabled: true
+    max_chars: 12000
+  citation_guard:
+    enabled: true
+    strict: true
+budget:
+  max_rounds: 10
+  budget_s: 300
+  token_budget: 300000
+reasoning_effort: medium

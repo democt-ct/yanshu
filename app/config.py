@@ -351,6 +351,10 @@ class Settings(BaseSettings):
     agent_total_token_budget: int = Field(
         default=400_000, alias="AGENT_TOTAL_TOKEN_BUDGET"
     )
+    # Runtime v2 灰度切流开关（默认关闭，随时可回退旧 agent_loop.py）
+    agent_runtime_v2_enabled: bool = Field(
+        default=False, alias="AGENT_RUNTIME_V2_ENABLED"
+    )
     # 升级建议：快速问答命中信号时提示「可切换工作模式」，由用户点按钮决定，
     # 不再自动切换（2026-11-18 决定：误判会拖慢简单问题）
     agent_escalate_suggest_enabled: bool = Field(

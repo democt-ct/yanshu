@@ -3,10 +3,11 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from jose import JWTError, jwt
 from redis.asyncio import Redis
@@ -17,6 +18,7 @@ from app.database import AsyncSessionLocal
 from app.routers import (
     agent,
     agents,
+    api_v2,
     auth,
     bookmarks,
     chat,
@@ -42,6 +44,7 @@ from app.services import llm_profile_service
 from app.services.auth_service import get_user_by_id
 from app.services.cache_service import get_search_cache
 from app.services.http_client import close_async_client
+from app.services.runtime.scenario_loader import get_scenario_registry
 from app.templating import templates
 
 settings = get_settings()
@@ -63,6 +66,9 @@ async def lifespan(app: FastAPI):
     """应用生命周期上下文：启动时预热全局 HTTP client，关闭时释放资源。"""
     logger.info("%s 启动完成", settings.app_name)
     settings.validate_production_settings()
+    # 声明式场景包 Fail-Fast 校验：manifest.yaml / agent.md 异常在启动期即刻暴露
+    registry = get_scenario_registry()
+    logger.info("已加载 %d 个声明式场景包", len(registry.list_loaded(visible_only=False)))
     # 模型档案：启动即同步一次生效档案，再起轮询（其他进程切换后 ≤ 间隔秒数跟上）。
     # 间隔 0 = 关闭（测试环境 conftest 置 0，避免测试碰真实数据库）。
     llm_profile_task: asyncio.Task | None = None
@@ -277,6 +283,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 
 # 注册路由
 app.include_router(auth.router)
+app.include_router(api_v2.router)
 app.include_router(agent.router)
 app.include_router(agents.router)
 app.include_router(dashboard.router)
@@ -296,3 +303,20 @@ app.include_router(teacher.router)
 app.include_router(resources.router)
 app.include_router(shares.router)
 app.include_router(workflows.router)
+
+_STUDIO_INDEX = Path(__file__).resolve().parent / "static" / "studio" / "index.html"
+
+
+@app.get("/studio", response_class=HTMLResponse)
+@app.get("/studio/{full_path:path}", response_class=HTMLResponse)
+async def studio_spa(request: Request, full_path: str = "") -> Response:
+    """独立 React 工作台 SPA 入口（未登录跳转登录页，与 /chat 鉴权保持一致）。"""
+    user = await _get_current_user_or_none(request)
+    if user is None:
+        return RedirectResponse(url="/auth/login", status_code=302)
+    if not _STUDIO_INDEX.is_file():
+        return HTMLResponse(
+            content="<h3>Studio 前端尚未构建，请先在 frontend 目录执行 npm run build。</h3>",
+            status_code=503,
+        )
+    return FileResponse(_STUDIO_INDEX, media_type="text/html")

@@ -153,8 +153,50 @@ def normalize_mode(mode: str | None) -> str:
     return key if key in MODE_PRESETS else "chat"
 
 
+def _adapt_scenario_to_preset(pack: object) -> ModePreset:
+    return ModePreset(
+        key=pack.key,  # type: ignore[attr-defined]
+        label=pack.label,  # type: ignore[attr-defined]
+        menu_desc=pack.subtitle or pack.label,  # type: ignore[attr-defined]
+        icon="bi-layers",
+        status=f"当前模式：{pack.label}",  # type: ignore[attr-defined]
+        kind=KIND_AGENT,
+        visible=pack.visible,  # type: ignore[attr-defined]
+        legacy_aliases=pack.aliases,  # type: ignore[attr-defined]
+        system_prompt=pack.system_prompt,  # type: ignore[attr-defined]
+        tools=pack.tools,  # type: ignore[attr-defined]
+        core_tools=pack.core_tools,  # type: ignore[attr-defined]
+        post_guards=pack.post_guards,  # type: ignore[attr-defined]
+        max_rounds=pack.max_rounds,  # type: ignore[attr-defined]
+        budget_s=pack.budget_s,  # type: ignore[attr-defined]
+        token_budget=pack.token_budget,  # type: ignore[attr-defined]
+        reasoning_effort=pack.reasoning_effort,  # type: ignore[attr-defined]
+    )
+
+
 def get_mode_preset(mode: str | None) -> ModePreset:
-    return MODE_PRESETS[normalize_mode(mode)]
+    raw = (mode or "chat").strip().lower()
+
+    # 1. 优先按精确 id 命中声明式场景包（如 enterprise / general_agent / research / learning_tutor），
+    #    避免被旧硬编码 MODE_PRESETS 截胡。
+    from app.services.runtime.scenario_loader import get_scenario_registry
+
+    reg = get_scenario_registry()
+    exact_loaded = reg.get(raw)
+    if exact_loaded is not None and exact_loaded.manifest.id == raw:
+        return _adapt_scenario_to_preset(reg.to_scenario_pack(exact_loaded))
+
+    # 2. 回落到旧硬编码预设与兼容别名（chat / deep / agent / chat_tools / deep_research 等）
+    if raw in MODE_PRESETS:
+        return MODE_PRESETS[raw]
+    if raw in _ALIAS_INDEX:
+        return MODE_PRESETS[_ALIAS_INDEX[raw]]
+
+    # 3. 兜底按声明式场景包别名解析（如 tutor → learning_tutor）
+    if exact_loaded is not None:
+        return _adapt_scenario_to_preset(reg.to_scenario_pack(exact_loaded))
+
+    return MODE_PRESETS["chat"]
 
 
 def list_visible_presets() -> list[ModePreset]:

@@ -45,7 +45,7 @@ from app.models.message import Message
 from app.models.recommendation import RecommendedPaper
 from app.models.user import User
 from app.schemas.chat import ConversationCreate
-from app.services import document_service
+from app.services import document_service, stream_broker
 from app.services.agent_escalation import should_escalate_to_agent
 from app.services.agent_tools import is_safe_artifact_filename
 from app.services.cache_service import build_qa_cache_key, get_search_cache
@@ -111,7 +111,7 @@ from app.services.recommendation_service import _parse_year, get_recommended_pap
 from app.services.remote_login_service import get_remote_login_manager
 from app.services.report_export_service import markdown_to_docx
 from app.services.search_service import top_text_relevance
-from app.services.sse_replay import append_frame, read_after
+from app.services.sse_replay import append_frame
 from app.services.stage_timer import record
 from app.services.stop_signal_service import StopSignal, get_stop_signal_service
 from app.services.title_service import ensure_conversation_title
@@ -410,6 +410,17 @@ async def conversations_sidebar_fragment(
         "chat/sidebar_conversations.html",
         {"conversations": conversations[:5]},
     )
+
+
+@router.get("/conversations/active-runs")
+async def list_active_conversation_runs(
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """返回当前用户正在后台并行运行的会话列表（供前端亮状态点与切回自动续接）。"""
+    return {
+        "runs": stream_broker.list_active_runs(str(current_user.id)),
+        "max_concurrent": stream_broker.MAX_CONCURRENT_RUNS_PER_USER,
+    }
 
 
 @router.get("/conversations/{conversation_id}", response_class=HTMLResponse)
@@ -1042,12 +1053,32 @@ async def chat_stream_with_history(
                 yield "data: [DONE]\n\n"
 
             return _build_sse_response(error_stream(), effective_request_id)
+    if (
+        stream_broker.count_user_active_runs(str(current_user.id))
+        >= stream_broker.MAX_CONCURRENT_RUNS_PER_USER
+    ):
+        async def limit_stream():
+            yield (
+                "data: [ERROR] 当前并行运行的会话已达上限"
+                f"（{stream_broker.MAX_CONCURRENT_RUNS_PER_USER} 个），"
+                "请等待其中一个完成或先手动停止。\n\n"
+            )
+            yield "data: [DONE]\n\n"
+
+        return _build_sse_response(limit_stream(), effective_request_id)
+
     stop_signal = await stop_signal_service.register(
         effective_request_id, conversation_id, current_user.id
     )
-    return _build_sse_response(
-        _qa_event_stream(
-            request=request,
+    # 后台解耦执行：传入 request=None 解除 HTTP 断连自杀，切页面/切会话后任务
+    # 继续在后台跑完并落库，仅用户主动点击停止按钮（stop_signal）才会中止。
+    stream_broker.start_detached_stream(
+        request_id=effective_request_id,
+        user_id=str(current_user.id),
+        conversation_id=str(conversation_id),
+        mode=mode,
+        generator=_qa_event_stream(
+            request=None,
             conversation_id=conversation_id,
             query=query,
             paper_limit=paper_limit,
@@ -1067,8 +1098,18 @@ async def chat_stream_with_history(
             regenerate=regenerate,
             confirm_gate=confirm_gate,
         ),
-        effective_request_id,
     )
+    response = StreamingResponse(
+        stream_broker.subscribe(effective_request_id, 0),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+    response.headers["X-Request-Id"] = effective_request_id
+    return response
 
 
 _ESCALATION_SIGNAL_LABELS = {
@@ -2423,24 +2464,8 @@ async def resume_stream(
     if conversation is None:
         raise HTTPException(status_code=404, detail="会话不存在")
 
-    async def _replay() -> AsyncGenerator[str, None]:
-        cursor = last_event_id
-        last_growth = time.monotonic()
-        deadline = time.monotonic() + 600
-        while True:
-            frames = read_after(request_id, cursor)
-            for seq, frame in frames:
-                cursor = seq
-                last_growth = time.monotonic()
-                yield f"id: {seq}\n{frame}"
-            if frames and ("[DONE]" in frames[-1][1] or "[ERROR]" in frames[-1][1]):
-                break
-            if time.monotonic() > deadline or time.monotonic() - last_growth > 25:
-                break  # 生成早已结束/停止：无新帧超 25s 即收尾
-            await asyncio.sleep(0.3)
-
     return StreamingResponse(
-        _replay(),
+        stream_broker.subscribe(request_id, last_event_id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

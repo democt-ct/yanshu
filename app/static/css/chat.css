@@ -2977,3 +2977,157 @@ body.page-chat .chat-theme .chat-layout {
         grid-template-columns: 1fr;
     }
 }
+
+/* ===== 2026-12-17 增量 UI/UX 质感升级：去后台压迫感 + 真实 Input/Output 透明检视 ===== */
+.chat-theme {
+    --chat-bg: #ffffff;
+    --chat-surface: #ffffff;
+    --chat-border: #eae8e3;
+    --chat-text: #1f2328;
+    --chat-text-secondary: #57606a;
+    --chat-text-muted: #8b949e;
+    --chat-conversation-width: 264px;
+}
+
+.chat-theme .chat-conversations {
+    background: #faf9f7;
+    border-right: 1px solid var(--chat-border);
+}
+
+.chat-theme .conv-header {
+    border-bottom: 1px solid transparent;
+    padding: 0.75rem 0.75rem 0.5rem;
+}
+
+.chat-theme .msg-assistant .msg-bubble,
+.chat-theme .msg-timeline .tl-text {
+    line-height: 1.74;
+    color: var(--chat-text);
+}
+
+.chat-theme .msg-user .msg-bubble {
+    background: #f4f3ef;
+    border: 1px solid #eceae4;
+    color: var(--chat-text);
+    border-radius: 1.15rem;
+}
+
+.chat-theme .chat-input-box,
+.chat-theme .chat-composer {
+    border-color: #e4e2dc;
+    box-shadow: 0 2px 12px rgba(20, 20, 20, 0.04);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.chat-theme .chat-input-box:focus-within,
+.chat-theme .chat-composer:focus-within {
+    border-color: rgba(198, 93, 42, 0.55);
+    box-shadow: 0 4px 18px rgba(198, 93, 42, 0.08);
+}
+
+.chat-theme .tl-tool > summary {
+    flex-wrap: wrap;
+    border-radius: 0.55rem;
+    transition: background-color 0.15s ease;
+}
+
+.chat-theme .tl-tool > summary:hover {
+    background: #f7f6f2;
+}
+
+.chat-theme .tl-tool-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.72rem;
+    color: var(--chat-text-secondary);
+    background: #f3f2ee;
+    border: 1px solid #e7e5df;
+    border-radius: 0.35rem;
+    padding: 0.06rem 0.38rem;
+    flex: none;
+}
+
+.chat-theme .tl-tool-code[hidden] {
+    display: none;
+}
+
+.chat-theme .tl-raw-io {
+    margin-top: 0.5rem;
+    border-top: 1px dashed var(--chat-border);
+    padding-top: 0.4rem;
+}
+
+.chat-theme .tl-raw-io > summary {
+    font-size: 0.74rem;
+    color: var(--chat-primary);
+    cursor: pointer;
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.12rem 0.25rem;
+    border-radius: 0.35rem;
+    user-select: none;
+}
+
+.chat-theme .tl-raw-io > summary::-webkit-details-marker {
+    display: none;
+}
+
+.chat-theme .tl-raw-io > summary::after {
+    content: '▾';
+    font-size: 0.68rem;
+}
+
+.chat-theme .tl-raw-io[open] > summary::after {
+    content: '▴';
+}
+
+.chat-theme .tl-raw-io > summary:hover {
+    background: rgba(198, 93, 42, 0.08);
+}
+
+.chat-theme .tl-raw-io-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-top: 0.45rem;
+}
+
+.chat-theme .tl-raw-io-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--chat-text-secondary);
+    margin-bottom: 0.2rem;
+}
+
+.chat-theme .tl-raw-io-pre {
+    margin: 0;
+    padding: 0.55rem 0.7rem;
+    border-radius: 0.55rem;
+    background: #faf9f6;
+    border: 1px solid #e8e6e0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.74rem;
+    line-height: 1.5;
+    color: var(--chat-text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 240px;
+    overflow-y: auto;
+}
+
+/* 左侧会话列表：后台并行运行中的呼吸状态点 */
+.chat-theme .conv-running-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--chat-primary, #c65d2a);
+    flex-shrink: 0;
+    margin-right: 0.38rem;
+    animation: conv-run-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes conv-run-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(1.25); }
+}

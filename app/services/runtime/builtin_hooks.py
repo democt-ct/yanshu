@@ -1,0 +1,685 @@
+"""Stateless built-in lifecycle hooks for Runtime v2."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Mapping
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from app.services.runtime.hooks import RuntimeHook
+from app.services.runtime.types import (
+    HookDecision,
+    LLMResponse,
+    RunState,
+    ToolCallItem,
+    ToolResultItem,
+)
+
+DEFAULT_RETRIEVAL_TOOLS: frozenset[str] = frozenset(
+    {"search_knowledge", "search_web_papers"}
+)
+DEFAULT_POOL_TOOLS: frozenset[str] = DEFAULT_RETRIEVAL_TOOLS | {"search_web"}
+
+_NORMALIZE_RE = re.compile(r"[\s\W_]+", re.UNICODE)
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+_TOOL_LIMIT_HINTS: dict[str, str] = {
+    "search_knowledge": (
+        "本地知识库检索已达本轮上限，请改用 read_document 按页精读已定位文档，"
+        "或基于已有资料直接作答。"
+    ),
+    "fetch_web_page": "请停止继续抓取网页，基于已获得的信息直接作答或生成文件。",
+}
+
+
+def _host_of(url: Any) -> str:
+    try:
+        return (urlparse(str(url or "")).hostname or "").lower()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def normalize_query(text: Any) -> str:
+    """Normalize a query string conservatively (casefold + strip whitespace/punctuation)."""
+    return _NORMALIZE_RE.sub("", str(text or "").casefold())
+
+
+def _query_terms(arguments: Mapping[str, Any]) -> list[str]:
+    raw: list[str] = []
+    queries = arguments.get("queries")
+    if isinstance(queries, (list, tuple)):
+        raw.extend(str(item) for item in queries)
+    single = arguments.get("query")
+    if single:
+        raw.append(str(single))
+    terms: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = item.strip()
+        key = normalize_query(text)
+        if not text or key in seen:
+            continue
+        seen.add(key)
+        terms.append(text)
+    return terms
+
+
+def _clip_line(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+@dataclass(slots=True)
+class SecurityPolicyHook(RuntimeHook):
+    """Priority-10 tool allowlist/blocklist security enforcement."""
+
+    name: str = "security_policy"
+    priority: int = 10
+    allowed_tools: frozenset[str] | None = None
+    blocked_tools: frozenset[str] = frozenset()
+
+    async def before_tool(self, state: RunState, call: ToolCallItem) -> HookDecision:
+        if call.name in self.blocked_tools:
+            return HookDecision.reject(
+                f"工具 {call.name} 已被安全策略禁用，无法执行。",
+                user_notice=f"安全策略拦截：{call.name}",
+            )
+        if self.allowed_tools is not None and call.name not in self.allowed_tools:
+            return HookDecision.reject(
+                f"工具 {call.name} 不在当前模式允许的沙箱/工具白名单内。",
+                user_notice=f"安全策略拦截：{call.name}",
+            )
+        return HookDecision.allow()
+
+
+@dataclass(frozen=True, slots=True)
+class TurnBudgetConfig:
+    """Immutable configuration for TurnBudgetHook."""
+
+    deadline_s: float = float("inf")
+    force_answer_remaining_s: float = 75.0
+    token_cap: int = 0
+    search_pool: int = 0
+    per_tool_limits: Mapping[str, int] = field(default_factory=dict)
+    loop_window: int = 6
+    loop_threshold: int = 3
+    fetch_domain_limit: int = 3
+    no_progress_limit: int = 2
+    retrieval_tools: frozenset[str] = DEFAULT_RETRIEVAL_TOOLS
+    pool_tools: frozenset[str] = DEFAULT_POOL_TOOLS
+
+
+@dataclass(slots=True)
+class TurnBudgetHook(RuntimeHook):
+    """Stateless turn budget, loop detection, and retrieval ledger hook.
+
+    Stores all mutable accounting in ``state.hook_state['turn_budget']`` and
+    reads ``state.elapsed_s`` directly so pause duration and process restarts
+    never break budget accounting.
+    """
+
+    name: str = "turn_budget"
+    priority: int = 20
+    config: TurnBudgetConfig = field(default_factory=TurnBudgetConfig)
+
+    def _bucket(self, state: RunState) -> dict[str, Any]:
+        bucket = state.ensure_hook_bucket(self.name)
+        bucket.setdefault("forced", None)
+        bucket.setdefault("disabled", [])
+        bucket.setdefault("tool_counts", {})
+        bucket.setdefault("domain_counts", {})
+        bucket.setdefault("recent_sigs", [])
+        bucket.setdefault("notified", [])
+        bucket.setdefault("no_progress_rounds", 0)
+        bucket.setdefault("no_progress_tripped", False)
+        bucket.setdefault("failed_streak", 0)
+        bucket.setdefault("denied", 0)
+        bucket.setdefault("searched", {})
+        bucket.setdefault("searched_evidence", {})
+        bucket.setdefault("searches_used", 0)
+        bucket.setdefault("evidence_total", 0)
+        bucket.setdefault("round_dirty", False)
+        bucket.setdefault("round_retrieval_attempted", False)
+        bucket.setdefault("round_evidence", 0)
+        bucket.setdefault("round_other", False)
+        bucket.setdefault("round_ok", True)
+        return bucket
+
+    def _first_notice(self, bucket: dict[str, Any], key: str) -> bool:
+        notified: list[str] = bucket["notified"]
+        if key in notified:
+            return False
+        notified.append(key)
+        return True
+
+    def _deny(
+        self,
+        bucket: dict[str, Any],
+        reason: str,
+        *,
+        disable_tool: str | None = None,
+        disable_tools: tuple[str, ...] = (),
+        user_notice: str | None = None,
+        model_notice: str | None = None,
+    ) -> HookDecision:
+        bucket["denied"] = int(bucket["denied"]) + 1
+        disabled_list: list[str] = bucket["disabled"]
+        added: list[str] = []
+        for tool_name in ([disable_tool] if disable_tool else []) + list(disable_tools):
+            if tool_name and tool_name not in disabled_list:
+                disabled_list.append(tool_name)
+                added.append(tool_name)
+        return HookDecision.reject(
+            reason,
+            user_notice=user_notice,
+            model_notice=model_notice,
+            disable_tools=tuple(added),
+        )
+
+    def _settle_round(self, bucket: dict[str, Any]) -> tuple[list[str], list[str]]:
+        if not bucket.get("round_dirty"):
+            return [], []
+        model_notices: list[str] = []
+        user_notices: list[str] = []
+        if bucket.get("round_retrieval_attempted"):
+            if int(bucket.get("round_evidence", 0)) > 0:
+                bucket["no_progress_rounds"] = 0
+            elif not bucket.get("round_other"):
+                bucket["no_progress_rounds"] = int(bucket.get("no_progress_rounds", 0)) + 1
+
+        if (
+            not bucket.get("no_progress_tripped")
+            and self.config.no_progress_limit > 0
+            and int(bucket.get("no_progress_rounds", 0)) >= self.config.no_progress_limit
+        ):
+            bucket["no_progress_tripped"] = True
+            disabled_list: list[str] = bucket["disabled"]
+            for t in sorted(self.config.retrieval_tools):
+                if t not in disabled_list:
+                    disabled_list.append(t)
+            rounds = int(bucket["no_progress_rounds"])
+            model_notices.append(
+                f"连续 {rounds} 轮检索无新结果，已停用检索工具，请基于已有信息直接作答；"
+                "证据不足就如实说明，不要继续换词搜索。"
+            )
+            user_notices.append(
+                f"连续 {rounds} 轮检索没有新进展，已停止检索，转为基于已有信息作答。"
+            )
+
+        bucket["failed_streak"] = (
+            0 if bucket.get("round_ok", True) else int(bucket.get("failed_streak", 0)) + 1
+        )
+        if int(bucket["failed_streak"]) >= 2:
+            model_notices.append(
+                "检测到工具连续调用失败，请停止重试同类操作：改用其他工具，"
+                "或直接基于已有资料给出结论。"
+            )
+
+        bucket["round_dirty"] = False
+        bucket["round_retrieval_attempted"] = False
+        bucket["round_evidence"] = 0
+        bucket["round_other"] = False
+        bucket["round_ok"] = True
+        return model_notices, user_notices
+
+    def state_line(self, state: RunState) -> str:
+        """Render a concise one-line status summary for the model."""
+        bucket = self._bucket(state)
+        searches_used = int(bucket["searches_used"])
+        evidence_total = int(bucket["evidence_total"])
+        if not searches_used and not evidence_total:
+            return ""
+        pieces: list[str] = []
+        if self.config.search_pool > 0:
+            pieces.append(f"检索 {searches_used}/{self.config.search_pool} 次")
+        else:
+            pieces.append(f"已检索 {searches_used} 次")
+        pieces.append(f"可用证据 {evidence_total} 条")
+        searched: dict[str, str] = bucket["searched"]
+        if searched:
+            words = "、".join(list(searched)[-4:])
+            pieces.append(f"已搜过：{words}（别重复搜）")
+        if self.config.deadline_s != float("inf"):
+            remaining = max(0, int(self.config.deadline_s - state.elapsed_s))
+            pieces.append(f"剩余 {remaining}s")
+        return _clip_line("本轮状态：" + " · ".join(pieces), 200)
+
+    async def before_llm(self, state: RunState) -> HookDecision:
+        bucket = self._bucket(state)
+        deferred_model, deferred_user = self._settle_round(bucket)
+
+        if state.elapsed_s >= self.config.deadline_s:
+            return HookDecision.stop(
+                "budget_exceeded",
+                user_notice="时间预算已用尽，已停止执行。",
+            )
+
+        remaining_s = self.config.deadline_s - state.elapsed_s
+        if bucket.get("forced") is None and remaining_s <= self.config.force_answer_remaining_s:
+            bucket["forced"] = "time"
+            notices = [
+                *deferred_model,
+                "时间预算即将耗尽，请立即基于已有信息输出最终结果，不要再调用工具。",
+            ]
+            u_notices = [
+                *deferred_user,
+                "时间预算即将耗尽，已收起工具，准备基于已有信息作答。",
+            ]
+            return HookDecision.allow(
+                force_answer=True,
+                model_notice="\n".join(notices),
+                user_notice="\n".join(u_notices),
+            )
+
+        status_line = self.state_line(state)
+        if status_line and bucket.get("last_state_line") != status_line:
+            bucket["last_state_line"] = status_line
+            deferred_model.append(status_line)
+
+        return HookDecision.allow(
+            model_notice="\n".join(deferred_model) if deferred_model else None,
+            user_notice="\n".join(deferred_user) if deferred_user else None,
+        )
+
+    async def after_llm(self, state: RunState, response: LLMResponse) -> HookDecision:
+        bucket = self._bucket(state)
+        if (
+            bucket.get("forced") is None
+            and self.config.token_cap > 0
+            and state.total_tokens() >= self.config.token_cap
+        ):
+            bucket["forced"] = "token"
+            return HookDecision.allow(
+                force_answer=True,
+                model_notice="Token 预算已耗尽，请立即基于已有信息输出最终结果，不要再调用工具。",
+                user_notice="Token 预算已用完，已收起工具，准备基于已有信息作答。",
+            )
+        return HookDecision.allow()
+
+    async def before_tool(self, state: RunState, call: ToolCallItem) -> HookDecision:
+        bucket = self._bucket(state)
+        args = call.arguments if isinstance(call.arguments, dict) else {}
+        sig = f"{call.name}|{json.dumps(args, sort_keys=True, ensure_ascii=False)[:400]}"
+        recent_sigs: list[str] = bucket["recent_sigs"]
+        prior = recent_sigs[-self.config.loop_window :].count(sig)
+        recent_sigs.append(sig)
+        if len(recent_sigs) > max(self.config.loop_window * 2, 16):
+            bucket["recent_sigs"] = recent_sigs[-self.config.loop_window :]
+
+        if call.name in bucket["disabled"]:
+            return self._deny(
+                bucket,
+                f"{call.name} 本轮已被收回，不要再次调用；请基于已有信息作答或改用其他工具。",
+            )
+
+        if prior >= self.config.loop_threshold - 1:
+            first = self._first_notice(bucket, f"repeat:{call.name}")
+            return self._deny(
+                bucket,
+                f"重复调用已被拦截：{call.name} 用相同参数已是第 "
+                f"{self.config.loop_threshold} 次。请更换参数/换工具，或直接基于已有资料作答。",
+                disable_tool=call.name,
+                user_notice=(
+                    f"{call.name} 被重复调用相同参数，已停止继续执行，"
+                    "改用其他策略或直接基于已有信息作答。"
+                    if first
+                    else None
+                ),
+                model_notice=(
+                    f"检测到 {call.name} 被重复调用（相同参数第 "
+                    f"{self.config.loop_threshold} 次），该工具已被暂时收走。"
+                    "请换一种策略，或直接基于已有资料输出最终结果。"
+                    if first
+                    else None
+                ),
+            )
+
+        if call.name == "fetch_web_page":
+            host = _host_of(args.get("url"))
+            domain_counts: dict[str, int] = bucket["domain_counts"]
+            if host and int(domain_counts.get(host, 0)) >= self.config.fetch_domain_limit:
+                return self._deny(
+                    bucket,
+                    f"同一域名 {host} 已抓取 {self.config.fetch_domain_limit} 次（上限），"
+                    "该工具已收回，请基于已有信息作答。",
+                    disable_tool=call.name,
+                    user_notice=(
+                        f"同一域名已抓取 {self.config.fetch_domain_limit} 次，"
+                        "已停止继续抓取该站点。"
+                    ),
+                )
+
+        limit = self.config.per_tool_limits.get(call.name)
+        tool_counts: dict[str, int] = bucket["tool_counts"]
+        if limit is not None and int(tool_counts.get(call.name, 0)) >= limit:
+            hint = _TOOL_LIMIT_HINTS.get(call.name, "请基于已有信息直接作答。")
+            return self._deny(
+                bucket,
+                f"本次任务已执行 {limit} 次 {call.name}（上限 {limit}），该工具已被收回。" + hint,
+                disable_tool=call.name,
+                user_notice=f"{call.name} 已执行 {limit} 次达到上限，已停止继续调用。",
+            )
+
+        if call.name in self.config.pool_tools:
+            if (
+                self.config.search_pool > 0
+                and int(bucket["searches_used"]) >= self.config.search_pool
+            ):
+                first = self._first_notice(bucket, "search_pool")
+                return self._deny(
+                    bucket,
+                    f"本次任务的检索次数已用完（{self.config.search_pool} 次），"
+                    "检索工具已收回。请基于已有资料作答；证据不足就如实说明。",
+                    disable_tools=tuple(sorted(self.config.pool_tools)),
+                    user_notice=(
+                        f"检索次数已达本次任务上限（{self.config.search_pool} 次），已停止检索。"
+                        if first
+                        else None
+                    ),
+                    model_notice=(
+                        f"本任务检索次数已用完（{self.config.search_pool} 次），"
+                        "不要再检索；请基于已有资料输出最终结果。"
+                        if first
+                        else None
+                    ),
+                )
+            terms = _query_terms(args)
+            searched_ev: dict[str, int] = bucket["searched_evidence"]
+            if terms and all(int(searched_ev.get(normalize_query(t), 0)) > 0 for t in terms):
+                return self._deny(
+                    bucket,
+                    "这些关键词已经搜过（结果就在上下文里），不要重复检索；"
+                    "请直接基于已有结果作答，或换一个真正不同的角度。",
+                    user_notice="这几个关键词刚搜过，已跳过重复检索。",
+                )
+
+        return HookDecision.allow()
+
+    async def after_tool(
+        self, state: RunState, call: ToolCallItem, result: ToolResultItem
+    ) -> HookDecision:
+        bucket = self._bucket(state)
+        tool_counts: dict[str, int] = bucket["tool_counts"]
+        tool_counts[call.name] = int(tool_counts.get(call.name, 0)) + 1
+
+        if call.name == "fetch_web_page":
+            host = _host_of(call.arguments.get("url"))
+            if host:
+                domain_counts: dict[str, int] = bucket["domain_counts"]
+                domain_counts[host] = int(domain_counts.get(host, 0)) + 1
+
+        bucket["round_dirty"] = True
+        if not result.ok:
+            bucket["round_ok"] = False
+        else:
+            count = int(result.result_count or 0)
+            if call.name in self.config.retrieval_tools:
+                bucket["round_retrieval_attempted"] = True
+                bucket["round_evidence"] = int(bucket.get("round_evidence", 0)) + count
+            else:
+                bucket["round_other"] = True
+
+            if call.name in self.config.pool_tools:
+                bucket["searches_used"] = int(bucket["searches_used"]) + 1
+                searched: dict[str, str] = bucket["searched"]
+                searched_ev: dict[str, int] = bucket["searched_evidence"]
+                for term in _query_terms(call.arguments):
+                    key = normalize_query(term)
+                    searched.setdefault(key, call.name)
+                    if count > 0:
+                        searched_ev[key] = int(searched_ev.get(key, 0)) + count
+                bucket["evidence_total"] = int(bucket["evidence_total"]) + count
+            else:
+                bucket["evidence_total"] = int(bucket["evidence_total"]) + 1
+
+            if call.name == "spawn_subagent" and isinstance(result.payload, dict):
+                searched = bucket["searched"]
+                for term in result.payload.get("searched_queries") or []:
+                    key = normalize_query(term)
+                    if key:
+                        searched.setdefault(key, "subagent")
+
+        if len(state.pending_tool_calls) <= 1:
+            m_notices, u_notices = self._settle_round(bucket)
+            if m_notices or u_notices:
+                return HookDecision.allow(
+                    model_notice="\n".join(m_notices) if m_notices else None,
+                    user_notice="\n".join(u_notices) if u_notices else None,
+                )
+        return HookDecision.allow()
+
+    async def before_finish(self, state: RunState, answer: str) -> HookDecision:
+        bucket = self._bucket(state)
+        forced = bucket.get("forced")
+        if forced == "token":
+            return HookDecision(action="continue", reason="token_budget_forced")
+        if forced == "time":
+            return HookDecision(action="continue", reason="budget_forced")
+        return HookDecision(action="continue", reason="final_answer")
+
+
+@dataclass(slots=True)
+class ApprovalHook(RuntimeHook):
+    """Priority-30 human-in-the-loop approval and ask_user pause/resume hook."""
+
+    name: str = "approval"
+    priority: int = 30
+    approval_tools: frozenset[str] = frozenset({"run_code", "run_shell", "ask_user"})
+
+    @staticmethod
+    def apply_decision(
+        state: RunState,
+        *,
+        call_id: str,
+        decision: str,
+        reason: str | None = None,
+    ) -> None:
+        bucket = state.ensure_hook_bucket("approval")
+        bucket["waiting_call_id"] = call_id
+        bucket["decision"] = decision
+        if reason is not None:
+            bucket["reason"] = reason
+
+    async def before_tool(self, state: RunState, call: ToolCallItem) -> HookDecision:
+        bucket = state.ensure_hook_bucket(self.name)
+        waiting_id = bucket.get("waiting_call_id")
+        decision_raw = bucket.get("decision")
+        is_resuming_target = waiting_id == call.call_id and decision_raw is not None
+
+        if not is_resuming_target and call.name not in self.approval_tools:
+            return HookDecision.allow()
+
+        if is_resuming_target:
+            decision = str(decision_raw).strip().lower()
+            reason = bucket.get("reason")
+            history = bucket.setdefault("history", [])
+            history.append(
+                {
+                    "call_id": call.call_id,
+                    "tool_name": call.name,
+                    "decision": decision,
+                    "reason": reason,
+                }
+            )
+            bucket["waiting_call_id"] = None
+            bucket["decision"] = None
+            bucket.pop("reason", None)
+            if decision in {"approve", "approved", "allow", "yes"}:
+                return HookDecision.allow(user_notice=f"已批准执行 {call.name}")
+            return HookDecision.reject(
+                str(reason or f"用户拒绝执行 {call.name}，请调整方案或基于已有信息作答。"),
+                user_notice=f"已拒绝执行 {call.name}",
+            )
+
+        bucket["waiting_call_id"] = call.call_id
+        bucket["decision"] = None
+        bucket["tool_name"] = call.name
+        bucket["arguments"] = dict(call.arguments)
+        return HookDecision.pause(
+            payload={
+                "kind": "ask_user" if call.name == "ask_user" else "approval",
+                "call_id": call.call_id,
+                "tool_name": call.name,
+                "arguments": dict(call.arguments),
+            },
+            reason="awaiting_approval",
+            user_notice=f"等待确认执行 {call.name}",
+        )
+
+
+@dataclass(slots=True)
+class ContextOffloadHook(RuntimeHook):
+    """Priority-50 context offloading hook for oversized tool outputs."""
+
+    name: str = "context_offload"
+    priority: int = 50
+    max_chars: int = 12_000
+    head_chars: int = 2_000
+    tail_chars: int = 1_000
+    offload_dir: Path | str | None = None
+
+    async def after_tool(
+        self, state: RunState, call: ToolCallItem, result: ToolResultItem
+    ) -> HookDecision:
+        content = result.content or ""
+        if len(content) <= self.max_chars:
+            return HookDecision.allow()
+
+        safe_call = _SAFE_FILENAME_RE.sub("_", call.call_id or "call")
+        if self.offload_dir is not None:
+            target_dir = Path(self.offload_dir) / state.run_id
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target_file = target_dir / f"{safe_call}.txt"
+            target_file.write_text(content, encoding="utf-8")
+            pointer = str(target_file)
+        else:
+            pointer = f"offload://{state.run_id}/{safe_call}.txt"
+
+        head = content[: self.head_chars]
+        tail = content[-self.tail_chars :] if self.tail_chars > 0 else ""
+        condensed = (
+            f"[输出过长（{len(content)} 字符），完整原文已卸载至：{pointer}]\n"
+            f"--- 开头节选 ---\n{head}\n"
+            f"--- 中段省略 ---\n{tail}"
+        )
+        bucket = state.ensure_hook_bucket(self.name)
+        offloaded = bucket.setdefault("offloaded", [])
+        offloaded.append(
+            {
+                "call_id": call.call_id,
+                "name": call.name,
+                "orig_chars": len(content),
+                "pointer": pointer,
+            }
+        )
+        return HookDecision.allow(payload={"content": condensed})
+
+
+@dataclass(slots=True)
+class CitationGuardHook(RuntimeHook):
+    """Priority-60 enterprise citation and grounding guardrail hook."""
+
+    name: str = "citation_guard"
+    priority: int = 60
+    strict: bool = False
+    min_score: float = 0.35
+    max_retries: int = 1
+
+    async def after_tool(
+        self, state: RunState, call: ToolCallItem, result: ToolResultItem
+    ) -> HookDecision:
+        bucket = state.ensure_hook_bucket(self.name)
+        matches = bucket.setdefault("matches", [])
+        if result.ok and isinstance(result.payload, dict):
+            raw_matches = result.payload.get("matches")
+            if isinstance(raw_matches, list):
+                for item in raw_matches:
+                    if isinstance(item, dict):
+                        matches.append(dict(item))
+        if result.ok and call.name in {"run_code", "run_shell"}:
+            bucket["has_code_computation"] = True
+        if result.ok and call.name in {"list_documents", "analyze_image", "search_conversation_history"}:
+            bucket["has_non_retrieval_evidence"] = True
+        return HookDecision.allow()
+
+    async def before_finish(self, state: RunState, answer: str) -> HookDecision:
+        if not self.strict:
+            return HookDecision.allow()
+
+        from app.services.citation_guard_service import verify_answer_citations
+
+        bucket = state.ensure_hook_bucket(self.name)
+        verification = verify_answer_citations(
+            answer,
+            bucket.get("matches", []),
+            strict=True,
+            min_score=self.min_score,
+            has_code_computation=bool(bucket.get("has_code_computation", False)),
+            has_non_retrieval_evidence=bool(bucket.get("has_non_retrieval_evidence", False)),
+        )
+        bucket["last_verification"] = verification.to_dict()
+        retries = int(bucket.get("retries", 0))
+        if (
+            not verification.passed
+            and not verification.should_abstain
+            and retries < self.max_retries
+        ):
+            bucket["retries"] = retries + 1
+            warning_text = "；".join(verification.warnings) or "引用锚点缺失或未落地"
+            return HookDecision.retry(
+                reason="citation_guard_retry",
+                model_notice=(
+                    f"合规引用核查未通过（{warning_text}）。请严格使用检索结果中存在的 "
+                    "[doc_id#p页码#c分块] 引用锚点改写并重新作答。"
+                ),
+            )
+        return HookDecision.allow(payload={"answer": verification.final_answer})
+
+
+@dataclass(slots=True)
+class AgentLensHook(RuntimeHook):
+    """Priority-90 zero-intrusion observability hook."""
+
+    name: str = "agentlens"
+    priority: int = 90
+    observer: Callable[[str, RunState, dict[str, Any]], Any] | None = None
+
+    def _bump(self, state: RunState, key: str, event_name: str, extra: dict[str, Any]) -> None:
+        bucket = state.ensure_hook_bucket(self.name)
+        bucket[key] = int(bucket.get(key, 0)) + 1
+        if self.observer is not None:
+            with suppress(Exception):
+                self.observer(event_name, state, extra)
+
+    async def after_llm(self, state: RunState, response: LLMResponse) -> HookDecision:
+        self._bump(
+            state,
+            "llm_calls",
+            "after_llm",
+            {"tool_calls": len(response.tool_calls), "usage": dict(response.usage)},
+        )
+        return HookDecision.allow()
+
+    async def before_tool(self, state: RunState, call: ToolCallItem) -> HookDecision:
+        bucket = state.ensure_hook_bucket(self.name)
+        bucket["last_tool"] = call.name
+        return HookDecision.allow()
+
+    async def after_tool(
+        self, state: RunState, call: ToolCallItem, result: ToolResultItem
+    ) -> HookDecision:
+        self._bump(
+            state,
+            "tool_calls",
+            "after_tool",
+            {"name": call.name, "ok": result.ok},
+        )
+        return HookDecision.allow()
+
+    async def before_finish(self, state: RunState, answer: str) -> HookDecision:
+        self._bump(state, "finishes", "before_finish", {"answer_len": len(answer)})
+        return HookDecision.allow()

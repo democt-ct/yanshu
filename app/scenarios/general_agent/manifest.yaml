@@ -1,0 +1,37 @@
+id: general_agent
+label: 通用助手
+subtitle: 通用问答、联网与文档检索及代码辅助
+visible: true
+aliases:
+  - chat
+  - deep
+tools:
+  - search_knowledge
+  - search_web
+  - list_documents
+  - read_document
+  - fetch_web_page
+  - run_code
+  - analyze_image
+  - save_note
+  - ask_user
+  - read_artifact
+  - list_artifacts
+hooks:
+  approval:
+    enabled: true
+    tools:
+      - run_code
+      - run_shell
+      - ask_user
+  context_offload:
+    enabled: true
+    max_chars: 12000
+  citation_guard:
+    enabled: true
+    strict: false
+budget:
+  max_rounds: 12
+  budget_s: 240
+  token_budget: 250000
+reasoning_effort: medium
