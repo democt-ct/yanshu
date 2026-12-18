@@ -116,6 +116,7 @@ interface ChatStore {
 
   setDraft: (cid: string, text: string) => void
   setMode: (cid: string, mode: ChatMode) => Promise<void>
+  switchScenario: (scenarioId: ChatMode) => Promise<void>
   toggleIncludeWeb: (cid: string) => void
 
   attachDocument: (cid: string, doc: AttachedDocument) => Promise<void>
@@ -527,6 +528,23 @@ export const useChatStore = create<ChatStore>((set, get) => {
       } catch {
         // ignore transient mode save failure
       }
+    },
+
+    switchScenario: async (scenarioId) => {
+      const activeId = get().activeConversationId
+      if (!activeId) {
+        await get().newConversation(scenarioId)
+        return
+      }
+      const sess = get().sessions[activeId]
+      if (sess && sess.messages.length === 0 && !sess.isStreaming) {
+        if (sess.mode !== scenarioId) {
+          await get().setMode(activeId, scenarioId)
+        }
+        return
+      }
+      // 当前会话已有消息或正在后台运行时，自动新建该场景的对话（原会话与后台流保持不变）
+      await get().newConversation(scenarioId)
     },
 
     toggleIncludeWeb: (cid) =>

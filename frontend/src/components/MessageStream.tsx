@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import {
   AlertCircle,
+  ArrowDown,
   Check,
   ChevronDown,
   ChevronRight,
@@ -102,6 +103,58 @@ function AssistantMessageCard({
     }
   }
 
+  const markdownComponents: Components = useMemo(
+    () => ({
+      pre({ children }) {
+        return <>{children}</>
+      },
+      code({ className, children, ...props }) {
+        const isBlock = Boolean(className) || String(children || '').includes('\n')
+        if (isBlock) {
+          return <CodeBlock className={className}>{children}</CodeBlock>
+        }
+        return (
+          <code className={className} {...props}>
+            {children}
+          </code>
+        )
+      },
+      a({ href, children }) {
+        if (href && href.startsWith('cite://anchor?')) {
+          const qs = new URLSearchParams(href.slice('cite://anchor?'.length))
+          const docRef = qs.get('doc') || ''
+          const pageStr = qs.get('page')
+          const chunkStr = qs.get('chunk')
+          const key = qs.get('key') || ''
+          const page = pageStr ? Number(pageStr) : undefined
+          const chunk = chunkStr !== null ? Number(chunkStr) : undefined
+          const fallback = msg.anchor_map?.[key]
+          return (
+            <button
+              type="button"
+              onClick={() => onOpenCitation(docRef, page, chunk, key, fallback)}
+              title={fallback?.doc_title ? `${fallback.doc_title} (${key})` : key}
+              className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded text-[11.5px] font-mono bg-[var(--cite-bg)] text-[var(--cite-text)] border border-[var(--cite-border)] hover:brightness-95 transition-all align-baseline cursor-pointer"
+            >
+              {children}
+            </button>
+          )
+        }
+        return (
+          <a
+            href={href}
+            target="_blank"
+            rel="noreferrer"
+            className="text-[var(--cite-text)] underline underline-offset-2 hover:opacity-80"
+          >
+            {children}
+          </a>
+        )
+      },
+    }),
+    [msg.anchor_map, onOpenCitation]
+  )
+
   const processed = preprocessCitations(msg.content || '')
 
   return (
@@ -132,24 +185,22 @@ function AssistantMessageCard({
       {/* Real-time tool calls (auto-collapses after completion) */}
       <ToolStepList steps={msg.tool_trace} streaming={msg.streaming} />
 
-      {/* Brief prose notes emitted before tool rounds */}
+      {/* Brief prose notes emitted before tool rounds (rendered with full Markdown) */}
       {msg.prose && msg.prose.length > 0 && (
-        <div className="mb-2.5 space-y-1 text-[13px] text-[var(--text-secondary)]">
-          {msg.prose.map((line, i) => (
-            <p key={i} className="m-0">
-              {line}
-            </p>
+        <div className="mb-3 space-y-2 studio-prose text-[13.5px] text-[var(--text-secondary)]">
+          {msg.prose.map((block, i) => (
+            <ReactMarkdown
+              key={i}
+              remarkPlugins={[remarkGfm]}
+              rehypePlugins={[rehypeKatex]}
+              urlTransform={(url) => (url.startsWith('cite://') ? url : url)}
+              components={markdownComponents}
+            >
+              {preprocessCitations(block)}
+            </ReactMarkdown>
           ))}
         </div>
       )}
-
-      {/* Inline approval / ask_user cards */}
-      <InlineCards
-        conversationId={conversationId}
-        prompts={msg.inlinePrompts}
-        onConfirm={onConfirm}
-        onAsk={onAsk}
-      />
 
       {/* Main Markdown body */}
       {msg.content ? (
@@ -158,54 +209,7 @@ function AssistantMessageCard({
             remarkPlugins={[remarkGfm]}
             rehypePlugins={[rehypeKatex]}
             urlTransform={(url) => (url.startsWith('cite://') ? url : url)}
-            components={{
-              pre({ children }) {
-                return <>{children}</>
-              },
-              code({ className, children, ...props }) {
-                const isBlock = Boolean(className) || String(children || '').includes('\n')
-                if (isBlock) {
-                  return <CodeBlock className={className}>{children}</CodeBlock>
-                }
-                return (
-                  <code className={className} {...props}>
-                    {children}
-                  </code>
-                )
-              },
-              a({ href, children }) {
-                if (href && href.startsWith('cite://anchor?')) {
-                  const qs = new URLSearchParams(href.slice('cite://anchor?'.length))
-                  const docRef = qs.get('doc') || ''
-                  const pageStr = qs.get('page')
-                  const chunkStr = qs.get('chunk')
-                  const key = qs.get('key') || ''
-                  const page = pageStr ? Number(pageStr) : undefined
-                  const chunk = chunkStr !== null ? Number(chunkStr) : undefined
-                  const fallback = msg.anchor_map?.[key]
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => onOpenCitation(docRef, page, chunk, key, fallback)}
-                      title={fallback?.doc_title ? `${fallback.doc_title} (${key})` : key}
-                      className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded text-[11.5px] font-mono bg-[var(--cite-bg)] text-[var(--cite-text)] border border-[var(--cite-border)] hover:brightness-95 transition-all align-baseline cursor-pointer"
-                    >
-                      {children}
-                    </button>
-                  )
-                }
-                return (
-                  <a
-                    href={href}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[var(--cite-text)] underline underline-offset-2 hover:opacity-80"
-                  >
-                    {children}
-                  </a>
-                )
-              },
-            }}
+            components={markdownComponents}
           >
             {processed}
           </ReactMarkdown>
@@ -224,6 +228,14 @@ function AssistantMessageCard({
           <span>{msg.errorText}</span>
         </div>
       )}
+
+      {/* Inline approval / ask_user cards (always placed below main content & error) */}
+      <InlineCards
+        conversationId={conversationId}
+        prompts={msg.inlinePrompts}
+        onConfirm={onConfirm}
+        onAsk={onAsk}
+      />
 
       {/* Artifacts generated in this turn */}
       {msg.artifacts && msg.artifacts.length > 0 && (
@@ -272,14 +284,74 @@ function AssistantMessageCard({
 
 export function MessageStream() {
   const { activeConversationId, sessions, setDrawer, respondConfirm, respondAsk } = useChatStore()
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  const isAtBottomRef = useRef(true)
+  const prevUserMsgIdRef = useRef<string | null>(null)
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
 
   const session = activeConversationId ? sessions[activeConversationId] : undefined
   const messages = session?.messages || []
+  const lastMsg = messages[messages.length - 1]
+  const lastUserMsgId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'user') return messages[i].id
+    }
+    return null
+  }, [messages])
 
+  const scrollToBottom = useCallback((smooth: boolean) => {
+    isAtBottomRef.current = true
+    setShowScrollBottom(false)
+    if (smooth) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    } else if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight
+    } else {
+      bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
+    }
+  }, [])
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+    isAtBottomRef.current = atBottom
+    setShowScrollBottom(!atBottom)
+  }, [])
+
+  // Reset sticky state when switching conversation
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages.length, messages[messages.length - 1]?.content?.length, messages[messages.length - 1]?.tool_trace?.length])
+    isAtBottomRef.current = true
+    setShowScrollBottom(false)
+    prevUserMsgIdRef.current = lastUserMsgId
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight
+    }
+  }, [activeConversationId])
+
+  // Smoothly scroll to bottom whenever user sends a new message
+  useEffect(() => {
+    if (lastUserMsgId && lastUserMsgId !== prevUserMsgIdRef.current) {
+      prevUserMsgIdRef.current = lastUserMsgId
+      scrollToBottom(true)
+    }
+  }, [lastUserMsgId, scrollToBottom])
+
+  // Sticky auto-scroll during streaming: ONLY scroll if user is already at bottom
+  useEffect(() => {
+    if (!isAtBottomRef.current) return
+    const el = scrollContainerRef.current
+    if (el) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [
+    messages.length,
+    lastMsg?.content?.length,
+    lastMsg?.prose?.length,
+    lastMsg?.tool_trace?.length,
+    lastMsg?.inlinePrompts?.length,
+  ])
 
   if (!activeConversationId || messages.length === 0) {
     return (
@@ -297,65 +369,83 @@ export function MessageStream() {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="max-w-[780px] mx-auto px-6 py-4">
-        {messages.map((msg) => {
-          if (msg.role === 'user') {
-            return (
-              <div key={msg.id} className="py-4 flex justify-end">
-                <div className="max-w-[82%] rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] px-4 py-2.5 text-[14.5px] leading-[1.68] text-[var(--text-primary)] whitespace-pre-wrap">
-                  {msg.content}
-                  {msg.attachments && msg.attachments.length > 0 && (
-                    <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
-                      {msg.attachments.map((att, i) => (
-                        <span
-                          key={i}
-                          className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] bg-[var(--bg-surface)] px-2 py-0.5 rounded border border-[var(--border-subtle)]"
-                        >
-                          <Paperclip className="w-3 h-3" />
-                          <span>{att.file_name || '附件'}</span>
-                        </span>
-                      ))}
-                    </div>
-                  )}
+    <div className="flex-1 min-h-0 relative flex flex-col">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto"
+      >
+        <div className="max-w-[780px] mx-auto px-6 py-4">
+          {messages.map((msg) => {
+            if (msg.role === 'user') {
+              return (
+                <div key={msg.id} className="py-4 flex justify-end">
+                  <div className="max-w-[82%] rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] px-4 py-2.5 text-[14.5px] leading-[1.68] text-[var(--text-primary)] whitespace-pre-wrap">
+                    {msg.content}
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
+                        {msg.attachments.map((att, i) => (
+                          <span
+                            key={i}
+                            className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] bg-[var(--bg-surface)] px-2 py-0.5 rounded border border-[var(--border-subtle)]"
+                          >
+                            <Paperclip className="w-3 h-3" />
+                            <span>{att.file_name || '附件'}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )
-          }
+              )
+            }
 
-          return (
-            <AssistantMessageCard
-              key={msg.id}
-              msg={msg}
-              conversationId={activeConversationId}
-              onOpenCitation={(docRef, page, chunk, key, fallback) =>
-                setDrawer({
-                  open: true,
-                  tab: 'citation',
-                  docRef,
-                  page,
-                  chunk,
-                  anchorKey: key,
-                  fallback,
-                })
-              }
-              onOpenArtifact={(filename) =>
-                setDrawer({
-                  open: true,
-                  tab: 'file',
-                  conversationId: activeConversationId,
-                  workspaceFile: filename,
-                })
-              }
-              onConfirm={(idx, allow, runId, callId) =>
-                void respondConfirm(activeConversationId, idx, allow, runId, callId)
-              }
-              onAsk={(idx, choice) => void respondAsk(activeConversationId, idx, choice)}
-            />
-          )
-        })}
-        <div ref={bottomRef} className="h-4" />
+            return (
+              <AssistantMessageCard
+                key={msg.id}
+                msg={msg}
+                conversationId={activeConversationId}
+                onOpenCitation={(docRef, page, chunk, key, fallback) =>
+                  setDrawer({
+                    open: true,
+                    tab: 'citation',
+                    docRef,
+                    page,
+                    chunk,
+                    anchorKey: key,
+                    fallback,
+                  })
+                }
+                onOpenArtifact={(filename) =>
+                  setDrawer({
+                    open: true,
+                    tab: 'file',
+                    conversationId: activeConversationId,
+                    workspaceFile: filename,
+                  })
+                }
+                onConfirm={(idx, allow, runId, callId) =>
+                  void respondConfirm(activeConversationId, idx, allow, runId, callId)
+                }
+                onAsk={(idx, choice) => void respondAsk(activeConversationId, idx, choice)}
+              />
+            )
+          })}
+          <div ref={bottomRef} className="h-4" />
+        </div>
       </div>
+
+      {/* Floating scroll-to-bottom button when user scrolls away */}
+      {showScrollBottom && (
+        <button
+          type="button"
+          onClick={() => scrollToBottom(true)}
+          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 h-8 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 backdrop-blur-sm shadow-md text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <ArrowDown className="w-3.5 h-3.5" />
+          <span>回到底部</span>
+        </button>
+      )}
     </div>
   )
 }

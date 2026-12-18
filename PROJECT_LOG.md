@@ -1,5 +1,23 @@
 # 项目修改日志
 
+## 2026-12-18 fix(studio/scenarios)：/studio 交互与排版打磨 + 场景切换逻辑与 enterprise 路由优先级修复
+
+- **背景（Why）**：上线声明式场景包后发现 5 处体验与路由问题：`enterprise` 仍被旧硬编码 `MODE_PRESETS` 截胡；顶栏横排按钮过多偏挤；切换场景直接覆盖当前已有对话模式；流式吐字强制抢滚动条打断向上阅读；反问/审批卡片出现在正文上方、长选项被截断且 `prose` 未按 Markdown 渲染。
+- **改动（What & How）**：
+  - **后端路由修复**（`app/services/mode_presets.py`、`tests/test_scenario_loader.py`）：`get_mode_preset()` 改为先按精确 `id` 查 `ScenarioRegistry`，命中则直接适配声明式场景包（`enterprise` 完整走 `app/scenarios/enterprise/agent.md` 与 `manifest.yaml`），未命中再回落旧 `MODE_PRESETS` 与 `_ALIAS_INDEX`（保持 `chat`/`deep`/`agent`/`chat_tools`/`deep_research` 零破坏）。
+  - **顶栏减负 + 输入区左下角工具栏**（`frontend/src/components/TopBar.tsx`、`Composer.tsx`、`store/chatStore.ts`）：
+    - 顶栏移除 4 个模式大按钮与「联网」按钮，左侧仅保留侧边栏开关 + 标题 + 低调只读场景小胶囊，右侧保留「产物」与按需「执行轨迹」；
+    - 输入框重构为两层一体化圆角卡片，左下角依次放置 `+ 资料`、向上弹出的场景模式下拉菜单（展示 `label` + 灰色 `subtitle` + 选中勾）及「联网」开关胶囊；修复 `ensureConversation()` 不再硬编码 `'agent'`；
+    - `chatStore.ts` 新增 `switchScenario(scenarioId)`：空会话原地切换模式，已有消息或运行中时自动新建该场景对话（原会话保留且后台流不断连）。
+  - **智能吸底与卡片/Markdown 修复**（`frontend/src/components/MessageStream.tsx`、`InlineCards.tsx`）：
+    - 监听容器 `onScroll`（距底 ≤ 48px 视为吸底），流式追加仅在吸底时自动滚动；用户上滑时绝不抢滚动条，底部浮现「回到底部」按钮；发新消息或点击按钮平滑滚回；
+    - `<InlineCards />` 移至回答正文与错误提示下方；`msg.prose` 改用 `ReactMarkdown`（`remarkGfm` + `rehypeKatex`）渲染；`ask_user` 选项改为纵向全宽自适应折行展示，彻底解决长选项截断。
+- **验证结果**：
+  - 前端构建：`cd frontend && npm run build` → `tsc -b && vite build` 通过（2.88s）；
+  - 静态检查：`docker exec lab-app python -m ruff check app tests` → `All checks passed!`；
+  - 后端单测：`docker exec lab-app python -m pytest tests/test_scenario_loader.py tests/test_mode_presets.py tests/test_api_v2.py tests/test_stream_broker.py tests/test_chat.py -q` → `100 passed, 12 warnings in 13.36s`；
+  - 容器实测：重启 `lab-app` 后 `/health/ready` 返回 `{"status":"ready","app":"研枢"}`。
+
 ## 2026-12-17 feat(scenarios)：Runtime v2 场景系统升级为声明式“目录即场景包”（`app/scenarios/`）
 
 - **背景（Why）**：此前场景配置硬编码在 Python 字典（`mode_presets.py` / `scenario.py`）中，新增业务场景需改代码且缺乏启动期强校验与版本指纹追踪。本次升级为声明式“目录即场景包”架构：在 `app/scenarios/<scenario_id>/` 下放置 `manifest.yaml` + `agent.md` + 可选 `skills/` 即可自动发现、校验并生效。

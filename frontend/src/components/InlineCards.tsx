@@ -74,8 +74,10 @@ export function InlineCards({ prompts, onConfirm, onAsk }: InlineCardsProps) {
             <div className="flex items-start gap-2.5">
               <HelpCircle className="w-4 h-4 text-[var(--text-secondary)] shrink-0 mt-0.5" />
               <div className="flex-1 min-w-0">
-                <div className="font-medium text-[var(--text-primary)]">{prompt.question}</div>
-                <div className="mt-2.5 flex flex-wrap gap-2">
+                <div className="font-medium text-[var(--text-primary)] whitespace-normal break-words leading-relaxed">
+                  {prompt.question}
+                </div>
+                <div className="mt-2.5 flex flex-col gap-2">
                   {prompt.options.map((option) => {
                     const isSelected = prompt.selected === option
                     return (
@@ -84,7 +86,7 @@ export function InlineCards({ prompts, onConfirm, onAsk }: InlineCardsProps) {
                         type="button"
                         disabled={Boolean(prompt.selected)}
                         onClick={() => onAsk(prompt.idx, option)}
-                        className={`px-3 py-1.5 rounded-md border text-[12.5px] transition-colors ${
+                        className={`w-full px-3 py-2 rounded-md border text-[13px] whitespace-normal break-words text-left leading-relaxed transition-colors ${
                           isSelected
                             ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
                             : prompt.selected

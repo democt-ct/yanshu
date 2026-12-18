@@ -97,7 +97,13 @@ def test_mode_presets_backward_compatibility_and_dynamic_adaptation():
     assert get_mode_preset("chat").kind == KIND_QA
     assert get_mode_preset("deep").kind == KIND_PIPELINE
     assert get_mode_preset("agent").kind == KIND_AGENT
-    assert get_mode_preset("enterprise").kind == KIND_AGENT
+
+    enterprise_preset = get_mode_preset("enterprise")
+    assert enterprise_preset.kind == KIND_AGENT
+    enterprise_md = (
+        Path(__file__).resolve().parents[1] / "app" / "scenarios" / "enterprise" / "agent.md"
+    ).read_text(encoding="utf-8").strip()
+    assert enterprise_preset.system_prompt == enterprise_md
 
     tutor_preset = get_mode_preset("learning_tutor")
     assert tutor_preset.kind == KIND_AGENT
