@@ -1,5 +1,18 @@
 # 项目修改日志
 
+## 2026-12-19 feat(observability)：接入 AgentLensHook 真实上报（场景包版本 + Hook 治理 Span 与汇总）
+
+- **背景（Why）**：AgentLens 观测台已升级支持场景包指纹（`scenario_id` / `scenario_version`）、`span_type="hook"` 与 `hook_summary`，需要把研枢 Runtime v2 的 `AgentLensHook` 接到真实非阻塞观测回调上，避免空放行刷屏并精准追踪拦截/审批/压缩/落盘/重试。
+- **改动（What & How）**：
+  - `app/services/agentlens_observability.py`：`trace_scope` 透传 `scenario_id` / `scenario_version`；新增 `set_trace_hook_summary`、`record_hook_span` 与 `build_runtime_hook_observer`，全程非阻塞且异常静默降级；
+  - `app/services/runtime/builtin_hooks.py`：`AgentLensHook` 监测 `context_compaction` / `context_offload` / `citation_guard` 的增量变化，仅在发生实质治理动作时触发 `"hook_action"` 回调；
+  - `app/services/runtime/scenario.py` & `adapter.py`：`build_default_hooks` / `build_yanshu_runtime_hooks` 接入 `observer`；`run_agent_v2` 与 `run_chat_agent_v2` 纳入 `trace_scope`，同步记录 `tool_rejected` / `paused` 的 `hook` span 并在结束时写入 `hook_summary`；
+  - 新增 `tests/test_agentlens_hook.py` 验证实质治理动作上报与空放行零刷屏。
+- **验证结果**：
+  - `docker exec lab-app python -m ruff check app tests` → `All checks passed!`；
+  - `docker exec lab-app python -m pytest tests/test_agentlens_hook.py tests/test_runtime_v2_streaming.py tests/test_scenario_loader.py tests/test_context_compaction.py tests/test_runtime_v2_core.py -q` → `27 passed`；
+  - 重启 `lab-app` 后 `/health/ready` 返回 `{"status":"ready","app":"研枢"}`。
+
 ## 2026-12-18 style(ui)：统一导航闭环及知识库/评测中心视觉语言对齐 `/studio`
 
 - **背景（Why）**：次级页面（`base.html` 导航栏、`/documents` 知识库、`/eval` 评测中心）沿用旧版暖橙/米黄配色与 56px 顶栏，且「工作台」仍指向旧版 `/chat`，与新版暖灰极简 `/studio` 工作台视觉割裂、导航无法一键闭环。

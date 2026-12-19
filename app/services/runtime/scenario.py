@@ -59,6 +59,7 @@ def build_default_hooks(
     *,
     approval_tools: Iterable[str] | None = None,
     offload_dir: Path | str | None = None,
+    observer: Any = None,
 ) -> list[RuntimeHook]:
     """按底座底线 + manifest Hook 声明组装无状态 Hook 链。
 
@@ -134,5 +135,5 @@ def build_default_hooks(
         )
         hooks.append(CitationGuardHook(strict=strict))
 
-    hooks.append(AgentLensHook())
+    hooks.append(AgentLensHook(observer=observer))
     return hooks

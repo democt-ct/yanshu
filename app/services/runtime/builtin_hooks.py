@@ -810,14 +810,39 @@ class AgentLensHook(RuntimeHook):
     priority: int = 90
     observer: Callable[[str, RunState, dict[str, Any]], Any] | None = None
 
-    def _bump(self, state: RunState, key: str, event_name: str, extra: dict[str, Any]) -> None:
-        bucket = state.ensure_hook_bucket(self.name)
-        bucket[key] = int(bucket.get(key, 0)) + 1
+    def _notify(self, event_name: str, state: RunState, extra: dict[str, Any]) -> None:
         if self.observer is not None:
             with suppress(Exception):
                 self.observer(event_name, state, extra)
 
+    def _bump(self, state: RunState, key: str, event_name: str, extra: dict[str, Any]) -> None:
+        bucket = state.ensure_hook_bucket(self.name)
+        bucket[key] = int(bucket.get(key, 0)) + 1
+        self._notify(event_name, state, extra)
+
     async def after_llm(self, state: RunState, response: LLMResponse) -> HookDecision:
+        bucket = state.ensure_hook_bucket(self.name)
+        comp = state.hook_state.get("context_compaction")
+        if isinstance(comp, dict):
+            comp_count = int(comp.get("compactions_count") or 0)
+            seen_comp = int(bucket.get("_seen_compactions") or 0)
+            if comp_count > seen_comp:
+                bucket["_seen_compactions"] = comp_count
+                before_tok = int(comp.get("last_est_tokens_before") or 0)
+                after_tok = int(comp.get("last_est_tokens_after") or 0)
+                self._notify(
+                    "hook_action",
+                    state,
+                    {
+                        "hook": "context_compaction",
+                        "stage": "before_llm",
+                        "action": "compact",
+                        "compaction_stage": comp.get("last_stage") or "micro",
+                        "est_tokens_before": before_tok,
+                        "est_tokens_after": after_tok,
+                        "saved_tokens": max(0, before_tok - after_tok),
+                    },
+                )
         self._bump(
             state,
             "llm_calls",
@@ -834,6 +859,27 @@ class AgentLensHook(RuntimeHook):
     async def after_tool(
         self, state: RunState, call: ToolCallItem, result: ToolResultItem
     ) -> HookDecision:
+        bucket = state.ensure_hook_bucket(self.name)
+        off = state.hook_state.get("context_offload")
+        if isinstance(off, dict):
+            offloaded = off.get("offloaded")
+            if isinstance(offloaded, list):
+                seen_off = int(bucket.get("_seen_offloads") or 0)
+                if len(offloaded) > seen_off:
+                    for item in offloaded[seen_off:]:
+                        self._notify(
+                            "hook_action",
+                            state,
+                            {
+                                "hook": "context_offload",
+                                "stage": "after_tool",
+                                "action": "offload",
+                                "tool": item.get("name") or call.name,
+                                "orig_chars": item.get("orig_chars"),
+                                "pointer": item.get("pointer"),
+                            },
+                        )
+                    bucket["_seen_offloads"] = len(offloaded)
         self._bump(
             state,
             "tool_calls",
@@ -843,5 +889,22 @@ class AgentLensHook(RuntimeHook):
         return HookDecision.allow()
 
     async def before_finish(self, state: RunState, answer: str) -> HookDecision:
+        bucket = state.ensure_hook_bucket(self.name)
+        cg = state.hook_state.get("citation_guard")
+        if isinstance(cg, dict):
+            retries = int(cg.get("retries") or 0)
+            seen_retries = int(bucket.get("_seen_retries") or 0)
+            if retries > seen_retries:
+                bucket["_seen_retries"] = retries
+                self._notify(
+                    "hook_action",
+                    state,
+                    {
+                        "hook": "citation_guard",
+                        "stage": "before_finish",
+                        "action": "retry",
+                        "retries": retries,
+                    },
+                )
         self._bump(state, "finishes", "before_finish", {"answer_len": len(answer)})
         return HookDecision.allow()

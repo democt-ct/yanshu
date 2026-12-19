@@ -22,6 +22,11 @@ from app.services.agent_loop import (
     chat_stream,
 )
 from app.services.agent_tools import ToolContext, execute_tool, to_openai_tools
+from app.services.agentlens_observability import (
+    build_runtime_hook_observer,
+    record_hook_span,
+    trace_scope,
+)
 from app.services.runtime.builtin_hooks import (
     AgentLensHook,
     ApprovalHook,
@@ -239,6 +244,7 @@ def build_yanshu_runtime_hooks(
     total_budget_s: float | None = None,
     token_budget: int | None = None,
     approval_tools: Iterable[str] | None = None,
+    observer: Any = None,
 ) -> list[RuntimeHook]:
     """按研枢配置装配 Runtime v2 无状态 Hook 链。"""
     settings = get_settings()
@@ -277,7 +283,7 @@ def build_yanshu_runtime_hooks(
         TurnBudgetHook(config=budget_cfg),
         ApprovalHook(approval_tools=approval_set),
         ContextOffloadHook(),
-        AgentLensHook(),
+        AgentLensHook(observer=observer),
     ]
 
 
@@ -398,7 +404,29 @@ async def run_agent_v2(
         messages=initial_messages,
     )
     steps: list[dict[str, Any]] = []
-    combined_sink = _make_step_collector(steps, on_event)
+    hook_summary: dict[str, int] = {}
+    base_sink = _make_step_collector(steps, on_event)
+
+    async def combined_sink(event: RuntimeEvent) -> None:
+        if event.type == "tool_rejected":
+            hook_summary["reject"] = int(hook_summary.get("reject", 0)) + 1
+            record_hook_span(
+                f"tool_reject:{event.data.get('name', 'tool')}",
+                stage="before_tool",
+                action="reject",
+                detail=dict(event.data),
+                status="ERROR",
+            )
+        elif event.type == "paused":
+            hook_summary["pause"] = int(hook_summary.get("pause", 0)) + 1
+            record_hook_span(
+                "approval:pause",
+                stage="before_tool",
+                action="pause",
+                detail=dict(event.data),
+            )
+        await base_sink(event)
+
     tool_schemas = build_yanshu_tool_schemas(tool_names)
     llm_caller = build_yanshu_llm_caller(
         tool_schemas=tool_schemas,
@@ -413,17 +441,27 @@ async def run_agent_v2(
         tool_names=tool_names,
         total_budget_s=total_budget_s,
         approval_tools=approval_tools,
+        observer=build_runtime_hook_observer(hook_summary),
     )
     checkpoint_store = store or PostgresCheckpointStore()
-    final_state = await run_agent(
-        state,
-        llm=llm_caller,
-        tool_executor=executor,
-        store=checkpoint_store,
-        hooks=hooks,
-        on_event=combined_sink,
-        max_rounds=effective_rounds,
-    )
+    with trace_scope(
+        user_query=user_message,
+        session_id=str(ctx.conversation_id) if ctx.conversation_id else None,
+        scenario_id=pack.key,
+        scenario_version=pack.manifest_hash,
+    ) as al_scope:
+        try:
+            final_state = await run_agent(
+                state,
+                llm=llm_caller,
+                tool_executor=executor,
+                store=checkpoint_store,
+                hooks=hooks,
+                on_event=combined_sink,
+                max_rounds=effective_rounds,
+            )
+        finally:
+            al_scope.set_hook_summary(hook_summary)
     return final_state, steps
 
 
@@ -652,9 +690,26 @@ async def run_chat_agent_v2(
             notice = event.data.get("user_notice")
             if notice and on_notice is not None:
                 await on_notice(str(notice))
+            chat_hook_summary["reject"] = int(chat_hook_summary.get("reject", 0)) + 1
+            record_hook_span(
+                f"tool_reject:{name}",
+                stage="before_tool",
+                action="reject",
+                detail={"tool": name, "reason": reason},
+                status="ERROR",
+            )
+        elif event.type == "paused":
+            chat_hook_summary["pause"] = int(chat_hook_summary.get("pause", 0)) + 1
+            record_hook_span(
+                "approval:pause",
+                stage="before_tool",
+                action="pause",
+                detail=dict(event.data),
+            )
 
         await _emit_runtime_event(on_event, event)
 
+    chat_hook_summary: dict[str, int] = {}
     tool_schemas = build_yanshu_tool_schemas(tool_names)
     llm_caller = build_yanshu_llm_caller(
         tool_schemas=tool_schemas,
@@ -681,6 +736,7 @@ async def run_chat_agent_v2(
         total_budget_s=total_budget_s,
         token_budget=total_token_budget,
         approval_tools=confirm_set if (before_tool is None and confirm_set) else (),
+        observer=build_runtime_hook_observer(chat_hook_summary),
     )
     for h in base_hooks:
         if isinstance(h, ApprovalHook) and before_tool is not None and confirm_set:
@@ -696,17 +752,27 @@ async def run_chat_agent_v2(
             hooks.append(h)
 
     checkpoint_store = store or PostgresCheckpointStore()
-    final_state = await run_agent(
-        state,
-        llm=llm_caller,
-        tool_executor=executor,
-        store=checkpoint_store,
-        hooks=hooks,
-        on_event=_chat_event_sink,
-        max_rounds=effective_rounds,
-    )
-
-    result_sink.final_text = final_state.final_answer
+    with trace_scope(
+        user_query=user_message,
+        session_id=str(ctx.conversation_id) if ctx.conversation_id else None,
+        result_out=result_sink,
+        scenario_id=pack.key,
+        scenario_version=pack.manifest_hash,
+    ) as al_scope:
+        try:
+            final_state = await run_agent(
+                state,
+                llm=llm_caller,
+                tool_executor=executor,
+                store=checkpoint_store,
+                hooks=hooks,
+                on_event=_chat_event_sink,
+                max_rounds=effective_rounds,
+            )
+        finally:
+            al_scope.set_hook_summary(chat_hook_summary)
+        result_sink.final_text = final_state.final_answer
+        al_scope.finish(result_sink)
     result_sink.stopped_reason = final_state.stopped_reason or "final_answer"
     result_sink.rounds_used = final_state.round_index
     result_sink.messages = list(final_state.messages)

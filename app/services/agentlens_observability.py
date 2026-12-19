@@ -62,6 +62,10 @@ _cv_preferred_trace_id: contextvars.ContextVar[str | None] = contextvars.Context
 _cv_trace_depth: contextvars.ContextVar[int] = contextvars.ContextVar(
     "agentlens_trace_depth", default=0
 )
+# 当前活动 trace 句柄（供 set_trace_hook_summary 写入 hook_summary）
+_cv_active_trace_handle: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "agentlens_active_trace_handle", default=None
+)
 # 活动 llm span 深度：chat_stream 降级内部会转调 chat_complete，用深度避免
 # 一次逻辑调用被记成两条嵌套 llm span。
 _cv_llm_depth: contextvars.ContextVar[int] = contextvars.ContextVar(
@@ -194,7 +198,16 @@ class TraceScope:
     - 业务异常 → SDK 自动把 trace 标 ERROR 并原样上抛，本类不吞不拦。
     """
 
-    __slots__ = ("_handle", "_result_out", "_depth_token", "_user_query", "_session_id")
+    __slots__ = (
+        "_handle",
+        "_result_out",
+        "_depth_token",
+        "_handle_token",
+        "_user_query",
+        "_session_id",
+        "_scenario_id",
+        "_scenario_version",
+    )
 
     def __init__(
         self,
@@ -202,12 +215,17 @@ class TraceScope:
         user_query: str | None,
         session_id: str | None,
         result_out: Any = None,
+        scenario_id: str | None = None,
+        scenario_version: str | None = None,
     ) -> None:
         self._handle: Any = None
         self._result_out = result_out
         self._depth_token: contextvars.Token | None = None
+        self._handle_token: contextvars.Token | None = None
         self._user_query = _clip_text(_display_query(user_query), _MAX_QUERY_CHARS)
         self._session_id = session_id
+        self._scenario_id = scenario_id or None
+        self._scenario_version = scenario_version or None
 
     def __enter__(self) -> TraceScope:
         tracer = _get_tracer()
@@ -217,22 +235,46 @@ class TraceScope:
         if depth > 0:
             return self  # 子智能体：不另开 trace
         try:
-            handle = tracer.trace(
-                "agent_loop",
-                trace_id=_cv_preferred_trace_id.get(),
-                session_id=self._session_id,
-                user_query=self._user_query,
-            )
+            try:
+                handle = tracer.trace(
+                    "agent_loop",
+                    trace_id=_cv_preferred_trace_id.get(),
+                    session_id=self._session_id,
+                    user_query=self._user_query,
+                    scenario_id=self._scenario_id,
+                    scenario_version=self._scenario_version,
+                )
+            except TypeError:
+                handle = tracer.trace(
+                    "agent_loop",
+                    trace_id=_cv_preferred_trace_id.get(),
+                    session_id=self._session_id,
+                    user_query=self._user_query,
+                )
             handle.__enter__()
         except Exception as exc:  # noqa: BLE001 —— 开 trace 失败不影响业务
             logger.debug("AgentLens 开 trace 失败：%s", exc)
             return self
         self._handle = handle
         self._depth_token = _cv_trace_depth.set(depth + 1)
+        self._handle_token = _cv_active_trace_handle.set(handle)
         if self._result_out is not None:
             with suppress(Exception):
                 self._result_out.trace_id = handle.id
         return self
+
+    def set_hook_summary(self, summary: dict[str, Any] | None) -> None:
+        """写入本轮 Hook 实质治理动作汇总（空字典不写，异常静默）。"""
+        if self._handle is None or not summary:
+            return
+        with suppress(Exception):
+            clean = {k: v for k, v in summary.items() if v}
+            if not clean:
+                return
+            if hasattr(self._handle, "set_hook_summary"):
+                self._handle.set_hook_summary(clean)
+            else:
+                self._handle.hook_summary = clean
 
     def finish(self, result: Any) -> None:
         """正常结束时写 trace.output 与状态；任何失败静默跳过。"""
@@ -248,6 +290,10 @@ class TraceScope:
                 self._handle.status = "ERROR"
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        if self._handle_token is not None:
+            with suppress(Exception):
+                _cv_active_trace_handle.reset(self._handle_token)
+            self._handle_token = None
         if self._depth_token is not None:
             with suppress(Exception):
                 _cv_trace_depth.reset(self._depth_token)
@@ -273,9 +319,89 @@ def trace_scope(
     user_query: str | None,
     session_id: str | None,
     result_out: Any = None,
+    scenario_id: str | None = None,
+    scenario_version: str | None = None,
 ) -> TraceScope:
     """构造 TraceScope（AgentLens 关闭时同样返回对象，内部自动 no-op）。"""
-    return TraceScope(user_query=user_query, session_id=session_id, result_out=result_out)
+    return TraceScope(
+        user_query=user_query,
+        session_id=session_id,
+        result_out=result_out,
+        scenario_id=scenario_id,
+        scenario_version=scenario_version,
+    )
+
+
+def set_trace_hook_summary(summary: dict[str, Any] | None) -> None:
+    """在当前活动 trace 上写入 hook_summary（无活动 trace 时静默跳过）。"""
+    if not summary:
+        return
+    with suppress(Exception):
+        handle = _cv_active_trace_handle.get()
+        if handle is None:
+            return
+        clean = {k: v for k, v in summary.items() if v}
+        if not clean:
+            return
+        if hasattr(handle, "set_hook_summary"):
+            handle.set_hook_summary(clean)
+        else:
+            handle.hook_summary = clean
+
+
+def record_hook_span(
+    name: str,
+    *,
+    stage: str,
+    action: str,
+    detail: dict[str, Any] | None = None,
+    status: str = "SUCCESS",
+) -> None:
+    """记录一条 span_type='hook' 的治理介入 span（非阻塞、异常静默）。"""
+    with suppress(Exception):
+        tracer = _get_tracer()
+        if tracer is None or _cv_trace_depth.get() == 0:
+            return
+        span = tracer.span(name, "hook")
+        with span:
+            span.input = _clip_structure({"stage": stage, "action": action})
+            span.output = _clip_structure(detail or {"action": action})
+            span.status = status
+
+
+def build_runtime_hook_observer(
+    summary_sink: dict[str, int] | None = None,
+):
+    """构造 Runtime v2 AgentLensHook 的真实非阻塞 observer 回调。
+
+    仅在 Hook 发生实质治理动作（compact / offload / retry / reject / pause）时
+    记录 span_type='hook' 并累加 summary_sink，空放行零刷屏。
+    """
+
+    def _observe(event_name: str, _state: Any, extra: dict[str, Any]) -> None:
+        if event_name != "hook_action":
+            return
+        action = str(extra.get("action") or "")
+        hook_name = str(extra.get("hook") or "hook")
+        stage = str(extra.get("stage") or "")
+        if not action:
+            return
+        if summary_sink is not None:
+            summary_sink[action] = int(summary_sink.get(action, 0)) + 1
+            if action == "compact":
+                saved = int(extra.get("saved_tokens") or 0)
+                if saved > 0:
+                    summary_sink["saved_tokens"] = int(summary_sink.get("saved_tokens", 0)) + saved
+        status = "ERROR" if action == "reject" else "SUCCESS"
+        record_hook_span(
+            f"{hook_name}:{action}",
+            stage=stage,
+            action=action,
+            detail=extra,
+            status=status,
+        )
+
+    return _observe
 
 
 class _LlmSpanRec:
