@@ -1,5 +1,17 @@
 # 项目修改日志
 
+## 2026-12-20 eval(runtime-v2)：新增治理专项确定性评测并沉淀 10 题真机五桶抽样回归报告
+
+- **背景（Why）**：完成 Runtime v2 底座、声明式场景包、第 7 个 Hook（`ContextCompactionHook`）与 AgentLens 新观测契约升级后，需要一套 0 API 成本的确定性治理基准与真机五桶抽样回归实测，量化验证全部治理能力与观测链路闭环。
+- **改动（What & How）**：
+  - 新增 `scripts/eval_runtime_v2_governance.py`：覆盖白名单拦截（G1）、死循环熔断（G2）、高危审批挂起 + Postgres Checkpoint 恢复（G3）、长上下文压缩 + KV-Cache 保护 + 真值不变性（G4）、30,000 字符超大输出卸载（G5）、合规引用护栏打回重试（G6）共 6 项确定性评测；
+  - 新增 `docs/EVAL_RUNTIME_V2.md`：沉淀表 1（6 项治理确定性实测）、表 2（10 题真机五桶抽样回归与排障归因）、表 3（AgentLens 8800 观测闭环核验）。
+- **验证结果**：
+  - 治理专项确定性评测：`docker exec lab-app python scripts/eval_runtime_v2_governance.py` → **6/6 PASS（100%）**（Postgres 挂起 34.42ms / 恢复 30.56ms；长上下文压缩节省 72.0% Token；超大输出卸载压缩 89.5%）；
+  - 真机 10 题五桶回归：`agent-lens/scripts/run_bidding_eval.py --mode live --limit 10` → **10/10 PASS（5 桶全 100%）**；
+  - AgentLens 观测核验：`GET /api/v1/scenarios` 与 `/api/v1/traces` 确认 10/10 条真机轨迹准确写入 `scenario_id="enterprise"`、`scenario_version="babf6090ce2757d7"`；
+  - 静态检查：`docker exec lab-app python -m ruff check app tests scripts/eval_runtime_v2_governance.py` → `All checks passed!`。
+
 ## 2026-12-19 feat(observability)：接入 AgentLensHook 真实上报（场景包版本 + Hook 治理 Span 与汇总）
 
 - **背景（Why）**：AgentLens 观测台已升级支持场景包指纹（`scenario_id` / `scenario_version`）、`span_type="hook"` 与 `hook_summary`，需要把研枢 Runtime v2 的 `AgentLensHook` 接到真实非阻塞观测回调上，避免空放行刷屏并精准追踪拦截/审批/压缩/落盘/重试。
