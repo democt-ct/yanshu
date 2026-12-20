@@ -929,6 +929,14 @@ async def _agent_event_stream(
 
         async def ask_user_hook(arguments: dict[str, Any], step: dict[str, Any]) -> dict[str, Any]:
             """ask_user 交互（回路批次4）：弹选项等用户选；等待不烧预算。"""
+            if not confirm_gate:
+                return {
+                    "ok": True,
+                    "result": {
+                        "user_reply": None,
+                        "note": "当前为非交互模式，请基于已有文档信息直接给出严谨结论，不要等待人工交互。",
+                    },
+                }
             if ask_count["n"] >= 2:
                 return {
                     "ok": False,

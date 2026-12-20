@@ -1,5 +1,17 @@
 # 项目修改日志
 
+## 2026-12-20 fix(runtime-v2/observability)：补齐 Tool Span 上报并根治非交互模式 `ask_user` 600s 死等
+
+- **背景（Why）**：真机抽样评测中发现两处根因：① Runtime v2 的 `adapter.py` 未用 `tool_span` 包裹工具执行，导致 AgentLens 瀑布图只显示 `llm 100%`；② `chat_agent_stream.py` 的 `ask_user_hook` 未检查 `confirm_gate=False`，导致自动评测触发 `ask_user` 时阻塞等待 600 秒人工点击（如 `C_contract_redline` 两题耗时 685s / 621s）。
+- **改动（What & How）**：
+  - `app/services/runtime/adapter.py`：`build_yanshu_tool_executor` 使用 `agentlens_observability.tool_span()` 包裹工具执行并在结束后 `span_rec.finish(raw)`，按工具类别准确上报 `tool` / `retrieval` Span；
+  - `app/services/chat_agent_stream.py`：`ask_user_hook` 在 `confirm_gate=False`（非交互/自动评测）时立即返回引导提示，不进入 600s 阻塞等待（正常浏览器交互模式 `confirm_gate=True` 行为不变）；
+  - `tests/test_agentlens_hook.py`：新增 `test_runtime_v2_tool_executor_reports_tool_and_retrieval_spans` 单测。
+- **验证结果**：
+  - `docker exec lab-app python -m ruff check app tests` → `All checks passed!`；
+  - `docker exec lab-app python -m pytest tests/test_runtime_v2_streaming.py tests/test_agentlens_hook.py -q` → `6 passed`；
+  - 真机单题复测原 685.4s 的 `C_contract_redline` 题：总耗时降至 **29.69s**（彻底消除 +600s 死等），AgentLens 轨迹 `2791a09ae4` 完整记录 7 个 Span（`llm` × 3、`tool` × 2、`retrieval` × 2）及 `scenario_id=enterprise`。
+
 ## 2026-12-20 eval(runtime-v2)：新增治理专项确定性评测并沉淀 10 题真机五桶抽样回归报告
 
 - **背景（Why）**：完成 Runtime v2 底座、声明式场景包、第 7 个 Hook（`ContextCompactionHook`）与 AgentLens 新观测契约升级后，需要一套 0 API 成本的确定性治理基准与真机五桶抽样回归实测，量化验证全部治理能力与观测链路闭环。

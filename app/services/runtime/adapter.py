@@ -25,6 +25,7 @@ from app.services.agent_tools import ToolContext, execute_tool, to_openai_tools
 from app.services.agentlens_observability import (
     build_runtime_hook_observer,
     record_hook_span,
+    tool_span,
     trace_scope,
 )
 from app.services.runtime.builtin_hooks import (
@@ -202,14 +203,17 @@ def build_yanshu_tool_executor(
     """将研枢 execute_tool / 交互工具适配为 Runtime v2 的 ToolExecutor。"""
 
     async def _exec(call: ToolCallItem) -> ToolResultItem:
-        if interactive_tools and call.name in interactive_tools:
-            step = (step_by_call_id or {}).get(call.call_id) or {
-                "tool": call.name,
-                "args_summary": _args_summary(call.arguments),
-            }
-            raw = await interactive_tools[call.name](dict(call.arguments), step)
-        else:
-            raw = await execute_tool(call.name, call.arguments, ctx)
+        async with tool_span(call.name, call.arguments) as span_rec:
+            if interactive_tools and call.name in interactive_tools:
+                step = (step_by_call_id or {}).get(call.call_id) or {
+                    "tool": call.name,
+                    "args_summary": _args_summary(call.arguments),
+                }
+                raw = await interactive_tools[call.name](dict(call.arguments), step)
+            else:
+                raw = await execute_tool(call.name, call.arguments, ctx)
+            if span_rec is not None:
+                span_rec.finish(raw)
 
         if raw_results_by_call_id is not None:
             raw_results_by_call_id[call.call_id] = dict(raw)

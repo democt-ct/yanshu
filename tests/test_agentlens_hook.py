@@ -178,3 +178,41 @@ async def test_agentlens_hook_records_only_substantive_actions_and_trace_metadat
     assert "context_offload:offload" in names
     # 空放行不应产生 hook span
     assert all(s["span_type"] == "hook" for s in hook_spans)
+
+
+@pytest.mark.asyncio
+async def test_runtime_v2_tool_executor_reports_tool_and_retrieval_spans(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Runtime v2 ToolExecutor 必须上报 span_type='tool' / 'retrieval'，避免瀑布图只有 llm 条。"""
+    from app.services.runtime import adapter
+
+    fake_tracer = _FakeTracer()
+    monkeypatch.setattr(al_obs, "_get_tracer", lambda: fake_tracer)
+
+    async def fake_execute_tool(name: str, arguments: dict[str, Any], _ctx: Any) -> dict[str, Any]:
+        return {"ok": True, "result": {"tool": name, "echo": arguments}}
+
+    monkeypatch.setattr(adapter, "execute_tool", fake_execute_tool)
+
+    dummy_ctx = type("Ctx", (), {"user_id": uuid.uuid4(), "conversation_id": None})()
+    executor = adapter.build_yanshu_tool_executor(dummy_ctx)
+
+    with al_obs.trace_scope(
+        user_query="验算报价",
+        session_id="s1",
+        scenario_id="enterprise",
+        scenario_version="testver",
+    ):
+        r1 = await executor(ToolCallItem(call_id="c1", name="run_code", arguments={"code": "1+1"}))
+        r2 = await executor(
+            ToolCallItem(call_id="c2", name="search_knowledge", arguments={"query": "合同"})
+        )
+
+    assert r1.ok is True
+    assert r2.ok is True
+    by_name = {s["name"]: s for s in fake_tracer.spans}
+    assert by_name["run_code"]["span_type"] == "tool"
+    assert by_name["run_code"]["status"] == "SUCCESS"
+    assert by_name["search_knowledge"]["span_type"] == "retrieval"
+    assert by_name["search_knowledge"]["status"] == "SUCCESS"
