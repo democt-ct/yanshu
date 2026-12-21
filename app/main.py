@@ -1,7 +1,9 @@
 """FastAPI 应用入口。"""
 
 import asyncio
+import json
 import logging
+import os
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -319,4 +321,13 @@ async def studio_spa(request: Request, full_path: str = "") -> Response:
             content="<h3>Studio 前端尚未构建，请先在 frontend 目录执行 npm run build。</h3>",
             status_code=503,
         )
+    public_url = (os.getenv("AGENTLENS_PUBLIC_URL") or "").strip().rstrip("/")
+    if public_url:
+        html = _STUDIO_INDEX.read_text(encoding="utf-8")
+        inject = f"<script>window.__AGENTLENS_PUBLIC_URL={json.dumps(public_url)};</script>"
+        if "</head>" in html:
+            html = html.replace("</head>", f"{inject}</head>", 1)
+        else:
+            html = inject + html
+        return HTMLResponse(content=html)
     return FileResponse(_STUDIO_INDEX, media_type="text/html")

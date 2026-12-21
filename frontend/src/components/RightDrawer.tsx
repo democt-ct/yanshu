@@ -323,15 +323,22 @@ export function RightDrawer() {
           </div>
         )}
 
-        {drawer.tab === 'trace' && (
-          <div className="h-full -m-4">
-            <iframe
-              title="执行轨迹"
-              src={`http://127.0.0.1:8800/traces/${encodeURIComponent(drawer.traceId)}?embed=1`}
-              className="w-full h-full border-0"
-            />
-          </div>
-        )}
+        {drawer.tab === 'trace' && (() => {
+          const base = (
+            (window as unknown as { __AGENTLENS_PUBLIC_URL?: string }).__AGENTLENS_PUBLIC_URL ||
+            'http://127.0.0.1:8800'
+          ).replace(/\/+$/, '')
+          const traceUrl = `${base}/traces/${encodeURIComponent(drawer.traceId)}?embed=1&project=yanshu`
+          return (
+            <div className="h-full -m-4">
+              <iframe
+                title="执行轨迹"
+                src={traceUrl}
+                className="w-full h-full border-0"
+              />
+            </div>
+          )
+        })()}
       </div>
     </aside>
   )

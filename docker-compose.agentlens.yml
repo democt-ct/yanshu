@@ -1,9 +1,26 @@
-# 可选覆盖文件：本机启用 AgentLens 可观测面板时使用
+# 可选覆盖文件：启用 AgentLens 可观测面板（同网络内网容器 + Nginx /agentlens/ 反代）
 # 用法：docker compose -f docker-compose.yml -f docker-compose.agentlens.yml up -d
 services:
+  agentlens:
+    build: ../agent-lens
+    container_name: lab-agentlens
+    mem_limit: 256m
+    restart: unless-stopped
+    expose:
+      - "8800"
+    environment:
+      AGENTLENS_API_KEY: "${AGENTLENS_API_KEY:-}"
+    volumes:
+      - agentlens_data:/app/server/data
+
   app:
     environment:
       AGENTLENS_ENABLED: "1"
-      AGENTLENS_ENDPOINT: "${AGENTLENS_ENDPOINT:-http://host.docker.internal:8800}"
+      AGENTLENS_ENDPOINT: "${AGENTLENS_ENDPOINT:-http://agentlens:8800}"
+      AGENTLENS_API_KEY: "${AGENTLENS_API_KEY:-}"
+      AGENTLENS_PUBLIC_URL: "${AGENTLENS_PUBLIC_URL:-/agentlens}"
     volumes:
       - ../agent-lens/sdk/agentlens:/app/agentlens:ro
+
+volumes:
+  agentlens_data:
