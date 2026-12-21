@@ -115,15 +115,21 @@ def authenticated_client(mock_user, monkeypatch):
 
 
 class TestChatPage:
-    """问答页面访问测试。"""
+    """问答页面入口统一收敛测试。"""
 
     @pytest.mark.asyncio
     async def test_chat_page_requires_auth(self, authenticated_client):
+        response = authenticated_client.get("/chat", follow_redirects=False)
+        assert response.status_code == 302
+        assert response.headers["location"] == "/studio"
+
+    @pytest.mark.asyncio
+    async def test_chat_page_legacy_fallback(self, authenticated_client):
         with patch("app.routers.chat.list_conversations", new_callable=AsyncMock) as mock_list, \
              patch("app.routers.chat.templates") as mock_templates:
             mock_list.return_value = []
             mock_templates.TemplateResponse.return_value = HTMLResponse(content="ok", status_code=200)
-            response = authenticated_client.get("/chat")
+            response = authenticated_client.get("/chat?legacy=1")
             assert response.status_code == 200
             mock_templates.TemplateResponse.assert_called_once()
 
@@ -2686,7 +2692,7 @@ class TestChatPageTtlReopen:
              patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=conv), \
              patch.object(chat_router, "templates") as mock_templates:
             mock_templates.TemplateResponse.side_effect = _capture_template
-            response = authenticated_client.get("/chat")
+            response = authenticated_client.get("/chat?legacy=1")
             assert response.status_code == 200
             assert captured["context"]["current_conversation"] is conv
             assert captured["context"]["messages"] == []
@@ -2712,7 +2718,7 @@ class TestChatPageTtlReopen:
         with patch("app.routers.chat.list_conversations", new_callable=AsyncMock, return_value=[conv]), \
              patch("app.routers.chat.templates") as mock_templates:
             mock_templates.TemplateResponse.side_effect = _capture_template
-            response = authenticated_client.get("/chat")
+            response = authenticated_client.get("/chat?legacy=1")
             assert response.status_code == 200
             assert captured["context"]["current_conversation"] is None
 

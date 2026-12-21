@@ -263,10 +263,16 @@ def _is_htmx(request: Request) -> bool:
 async def chat_page(
     request: Request,
     conversation_id: UUID | None = Query(None),
+    legacy: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> HTMLResponse:
-    """问答页面，返回当前用户及会话列表。"""
+) -> Response:
+    """问答页面统一入口：默认 302 重定向到唯一工作台 /studio。
+
+    保留隐藏参数 ?legacy=1 作为历史回归与应急兜底，不在界面暴露任何旧版入口。
+    """
+    if legacy != "1":
+        return RedirectResponse(url="/studio", status_code=status.HTTP_302_FOUND)
     conversations = await list_conversations(
         db, current_user.id, exclude_modes=["insight"]
     )

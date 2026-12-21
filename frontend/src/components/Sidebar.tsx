@@ -3,7 +3,6 @@ import {
   BookOpen,
   Check,
   FlaskConical,
-  History,
   MessageSquare,
   Pencil,
   Plus,
@@ -171,34 +170,27 @@ export function Sidebar() {
       </div>
 
       {/* Bottom: Minimalist Navigation Links */}
-      <nav className="border-t border-[var(--border-subtle)] p-2 grid grid-cols-2 gap-1 text-[12px] text-[var(--text-secondary)]">
+      <nav className="border-t border-[var(--border-subtle)] p-2 grid grid-cols-3 gap-1 text-[12px] text-[var(--text-secondary)]">
         <a
           href="/documents"
-          className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+          className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
         >
           <BookOpen className="w-3.5 h-3.5 text-[var(--text-muted)]" />
           <span>知识库</span>
         </a>
         <a
           href="/eval"
-          className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+          className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
         >
           <FlaskConical className="w-3.5 h-3.5 text-[var(--text-muted)]" />
           <span>评测</span>
         </a>
         <a
           href="/settings"
-          className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+          className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
         >
           <Settings className="w-3.5 h-3.5 text-[var(--text-muted)]" />
           <span>设置</span>
-        </a>
-        <a
-          href="/chat"
-          className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <History className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-          <span>旧版界面</span>
         </a>
       </nav>
     </aside>

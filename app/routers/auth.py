@@ -88,7 +88,7 @@ async def register(
         samesite="lax",
         secure=settings.cookie_secure,
     )
-    response.headers["HX-Redirect"] = "/chat"
+    response.headers["HX-Redirect"] = "/studio"
     return response
 
 
@@ -176,7 +176,7 @@ async def login(
         samesite="lax",
         secure=settings.cookie_secure,
     )
-    response.headers["HX-Redirect"] = "/chat"
+    response.headers["HX-Redirect"] = "/studio"
     return response
 
 
@@ -226,7 +226,7 @@ async def test_login(
         samesite="lax",
         secure=settings.cookie_secure,
     )
-    response.headers["HX-Redirect"] = "/chat"
+    response.headers["HX-Redirect"] = "/studio"
     return response
 
 

@@ -63,7 +63,6 @@
                 </a>
                 <ul class="dropdown-menu dropdown-menu-end">
                     <li><a class="dropdown-item" href="/studio"><i class="bi bi-chat-square-text me-2"></i>返回工作台</a></li>
-                    <li><a class="dropdown-item" href="/chat"><i class="bi bi-clock-history me-2"></i>旧版问答界面</a></li>
                     <li><hr class="dropdown-divider"></li>
                     <li><a class="dropdown-item" href="/dashboard"><i class="bi bi-speedometer2 me-2"></i>仪表盘</a></li>
                     <li><a class="dropdown-item" href="/auth/profile"><i class="bi bi-person me-2"></i>个人资料</a></li>
@@ -84,7 +83,7 @@
 
     <!-- 侧边栏：收敛为 4 个核心入口 + 默认折叠的辅助功能 -->
     {% if user is defined and user and request.url.path != '/' %}
-    {% set _in_more = _p.startswith('/chat') or _p.startswith('/wiki') or _p.startswith('/library') or _p.startswith('/knowledge-graph') or _p.startswith('/bookmarks') or _p.startswith('/notes') or _p.startswith('/dashboard') or _p.startswith('/settings') or _p.startswith('/teacher') %}
+    {% set _in_more = _p.startswith('/wiki') or _p.startswith('/library') or _p.startswith('/knowledge-graph') or _p.startswith('/bookmarks') or _p.startswith('/notes') or _p.startswith('/dashboard') or _p.startswith('/settings') or _p.startswith('/teacher') %}
     <aside class="sidebar" id="sidebar">
         <!-- 核心工作区 -->
         <div class="sidebar-section">
@@ -116,10 +115,6 @@
                     <i class="bi bi-chevron-right sidebar-more-caret" aria-hidden="true"></i>
                 </summary>
                 <div class="sidebar-more-body">
-                    <a href="/chat" class="sidebar-link {% if _p.startswith('/chat') %}active{% endif %}" data-title="旧版问答">
-                        <span class="sidebar-icon"><i class="bi bi-clock-history"></i></span>
-                        <span class="sidebar-text">旧版问答</span>
-                    </a>
                     <a href="/wiki" class="sidebar-link {% if _p.startswith('/wiki') %}active{% endif %}" data-title="知识卡片">
                         <span class="sidebar-icon"><i class="bi bi-book"></i></span>
                         <span class="sidebar-text">知识卡片</span>

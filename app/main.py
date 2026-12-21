@@ -165,9 +165,11 @@ async def favicon() -> Response:
 
 
 @app.get("/", response_class=HTMLResponse)
-async def root(request: Request) -> HTMLResponse:
-    """首页，显示系统欢迎信息。"""
+async def root(request: Request) -> Response:
+    """首页：已登录用户直接进入唯一工作台 /studio；未登录展示欢迎页。"""
     user = await _get_current_user_or_none(request)
+    if user is not None:
+        return RedirectResponse(url="/studio", status_code=status.HTTP_302_FOUND)
     return templates.TemplateResponse(request, "index.html", {"user": user})
 
 
