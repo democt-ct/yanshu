@@ -1,57 +1,64 @@
-# 研枢（Yanshu）· 自研可控 Agent 基座（招投标/合同合规核查 + 科研问答双域隔离）
+# 研枢（Yanshu）· Runtime v2 可控 Agent 基座（声明式场景包 + /studio 工作台 + 双域隔离）
 
-> 不依赖重型 Agent 框架：从零实现可控工具调用循环（`TurnState` 防失控治理）、Hybrid RAG 检索评测闭环、物理断网 Docker 代码沙箱与全链路可观测，支持在线体验与一键 Docker Compose 部署。
+> 不依赖重型 Agent 框架：从零演进至 **Runtime v2 极简微内核**（231 行，较 v1 缩减 84.6%）+ **7 个无状态 Hook**（含 KV-Cache 保护与两级长上下文主动压缩）+ **Postgres 三表断点续跑** + **声明式“目录即场景包”**，配套独立 React 19 `/studio` 多会话并发工作台、物理断网 Docker 代码沙箱与 AgentLens 全链路可观测。
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
+![React 19](https://img.shields.io/badge/React-19%20%2B%20Vite%20%2B%20TS-61dafb?logo=react&logoColor=black)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169e1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker%20Compose-full%20stack-2496ed?logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-1458%20cases-3fa34d)
+![Tests](https://img.shields.io/badge/tests-1507%20passed-3fa34d)
 
 ## 30 秒看懂核心工程亮点
 
 | 维度 | 痛点与设计 | 量化结果 |
 | :--- | :--- | :--- |
-| **一基座多域隔离与防失控运行时** | `ModePreset` 声明式场景配置 + `domain` 隔离 Skill 注册表（科研 / 企业核查互不串味，守护测试锁死零串味）；`TurnState` 预算封顶（企业核查 10 轮 / 300s / 30 万 Token）+ 6 字段通用记忆卡（约束与已否决方案防遗忘）+ `search_conversation_history` 按需回查早期原话 | 企业核查模式真机验证：撞限额如实报"未查到"不再空转；同类任务从 35 分钟失控降至 1–2 分钟内出结论 |
-| **脏业务文档无损解析与按页带锚点精读** | 针对真实政府采购标书根治解析硬伤：Word 表格按原顺序读全（16 处 ★ 全保留，旧版仅 6 处）、PDF 表格框外数量列贴边认领找回（9/20/15 台）、单元格换行拼接（金额不再拆半）、部首怪字归一（搜"采购人"能命中）、假 `.pdf`（实为 Word）按内容重判；`read_document` 按页输出 `[doc#p页#c块]` 锚点并汇入证据池 | 真实标书 ★ 条款零丢失；金额检索不再因"700,000. 00"拆分漏召回 |
-| **确定性兜底与人机协同（招投标/合同 4 Skill）** | 落地 `bid-disqualify-check` / `bid-param-diff` / `bid-quote-verify` / `contract-redline-audit` 四个企业核查 Skill（聚焦与收手纪律：只查点名文件、算完即收手）；报价算术强制进断网只读 Docker Python 沙箱；超红线条款触发 `ask_user` 异步挂起等待人工选「标红阻断 / 带条件放行」 | 真机实测：报价表揪出 436,000 应为 440,000（差 4,000 元）并核对限价余量；合同四要素核查触发挂起；未约定条款带页码明确拒答 |
-| **高并发工程与可观测评测闭环** | Redis 分布式锁 + ZSET 多租户并发信号量 + 本地零费用压测脚本（`scripts/load_test_local.py`，20 并发接口 / 6 并发沙箱与分布式锁）；无缝接入 AgentLens，60 题真实标书/合同五桶评测集（★ 废标 / 报价沙箱 / 合同红线 / 未约定拒答 / 科研回归） | 压测实测：20 并发接口成功率 100%（P95 563ms）、6 并发沙箱 100%（P50 59ms）、结束后 Redis 锁键归零无死锁；pytest 1458 条全绿 |
-| **科研问答零退化回归** | Hybrid RAG 检索闭环（多模态解析 + Contextual Embedding + BGE-Reranker 精排）与科研回归桶随招投标评测同批验证 | 12 篇同领域分层集 5 路消融：文献命中 90.9%→100% · MRR 0.500→0.818 · NDCG 0.476→0.640 |
+| **Runtime v2 极简微内核 + 7 个无状态 Hook** | 拆解旧版 `agent_loop.py`（1,584 行 / 有效 1,335 行），构建零领域耦合异步状态机 `runtime/loop.py`（231 行 / 有效 206 行），所有规则收口为优先级管线：`SecurityPolicy(10)` → `ContextCompaction(15)` → `TurnBudget(20)` → `Approval(30)` → `ContextOffload(40)` → `CitationGuard(50)` → `AgentLens(90)` | 内核体积缩减 **84.6%**；单轮 6-Hook 调度中位数 **0.31 ms**；`ContextCompactionHook` 真值/视图分离，实测 Token 节省 **72.0%**（9,580 → 2,687）且 KV 前缀零破坏 |
+| **Postgres 三表断点续跑 & 审批挂起** | `agent_runs` / `agent_run_messages` / `agent_checkpoints`（记录 `scenario_id` 与 `manifest_hash`）持久化执行态，支持 `ApprovalHook` 高危挂起与进程重启后 `resume_run()` 精准续跑 | 实测挂起写快照中位数 **8.92 ms**（G3 全链路挂起 34.42 ms / 恢复续跑 30.56 ms），已完成工具 **0 重跑** |
+| **声明式“目录即场景包”（`app/scenarios/`）** | 每个子目录包含 `manifest.yaml` + `agent.md` + 可选 `skills/`，Pydantic 启动期 Fail-Fast 强校验与 SHA-256 指纹；内置 `general_agent`、`research`、`enterprise`、`learning_tutor` 4 个场景包 | 冷启动扫描校验中位数 **34.64 ms**；新增场景**零改 Python 代码**，安全底线不可绕过 |
+| **React 19 工作台 `/studio` 与多会话并发** | `stream_broker.py` 后台独立执行 + 断线/切回自动补帧续流；新增 `/api/v2` 薄 JSON 路由与极简暖灰 `/studio` 工作台（工具原始入参/出参透明展开、按需右侧引用/产物/轨迹抽屉），同步统一 `/documents`、`/eval` 视觉语言与导航闭环 | 多会话并行不断流；非交互模式 `ask_user` 即时返回不再白等 600s；旧版 `/chat` 零回归 |
+| **脏文档解析、沙箱兜底与评测闭环** | Word 表格全序解析（16 处 ★ 零丢失）、PDF 数量列认领、金额换行拼接、断网只读 Docker 代码沙箱；配套 `scripts/eval_runtime_v2_governance.py` 治理专项评测与 AgentLens 真实上报（含 `tool` / `retrieval` / `hook` Span） | 6 大治理专项 **6/6 PASS**（G5 大输出卸载压缩 **89.5%**）；10 题真机五桶抽样回归 **10/10 PASS**；全量 pytest **1507 passed, 1 skipped** |
+| **科研问答零退化回归** | Hybrid RAG 检索闭环（多模态解析 + Contextual Embedding + BGE-Reranker 精排） | 12 篇同领域分层集 5 路消融：文献命中 90.9%→100% · MRR 0.500→0.818 · NDCG 0.476→0.640 |
 
-## Agent 运行时与系统架构
+## Runtime v2 架构与数据流
 
 ```mermaid
 flowchart LR
-    U[用户提问 / SSE] --> R[意图分流]
-    R -->|快速问答| RAG[Hybrid RAG<br/>pgvector + 关键词 + BGE-Reranker]
-    R -->|工作模式| LOOP[自研 Agent 循环]
+    U["浏览器 /studio (React 19) & /chat"] --> B["stream_broker 后台任务<br/>多会话并发 / 断线补帧续流"]
+    B --> SC["ScenarioRegistry (app/scenarios/)<br/>manifest.yaml + agent.md + skills"]
+    SC --> LOOP["Runtime v2 微内核 (runtime/loop.py)<br/>231 行异步状态机"]
 
-    subgraph 可控运行时
-        LOOP <--> TS[TurnState 防失控<br/>检索池≤6 · 同词拦截 · 无进展熔断]
-        LOOP <--> MEM[上下文治理<br/>记忆卡增量压缩 · 保头保尾裁剪]
+    subgraph H["7 个无状态 Hook 优先级管线"]
+        H1["SecurityPolicy(10) · ContextCompaction(15)<br/>TurnBudget(20) · Approval(30)<br/>ContextOffload(40) · CitationGuard(50) · AgentLens(90)"]
     end
 
-    LOOP --> TOOLS[工具层 · 按需加载<br/>本地/学术/网页 · HTTP/MCP · 12 科研技能]
-    TOOLS --> SB[断网代码沙箱<br/>人工确认 · 只读 · 1GB]
-    LOOP --> OBS[可观测与评测<br/>qa_runs · 24 条黄金任务 · 可选 AgentLens]
+    LOOP <--> H
+    LOOP <--> PG[("Postgres 三表断点<br/>agent_runs / messages / checkpoints")]
+    LOOP --> TOOLS["工具层 · Hybrid RAG / 文献精读 / 网页检索"]
+    TOOLS --> SB["断网只读代码沙箱<br/>人工确认 · 1GB"]
+    H --> AL["AgentLens 观测台 (8800)<br/>scenario_version · tool/hook Span"]
 ```
 
 ## 界面预览
 
-| 智能体工作台 | 知识库与多模态解析 |
+| 新版工作台 `/studio`（React 19 · 工具透明流） | 知识库与多模态解析（统一暖灰视觉） |
 |---|---|
-| ![智能体工作台](docs/screenshots/work-mode.png) | ![知识库与多模态解析](docs/screenshots/documents.png) |
+| ![新版工作台 /studio](docs/screenshots/studio-workbench.png) | ![知识库与多模态解析](docs/screenshots/documents.png) |
 
-| 评测中心（3 组阶梯消融） | RAG 消融详情（MRR 0.818） |
+| 评测中心（统一视觉与 KPI 概览） | RAG 消融详情（MRR 0.818） |
 |---|---|
 | ![评测中心](docs/screenshots/eval-center.png) | ![RAG 消融详情](docs/screenshots/eval-rag-ablation.png) |
 
 <details>
-<summary>展开更多界面截图（外部学术检索 / 仪表盘）</summary>
+<summary>展开更多界面截图（旧版 /chat 工作台 / 外部学术检索 / 仪表盘）</summary>
 
-| 外部学术检索 | 仪表盘 |
+| 旧版 `/chat` 工作模式 | 外部学术检索 |
 |---|---|
-| ![外部学术检索](docs/screenshots/search.png) | ![仪表盘](docs/screenshots/dashboard.png) |
+| ![旧版工作模式](docs/screenshots/work-mode.png) | ![外部学术检索](docs/screenshots/search.png) |
+
+| 仪表盘 |
+|---|
+| ![仪表盘](docs/screenshots/dashboard.png) |
 
 </details>
 
@@ -146,7 +153,7 @@ flowchart TB
 - **后端**：FastAPI、SQLAlchemy 2.0 async、asyncpg、Pydantic、Alembic
 - **数据**：PostgreSQL 16 + pgvector、Redis
 - **异步任务**：Celery + Celery Beat
-- **前端**：Jinja2、HTMX、Alpine.js、Bootstrap 5、SSE 流式（marked + DOMPurify + highlight.js + KaTeX）
+- **前端**：React 19 + Vite + TypeScript + Tailwind + Zustand（`/studio` 工作台）；Jinja2 + HTMX + Alpine.js + Bootstrap 5（`/chat` 与管理页）
 - **基础设施**：Docker Compose、Nginx（或 Caddy）、SearXNG、独立代码沙箱容器
 - **AI**：OpenAI 兼容 LLM API、Embedding / Rerank（支持本地 Ollama）
 
@@ -199,7 +206,7 @@ make test ARGS="-q tests/test_documents.py"                 # 只跑指定测试
 docker compose exec -T app python /app/gui-test/smoke.py    # 浏览器冒烟（8 场景 / 约 30s）
 ```
 
-当前基线：1458 passed / 1 skipped（约 70 秒）。提交前钩子用 `make hooks` 安装（只跑 ruff，几秒完成）。
+当前基线：**1507 passed / 1 skipped**，治理专项评测 `docker exec lab-app python scripts/eval_runtime_v2_governance.py`（6/6 PASS，0 API 成本）。提交前钩子用 `make hooks` 安装（只跑 ruff，几秒完成）。
 
 ## 运维
 
@@ -212,28 +219,33 @@ docker compose exec -T app python /app/gui-test/smoke.py    # 浏览器冒烟（
 
 ```
 app/
-├── routers/          # HTTP 路由（chat / documents / search / qa_runs / wiki ...）
-├── services/         # 业务层：RAG、Agent 循环（agent_loop / agent_turn_state / agent_tools + 子模块）、检索、记忆、沙箱、观测
-├── models/           # SQLAlchemy 模型
-├── templates/        # Jinja2 页面
-├── static/           # 前端资源（chat.js / chat.css ...）
+├── routers/          # HTTP 路由（chat / api_v2 / documents / search / qa_runs / wiki ...）
+├── scenarios/        # 声明式场景包（general_agent / research / enterprise / learning_tutor）
+├── services/
+│   └── runtime/      # Runtime v2 微内核（loop / hooks / builtin_hooks / scenario_loader / postgres_store / adapter）
+├── models/           # SQLAlchemy 模型（含 agent_runs / agent_run_messages / agent_checkpoints）
+├── templates/        # Jinja2 页面（统一暖灰视觉语言）
+├── static/           # 前端静态产物（studio/ React 构建输出 + 旧版 chat.js / style.css）
 ├── agent_skills/     # 内置学术技能（第三方内容，来源见该目录 README）
 ├── workflows/        # 内置工作流定义（YAML）
 └── management/       # 运维型命令行脚本（重建、重嵌入、批量导入）
+frontend/             # React 19 + Vite + TS 核心聊天工作台源码（构建到 app/static/studio/）
 alembic/              # 数据库迁移
-scripts/              # 备份/恢复/门禁/评测脚本（run_agent_eval.py、eval_governance_ab.py ...）
+scripts/              # 备份/恢复/门禁/评测脚本（eval_runtime_v2_governance.py、run_agent_eval.py ...）
 sandbox/              # 代码执行沙箱服务（独立容器）
 deploy/               # 服务器部署脚本
-docs/                 # 架构、设计、开发与项目日志
+docs/                 # 架构、设计、评测报告与演进摘要
 eval/                 # 评测集与 Agent 黄金任务
 gui-test/             # 浏览器冒烟测试（smoke.py）
-tests/                # pytest 测试
+tests/                # pytest 测试（1507 passed）
 docker-compose.yml
 docker-compose.agentlens.yml  # 可选：本机启用 AgentLens 可观测面板时叠加使用
 ```
 
 ## 文档
 
+- [Runtime v2 架构演进摘要与实测开销](docs/RUNTIME_V2_SUMMARY.md)（标签：`v1.0-resume-baseline` / `v2.0-runtime-scenarios` / `v2.1-context-compaction`）
+- [Runtime v2 治理专项评测与真机回归报告](docs/EVAL_RUNTIME_V2.md)
 - [系统架构与数据库设计](docs/ARCHITECTURE.md)
 - [开发规范与流程](docs/DEVELOPMENT.md)
 - [运维手册（备份/恢复/自愈演练）](docs/OPS-运维手册.md)
