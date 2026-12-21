@@ -14,10 +14,10 @@
     <!-- Alpine.js -->
     <script defer src="/static/vendor/alpinejs/cdn.min.js"></script>
 
-    <link rel="stylesheet" href="/static/css/style.css?v=20">
+    <link rel="stylesheet" href="/static/css/style.css?v=21">
     {% block extra_head %}{% endblock %}
 </head>
-<body class="{% if request.url.path.startswith('/chat') %}page-chat{% endif %}">
+<body class="no-sidebar">
     <!-- Toast 容器 -->
     <div class="toast-container" id="toast-container"></div>
     <!-- 全局加载遮罩 -->
@@ -25,46 +25,61 @@
         <div class="spinner"></div>
     </div>
 
-    <!-- 顶部导航栏（48px，与 /studio 顶栏统一） -->
+    <!-- 统一 48px 全局顶部导航栏（与 /studio GlobalHeader 像素级一致） -->
     {% set _p = request.url.path %}
+    {% set _in_more = _p.startswith('/search') or _p.startswith('/wiki') or _p.startswith('/library') or _p.startswith('/knowledge-graph') or _p.startswith('/bookmarks') or _p.startswith('/notes') or _p.startswith('/dashboard') or _p.startswith('/teacher') %}
     <header class="top-navbar">
-        <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="切换侧边栏" title="切换侧边栏 (Ctrl+B)">
-            <i class="bi bi-list"></i>
-        </button>
-        <a class="navbar-brand" href="/studio">
-            <i class="bi bi-cpu me-2"></i>
-            <span>{{ app_name }}</span>
-        </a>
+        <div class="top-navbar-left">
+            <a class="navbar-brand" href="/studio">
+                <i class="bi bi-cpu"></i>
+                <span>{{ app_name }}</span>
+            </a>
 
-        {% if user is defined and user %}
-        <nav class="top-nav-links d-none d-md-flex" aria-label="主导航">
-            <a href="/studio" class="top-nav-link {% if _p.startswith('/studio') %}active{% endif %}">
-                <i class="bi bi-chat-square-text"></i><span>工作台</span>
-            </a>
-            <a href="/documents" class="top-nav-link {% if _p.startswith('/documents') or _p.startswith('/libraries') %}active{% endif %}">
-                <i class="bi bi-journal-text"></i><span>知识库</span>
-            </a>
-            <a href="/eval" class="top-nav-link {% if _p.startswith('/eval') %}active{% endif %}">
-                <i class="bi bi-clipboard-data"></i><span>评测中心</span>
-            </a>
-            <a href="/settings" class="top-nav-link {% if _p.startswith('/settings') %}active{% endif %}">
-                <i class="bi bi-sliders"></i><span>设置</span>
-            </a>
-        </nav>
-        {% endif %}
+            {% if user is defined and user %}
+            <nav class="top-nav-links d-none d-md-flex" aria-label="主导航">
+                <a href="/studio" class="top-nav-link {% if _p.startswith('/studio') %}active{% endif %}">
+                    工作台
+                </a>
+                <a href="/documents" class="top-nav-link {% if _p.startswith('/documents') or _p.startswith('/libraries') %}active{% endif %}">
+                    知识库
+                </a>
+                <a href="/eval" class="top-nav-link {% if _p.startswith('/eval') %}active{% endif %}">
+                    评测中心
+                </a>
+                <a href="/settings" class="top-nav-link {% if _p.startswith('/settings') %}active{% endif %}">
+                    设置
+                </a>
+                <div class="dropdown">
+                    <button type="button" class="top-nav-link top-nav-more dropdown-toggle {% if _in_more %}active{% endif %}" data-bs-toggle="dropdown" aria-expanded="false">
+                        更多
+                    </button>
+                    <ul class="dropdown-menu">
+                        <li><a class="dropdown-item {% if _p.startswith('/search') %}active{% endif %}" href="/search">外部检索</a></li>
+                        <li><a class="dropdown-item {% if _p.startswith('/wiki') %}active{% endif %}" href="/wiki">知识卡片</a></li>
+                        <li><a class="dropdown-item {% if _p.startswith('/library') %}active{% endif %}" href="/library">知识库洞察</a></li>
+                        <li><a class="dropdown-item {% if _p.startswith('/knowledge-graph') %}active{% endif %}" href="/knowledge-graph">知识图谱</a></li>
+                        <li><a class="dropdown-item {% if _p.startswith('/bookmarks') %}active{% endif %}" href="/bookmarks">收藏夹</a></li>
+                        <li><a class="dropdown-item {% if _p.startswith('/notes') %}active{% endif %}" href="/notes">我的笔记</a></li>
+                        <li><a class="dropdown-item {% if _p.startswith('/dashboard') %}active{% endif %}" href="/dashboard">仪表盘</a></li>
+                        {% if user.role == "teacher" or user.role == "admin" %}
+                        <li><hr class="dropdown-divider"></li>
+                        <li><a class="dropdown-item {% if _p.startswith('/teacher/resources') %}active{% endif %}" href="/teacher/resources">资料管理</a></li>
+                        <li><a class="dropdown-item {% if _p.startswith('/teacher/students') %}active{% endif %}" href="/teacher/students">学生列表</a></li>
+                        {% endif %}
+                    </ul>
+                </div>
+            </nav>
+            {% endif %}
+        </div>
 
         <div class="nav-user">
             {% if user is defined and user %}
             <div class="dropdown">
                 <a href="#" class="dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
-                    {% from "macros/badges.html" import role_badge %}
-                    {{ role_badge(user.role) }}
+                    <i class="bi bi-person me-1"></i>
                     <span class="d-none d-sm-inline">{{ user.username }}</span>
                 </a>
                 <ul class="dropdown-menu dropdown-menu-end">
-                    <li><a class="dropdown-item" href="/studio"><i class="bi bi-chat-square-text me-2"></i>返回工作台</a></li>
-                    <li><hr class="dropdown-divider"></li>
-                    <li><a class="dropdown-item" href="/dashboard"><i class="bi bi-speedometer2 me-2"></i>仪表盘</a></li>
                     <li><a class="dropdown-item" href="/auth/profile"><i class="bi bi-person me-2"></i>个人资料</a></li>
                     <li><hr class="dropdown-divider"></li>
                     <li>
@@ -81,102 +96,12 @@
         </div>
     </header>
 
-    <!-- 侧边栏：收敛为 4 个核心入口 + 默认折叠的辅助功能 -->
-    {% if user is defined and user and request.url.path != '/' %}
-    {% set _in_more = _p.startswith('/wiki') or _p.startswith('/library') or _p.startswith('/knowledge-graph') or _p.startswith('/bookmarks') or _p.startswith('/notes') or _p.startswith('/dashboard') or _p.startswith('/settings') or _p.startswith('/teacher') %}
-    <aside class="sidebar" id="sidebar">
-        <!-- 核心工作区 -->
-        <div class="sidebar-section">
-            <div class="sidebar-section-title">核心工作区</div>
-            <a href="/studio" class="sidebar-link {% if _p.startswith('/studio') %}active{% endif %}" data-title="工作台">
-                <span class="sidebar-icon"><i class="bi bi-chat-square-text"></i></span>
-                <span class="sidebar-text">工作台</span>
-            </a>
-            <a href="/search" class="sidebar-link {% if _p.startswith('/search') %}active{% endif %}" data-title="外部检索">
-                <span class="sidebar-icon"><i class="bi bi-search"></i></span>
-                <span class="sidebar-text">外部检索</span>
-            </a>
-            <a href="/documents" class="sidebar-link {% if _p.startswith('/documents') %}active{% endif %}" data-title="知识库">
-                <span class="sidebar-icon"><i class="bi bi-journal-text"></i></span>
-                <span class="sidebar-text">知识库</span>
-            </a>
-            <a href="/eval" class="sidebar-link {% if _p.startswith('/eval') %}active{% endif %}" data-title="评测中心">
-                <span class="sidebar-icon"><i class="bi bi-clipboard-data"></i></span>
-                <span class="sidebar-text">评测中心</span>
-            </a>
-        </div>
-
-        <!-- 辅助工具与管理（默认折叠，保持主导航清爽） -->
-        <div class="sidebar-section">
-            <details class="sidebar-more" {% if _in_more %}open{% endif %}>
-                <summary class="sidebar-more-summary" title="展开更多辅助功能与系统设置">
-                    <span class="sidebar-icon"><i class="bi bi-grid"></i></span>
-                    <span class="sidebar-text">更多功能</span>
-                    <i class="bi bi-chevron-right sidebar-more-caret" aria-hidden="true"></i>
-                </summary>
-                <div class="sidebar-more-body">
-                    <a href="/wiki" class="sidebar-link {% if _p.startswith('/wiki') %}active{% endif %}" data-title="知识卡片">
-                        <span class="sidebar-icon"><i class="bi bi-book"></i></span>
-                        <span class="sidebar-text">知识卡片</span>
-                    </a>
-                    <a href="/library" class="sidebar-link {% if _p.startswith('/library') %}active{% endif %}" data-title="知识库洞察">
-                        <span class="sidebar-icon"><i class="bi bi-lightbulb"></i></span>
-                        <span class="sidebar-text">知识库洞察</span>
-                    </a>
-                    <a href="/knowledge-graph" class="sidebar-link {% if _p.startswith('/knowledge-graph') %}active{% endif %}" data-title="知识图谱">
-                        <span class="sidebar-icon"><i class="bi bi-share"></i></span>
-                        <span class="sidebar-text">知识图谱</span>
-                    </a>
-                    <a href="/bookmarks" class="sidebar-link {% if _p.startswith('/bookmarks') %}active{% endif %}" data-title="收藏夹">
-                        <span class="sidebar-icon"><i class="bi bi-star"></i></span>
-                        <span class="sidebar-text">收藏夹</span>
-                    </a>
-                    <a href="/notes" class="sidebar-link {% if _p.startswith('/notes') %}active{% endif %}" data-title="我的笔记">
-                        <span class="sidebar-icon"><i class="bi bi-pencil-square"></i></span>
-                        <span class="sidebar-text">我的笔记</span>
-                    </a>
-                    <a href="/dashboard" class="sidebar-link {% if _p.startswith('/dashboard') %}active{% endif %}" data-title="仪表盘">
-                        <span class="sidebar-icon"><i class="bi bi-speedometer2"></i></span>
-                        <span class="sidebar-text">仪表盘</span>
-                    </a>
-                    <a href="/settings" class="sidebar-link {% if _p.startswith('/settings') %}active{% endif %}" data-title="系统设置">
-                        <span class="sidebar-icon"><i class="bi bi-sliders"></i></span>
-                        <span class="sidebar-text">系统设置</span>
-                    </a>
-                    {% if user.role == "teacher" or user.role == "admin" %}
-                    <a href="/teacher/resources" class="sidebar-link {% if _p.startswith('/teacher/resources') %}active{% endif %}" data-title="资料管理">
-                        <span class="sidebar-icon"><i class="bi bi-folder-check"></i></span>
-                        <span class="sidebar-text">资料管理</span>
-                    </a>
-                    <a href="/teacher/students" class="sidebar-link {% if _p.startswith('/teacher/students') %}active{% endif %}" data-title="学生列表">
-                        <span class="sidebar-icon"><i class="bi bi-people"></i></span>
-                        <span class="sidebar-text">学生列表</span>
-                    </a>
-                    {% endif %}
-                </div>
-            </details>
-        </div>
-
-        <!-- 快捷键提示 -->
-        <div class="sidebar-section mt-auto">
-            <a href="#" class="sidebar-link" onclick="toggleShortcutsPanel(); return false;" data-title="快捷键">
-                <span class="sidebar-icon"><i class="bi bi-keyboard"></i></span>
-                <span class="sidebar-text">快捷键 <kbd class="ms-1" style="font-size:0.65rem;">?</kbd></span>
-            </a>
-        </div>
-    </aside>
-    <div class="sidebar-overlay" id="sidebar-overlay"></div>
-    {% endif %}
-
-    <!-- 主内容区域 -->
-    <div class="main-wrapper {% if not (user is defined and user) %}sidebar-collapsed{% endif %} {% if request.url.path == '/' %}home-no-sidebar{% endif %}" id="main-wrapper">
-        <main class="fade-in">
+    <!-- 主内容区域：无左侧重复菜单，居中舒展容器 -->
+    <div class="main-wrapper" id="main-wrapper">
+        <main class="fade-in {% if request.url.path != '/' %}app-page-container{% endif %}">
             {% block page_header %}{% endblock %}
             {% block content %}{% endblock %}
         </main>
-
-        {# 页脚移除（2026-11-20 决定）：底部 © 声明块占位置且用户明确不要，
-           内容区滚动到末尾即为页面结束，与 AI 问答页的紧凑布局一致。 #}
     </div>
 
     <!-- Bootstrap 5 JS -->

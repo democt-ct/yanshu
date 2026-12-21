@@ -149,6 +149,19 @@ async def _validate_user_doc_ids(
     return [d for d in doc_ids if d in owned]
 
 
+@router.get("/me")
+async def api_me(
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """返回当前登录用户基本信息，供 /studio 统一顶栏展示。"""
+    return {
+        "id": str(current_user.id),
+        "username": current_user.username,
+        "email": current_user.email,
+        "role": current_user.role,
+    }
+
+
 @router.get("/scenarios")
 async def api_list_scenarios(
     current_user: User = Depends(get_current_user),

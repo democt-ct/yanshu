@@ -46,6 +46,17 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T
 }
 
+export interface CurrentUserInfo {
+  id: string
+  username: string
+  email: string
+  role: string
+}
+
+export async function getCurrentUser(): Promise<CurrentUserInfo> {
+  return apiFetch('/api/v2/me')
+}
+
 export async function listScenarios(): Promise<{
   scenarios: ScenarioInfo[]
 }> {

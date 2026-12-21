@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Composer } from './components/Composer'
+import { GlobalHeader } from './components/GlobalHeader'
 import { MessageStream } from './components/MessageStream'
 import { RightDrawer } from './components/RightDrawer'
 import { Sidebar } from './components/Sidebar'
@@ -19,14 +20,17 @@ export function App() {
   }, [init, pollActiveRuns])
 
   return (
-    <div className="h-full w-full flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <Sidebar />
-      <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
-        <TopBar />
-        <MessageStream />
-        <Composer />
-      </main>
-      <RightDrawer />
+    <div className="h-screen w-full flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <GlobalHeader />
+      <div className="h-[calc(100vh-48px)] w-full flex overflow-hidden">
+        <Sidebar />
+        <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+          <TopBar />
+          <MessageStream />
+          <Composer />
+        </main>
+        <RightDrawer />
+      </div>
     </div>
   )
 }
