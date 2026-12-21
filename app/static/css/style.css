@@ -3013,9 +3013,202 @@ body.no-sidebar.nav-collapsed .main-wrapper {
     min-height: calc(100vh - 48px);
 }
 
+/* ============================================================================
+   方案 A：全站统一 56px 左侧主导航轨（与 /studio AppRail.tsx 像素级一致）
+   ============================================================================ */
+.app-rail {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 56px;
+    height: 100vh;
+    background: #f5f5f4;
+    border-right: 1px solid #e7e5e4;
+    padding: 10px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 1040;
+    user-select: none;
+}
+
+.app-rail-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+}
+
+.app-rail-logo {
+    width: 36px;
+    height: 36px;
+    margin-bottom: 6px;
+    border-radius: 10px;
+    background: #1c1917;
+    color: #ffffff !important;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    text-decoration: none;
+    transition: opacity 0.15s ease;
+}
+
+.app-rail-logo:hover {
+    opacity: 0.9;
+}
+
+.app-rail-item {
+    position: relative;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #57534e;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1.15;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.app-rail-item i {
+    font-size: 17px;
+    line-height: 1;
+}
+
+.app-rail-item:hover {
+    background: #eceae5;
+    color: #1c1917;
+}
+
+.app-rail-item.active,
+.app-rail-item[aria-expanded="true"] {
+    background: #ffffff;
+    border-color: #e7e5e4;
+    color: #1c1917;
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(28, 25, 23, 0.05);
+}
+
+.app-rail-item.active::before {
+    content: "";
+    position: absolute;
+    left: -6px;
+    top: 10px;
+    bottom: 10px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: #1c1917;
+}
+
+.app-rail-avatar {
+    width: 34px;
+    height: 34px;
+    margin-top: 2px;
+    border-radius: 999px;
+    border: 0;
+    background: #e7e5e4;
+    color: #1c1917;
+    font-size: 13px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.app-rail-avatar:hover {
+    background: #d6d3d1;
+}
+
+.app-rail-popover {
+    min-width: 160px;
+    border: 1px solid #e7e5e4 !important;
+    border-radius: 10px !important;
+    background: #ffffff !important;
+    box-shadow: 0 10px 28px rgba(28, 25, 23, 0.1) !important;
+    padding: 6px !important;
+}
+
+.app-rail-popover .dropdown-item {
+    font-size: 13px;
+    color: #1c1917;
+    padding: 6px 10px;
+    border-radius: 6px;
+}
+
+.app-rail-popover .dropdown-item:hover,
+.app-rail-popover .dropdown-item.active {
+    background: #f3f2ef;
+    color: #1c1917;
+}
+
+.app-rail-popover .dropdown-item.active {
+    font-weight: 600;
+}
+
+.app-rail-user-popover {
+    min-width: 184px;
+}
+
+.app-rail-user-head {
+    padding: 6px 10px 8px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid #e7e5e4;
+}
+
+.app-rail-user-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: #1c1917;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.app-rail-user-email {
+    font-size: 11px;
+    color: #78716c;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+body.with-app-rail .main-wrapper,
+body.with-app-rail.nav-collapsed .main-wrapper {
+    margin-left: 56px !important;
+    margin-top: 0 !important;
+    padding-top: 0 !important;
+    width: calc(100% - 56px);
+    min-height: 100vh;
+    background: var(--bg-canvas);
+}
+
+body.rail-none .main-wrapper,
+body.rail-none.nav-collapsed .main-wrapper {
+    margin-left: 0 !important;
+    margin-top: 0 !important;
+    padding-top: 0 !important;
+    width: 100%;
+    min-height: 100vh;
+    background: var(--bg-canvas);
+}
+
 .app-page-container {
     width: 100%;
-    max-width: 1200px;
+    max-width: 1120px;
     margin: 0 auto;
-    padding: 24px;
+    padding: 28px 32px;
 }

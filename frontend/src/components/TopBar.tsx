@@ -48,7 +48,7 @@ export function TopBar() {
   }
 
   return (
-    <div className="h-[40px] shrink-0 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-3">
+    <header className="h-[44px] shrink-0 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3">
       {/* Left: Toggle + Title + Subtle Read-Only Scenario Pill */}
       <div className="flex items-center gap-2 min-w-0">
         <button
@@ -121,6 +121,6 @@ export function TopBar() {
           </button>
         )}
       </div>
-    </div>
+    </header>
   )
 }

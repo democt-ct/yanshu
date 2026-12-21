@@ -42,7 +42,7 @@ export function Sidebar() {
   }
 
   return (
-    <aside className="w-[240px] shrink-0 h-full flex flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none">
+    <aside className="w-[236px] shrink-0 h-full flex flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none">
       {/* Top: New Conversation */}
       <div className="p-3 pb-2">
         <button

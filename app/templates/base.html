@@ -14,10 +14,12 @@
     <!-- Alpine.js -->
     <script defer src="/static/vendor/alpinejs/cdn.min.js"></script>
 
-    <link rel="stylesheet" href="/static/css/style.css?v=21">
+    <link rel="stylesheet" href="/static/css/style.css?v=22">
     {% block extra_head %}{% endblock %}
 </head>
-<body class="no-sidebar">
+{% set _p = request.url.path %}
+{% set _has_rail = (user is defined and user and _p != '/') %}
+<body class="{% if _has_rail %}with-app-rail{% else %}rail-none{% endif %}">
     <!-- Toast 容器 -->
     <div class="toast-container" id="toast-container"></div>
     <!-- 全局加载遮罩 -->
@@ -25,61 +27,70 @@
         <div class="spinner"></div>
     </div>
 
-    <!-- 统一 48px 全局顶部导航栏（与 /studio GlobalHeader 像素级一致） -->
-    {% set _p = request.url.path %}
-    {% set _in_more = _p.startswith('/search') or _p.startswith('/wiki') or _p.startswith('/library') or _p.startswith('/knowledge-graph') or _p.startswith('/bookmarks') or _p.startswith('/notes') or _p.startswith('/dashboard') or _p.startswith('/teacher') %}
-    <header class="top-navbar">
-        <div class="top-navbar-left">
-            <a class="navbar-brand" href="/studio">
+    {% if _has_rail %}
+    {% set _in_more = _p.startswith('/search') or _p.startswith('/wiki') or _p.startswith('/library') or _p.startswith('/knowledge-graph') or _p.startswith('/notes') or _p.startswith('/bookmarks') or _p.startswith('/dashboard') or _p.startswith('/teacher') %}
+    {% set _avatar = ((user.username or user.email or 'U') | trim)[:1] | upper %}
+    <!-- 全站统一 56px 左侧主导航轨（与 /studio AppRail 像素级一致） -->
+    <nav class="app-rail" aria-label="主导航">
+        <div class="app-rail-group">
+            <a href="/studio" class="app-rail-logo" title="研枢工作台" aria-label="研枢工作台">
                 <i class="bi bi-cpu"></i>
-                <span>{{ app_name }}</span>
             </a>
 
-            {% if user is defined and user %}
-            <nav class="top-nav-links d-none d-md-flex" aria-label="主导航">
-                <a href="/studio" class="top-nav-link {% if _p.startswith('/studio') %}active{% endif %}">
-                    工作台
-                </a>
-                <a href="/documents" class="top-nav-link {% if _p.startswith('/documents') or _p.startswith('/libraries') %}active{% endif %}">
-                    知识库
-                </a>
-                <a href="/eval" class="top-nav-link {% if _p.startswith('/eval') %}active{% endif %}">
-                    评测中心
-                </a>
-                <a href="/settings" class="top-nav-link {% if _p.startswith('/settings') %}active{% endif %}">
-                    设置
-                </a>
-                <div class="dropdown">
-                    <button type="button" class="top-nav-link top-nav-more dropdown-toggle {% if _in_more %}active{% endif %}" data-bs-toggle="dropdown" aria-expanded="false">
-                        更多
-                    </button>
-                    <ul class="dropdown-menu">
-                        <li><a class="dropdown-item {% if _p.startswith('/search') %}active{% endif %}" href="/search">外部检索</a></li>
-                        <li><a class="dropdown-item {% if _p.startswith('/wiki') %}active{% endif %}" href="/wiki">知识卡片</a></li>
-                        <li><a class="dropdown-item {% if _p.startswith('/library') %}active{% endif %}" href="/library">知识库洞察</a></li>
-                        <li><a class="dropdown-item {% if _p.startswith('/knowledge-graph') %}active{% endif %}" href="/knowledge-graph">知识图谱</a></li>
-                        <li><a class="dropdown-item {% if _p.startswith('/bookmarks') %}active{% endif %}" href="/bookmarks">收藏夹</a></li>
-                        <li><a class="dropdown-item {% if _p.startswith('/notes') %}active{% endif %}" href="/notes">我的笔记</a></li>
-                        <li><a class="dropdown-item {% if _p.startswith('/dashboard') %}active{% endif %}" href="/dashboard">仪表盘</a></li>
-                        {% if user.role == "teacher" or user.role == "admin" %}
-                        <li><hr class="dropdown-divider"></li>
-                        <li><a class="dropdown-item {% if _p.startswith('/teacher/resources') %}active{% endif %}" href="/teacher/resources">资料管理</a></li>
-                        <li><a class="dropdown-item {% if _p.startswith('/teacher/students') %}active{% endif %}" href="/teacher/students">学生列表</a></li>
-                        {% endif %}
-                    </ul>
-                </div>
-            </nav>
-            {% endif %}
+            <a href="/studio" title="工作台" class="app-rail-item {% if _p.startswith('/studio') %}active{% endif %}">
+                <i class="bi bi-chat-square-text"></i>
+                <span>工作台</span>
+            </a>
+
+            <a href="/documents" title="知识库" class="app-rail-item {% if _p.startswith('/documents') or _p.startswith('/libraries') %}active{% endif %}">
+                <i class="bi bi-journal-text"></i>
+                <span>知识库</span>
+            </a>
+
+            <a href="/eval" title="评测中心" class="app-rail-item {% if _p.startswith('/eval') %}active{% endif %}">
+                <i class="bi bi-clipboard-data"></i>
+                <span>评测</span>
+            </a>
+
+            <div class="dropend">
+                <button type="button" title="更多功能" class="app-rail-item {% if _in_more %}active{% endif %}" data-bs-toggle="dropdown" data-bs-offset="0,8" aria-expanded="false">
+                    <i class="bi bi-grid"></i>
+                    <span>更多</span>
+                </button>
+                <ul class="dropdown-menu app-rail-popover">
+                    <li><a class="dropdown-item {% if _p.startswith('/search') %}active{% endif %}" href="/search">外部检索</a></li>
+                    <li><a class="dropdown-item {% if _p.startswith('/wiki') %}active{% endif %}" href="/wiki">知识卡片</a></li>
+                    <li><a class="dropdown-item {% if _p.startswith('/library') %}active{% endif %}" href="/library">知识库洞察</a></li>
+                    <li><a class="dropdown-item {% if _p.startswith('/knowledge-graph') %}active{% endif %}" href="/knowledge-graph">知识图谱</a></li>
+                    <li><a class="dropdown-item {% if _p.startswith('/notes') %}active{% endif %}" href="/notes">我的笔记</a></li>
+                    <li><a class="dropdown-item {% if _p.startswith('/bookmarks') %}active{% endif %}" href="/bookmarks">收藏夹</a></li>
+                    <li><a class="dropdown-item {% if _p.startswith('/dashboard') %}active{% endif %}" href="/dashboard">仪表盘</a></li>
+                    {% if user.role == "teacher" or user.role == "admin" %}
+                    <li><hr class="dropdown-divider"></li>
+                    <li><a class="dropdown-item {% if _p.startswith('/teacher/resources') %}active{% endif %}" href="/teacher/resources">资料管理</a></li>
+                    <li><a class="dropdown-item {% if _p.startswith('/teacher/students') %}active{% endif %}" href="/teacher/students">学生列表</a></li>
+                    {% endif %}
+                </ul>
+            </div>
         </div>
 
-        <div class="nav-user">
-            {% if user is defined and user %}
-            <div class="dropdown">
-                <a href="#" class="dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
-                    <i class="bi bi-person me-1"></i>
-                    <span class="d-none d-sm-inline">{{ user.username }}</span>
-                </a>
-                <ul class="dropdown-menu dropdown-menu-end">
+        <div class="app-rail-group">
+            <a href="/settings" title="设置" class="app-rail-item {% if _p.startswith('/settings') %}active{% endif %}">
+                <i class="bi bi-sliders"></i>
+                <span>设置</span>
+            </a>
+
+            <div class="dropend">
+                <button type="button" class="app-rail-avatar" title="{{ user.username or user.email or '账户' }}" aria-label="账户菜单" data-bs-toggle="dropdown" data-bs-offset="0,8" aria-expanded="false">
+                    {{ _avatar }}
+                </button>
+                <ul class="dropdown-menu app-rail-popover app-rail-user-popover">
+                    <li class="app-rail-user-head">
+                        <div class="app-rail-user-name">{{ user.username or '账户' }}</div>
+                        {% if user.email %}
+                        <div class="app-rail-user-email">{{ user.email }}</div>
+                        {% endif %}
+                    </li>
                     <li><a class="dropdown-item" href="/auth/profile"><i class="bi bi-person me-2"></i>个人资料</a></li>
                     <li><hr class="dropdown-divider"></li>
                     <li>
@@ -89,16 +100,13 @@
                     </li>
                 </ul>
             </div>
-            {% else %}
-            <a href="/auth/login" class="btn btn-outline-secondary btn-sm">登录</a>
-            <a href="/auth/register" class="btn btn-primary btn-sm ms-2">注册</a>
-            {% endif %}
         </div>
-    </header>
+    </nav>
+    {% endif %}
 
-    <!-- 主内容区域：无左侧重复菜单，居中舒展容器 -->
+    <!-- 主内容区域：无顶部双横条，右侧舒展滚动 -->
     <div class="main-wrapper" id="main-wrapper">
-        <main class="fade-in {% if request.url.path != '/' %}app-page-container{% endif %}">
+        <main class="fade-in {% if _has_rail %}app-page-container{% endif %}">
             {% block page_header %}{% endblock %}
             {% block content %}{% endblock %}
         </main>
