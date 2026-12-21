@@ -12,6 +12,8 @@ services:
       AGENTLENS_API_KEY: "${AGENTLENS_API_KEY:-}"
     volumes:
       - agentlens_data:/app/server/data
+    networks:
+      - lab-network
 
   app:
     environment:
