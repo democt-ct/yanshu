@@ -3,6 +3,7 @@
 {% block title %}评测中心 - {{ app_name }}{% endblock %}
 
 {% block page_header %}
+{% set _al_base = (agentlens_public_url | default('/agentlens')) %}
 <section class="content-intro">
     <div>
         <p class="content-kicker">EVALUATION</p>
@@ -10,10 +11,14 @@
         <p>用结构化评测集量化检索与问答质量（Recall@k、MRR@k、NDCG@k），联动 AgentLens 做全链路回归门禁。</p>
     </div>
     <div class="content-context">
-        <a href="/eval/agent">Agent 轨迹评测</a>
-        <a href="http://127.0.0.1:8800/experiments" target="_blank" rel="noopener noreferrer" class="btn btn-outline-secondary btn-sm">
+        <a href="/eval/agent" class="btn btn-outline-secondary btn-sm">Agent 轨迹评测</a>
+        <a href="{{ _al_base }}/experiments" target="_blank" rel="noopener noreferrer" class="btn btn-outline-secondary btn-sm">
             AgentLens 工作台 <i class="bi bi-arrow-up-right ms-1" style="font-size:0.72rem;"></i>
         </a>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-open-new-eval"
+                data-bs-toggle="modal" data-bs-target="#newEvalModal">
+            <i class="bi bi-plus-lg me-1"></i>发起评测
+        </button>
     </div>
 </section>
 {% endblock %}
@@ -24,6 +29,8 @@
     {% set _kpi.total_q = _kpi.total_q + (ds.total or 0) %}
     {% set _kpi.golden_q = _kpi.golden_q + (ds.with_golden or 0) %}
 {% endfor %}
+
+<!-- 1. 顶部 4 格 KPI 概览条 -->
 <div class="row g-3 mb-4">
     <div class="col-6 col-md-3">
         <div class="kpi-card">
@@ -55,126 +62,165 @@
     </div>
 </div>
 
-<div class="row g-4">
-    <!-- 左侧：评测集 + 运行记录 -->
-    <div class="col-lg-7 d-flex flex-column gap-4">
-        <div class="ys-panel">
-            <div class="ys-panel-head">
-                <div>
-                    <h2>评测集</h2>
-                    <p class="ys-panel-sub">不再绑定固定研究方向，按评测集与黄金标注统计覆盖情况</p>
-                </div>
-                <span class="ys-pill">{{ dataset_list | length }} 个数据集</span>
-            </div>
-            {% if dataset_list %}
-            <div class="table-responsive">
-                <table class="quiet-table">
-                    <thead>
-                        <tr>
-                            <th>数据集</th>
-                            <th class="text-end">题目数</th>
-                            <th class="text-end">黄金标注</th>
-                            <th class="text-end">来源</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for ds in dataset_list %}
-                        <tr>
-                            <td><code class="text-dark">{{ ds.key }}</code></td>
-                            <td class="text-end ys-num">{{ ds.total }}</td>
-                            <td class="text-end">
-                                {% if ds.with_golden %}
-                                <span class="ys-pill ok">{{ ds.with_golden }}</span>
-                                {% else %}
-                                <span class="ys-pill">0</span>
-                                {% endif %}
-                            </td>
-                            <td class="text-end">
-                                {% if ds.local %}
-                                <span class="ys-pill teal">本地</span>
-                                {% else %}
-                                <span class="ys-pill">内置</span>
-                                {% endif %}
-                            </td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-            <p class="small text-muted mt-3 mb-0">
-                带 <code>expected_chunk_ids</code> / <code>expected_wiki_page_ids</code> 的条目自动计算 Recall@k、MRR@k 与 NDCG@k；
-                自定义真实语料评测集可放在 <code>eval/datasets/local/</code>。
-            </p>
-            {% else %}
-            <p class="empty-copy mb-0">未发现评测集文件（<code>eval/datasets/*.jsonl</code>）。</p>
-            {% endif %}
-        </div>
-
-        <!-- 运行记录 -->
-        <div id="eval-runs-panel">
-            {% include "eval/runs_list.html" %}
+<!-- 2. 全宽评测集卡片网格 -->
+<section class="mb-4">
+    <div class="d-flex align-items-center justify-content-between mb-3">
+        <div class="d-flex align-items-center gap-2">
+            <h2 class="h6 mb-0 fw-semibold">评测集</h2>
+            <span class="ys-pill">{{ dataset_list | length }}</span>
+            <i class="bi bi-info-circle text-muted small"
+               title="带黄金标注的条目自动计算 Recall@k / MRR@k / NDCG@k；自定义语料集放在 eval/datasets/local/"></i>
         </div>
     </div>
 
-    <!-- 右侧：发起评测 -->
-    <div class="col-lg-5">
-        <div class="ys-panel">
-            <div class="ys-panel-head">
-                <div>
-                    <h2>发起评测</h2>
-                    <p class="ys-panel-sub">选择评测集与检索参数，异步执行并追踪进度</p>
+    {% if dataset_list %}
+    <div class="row g-3">
+        {% for ds in dataset_list %}
+        {% set _total = ds.total or 0 %}
+        {% set _golden = ds.with_golden or 0 %}
+        {% set _pct = ((_golden * 100 / _total) | round(0) | int) if _total > 0 else 0 %}
+        <div class="col-12 col-md-6 col-xl-4">
+            <div class="eval-ds-card">
+                <div class="eval-ds-head">
+                    <div class="eval-ds-title" title="{{ ds.key }}">{{ ds.key }}</div>
+                    {% if ds.local %}
+                    <span class="ys-pill teal shrink-0">本地</span>
+                    {% else %}
+                    <span class="ys-pill shrink-0">内置</span>
+                    {% endif %}
+                </div>
+
+                <div class="eval-ds-metrics">
+                    <div class="d-flex align-items-baseline justify-content-between mb-1">
+                        <span class="text-muted small">
+                            共 <strong class="text-dark ys-num">{{ _total }}</strong> 题 · 黄金标注
+                            <strong class="ys-num {% if _golden %}text-success{% else %}text-muted{% endif %}">{{ _golden }}</strong>
+                        </span>
+                        <span class="small text-muted ys-num">{{ _pct }}%</span>
+                    </div>
+                    <div class="eval-ds-bar" role="progressbar" aria-label="黄金标注覆盖率"
+                         aria-valuenow="{{ _pct }}" aria-valuemin="0" aria-valuemax="100">
+                        <div class="eval-ds-bar-fill {% if _golden %}is-ok{% endif %}" style="width: {{ _pct }}%;"></div>
+                    </div>
+                </div>
+
+                <div class="eval-ds-foot">
+                    <button type="button" class="btn btn-outline-secondary btn-sm py-1 px-2.5 js-run-dataset"
+                            data-eval-dataset="{{ ds.key }}">
+                        <i class="bi bi-play-fill me-1"></i>运行此集
+                    </button>
                 </div>
             </div>
-            <form hx-post="/eval/runs"
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="ys-panel">
+        <p class="empty-copy mb-0">未发现评测集文件（<code>eval/datasets/*.jsonl</code>）。</p>
+    </div>
+    {% endif %}
+</section>
+
+<!-- 3. 历史评测任务区（100% 全宽） -->
+<div id="eval-runs-panel">
+    {% include "eval/runs_list.html" %}
+</div>
+
+<!-- 发起评测弹窗 Modal -->
+<div class="modal fade" id="newEvalModal" tabindex="-1" aria-labelledby="newEvalModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content eval-modal-content">
+            <div class="modal-header border-bottom">
+                <div>
+                    <h2 class="modal-title fs-6 fw-semibold mb-0" id="newEvalModalLabel">发起评测</h2>
+                    <div class="text-muted small">选择评测集与检索参数，异步执行并追踪进度</div>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <form id="new-eval-form"
+                  hx-post="/eval/runs"
                   hx-target="#eval-runs-panel"
                   hx-swap="innerHTML"
                   hx-indicator="#eval-run-indicator">
-                <div class="mb-3">
-                    <label class="form-label small fw-medium">评测数据集</label>
-                    <select name="dataset" class="form-select" required>
-                        {% for ds in dataset_list %}
-                        <option value="{{ ds.key }}">{{ ds.key }}（{{ ds.total }} 题）</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                <div class="mb-3">
-                    <label class="form-label small fw-medium">运行名称（可选）</label>
-                    <input type="text" name="name" class="form-control"
-                           placeholder="例如：Top-K=8 基线回归" maxlength="200">
-                </div>
-                <div class="row g-2 mb-3">
-                    <div class="col-6">
-                        <label class="form-label small fw-medium">检索 Top-K</label>
-                        <input type="number" name="top_k" class="form-control ys-num"
-                               value="8" min="1" max="20">
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label small fw-medium" for="eval-dataset-select">评测数据集</label>
+                        <select id="eval-dataset-select" name="dataset" class="form-select" required>
+                            {% for ds in dataset_list %}
+                            <option value="{{ ds.key }}">{{ ds.key }}（{{ ds.total }} 题）</option>
+                            {% endfor %}
+                        </select>
                     </div>
-                    <div class="col-6">
-                        <label class="form-label small fw-medium">每篇分块上限</label>
-                        <input type="number" name="max_chunks_per_doc" class="form-control ys-num"
-                               value="5" min="1" max="10">
+                    <div class="mb-3">
+                        <label class="form-label small fw-medium" for="eval-name-input">运行名称（可选）</label>
+                        <input id="eval-name-input" type="text" name="name" class="form-control"
+                               placeholder="例如：Top-K=8 基线回归" maxlength="200">
                     </div>
-                </div>
-                <div class="form-check mb-3">
-                    <input class="form-check-input" type="checkbox" name="include_qa" value="on" id="eval-include-qa">
-                    <label class="form-check-label small text-secondary" for="eval-include-qa">
-                        同时运行问答生成与评审（消耗 LLM 额度）
-                    </label>
-                </div>
-                {% if not llm_key_configured %}
-                <div class="alert alert-warning py-2 small" role="alert">
-                    未配置 <code>LLM_API_KEY</code>：建议仅运行检索指标评测。
-                </div>
-                {% endif %}
-                <button type="submit" class="btn btn-primary w-100">
-                    开始评测
-                </button>
-                <div id="eval-run-indicator" class="htmx-indicator text-center pt-2">
-                    <div class="spinner-border spinner-border-sm text-secondary" role="status">
-                        <span class="visually-hidden">提交中...</span>
+                    <div class="row g-2 mb-3">
+                        <div class="col-6">
+                            <label class="form-label small fw-medium" for="eval-topk-input">检索 Top-K</label>
+                            <input id="eval-topk-input" type="number" name="top_k" class="form-control ys-num"
+                                   value="8" min="1" max="20">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-medium" for="eval-maxchunks-input">每篇分块上限</label>
+                            <input id="eval-maxchunks-input" type="number" name="max_chunks_per_doc" class="form-control ys-num"
+                                   value="5" min="1" max="10">
+                        </div>
                     </div>
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="checkbox" name="include_qa" value="on" id="eval-include-qa">
+                        <label class="form-check-label small text-secondary" for="eval-include-qa">
+                            同时运行问答生成与评审（消耗 LLM 额度）
+                        </label>
+                    </div>
+                    {% if not llm_key_configured %}
+                    <div class="alert alert-warning py-2 small mt-2 mb-0" role="alert">
+                        未配置 <code>LLM_API_KEY</code>：建议仅运行检索指标评测。
+                    </div>
+                    {% endif %}
+                </div>
+                <div class="modal-footer border-top">
+                    <div id="eval-run-indicator" class="htmx-indicator me-auto">
+                        <div class="spinner-border spinner-border-sm text-secondary" role="status">
+                            <span class="visually-hidden">提交中...</span>
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">取消</button>
+                    <button type="submit" class="btn btn-primary btn-sm px-3">开始评测</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    const modalEl = document.getElementById("newEvalModal");
+    const formEl = document.getElementById("new-eval-form");
+    const selectEl = document.getElementById("eval-dataset-select");
+    if (!modalEl || !formEl) return;
+
+    document.querySelectorAll(".js-run-dataset").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+            const key = btn.getAttribute("data-eval-dataset");
+            if (key && selectEl) {
+                selectEl.value = key;
+            }
+            const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+            modal.show();
+        });
+    });
+
+    formEl.addEventListener("htmx:afterRequest", function (evt) {
+        if (evt.detail && evt.detail.successful) {
+            const modal = bootstrap.Modal.getInstance(modalEl);
+            if (modal) modal.hide();
+            formEl.reset();
+        }
+    });
+})();
+</script>
 {% endblock %}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -50,6 +51,9 @@ async def eval_index(
             "total_pages": max(1, (total + _PER_PAGE - 1) // _PER_PAGE),
             "status_labels": eval_service.STATUS_LABELS,
             "llm_key_configured": bool(settings.llm_api_key),
+            "agentlens_public_url": (
+                os.getenv("AGENTLENS_PUBLIC_URL") or "/agentlens"
+            ).strip().rstrip("/"),
             "notice": None,
         },
     )
