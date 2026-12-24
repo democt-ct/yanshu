@@ -75,30 +75,51 @@ def _extract_tool_trace(meta: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(raw_trace, list):
         return []
     steps: list[dict[str, Any]] = []
+    index_by_call_id: dict[str, int] = {}
+    index_by_step: dict[str, int] = {}
     for item in raw_trace:
         if not isinstance(item, dict):
             continue
         step_key = str(item.get("step") or "")
-        if step_key.startswith("tool:"):
-            m = item.get("meta") if isinstance(item.get("meta"), dict) else {}
-            steps.append(
-                {
-                    "step": step_key,
-                    "idx": m.get("idx"),
-                    "round": m.get("round"),
-                    "tool": str(m.get("tool") or step_key.split(":", 1)[-1]),
-                    "status": str(item.get("status") or "ok"),
-                    "detail": str(item.get("detail") or ""),
-                    "args_summary": str(m.get("args_summary") or ""),
-                    "raw_args": str(m.get("raw_args") or ""),
-                    "raw_output": str(m.get("raw_output") or ""),
-                    "result_preview": str(m.get("result_preview") or ""),
-                    "result_count": m.get("result_count"),
-                    "ms": m.get("ms"),
-                    "ok": m.get("ok"),
-                    "render": m.get("render"),
-                }
-            )
+        if not step_key.startswith("tool:"):
+            continue
+        m = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+        call_id = str(m.get("call_id") or "")
+        entry = {
+            "step": step_key,
+            "call_id": call_id or None,
+            "idx": m.get("idx"),
+            "round": m.get("round"),
+            "tool": str(m.get("tool") or step_key.split(":", 1)[-1]),
+            "status": str(item.get("status") or "ok"),
+            "detail": str(item.get("detail") or ""),
+            "args_summary": str(m.get("args_summary") or ""),
+            "raw_args": str(m.get("raw_args") or ""),
+            "raw_output": str(m.get("raw_output") or ""),
+            "result_preview": str(m.get("result_preview") or ""),
+            "result_count": m.get("result_count"),
+            "ms": m.get("ms"),
+            "ok": m.get("ok"),
+            "render": m.get("render"),
+        }
+        existing_idx: int | None = None
+        if call_id and call_id in index_by_call_id:
+            existing_idx = index_by_call_id[call_id]
+        elif step_key in index_by_step:
+            existing_idx = index_by_step[step_key]
+        if existing_idx is not None:
+            prev = steps[existing_idx]
+            merged = {**prev, **entry}
+            for keep_field in ("args_summary", "raw_args"):
+                if not merged.get(keep_field) and prev.get(keep_field):
+                    merged[keep_field] = prev[keep_field]
+            steps[existing_idx] = merged
+        else:
+            pos = len(steps)
+            steps.append(entry)
+            if call_id:
+                index_by_call_id[call_id] = pos
+            index_by_step[step_key] = pos
     return steps
 
 

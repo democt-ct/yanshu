@@ -211,9 +211,21 @@ export const useChatStore = create<ChatStore>((set, get) => {
       case 'tool':
         upsertStreamingAssistant(cid, requestId, (m) => {
           const list: ToolTraceStep[] = [...m.tool_trace]
-          const existingIdx = list.findIndex((t) => t.step === ev.step.step)
-          if (existingIdx >= 0) {
-            list[existingIdx] = { ...list[existingIdx], ...ev.step }
+          const existingIdx = list.findIndex((t) =>
+            Boolean(t.call_id && ev.step.call_id && t.call_id === ev.step.call_id)
+          )
+          const matchIdx =
+            existingIdx >= 0
+              ? existingIdx
+              : list.findIndex((t) => t.step === ev.step.step)
+          if (matchIdx >= 0) {
+            const prev = list[matchIdx]
+            list[matchIdx] = {
+              ...prev,
+              ...ev.step,
+              args_summary: ev.step.args_summary || prev.args_summary,
+              raw_args: ev.step.raw_args || prev.raw_args,
+            }
           } else {
             list.push(ev.step)
           }
@@ -309,6 +321,11 @@ export const useChatStore = create<ChatStore>((set, get) => {
           ...m,
           streaming: false,
           statusText: undefined,
+          tool_trace: m.tool_trace.map((t) =>
+            t.status === 'running'
+              ? { ...t, status: t.ok === false ? 'failed' : 'ok' }
+              : t
+          ),
         }))
         patchSession(cid, (s) => ({
           ...s,

@@ -597,9 +597,11 @@ async def run_chat_agent_v2(
         return text
 
     def _ensure_step(call_id: str, name: str, round_idx: int, args: dict[str, Any]) -> dict[str, Any]:
-        step = step_by_call_id.get(call_id)
+        step_key = call_id or f"call-{len(result_sink.steps) + 1}"
+        step = step_by_call_id.get(step_key)
         if step is None:
             step = {
+                "call_id": step_key,
                 "idx": len(result_sink.steps) + 1,
                 "round": round_idx,
                 "tool": name,
@@ -608,7 +610,7 @@ async def run_chat_agent_v2(
                 "args_summary": _args_summary(args),
                 "raw_args": _format_raw_json(args, 4000) if args else "",
             }
-            step_by_call_id[call_id] = step
+            step_by_call_id[step_key] = step
             result_sink.steps.append(step)
         return step
 

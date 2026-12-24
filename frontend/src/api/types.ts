@@ -39,6 +39,7 @@ export interface AttachedDocument {
 
 export interface ToolTraceStep {
   step: string
+  call_id?: string
   idx?: number | null
   round?: number | null
   tool: string

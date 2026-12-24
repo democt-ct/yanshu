@@ -221,3 +221,76 @@ def test_studio_spa_redirects_when_unauthenticated():
         resp = client.get("/studio", follow_redirects=False)
     assert resp.status_code == 302
     assert resp.headers["location"] == "/auth/login"
+
+
+def test_extract_tool_trace_deduplicates_by_call_id_and_preserves_args():
+    from app.routers.api_v2 import _extract_tool_trace
+
+    meta = {
+        "trace": [
+            {
+                "step": "tool:1",
+                "status": "running",
+                "detail": "正在调用 search_knowledge…",
+                "meta": {
+                    "call_id": "call_a",
+                    "idx": 1,
+                    "round": 1,
+                    "tool": "search_knowledge",
+                    "args_summary": "query=A",
+                    "raw_args": '{"query":"A"}',
+                },
+            },
+            {
+                "step": "tool:2",
+                "status": "running",
+                "detail": "正在调用 list_documents…",
+                "meta": {
+                    "call_id": "call_b",
+                    "idx": 2,
+                    "round": 1,
+                    "tool": "list_documents",
+                    "args_summary": "limit=10",
+                    "raw_args": '{"limit":10}',
+                },
+            },
+            {
+                "step": "tool:1",
+                "status": "ok",
+                "detail": "✔ search_knowledge · 3 条结果",
+                "meta": {
+                    "call_id": "call_a",
+                    "idx": 1,
+                    "round": 1,
+                    "tool": "search_knowledge",
+                    "ok": True,
+                    "ms": 120,
+                    "result_count": 3,
+                    "raw_output": '{"matches":[]}',
+                },
+            },
+            {
+                "step": "tool:2",
+                "status": "ok",
+                "detail": "✔ list_documents · 5 条结果",
+                "meta": {
+                    "call_id": "call_b",
+                    "idx": 2,
+                    "round": 1,
+                    "tool": "list_documents",
+                    "ok": True,
+                    "ms": 45,
+                    "result_count": 5,
+                    "raw_output": '{"documents":[]}',
+                },
+            },
+        ]
+    }
+    steps = _extract_tool_trace(meta)
+    assert len(steps) == 2
+    assert [s["call_id"] for s in steps] == ["call_a", "call_b"]
+    assert all(s["status"] == "ok" for s in steps)
+    assert steps[0]["raw_args"] == '{"query":"A"}'
+    assert steps[0]["args_summary"] == "query=A"
+    assert steps[0]["raw_output"] == '{"matches":[]}'
+    assert steps[1]["ms"] == 45

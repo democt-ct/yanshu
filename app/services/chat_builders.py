@@ -529,6 +529,7 @@ def _agent_tool_trace_payload(step: dict[str, Any]) -> dict[str, Any]:
         "status": status,
         "detail": detail,
         "meta": {
+            "call_id": str(step.get("call_id") or ""),
             "idx": step.get("idx"),
             "round": step.get("round"),
             "tool": tool,

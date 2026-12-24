@@ -37,6 +37,7 @@ function parseTracePayload(raw: string): ParsedSSEEvent | null {
       type: 'tool',
       step: {
         step: stepKey,
+        call_id: typeof meta.call_id === 'string' && meta.call_id ? meta.call_id : undefined,
         idx: typeof meta.idx === 'number' ? meta.idx : null,
         round: typeof meta.round === 'number' ? meta.round : null,
         tool: toolName,

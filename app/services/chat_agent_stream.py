@@ -809,7 +809,7 @@ async def _agent_event_stream(
 
         queue: asyncio.Queue[str] = asyncio.Queue()
 
-        seen_steps: dict[int, str] = {}
+        seen_steps: dict[str, str] = {}
 
         draft_state = {"done": 0}
 
@@ -830,7 +830,7 @@ async def _agent_event_stream(
                 except Exception:
                     logger.warning("draft upsert failed", exc_info=True)
             for step in steps:
-                step_idx = int(step.get("idx") or 0)
+                step_key = str(step.get("call_id") or step.get("idx") or "")
                 step_sig = (
                     str(step.get("status"))
                     + "|"
@@ -850,9 +850,9 @@ async def _agent_event_stream(
                     + "|"
                     + ("1" if step.get("render") else "0")
                 )
-                if seen_steps.get(step_idx) == step_sig:
+                if seen_steps.get(step_key) == step_sig:
                     continue
-                seen_steps[step_idx] = step_sig
+                seen_steps[step_key] = step_sig
                 frame = _trace_event(
                     trace, _agent_tool_trace_payload(step), trace_enabled
                 )
@@ -1650,6 +1650,11 @@ async def _agent_event_stream(
             # 断点续跑：未正常产出结论（停止/断线/模型失败）但已有成果时的进度存档；
             # 正常完成的轮次结论就在正文里，不存档也不注入。
             meta["progress_summary"] = progress_summary
+        _al_trace_id = getattr(result, "trace_id", None) or getattr(
+            partial_result, "trace_id", None
+        )
+        if _al_trace_id:
+            meta["agentlens_trace_id"] = _al_trace_id
         if artifacts:
             meta["artifacts"] = artifacts
         if delivery_card:
@@ -1707,9 +1712,6 @@ async def _agent_event_stream(
         )
         # AgentLens 执行轨迹 id（新增字段，向后兼容）：前端据此显示「执行轨迹」抽屉；
         # 快速问答/工作流路径无 trace，不带此字段
-        _al_trace_id = getattr(result, "trace_id", None) or getattr(
-            partial_result, "trace_id", None
-        )
         if _al_trace_id:
             run_payload["agentlens_trace_id"] = _al_trace_id
         yield f"data: [RUN] {json.dumps(run_payload, ensure_ascii=False)}\n\n"
