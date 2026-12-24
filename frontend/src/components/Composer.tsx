@@ -24,7 +24,12 @@ const FALLBACK_SCENARIOS: ScenarioInfo[] = [
   { id: 'learning_tutor', label: '架构教学', subtitle: '第一性原理拆解、生活直觉类比与费曼反问式精讲', manifest_hash: '' },
 ]
 
-export function Composer() {
+interface ComposerProps {
+  variant?: 'dock' | 'welcome'
+}
+
+export function Composer({ variant = 'dock' }: ComposerProps) {
+  const isWelcome = variant === 'welcome'
   const {
     scenarios,
     activeConversationId,
@@ -147,9 +152,20 @@ export function Composer() {
     toggleIncludeWeb(cid)
   }
 
+  const popoverPos = isWelcome ? 'top-full mt-2' : 'bottom-full mb-2'
+
   return (
-    <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3">
-      <div ref={toolbarRef} className="max-w-[780px] mx-auto relative">
+    <div
+      className={
+        isWelcome
+          ? 'w-full'
+          : 'shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3'
+      }
+    >
+      <div
+        ref={toolbarRef}
+        className={`${isWelcome ? 'max-w-[720px]' : 'max-w-[780px]'} w-full mx-auto relative`}
+      >
         {/* Floating attached file tags (ONLY shown when >=1 file attached) */}
         {attachedDocs.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-1.5">
@@ -193,7 +209,7 @@ export function Composer() {
 
         {/* Popover menu for + 资料 */}
         {fileMenuOpen && (
-          <div className="absolute bottom-full left-0 mb-2 w-80 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg z-30 overflow-hidden">
+          <div className={`absolute ${popoverPos} left-0 w-80 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg z-30 overflow-hidden`}>
             <div className="p-2 border-b border-[var(--border-subtle)]">
               <button
                 type="button"
@@ -251,7 +267,7 @@ export function Composer() {
 
         {/* Popover menu for scenario selector */}
         {scenarioMenuOpen && (
-          <div className="absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg z-30 p-1.5">
+          <div className={`absolute ${popoverPos} left-0 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg z-30 p-1.5`}>
             <div className="px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
               切换场景模式
             </div>
@@ -311,10 +327,14 @@ export function Composer() {
             setDragActive(false)
             void handleFiles(e.dataTransfer.files)
           }}
-          className={`rounded-2xl border bg-[var(--bg-surface)] shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition-colors ${
+          className={`rounded-2xl border bg-[var(--bg-surface)] transition-all ${
+            isWelcome
+              ? 'shadow-[0_6px_24px_rgba(28,25,23,0.06)]'
+              : 'shadow-[0_1px_4px_rgba(28,25,23,0.04)]'
+          } ${
             dragActive
               ? 'border-[var(--run-dot)] ring-2 ring-blue-100'
-              : 'border-[var(--border-strong)] focus-within:border-[var(--accent)]'
+              : 'border-[var(--border-strong)] focus-within:border-[#a8a29e] focus-within:ring-2 focus-within:ring-[#1c1917]/5'
           }`}
         >
           {/* Upper layer: auto-resizing textarea */}
@@ -418,10 +438,10 @@ export function Composer() {
                 disabled={!draft.trim()}
                 onClick={handleSend}
                 title="发送"
-                className={`h-8 w-8 rounded-lg inline-flex items-center justify-center transition-colors shrink-0 ${
+                className={`h-8 w-8 rounded-lg inline-flex items-center justify-center transition-all shrink-0 ${
                   draft.trim()
-                    ? 'bg-[var(--accent)] text-white hover:opacity-90 cursor-pointer'
-                    : 'bg-[var(--bg-subtle)] text-[var(--text-muted)] cursor-not-allowed'
+                    ? 'bg-[#292524] text-white hover:bg-[#1c1917] shadow-xs cursor-pointer'
+                    : 'bg-[#f3f2ef] text-[#a8a29e] cursor-not-allowed'
                 }`}
               >
                 <ArrowUp className="w-4 h-4" />

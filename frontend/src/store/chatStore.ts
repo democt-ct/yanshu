@@ -586,7 +586,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     sendMessage: async (explicitText?: string) => {
       let cid = get().activeConversationId
       if (!cid) {
-        cid = await get().newConversation('agent')
+        cid = await get().newConversation(get().scenarios[0]?.id || 'general_agent')
       }
       const sess = get().sessions[cid] || emptySession()
       const text = (explicitText ?? sess.draft).trim()

@@ -42,24 +42,23 @@ export function ToolStepList({ steps, streaming }: ToolStepListProps) {
         <button
           type="button"
           onClick={() => setGroupExpanded((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors py-0.5 cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] rounded-full px-3 py-1 shadow-[0_1px_2px_rgba(28,25,23,0.03)] transition-all cursor-pointer"
         >
           {groupExpanded ? (
-            <ChevronDown className="w-3.5 h-3.5" />
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
           ) : (
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
           )}
-          <Terminal className="w-3.5 h-3.5" />
+          <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)]" />
           <span>
             已调用 {steps.length} 个工具
-            {failedCount > 0 ? `（${failedCount} 项失败）` : ''} ·{' '}
-            {groupExpanded ? '收起' : '点击展开'}
+            {failedCount > 0 ? `（${failedCount} 项失败）` : ''}
           </span>
         </button>
       )}
 
       {(streaming || groupExpanded) && (
-        <div className="mt-1.5 space-y-1.5">
+        <div className="mt-2 space-y-1.5">
           {steps.map((step, i) => {
             const key = `${step.step}-${i}`
             const isOpen = Boolean(openSteps[key])
@@ -75,7 +74,7 @@ export function ToolStepList({ steps, streaming }: ToolStepListProps) {
             return (
               <div
                 key={key}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(28,25,23,0.02)] overflow-hidden"
               >
                 <button
                   type="button"
@@ -122,20 +121,20 @@ export function ToolStepList({ steps, streaming }: ToolStepListProps) {
                 </button>
 
                 {isOpen && (
-                  <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 space-y-2.5 text-[12px]">
+                  <div className="border-t border-[var(--border-subtle)] bg-[#fafaf9] p-3 space-y-2.5 text-[12px]">
                     <div>
-                      <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
                         Input
                       </div>
-                      <pre className="p-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono text-[11.5px] text-[var(--text-primary)] overflow-x-auto max-h-56 whitespace-pre-wrap break-all">
+                      <pre className="p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] overflow-x-auto max-h-56 whitespace-pre-wrap break-all m-0">
                         {inputText || '{}'}
                       </pre>
                     </div>
                     <div>
-                      <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
                         Output
                       </div>
-                      <pre className="p-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono text-[11.5px] text-[var(--text-primary)] overflow-x-auto max-h-72 whitespace-pre-wrap break-all">
+                      <pre className="p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] overflow-x-auto max-h-72 whitespace-pre-wrap break-all m-0">
                         {outputText || (step.status === 'running' ? '等待返回…' : '（无输出）')}
                       </pre>
                     </div>

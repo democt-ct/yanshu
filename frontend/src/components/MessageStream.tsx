@@ -108,6 +108,13 @@ function AssistantMessageCard({
       pre({ children }) {
         return <>{children}</>
       },
+      table({ children }) {
+        return (
+          <div className="studio-table-wrap">
+            <table>{children}</table>
+          </div>
+        )
+      },
       code({ className, children, ...props }) {
         const isBlock = Boolean(className) || String(children || '').includes('\n')
         if (isBlock) {
@@ -380,7 +387,7 @@ export function MessageStream() {
             if (msg.role === 'user') {
               return (
                 <div key={msg.id} className="py-4 flex justify-end">
-                  <div className="max-w-[82%] rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] px-4 py-2.5 text-[14.5px] leading-[1.68] text-[var(--text-primary)] whitespace-pre-wrap">
+                  <div className="max-w-[82%] ml-auto rounded-2xl bg-[#f3f2ef] px-4 py-2.5 text-[14.5px] leading-[1.68] text-[#1c1917] whitespace-pre-wrap">
                     {msg.content}
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
