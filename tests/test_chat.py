@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -122,16 +121,6 @@ class TestChatPage:
         response = authenticated_client.get("/chat", follow_redirects=False)
         assert response.status_code == 302
         assert response.headers["location"] == "/studio"
-
-    @pytest.mark.asyncio
-    async def test_chat_page_legacy_fallback(self, authenticated_client):
-        with patch("app.routers.chat.list_conversations", new_callable=AsyncMock) as mock_list, \
-             patch("app.routers.chat.templates") as mock_templates:
-            mock_list.return_value = []
-            mock_templates.TemplateResponse.return_value = HTMLResponse(content="ok", status_code=200)
-            response = authenticated_client.get("/chat?legacy=1")
-            assert response.status_code == 200
-            mock_templates.TemplateResponse.assert_called_once()
 
 
 class TestCreateConversation:
@@ -2661,66 +2650,6 @@ def test_agent_citations_no_answer_keeps_legacy_semantics():
         answer_text="",
     )
     assert [c["title"] for c in citations] == ["从未提及的文献"]
-
-
-class TestChatPageTtlReopen:
-    """切走再回问答页：TTL 内自动接上最近会话（2026-11-22 决定 24h）。"""
-
-    @pytest.mark.asyncio
-    async def test_recent_conversation_reopened(self, authenticated_client, monkeypatch):
-        from datetime import UTC, datetime
-        from types import SimpleNamespace
-
-        from app.routers import chat as chat_router
-
-        conv_id = uuid4()
-        conv = SimpleNamespace(
-            id=conv_id,
-            title="上次会话",
-            mode="agent",
-            updated_at=datetime.now(UTC),
-            document_ids=[],
-        )
-        captured = {}
-
-        def _capture_template(request, template, context):
-            captured["context"] = context
-            return HTMLResponse(content="ok", status_code=200)
-
-        with patch("app.routers.chat.list_conversations", new_callable=AsyncMock, return_value=[conv]), \
-             patch("app.routers.chat.get_messages", new_callable=AsyncMock, return_value=[]), \
-             patch("app.routers.chat.get_conversation", new_callable=AsyncMock, return_value=conv), \
-             patch.object(chat_router, "templates") as mock_templates:
-            mock_templates.TemplateResponse.side_effect = _capture_template
-            response = authenticated_client.get("/chat?legacy=1")
-            assert response.status_code == 200
-            assert captured["context"]["current_conversation"] is conv
-            assert captured["context"]["messages"] == []
-
-    @pytest.mark.asyncio
-    async def test_expired_conversation_not_reopened(self, authenticated_client):
-        from datetime import UTC, datetime, timedelta
-        from types import SimpleNamespace
-
-        conv = SimpleNamespace(
-            id=uuid4(),
-            title="两天前的会话",
-            mode="agent",
-            updated_at=datetime.now(UTC) - timedelta(hours=48),
-            document_ids=[],
-        )
-        captured = {}
-
-        def _capture_template(request, template, context):
-            captured["context"] = context
-            return HTMLResponse(content="ok", status_code=200)
-
-        with patch("app.routers.chat.list_conversations", new_callable=AsyncMock, return_value=[conv]), \
-             patch("app.routers.chat.templates") as mock_templates:
-            mock_templates.TemplateResponse.side_effect = _capture_template
-            response = authenticated_client.get("/chat?legacy=1")
-            assert response.status_code == 200
-            assert captured["context"]["current_conversation"] is None
 
 
 def test_agent_stream_all_permissions_disables_confirm(monkeypatch):

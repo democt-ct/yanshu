@@ -769,57 +769,6 @@ class TestQaRunByRequest:
         assert response.headers["location"].startswith("/qa-runs?notice=")
 
 
-class TestHistoryMessageRunLink:
-    """历史消息渲染"查看观测"按钮（点击打开观测弹窗）。"""
-
-    @pytest.mark.asyncio
-    async def test_assistant_message_with_request_id_shows_link(
-        self, authenticated_client, mock_user
-    ):
-        conv_id = uuid4()
-        mock_conv = MagicMock()
-        mock_conv.id = conv_id
-        msg = MagicMock()
-        msg.role = "assistant"
-        msg.content = "历史回答"
-        msg.citations = []
-        msg.request_id = "req-history-1"
-
-        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock) as mock_conv_get, \
-             patch("app.routers.chat.get_messages", new_callable=AsyncMock) as mock_msgs:
-            mock_conv_get.return_value = mock_conv
-            mock_msgs.return_value = [msg]
-            response = authenticated_client.get(f"/chat/conversations/{conv_id}")
-
-        assert response.status_code == 200
-        assert 'data-request-id="req-history-1"' in response.text
-        assert "qa-run-open-btn" in response.text
-        # 不再渲染跳转新标签页的链接
-        assert "/qa-runs/by-request/req-history-1" not in response.text
-
-    @pytest.mark.asyncio
-    async def test_assistant_message_without_request_id_hides_link(
-        self, authenticated_client, mock_user
-    ):
-        conv_id = uuid4()
-        mock_conv = MagicMock()
-        mock_conv.id = conv_id
-        msg = MagicMock()
-        msg.role = "assistant"
-        msg.content = "历史回答"
-        msg.citations = []
-        msg.request_id = None
-
-        with patch("app.routers.chat.get_conversation", new_callable=AsyncMock) as mock_conv_get, \
-             patch("app.routers.chat.get_messages", new_callable=AsyncMock) as mock_msgs:
-            mock_conv_get.return_value = mock_conv
-            mock_msgs.return_value = [msg]
-            response = authenticated_client.get(f"/chat/conversations/{conv_id}")
-
-        assert response.status_code == 200
-        assert "qa-run-open-btn" not in response.text
-
-
 class TestQaRunJsonEndpoints:
     """观测弹窗 JSON 接口：完整字段与本人可见隔离。"""
 

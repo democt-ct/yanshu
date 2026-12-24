@@ -8,7 +8,7 @@ import re as _re
 import time
 import uuid as _uuid
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path as _Path
 from typing import Any
 from urllib.parse import quote
@@ -29,7 +29,6 @@ from fastapi import (
 )
 from fastapi.responses import (
     FileResponse,
-    HTMLResponse,
     JSONResponse,
     RedirectResponse,
     StreamingResponse,
@@ -38,7 +37,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.constants_questions import get_random_quick_questions
 from app.database import AsyncSessionLocal, get_db
 from app.dependencies import get_current_user, get_current_user_ws
 from app.models.message import Message
@@ -57,7 +55,6 @@ from app.services.conversation_service import (
     delete_conversation,
     get_conversation,
     get_messages,
-    list_conversations,
     supersede_last_assistant_message,
 )
 from app.services.embedding_service import embed_texts
@@ -79,7 +76,6 @@ from app.services.mode_presets import (
     KIND_AGENT,
     KIND_PIPELINE,
     get_mode_preset,
-    presets_context,
 )
 from app.services.pipeline_observability import PipelineRecorder
 from app.services.qa_run_service import (  # noqa: F401 —— record_qa_run 已迁 helpers
@@ -117,7 +113,6 @@ from app.services.stop_signal_service import StopSignal, get_stop_signal_service
 from app.services.title_service import ensure_conversation_title
 from app.services.user_reply_service import get_user_reply_service
 from app.services.workflow_registry import match_workflow, workflow_catalog
-from app.templating import templates
 
 _ALLOWED_EXTENSIONS = {"pdf", "docx", "txt", "csv", "xlsx"}
 
@@ -259,112 +254,13 @@ def _is_htmx(request: Request) -> bool:
     return request.headers.get("HX-Request") == "true"
 
 
-@router.get("", response_class=HTMLResponse)
+@router.get("")
 async def chat_page(
-    request: Request,
-    conversation_id: UUID | None = Query(None),
-    legacy: str | None = Query(None),
-    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> Response:
-    """问答页面统一入口：默认 302 重定向到唯一工作台 /studio。
-
-    保留隐藏参数 ?legacy=1 作为历史回归与应急兜底，不在界面暴露任何旧版入口。
-    """
-    if legacy != "1":
-        return RedirectResponse(url="/studio", status_code=status.HTTP_302_FOUND)
-    conversations = await list_conversations(
-        db, current_user.id, exclude_modes=["insight"]
-    )
-    current_conversation = None
-    messages: list[dict] = []
-    if not conversation_id:
-        # TTL 回上次会话（2026-11-22 决定 24h）：切走再回来接着聊，
-        # 超时才开空白新会话；侧边栏"新建对话"始终可开新的。
-        # list_conversations 已按 updated_at 倒序并排除 insight 会话。
-        ttl_hours = settings.chat_last_conversation_ttl_h
-        latest = conversations[0] if conversations else None
-        if (
-            ttl_hours > 0
-            and latest is not None
-            and latest.updated_at is not None
-            and datetime.now(UTC) - latest.updated_at <= timedelta(hours=ttl_hours)
-        ):
-            conversation_id = latest.id
-    if conversation_id:
-        current_conversation = await get_conversation(db, conversation_id, current_user.id)
-        if current_conversation:
-            raw_messages = await get_messages(db, conversation_id, current_user.id)
-            messages = [
-                {
-                    "id": m.id,
-                    "role": m.role,
-                    "content": m.content,
-                    "citations": m.citations or [],
-                    "attachments": m.attachments or [],
-                    "request_id": m.request_id,
-                    "meta": m.meta or {},
-                    "trace_steps": _compact_trace_steps(m.meta),
-                    "trace_total_ms": (m.meta or {}).get("total_ms"),
-                    "created_at": m.created_at,
-                }
-                for m in raw_messages
-            ]
-
-    # 最近一次运行的上下文用量（历史回看也显示徽章；[RUN] 只覆盖当轮）
-    last_run = None
-    if current_conversation:
-        from app.models.qa_run import QaRun
-
-        latest_run = (
-            await db.execute(
-                select(QaRun)
-                .where(
-                    QaRun.conversation_id == current_conversation.id,
-                    QaRun.user_id == current_user.id,
-                )
-                .order_by(QaRun.created_at.desc())
-                .limit(1)
-            )
-        ).scalars().first()
-        if latest_run is not None:
-            last_run = _build_run_badge(latest_run)
-
-    # 本会话已绑定附件（问答区上传的临时文档）：页面加载时回填徽章，
-    # 刷新后追问仍能带上 document_ids，不必重新上传。
-    attached_docs: list[dict[str, str]] = []
-    if current_conversation and current_conversation.document_ids:
-        from app.models.document import Document
-
-        rows = (
-            await db.execute(
-                select(Document.id, Document.title, Document.file_name).where(
-                    Document.id.in_(current_conversation.document_ids),
-                    Document.user_id == current_user.id,
-                )
-            )
-        ).all()
-        attached_docs = [
-            {"id": str(row.id), "title": row.title or row.file_name}
-            for row in rows
-        ]
-
-    return templates.TemplateResponse(
-        request,
-        "chat/chat.html",
-        {
-            "user": current_user,
-            "last_run": last_run,
-            "conversations": conversations,
-            "current_conversation": current_conversation,
-            "attached_docs": attached_docs,
-            "messages": messages,
-            "mode_presets": presets_context(),
-            "quick_questions": get_random_quick_questions(
-                current_user.research_direction or "general", count=4
-            ),
-        },
-    )
+) -> RedirectResponse:
+    """问答页面统一入口：302 重定向到唯一工作台 /studio。"""
+    _ = current_user
+    return RedirectResponse(url="/studio", status_code=status.HTTP_302_FOUND)
 
 
 @router.post("/conversations")
@@ -401,23 +297,6 @@ async def create_chat_conversation(
     return RedirectResponse(url=target_url, status_code=303)
 
 
-@router.get("/conversations/sidebar", response_class=HTMLResponse)
-async def conversations_sidebar_fragment(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> HTMLResponse:
-    """侧边栏最近对话片段（最多5条）。"""
-    conversations = await list_conversations(
-        db, current_user.id, exclude_modes=["insight"]
-    )
-    return templates.TemplateResponse(
-        request,
-        "chat/sidebar_conversations.html",
-        {"conversations": conversations[:5]},
-    )
-
-
 @router.get("/conversations/active-runs")
 async def list_active_conversation_runs(
     current_user: User = Depends(get_current_user),
@@ -427,46 +306,6 @@ async def list_active_conversation_runs(
         "runs": stream_broker.list_active_runs(str(current_user.id)),
         "max_concurrent": stream_broker.MAX_CONCURRENT_RUNS_PER_USER,
     }
-
-
-@router.get("/conversations/{conversation_id}", response_class=HTMLResponse)
-async def get_conversation_messages_fragment(
-    request: Request,
-    conversation_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> HTMLResponse:
-    """返回会话消息的 HTMX 片段。"""
-    conversation = await get_conversation(db, conversation_id, current_user.id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-
-    messages = await get_messages(db, conversation_id, current_user.id)
-    # 与 chat_page 同一映射：ORM 裸对象没有 trace_steps，直接传模板会让
-    # HTMX 切换会话后历史时间线整体消失（2026-11-21 顺带修复）
-    mapped = [
-        {
-            "id": m.id,
-            "role": m.role,
-            "content": m.content,
-            "citations": m.citations or [],
-            "attachments": m.attachments or [],
-            "request_id": m.request_id,
-            "meta": m.meta or {},
-            "trace_steps": _compact_trace_steps(m.meta),
-            "trace_total_ms": (m.meta or {}).get("total_ms"),
-            "created_at": m.created_at,
-        }
-        for m in messages
-    ]
-    return templates.TemplateResponse(
-        request,
-        "chat/messages.html",
-        {
-            "conversation": conversation,
-            "messages": mapped,
-        },
-    )
 
 
 async def _stream_answer_for_conversation(
