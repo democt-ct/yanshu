@@ -1,13 +1,13 @@
 import { useState } from 'react'
-import { Activity, FolderOpen, PanelLeft, ShieldCheck } from 'lucide-react'
+import { Activity, FolderOpen, PanelLeft } from 'lucide-react'
 import type { ScenarioInfo } from '../api/types'
 import { useChatStore } from '../store/chatStore'
 
 const FALLBACK_SCENARIOS: ScenarioInfo[] = [
-  { id: 'general_agent', label: '通用助手', subtitle: '通用问答、联网与文档检索及代码辅助', manifest_hash: '', supports_web: true },
-  { id: 'research', label: '科研工作', subtitle: '论文检索、文献精读、科研绘图与综述分析', manifest_hash: '', supports_web: true },
-  { id: 'enterprise', label: '企业核查', subtitle: '招投标与合同合规核查、原表沙箱验算与强引用溯源', manifest_hash: '', supports_web: false },
-  { id: 'learning_tutor', label: '架构教学', subtitle: '第一性原理拆解、生活直觉类比与费曼反问式精讲', manifest_hash: '', supports_web: true },
+  { id: 'general_agent', label: '通用助手', subtitle: '通用问答、联网与文档检索及代码辅助', manifest_hash: '' },
+  { id: 'research', label: '科研工作', subtitle: '论文检索、文献精读、科研绘图与综述分析', manifest_hash: '' },
+  { id: 'enterprise', label: '企业核查', subtitle: '招投标与合同合规核查、原表沙箱验算与强引用溯源', manifest_hash: '' },
+  { id: 'learning_tutor', label: '架构教学', subtitle: '第一性原理拆解、生活直觉类比与费曼反问式精讲', manifest_hash: '' },
 ]
 
 export function TopBar() {
@@ -86,17 +86,10 @@ export function TopBar() {
 
         {currentScenario && (
           <span
-            title={
-              currentScenario.supports_web === false
-                ? `${currentScenario.subtitle || currentScenario.label}（仅限本地文档）`
-                : currentScenario.subtitle || currentScenario.label
-            }
-            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)] select-none"
+            title={currentScenario.subtitle || currentScenario.label}
+            className="shrink-0 px-2 py-0.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)] select-none"
           >
-            {currentScenario.supports_web === false && (
-              <ShieldCheck className="w-3 h-3 text-[#57534e]" />
-            )}
-            <span>{currentScenario.label}</span>
+            {currentScenario.label}
           </span>
         )}
       </div>

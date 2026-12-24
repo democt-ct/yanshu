@@ -1358,7 +1358,7 @@ def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
     from app.services.mode_presets import get_mode_preset
 
     calls = _agent_test_env(monkeypatch)
-    chunks = _collect_agent_stream()
+    chunks = _collect_agent_stream(include_web=True)
 
     trace_frames = []
     tokens = []
@@ -2324,7 +2324,10 @@ def test_agent_stream_blocks_retrieval_on_explicit_directive(monkeypatch):
 def test_agent_stream_keeps_retrieval_without_directive(monkeypatch):
     """无否定指令的同类任务（直接做综述 PPT）不拦：检索工具完整保留。"""
     calls = _agent_test_env(monkeypatch)
-    _collect_agent_stream(query="按主题直接做：目标检测技术综述 PPT，15 页左右，中文。")
+    _collect_agent_stream(
+        query="按主题直接做：目标检测技术综述 PPT，15 页左右，中文。",
+        include_web=True,
+    )
 
     tool_names = calls["run_kwargs"]["tool_names"]
     assert "search_web_papers" in tool_names

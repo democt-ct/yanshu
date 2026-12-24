@@ -77,7 +77,6 @@ export function App() {
     SCENARIO_PROMPTS[scenarioId] || SCENARIO_PROMPTS.general_agent
   const ScenarioIcon =
     SCENARIO_ICON[scenarioId as keyof typeof SCENARIO_ICON] || Sparkles
-  const isLocalOnly = currentScenario?.supports_web === false
 
   return (
     <div className="h-screen w-full flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -98,12 +97,6 @@ export function App() {
                 <p className="mt-2 text-[14px] text-[#78716c] leading-relaxed max-w-md mx-auto">
                   {currentScenario?.subtitle || '通用问答、联网与文档检索及代码辅助'}
                 </p>
-                {isLocalOnly && (
-                  <div className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#f5f5f4] border border-[#e7e5e4] text-[11.5px] text-[#57534e]">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>仅基于本地知识库与上传文档核查 · 已关闭联网检索</span>
-                  </div>
-                )}
               </div>
 
               <Composer variant="welcome" />

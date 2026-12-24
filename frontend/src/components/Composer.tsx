@@ -9,7 +9,6 @@ import {
   Layers,
   Loader2,
   Plus,
-  ShieldCheck,
   Square,
   Upload,
   X,
@@ -19,10 +18,10 @@ import type { AttachedDocument, ScenarioInfo } from '../api/types'
 import { useChatStore } from '../store/chatStore'
 
 const FALLBACK_SCENARIOS: ScenarioInfo[] = [
-  { id: 'general_agent', label: '通用助手', subtitle: '通用问答、联网与文档检索及代码辅助', manifest_hash: '', supports_web: true },
-  { id: 'research', label: '科研工作', subtitle: '论文检索、文献精读、科研绘图与综述分析', manifest_hash: '', supports_web: true },
-  { id: 'enterprise', label: '企业核查', subtitle: '招投标与合同合规核查、原表沙箱验算与强引用溯源', manifest_hash: '', supports_web: false },
-  { id: 'learning_tutor', label: '架构教学', subtitle: '第一性原理拆解、生活直觉类比与费曼反问式精讲', manifest_hash: '', supports_web: true },
+  { id: 'general_agent', label: '通用助手', subtitle: '通用问答、联网与文档检索及代码辅助', manifest_hash: '' },
+  { id: 'research', label: '科研工作', subtitle: '论文检索、文献精读、科研绘图与综述分析', manifest_hash: '' },
+  { id: 'enterprise', label: '企业核查', subtitle: '招投标与合同合规核查、原表沙箱验算与强引用溯源', manifest_hash: '' },
+  { id: 'learning_tutor', label: '架构教学', subtitle: '第一性原理拆解、生活直觉类比与费曼反问式精讲', manifest_hash: '' },
 ]
 
 interface ComposerProps {
@@ -68,11 +67,7 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
     scenarioOptions.find(
       (s) => s.id === currentMode || (s.aliases || []).includes(currentMode)
     ) || scenarioOptions[0]
-  const supportsWeb =
-    typeof currentScenario?.supports_web === 'boolean'
-      ? currentScenario.supports_web
-      : currentMode !== 'enterprise'
-  const includeWeb = supportsWeb ? (session?.includeWeb ?? true) : false
+  const includeWeb = session?.includeWeb ?? false
 
   useEffect(() => {
     if (!fileMenuOpen) return
@@ -407,30 +402,21 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
               </button>
 
-              {/* 3. Web search toggle pill (or read-only local-only badge when scenario disables web) */}
-              {supportsWeb ? (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleWeb()}
-                  title="切换联网搜索"
-                  className={`h-7 px-2.5 rounded-full border text-[12px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    includeWeb
-                      ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--text-primary)] font-medium'
-                      : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <Globe className="w-3.5 h-3.5" />
-                  <span>联网</span>
-                </button>
-              ) : (
-                <span
-                  title="当前场景仅基于本地知识库与上传文档，已关闭联网检索"
-                  className="h-7 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[#fafaf9] text-[12px] text-[var(--text-muted)] inline-flex items-center gap-1.5 select-none"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#57534e]" />
-                  <span>仅限本地</span>
-                </span>
-              )}
+              {/* 3. Web search toggle pill (default off across all modes; user toggles freely) */}
+              <button
+                type="button"
+                onClick={() => void handleToggleWeb()}
+                title={includeWeb ? '联网搜索已开启（点击关闭）' : '联网搜索已关闭（点击开启）'}
+                aria-pressed={includeWeb}
+                className={`h-7 px-2.5 rounded-full border text-[12px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  includeWeb
+                    ? 'border-[#292524]/40 bg-[#292524] text-white font-medium'
+                    : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>联网</span>
+              </button>
 
               {errorMsg && (
                 <span className="text-[12px] text-[var(--err-text)] truncate">{errorMsg}</span>

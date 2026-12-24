@@ -296,7 +296,7 @@ def test_extract_tool_trace_deduplicates_by_call_id_and_preserves_args():
     assert steps[1]["ms"] == 45
 
 
-def test_api_v2_scenarios_reports_supports_web_from_manifest():
+def test_api_v2_scenarios_default_web_off_and_unlocked():
     from types import SimpleNamespace
 
     from app.dependencies import get_current_user
@@ -311,10 +311,9 @@ def test_api_v2_scenarios_reports_supports_web_from_manifest():
         client = TestClient(app)
         resp = client.get("/api/v2/scenarios")
         assert resp.status_code == 200
-        by_id = {item["id"]: item for item in resp.json()["scenarios"]}
-        assert by_id["enterprise"]["supports_web"] is False
-        assert by_id["general_agent"]["supports_web"] is True
-        assert by_id["research"]["supports_web"] is True
-        assert by_id["learning_tutor"]["supports_web"] is True
+        scenarios = resp.json()["scenarios"]
+        assert len(scenarios) == 4
+        assert all(item["supports_web"] is True for item in scenarios)
+        assert all(item["default_include_web"] is False for item in scenarios)
     finally:
         app.dependency_overrides.clear()
