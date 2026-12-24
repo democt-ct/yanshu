@@ -90,9 +90,11 @@ def test_builtin_four_scenarios_and_legacy_aliases():
     assert any(s.get("name") == "feynman-architecture-walkthrough" for s in tutor.skills)
     tutor_hooks = [h.name for h in build_default_hooks(tutor)]
     assert tutor_hooks == [
+        "tenant_quota",
         "security_policy",
         "context_compaction",
         "turn_budget",
+        "prompt_injection_guard",
         "context_offload",
         "agentlens",
     ]
@@ -260,9 +262,11 @@ reasoning_effort: high
     # 平台底座底线（security_policy / turn_budget / agentlens）始终挂载，
     # approval 被 manifest 关闭，citation_guard 按 manifest 启用
     assert hook_names == [
+        "tenant_quota",
         "security_policy",
         "context_compaction",
         "turn_budget",
+        "prompt_injection_guard",
         "context_offload",
         "citation_guard",
         "agentlens",

@@ -54,6 +54,8 @@ def test_chat_tools_preset_is_internal_and_bounded():
 
 
 def test_chat_preset_turns_off_thinking():
-    """1B1：快速问答生成用最低思考档（首字快），工作模式跟随全局档位。"""
+    """1B1：快速问答生成用最低思考档（首字快），工作模式使用场景包配置档位。"""
+    from app.services.mode_presets import get_mode_preset
+
     assert MODE_PRESETS["chat"].reasoning_effort == "low"
-    assert MODE_PRESETS["agent"].reasoning_effort is None
+    assert get_mode_preset("agent").reasoning_effort == "medium"

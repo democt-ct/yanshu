@@ -1,24 +1,14 @@
-"""模式预设（P2）：快速问答 / 工作模式 / 深度研究收敛为声明式预设。
+"""模式预设适配层：用户可见 Agent 场景统一由 app/scenarios/*/manifest.yaml + agent.md 驱动。
 
-一个模式 = 标签 + 图标 + 菜单文案 + 系统提示词
-+ 工具集 + 预算 + 链路类型（qa/agent/pipeline）。后端按预设装配链路，前端菜单
-与斜杠命令从预设生成；新增模式只改这里，不再散落 if 与硬编码常量。
-
-数值字段为 None 表示"用时读 settings 默认值"——保持既有配置语义，
-也让测试可以继续 patch settings。
+本模块仅保留：
+1. 内部非场景兼容壳（chat 快速问答 / chat_tools 轻工具 / deep_research 旧管线）；
+2. 向后兼容的别名归一化与 ScenarioRegistry → ModePreset 适配器。
+不再重复维护硬编码的科研/企业系统提示词与工具清单。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from app.services.agent_tools import (
-    CHAT_AGENT_SYSTEM_PROMPT,
-    CHAT_AGENT_TOOLS,
-    ENTERPRISE_AGENT_SYSTEM_PROMPT,
-    ENTERPRISE_AGENT_TOOLS,
-    ENTERPRISE_CORE_TOOLS,
-)
 
 # 链路类型
 KIND_QA = "qa"            # RAG 问答流水线（意图→检索→生成）
@@ -44,14 +34,10 @@ class ModePreset:
     max_rounds: int | None = None
     budget_s: float | None = None
     token_budget: int | None = None
-    # 生成/分类的思考档位：None = 跟随全局 rag_reasoning_effort；"low" = 最低
-    # 可用档位（快速问答与轻工具，2026-11-19）。实测 MiniMax M3.1 Flash 不接受
-    # "none"（400：requires adaptive thinking），low 是各网关的公共最低档；
-    # 完全不支持该参数的网关由 rag_service 的去参重试兜底。
     reasoning_effort: str | None = None
 
 
-# 快速问答的「轻工具」提示词：动作类小需求直接做掉，不做长篇分析。
+# 快速问答的「轻工具」提示词（内部轻模式，不对应 app/scenarios/ 独立场景包）
 CHAT_QUICK_TOOLS_SYSTEM_PROMPT = (
     "你是快速助手：只用给定工具完成用户的小动作（导出引用、存笔记、读全文、列文献、"
     "读链接、看图），不要长篇分析、不要发散检索。用户贴了链接就先 fetch_web_page 读正文；"
@@ -61,6 +47,7 @@ CHAT_QUICK_TOOLS_SYSTEM_PROMPT = (
 )
 
 
+# 仅保留非场景包的兼容壳；Agent 场景统一来自 app/scenarios/
 MODE_PRESETS: dict[str, ModePreset] = {
     "chat": ModePreset(
         key="chat",
@@ -72,40 +59,6 @@ MODE_PRESETS: dict[str, ModePreset] = {
         placeholder="输入你的问题，基于知识库秒级作答...",
         reasoning_effort="low",
     ),
-    "agent": ModePreset(
-        key="agent",
-        label="科研工作模式",
-        menu_desc="论文检索、文献精读、科研绘图与产物生成",
-        icon="bi-robot",
-        status="当前模式：科研工作模式（自主调用科研工具与技能，多轮完成任务）",
-        kind=KIND_AGENT,
-        placeholder="输入科研任务：文献调研、精读对比、数据绘图或生成报告...",
-        system_prompt=CHAT_AGENT_SYSTEM_PROMPT,
-        tools=tuple(CHAT_AGENT_TOOLS),
-        # 工作模式维持全局档位（默认 medium）；agent 的模型调用不走
-        # stream_answer，这个字段只用于 QA 生成路径。
-    ),
-    "enterprise": ModePreset(
-        key="enterprise",
-        label="企业核查与分析",
-        menu_desc="招投标/合同合规核查、原表沙箱验算与高危审批",
-        icon="bi-shield-check",
-        status="当前模式：企业核查与分析（强引用溯源 + 原表沙箱验算 + 高危挂起审批）",
-        kind=KIND_AGENT,
-        legacy_aliases=("audit", "enterprise_audit", "analysis"),
-        placeholder="输入规范条款核查、跨版本比对或表格沙箱计算任务...",
-        system_prompt=ENTERPRISE_AGENT_SYSTEM_PROMPT,
-        tools=ENTERPRISE_AGENT_TOOLS,
-        core_tools=ENTERPRISE_CORE_TOOLS,
-        post_guards=("citation_guard",),
-        # 场景预算上限（2026-12-10）：核查要求系统走完一份文件，但绝不许无限翻找。
-        # 摸底实测无上限时单题可烧 24 轮/35 分钟；封顶后到点如实汇报未查到。
-        max_rounds=10,
-        budget_s=300,
-        token_budget=300_000,
-    ),
-    # 快速问答的轻工具通道（内部模式，不出现在菜单）：动作类小需求
-    # （导出引用/存笔记/读全文/列文献）在快速问答里直接做掉，不切模式。
     "chat_tools": ModePreset(
         key="chat_tools",
         label="快速问答（轻工具）",
@@ -128,7 +81,6 @@ MODE_PRESETS: dict[str, ModePreset] = {
         token_budget=80_000,
         reasoning_effort="low",
     ),
-    # 深度研究：旧前端模式，已并入工作模式；后端保留管线入口（API 兼容）
     "deep_research": ModePreset(
         key="deep_research",
         label="深度研究",
@@ -145,12 +97,14 @@ _ALIAS_INDEX: dict[str, str] = {
     alias: key for key, preset in MODE_PRESETS.items() for alias in preset.legacy_aliases
 }
 
-
-def normalize_mode(mode: str | None) -> str:
-    """把外部传进来的模式名规整为预设 key；未知值回落到 chat。"""
-    key = (mode or "chat").strip().lower()
-    key = _ALIAS_INDEX.get(key, key)
-    return key if key in MODE_PRESETS else "chat"
+# 旧别名向场景包映射（兼容 normalize_mode）
+_LEGACY_SCENARIO_ALIASES: dict[str, str] = {
+    "agent": "agent",
+    "enterprise": "enterprise",
+    "audit": "enterprise",
+    "enterprise_audit": "enterprise",
+    "analysis": "enterprise",
+}
 
 
 def _adapt_scenario_to_preset(pack: object) -> ModePreset:
@@ -174,11 +128,26 @@ def _adapt_scenario_to_preset(pack: object) -> ModePreset:
     )
 
 
+def normalize_mode(mode: str | None) -> str:
+    """把外部传进来的模式名规整为预设/场景 key；未知值回落到 chat。"""
+    key = (mode or "chat").strip().lower()
+    if key in _LEGACY_SCENARIO_ALIASES:
+        return _LEGACY_SCENARIO_ALIASES[key]
+    key = _ALIAS_INDEX.get(key, key)
+    if key in MODE_PRESETS:
+        return key
+    from app.services.runtime.scenario_loader import get_scenario_registry
+
+    loaded = get_scenario_registry().get(key)
+    if loaded is not None:
+        return loaded.manifest.id
+    return "chat"
+
+
 def get_mode_preset(mode: str | None) -> ModePreset:
     raw = (mode or "chat").strip().lower()
 
-    # 1. 优先按精确 id 命中声明式场景包（如 enterprise / general_agent / research / learning_tutor），
-    #    避免被旧硬编码 MODE_PRESETS 截胡。
+    # 1. 优先按精确 id 命中声明式场景包（enterprise / general_agent / research / learning_tutor）
     from app.services.runtime.scenario_loader import get_scenario_registry
 
     reg = get_scenario_registry()
@@ -186,13 +155,13 @@ def get_mode_preset(mode: str | None) -> ModePreset:
     if exact_loaded is not None and exact_loaded.manifest.id == raw:
         return _adapt_scenario_to_preset(reg.to_scenario_pack(exact_loaded))
 
-    # 2. 回落到旧硬编码预设与兼容别名（chat / deep / agent / chat_tools / deep_research 等）
+    # 2. 兼容非场景内部壳（chat / chat_tools / deep_research 及别名 deep）
     if raw in MODE_PRESETS:
         return MODE_PRESETS[raw]
     if raw in _ALIAS_INDEX:
         return MODE_PRESETS[_ALIAS_INDEX[raw]]
 
-    # 3. 兜底按声明式场景包别名解析（如 tutor → learning_tutor）
+    # 3. 按声明式场景包别名解析（agent → research、tutor → learning_tutor、audit → enterprise 等）
     if exact_loaded is not None:
         return _adapt_scenario_to_preset(reg.to_scenario_pack(exact_loaded))
 
@@ -200,7 +169,14 @@ def get_mode_preset(mode: str | None) -> ModePreset:
 
 
 def list_visible_presets() -> list[ModePreset]:
-    return [preset for preset in MODE_PRESETS.values() if preset.visible]
+    from app.services.runtime.scenario_loader import get_scenario_registry
+
+    reg = get_scenario_registry()
+    scenario_presets = [
+        _adapt_scenario_to_preset(reg.to_scenario_pack(loaded))
+        for loaded in reg.list_loaded(visible_only=True)
+    ]
+    return [MODE_PRESETS["chat"], *scenario_presets]
 
 
 def presets_context() -> list[dict[str, str]]:

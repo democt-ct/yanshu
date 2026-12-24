@@ -353,9 +353,9 @@ class TestRenderReadingView:
 
 class TestEnterpriseBudgetCaps:
     def test_enterprise_mode_has_hard_caps(self):
-        from app.services.mode_presets import MODE_PRESETS
+        from app.services.mode_presets import get_mode_preset
 
-        preset = MODE_PRESETS["enterprise"]
+        preset = get_mode_preset("enterprise")
         assert preset.max_rounds is not None and preset.max_rounds <= 12
         assert preset.budget_s is not None and preset.budget_s <= 420
         assert preset.token_budget is not None and preset.token_budget <= 400_000

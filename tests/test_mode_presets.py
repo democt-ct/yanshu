@@ -1,4 +1,6 @@
-"""P2 模式预设测试：注册表/别名归一/上下文注入。"""
+"""模式预设与 app/scenarios/ 单一真相源兼容测试。"""
+
+from pathlib import Path
 
 from app.services.mode_presets import (
     KIND_AGENT,
@@ -16,6 +18,7 @@ class TestNormalizeMode:
         assert normalize_mode("chat") == "chat"
         assert normalize_mode("agent") == "agent"
         assert normalize_mode("deep_research") == "deep_research"
+        assert normalize_mode("tutor") == "learning_tutor"
 
     def test_legacy_alias_deep(self):
         assert normalize_mode("deep") == "deep_research"
@@ -35,23 +38,29 @@ class TestPresets:
         assert get_mode_preset("agent").kind == KIND_AGENT
         assert get_mode_preset("deep").kind == KIND_PIPELINE
 
-    def test_agent_preset_carries_prompt_and_tools(self):
-        from app.services.agent_tools import CHAT_AGENT_SYSTEM_PROMPT, CHAT_AGENT_TOOLS
-
+    def test_agent_preset_reads_from_research_scenario_pack(self):
         preset = get_mode_preset("agent")
-        assert preset.system_prompt == CHAT_AGENT_SYSTEM_PROMPT
-        assert list(preset.tools) == CHAT_AGENT_TOOLS
-        # 数值字段为 None：用时回落 settings（保持既有配置语义）
-        assert preset.max_rounds is None
-        assert preset.budget_s is None
+        research_md = (
+            Path(__file__).resolve().parents[1] / "app" / "scenarios" / "research" / "agent.md"
+        ).read_text(encoding="utf-8").strip()
+        assert preset.key == "research"
+        assert preset.system_prompt == research_md
+        assert "search_knowledge" in preset.tools
+        assert preset.max_rounds == 20
+        assert preset.budget_s == 300
 
-    def test_visible_list_hides_pipeline(self):
+    def test_visible_list_hides_pipeline_and_includes_scenarios(self):
         keys = [p.key for p in list_visible_presets()]
-        assert keys == ["chat", "agent", "enterprise"]
+        assert "chat" in keys
+        assert "deep_research" not in keys
+        assert "chat_tools" not in keys
+        for sid in ("general_agent", "research", "enterprise", "learning_tutor"):
+            assert sid in keys
 
     def test_context_json_friendly(self):
         ctx = presets_context()
-        assert [item["key"] for item in ctx] == ["chat", "agent", "enterprise"]
+        keys = [item["key"] for item in ctx]
+        assert "chat" in keys and "enterprise" in keys
         for item in ctx:
             assert set(item) == {
                 "key", "label", "desc", "icon", "status", "kind", "placeholder"
