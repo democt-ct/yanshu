@@ -6,6 +6,7 @@ export interface ScenarioInfo {
   subtitle: string
   manifest_hash: string
   aliases?: string[]
+  supports_web?: boolean
 }
 
 export interface ConversationItem {

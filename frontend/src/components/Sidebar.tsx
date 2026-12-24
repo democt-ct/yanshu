@@ -87,9 +87,9 @@ export function Sidebar() {
                 onClick={() => {
                   if (!isEditing) void selectConversation(conv.id)
                 }}
-                className={`group relative flex items-center gap-2 px-2.5 py-2 rounded-lg text-[13px] cursor-pointer transition-colors ${
+                className={`group relative flex items-center gap-2 px-2.5 py-2 rounded-lg text-[13px] cursor-pointer transition-all ${
                   isActive
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.04)]'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-[0_1px_2px_rgba(28,25,23,0.05)] ring-1 ring-[#e7e5e4]/90'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                 }`}
               >

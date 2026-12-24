@@ -294,3 +294,27 @@ def test_extract_tool_trace_deduplicates_by_call_id_and_preserves_args():
     assert steps[0]["args_summary"] == "query=A"
     assert steps[0]["raw_output"] == '{"matches":[]}'
     assert steps[1]["ms"] == 45
+
+
+def test_api_v2_scenarios_reports_supports_web_from_manifest():
+    from types import SimpleNamespace
+
+    from app.dependencies import get_current_user
+
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id="550e8400-e29b-41d4-a716-446655440000",
+        email="u@example.com",
+        username="u",
+        role="user",
+    )
+    try:
+        client = TestClient(app)
+        resp = client.get("/api/v2/scenarios")
+        assert resp.status_code == 200
+        by_id = {item["id"]: item for item in resp.json()["scenarios"]}
+        assert by_id["enterprise"]["supports_web"] is False
+        assert by_id["general_agent"]["supports_web"] is True
+        assert by_id["research"]["supports_web"] is True
+        assert by_id["learning_tutor"]["supports_web"] is True
+    finally:
+        app.dependency_overrides.clear()

@@ -1142,7 +1142,8 @@ async def _qa_event_stream_inner(
     # 经 SSE 实时下发；与 deep 分支同构（复用会话/落库/停止/观测骨架）
     if preset.kind == KIND_AGENT:
         async for chunk in _agent_event_stream(
-                confirm_gate=confirm_gate,
+            confirm_gate=confirm_gate,
+            include_web=include_web,
             conversation_id=conversation_id,
             query=query,
             current_user=current_user,

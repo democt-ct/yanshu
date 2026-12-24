@@ -467,6 +467,9 @@ def _is_casual_no_retrieval_turn(query: str, executed_tools: Any) -> bool:
     return bool(is_capability_request(text) or _NON_KNOWLEDGE_REGEX.search(text))
 
 
+_WEB_TOOLS = frozenset({"search_web", "search_web_papers", "fetch_web_page"})
+
+
 async def _agent_event_stream(
     *,
     conversation_id: UUID,
@@ -483,6 +486,7 @@ async def _agent_event_stream(
     document_ids: list[UUID] | None = None,
     request: Request | None = None,
     confirm_gate: bool = True,
+    include_web: bool = True,
 ) -> AsyncGenerator[str, None]:
     """智能体 SSE 编排：agent_loop 自主调工具，工具步骤实时下发，最终答案
     以普通 token 流输出；落库与观测骨架与 deep 分支同构。
@@ -491,11 +495,13 @@ async def _agent_event_stream(
     事件搬回生成器，轮询窗口 0.25s（既实时又不会空转）。
     提示词/工具/预算来自模式预设（P2），未传时用 agent 预设。
     """
+    mode_preset = preset or get_mode_preset("agent")
+    scenario_supports_web = bool(set(mode_preset.tools) & _WEB_TOOLS)
+    effective_include_web = bool(include_web and scenario_supports_web)
     run_info = await _new_qa_run_info(
-        effective_request_id, conversation_id, query, True, current_user
+        effective_request_id, conversation_id, query, effective_include_web, current_user
     )
     run_info["intent_category"] = "agent"
-    mode_preset = preset or get_mode_preset("agent")
     run_info["answer_mode"] = "agent" if mode_preset.key == "agent" else mode_preset.key
     if recorder is not None:
         recorder.attach_run_info(run_info)
@@ -523,6 +529,8 @@ async def _agent_event_stream(
         else settings.agent_max_rounds
     )
     preset_tools = list(mode_preset.tools)
+    if not effective_include_web:
+        preset_tools = [t for t in preset_tools if t not in _WEB_TOOLS]
     # 自定义 / MCP 工具注入（2026-11-20）：管理员配置的外部工具实时注册并
     # 拼进白名单（不改代码扩展智能体）；失败不拖垮主流程。
     ext_tool_names: list[str] = []

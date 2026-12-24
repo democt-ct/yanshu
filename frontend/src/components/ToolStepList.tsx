@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, ChevronDown, ChevronRight, Loader2, Terminal, XCircle } from 'lucide-react'
+import { Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Loader2, Terminal, XCircle } from 'lucide-react'
 import type { ToolTraceStep } from '../api/types'
 
 function formatPayload(raw?: string): string {
@@ -21,6 +21,17 @@ interface ToolStepListProps {
 export function ToolStepList({ steps, streaming }: ToolStepListProps) {
   const [groupExpanded, setGroupExpanded] = useState(Boolean(streaming))
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({})
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+
+  const copyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedKey(id)
+      window.setTimeout(() => setCopiedKey((cur) => (cur === id ? null : cur)), 1400)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   // Auto-expand while streaming; auto-collapse into a subtle 1-line summary once finished
   useEffect(() => {
@@ -104,13 +115,13 @@ export function ToolStepList({ steps, streaming }: ToolStepListProps) {
                       {statusLabel}
                     </span>
                     {typeof step.result_count === 'number' && (
-                      <span className="text-[11.5px] text-[var(--text-muted)]">
+                      <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
                         {step.result_count} 条
                       </span>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 text-[11.5px] text-[var(--text-muted)]">
+                  <div className="flex items-center gap-2 shrink-0 text-[11.5px] text-[var(--text-muted)] tabular-nums">
                     {typeof step.ms === 'number' && <span>{step.ms}ms</span>}
                     {isOpen ? (
                       <ChevronDown className="w-3.5 h-3.5" />
@@ -123,16 +134,46 @@ export function ToolStepList({ steps, streaming }: ToolStepListProps) {
                 {isOpen && (
                   <div className="border-t border-[var(--border-subtle)] bg-[#fafaf9] p-3 space-y-2.5 text-[12px]">
                     <div>
-                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
-                        Input
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                          Input
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void copyText(`${key}-in`, inputText || '{}')}
+                          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          {copiedKey === `${key}-in` ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedKey === `${key}-in` ? '已复制' : '复制'}</span>
+                        </button>
                       </div>
                       <pre className="p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] overflow-x-auto max-h-56 whitespace-pre-wrap break-all m-0">
                         {inputText || '{}'}
                       </pre>
                     </div>
                     <div>
-                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
-                        Output
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                          Output
+                        </span>
+                        {outputText && (
+                          <button
+                            type="button"
+                            onClick={() => void copyText(`${key}-out`, outputText)}
+                            className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            {copiedKey === `${key}-out` ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedKey === `${key}-out` ? '已复制' : '复制'}</span>
+                          </button>
+                        )}
                       </div>
                       <pre className="p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] overflow-x-auto max-h-72 whitespace-pre-wrap break-all m-0">
                         {outputText || (step.status === 'running' ? '等待返回…' : '（无输出）')}

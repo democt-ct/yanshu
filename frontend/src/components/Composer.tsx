@@ -9,6 +9,7 @@ import {
   Layers,
   Loader2,
   Plus,
+  ShieldCheck,
   Square,
   Upload,
   X,
@@ -18,10 +19,10 @@ import type { AttachedDocument, ScenarioInfo } from '../api/types'
 import { useChatStore } from '../store/chatStore'
 
 const FALLBACK_SCENARIOS: ScenarioInfo[] = [
-  { id: 'general_agent', label: '通用助手', subtitle: '通用问答、联网与文档检索及代码辅助', manifest_hash: '' },
-  { id: 'research', label: '科研工作', subtitle: '论文检索、文献精读、科研绘图与综述分析', manifest_hash: '' },
-  { id: 'enterprise', label: '企业核查', subtitle: '招投标与合同合规核查、原表沙箱验算与强引用溯源', manifest_hash: '' },
-  { id: 'learning_tutor', label: '架构教学', subtitle: '第一性原理拆解、生活直觉类比与费曼反问式精讲', manifest_hash: '' },
+  { id: 'general_agent', label: '通用助手', subtitle: '通用问答、联网与文档检索及代码辅助', manifest_hash: '', supports_web: true },
+  { id: 'research', label: '科研工作', subtitle: '论文检索、文献精读、科研绘图与综述分析', manifest_hash: '', supports_web: true },
+  { id: 'enterprise', label: '企业核查', subtitle: '招投标与合同合规核查、原表沙箱验算与强引用溯源', manifest_hash: '', supports_web: false },
+  { id: 'learning_tutor', label: '架构教学', subtitle: '第一性原理拆解、生活直觉类比与费曼反问式精讲', manifest_hash: '', supports_web: true },
 ]
 
 interface ComposerProps {
@@ -67,7 +68,11 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
     scenarioOptions.find(
       (s) => s.id === currentMode || (s.aliases || []).includes(currentMode)
     ) || scenarioOptions[0]
-  const includeWeb = session?.includeWeb ?? true
+  const supportsWeb =
+    typeof currentScenario?.supports_web === 'boolean'
+      ? currentScenario.supports_web
+      : currentMode !== 'enterprise'
+  const includeWeb = supportsWeb ? (session?.includeWeb ?? true) : false
 
   useEffect(() => {
     if (!fileMenuOpen) return
@@ -329,12 +334,12 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
           }}
           className={`rounded-2xl border bg-[var(--bg-surface)] transition-all ${
             isWelcome
-              ? 'shadow-[0_6px_24px_rgba(28,25,23,0.06)]'
-              : 'shadow-[0_1px_4px_rgba(28,25,23,0.04)]'
+              ? 'shadow-[0_1px_2px_rgba(28,25,23,0.03),0_8px_28px_-6px_rgba(28,25,23,0.07)]'
+              : 'shadow-[0_1px_2px_rgba(28,25,23,0.03),0_4px_14px_-4px_rgba(28,25,23,0.05)]'
           } ${
             dragActive
               ? 'border-[var(--run-dot)] ring-2 ring-blue-100'
-              : 'border-[var(--border-strong)] focus-within:border-[#a8a29e] focus-within:ring-2 focus-within:ring-[#1c1917]/5'
+              : 'border-[#e7e5e4] focus-within:border-[#a8a29e] focus-within:ring-2 focus-within:ring-[#1c1917]/5'
           }`}
         >
           {/* Upper layer: auto-resizing textarea */}
@@ -402,20 +407,30 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
               </button>
 
-              {/* 3. Web search toggle pill */}
-              <button
-                type="button"
-                onClick={() => void handleToggleWeb()}
-                title="切换联网搜索"
-                className={`h-7 px-2.5 rounded-full border text-[12px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  includeWeb
-                    ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--text-primary)] font-medium'
-                    : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]'
-                }`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-                <span>联网</span>
-              </button>
+              {/* 3. Web search toggle pill (or read-only local-only badge when scenario disables web) */}
+              {supportsWeb ? (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleWeb()}
+                  title="切换联网搜索"
+                  className={`h-7 px-2.5 rounded-full border text-[12px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    includeWeb
+                      ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--text-primary)] font-medium'
+                      : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>联网</span>
+                </button>
+              ) : (
+                <span
+                  title="当前场景仅基于本地知识库与上传文档，已关闭联网检索"
+                  className="h-7 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[#fafaf9] text-[12px] text-[var(--text-muted)] inline-flex items-center gap-1.5 select-none"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#57534e]" />
+                  <span>仅限本地</span>
+                </span>
+              )}
 
               {errorMsg && (
                 <span className="text-[12px] text-[var(--err-text)] truncate">{errorMsg}</span>

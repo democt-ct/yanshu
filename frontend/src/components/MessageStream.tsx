@@ -11,7 +11,6 @@ import {
   Copy,
   Download,
   FileText,
-  Loader2,
   Paperclip,
 } from 'lucide-react'
 import type { AnchorInfo, ChatMessage } from '../api/types'
@@ -165,7 +164,7 @@ function AssistantMessageCard({
   const processed = preprocessCitations(msg.content || '')
 
   return (
-    <div className="group py-5 border-b border-[var(--border-subtle)]/60 last:border-b-0">
+    <div className="group py-5 border-b border-[var(--border-subtle)]/60 last:border-b-0 studio-fade-up">
       {/* Thinking disclosure */}
       {msg.thinking && (
         <div className="mb-2.5">
@@ -222,9 +221,13 @@ function AssistantMessageCard({
           </ReactMarkdown>
         </div>
       ) : msg.streaming ? (
-        <div className="flex items-center gap-2 text-[13px] text-[var(--text-muted)] py-1">
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          <span>{msg.statusText || '正在生成回答…'}</span>
+        <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[#f5f5f4] border border-[#e7e5e4] text-[12.5px] text-[var(--text-secondary)]">
+          <span className="inline-flex items-center gap-1" aria-hidden="true">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#78716c] studio-dot-1" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#78716c] studio-dot-2" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#78716c] studio-dot-3" />
+          </span>
+          <span>{msg.statusText || '正在整理与生成回答…'}</span>
         </div>
       ) : null}
 
@@ -265,11 +268,11 @@ function AssistantMessageCard({
 
       {/* Subtle hover action bar */}
       {!msg.streaming && msg.content && (
-        <div className="mt-2.5 flex items-center gap-3 opacity-0 group-hover:opacity-100 transition-opacity text-[12px] text-[var(--text-muted)]">
+        <div className="mt-2.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity text-[12px] text-[var(--text-muted)]">
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-[#f3f2ef] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
             <span>{copied ? '已复制' : '复制'}</span>
@@ -277,7 +280,7 @@ function AssistantMessageCard({
           {msg.id && !msg.id.startsWith('stream-') && (
             <a
               href={`/chat/conversations/${conversationId}/messages/${msg.id}/export?format=md`}
-              className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-[#f3f2ef] hover:text-[var(--text-primary)] transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
               <span>导出 Markdown</span>
@@ -386,7 +389,7 @@ export function MessageStream() {
           {messages.map((msg) => {
             if (msg.role === 'user') {
               return (
-                <div key={msg.id} className="py-4 flex justify-end">
+                <div key={msg.id} className="py-4 flex justify-end studio-fade-up">
                   <div className="max-w-[82%] ml-auto rounded-2xl bg-[#f3f2ef] px-4 py-2.5 text-[14.5px] leading-[1.68] text-[#1c1917] whitespace-pre-wrap">
                     {msg.content}
                     {msg.attachments && msg.attachments.length > 0 && (

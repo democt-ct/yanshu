@@ -38,13 +38,29 @@ export interface SessionState {
   loaded: boolean
 }
 
-function emptySession(mode: ChatMode = 'general_agent'): SessionState {
+function scenarioSupportsWeb(mode: ChatMode, scenarios: ScenarioInfo[]): boolean {
+  const cleaned = (mode || '').trim().toLowerCase()
+  const match = scenarios.find(
+    (s) =>
+      s.id.toLowerCase() === cleaned ||
+      (s.aliases || []).some((a) => a.toLowerCase() === cleaned)
+  )
+  if (match && typeof match.supports_web === 'boolean') {
+    return match.supports_web
+  }
+  return cleaned !== 'enterprise'
+}
+
+function emptySession(
+  mode: ChatMode = 'general_agent',
+  includeWeb = mode !== 'enterprise'
+): SessionState {
   return {
     messages: [],
     attachedDocs: [],
     draft: '',
     mode,
-    includeWeb: true,
+    includeWeb,
     isStreaming: false,
     activeRequestId: null,
     lastEventId: 0,
@@ -461,16 +477,21 @@ export const useChatStore = create<ChatStore>((set, get) => {
       const latestTrace =
         [...detail.messages].reverse().find((m) => m.agentlens_trace_id)?.agentlens_trace_id || null
 
-      patchSession(id, (prev) => ({
-        ...prev,
-        messages: detail.messages,
-        attachedDocs: detail.attached_documents,
-        mode: resolveScenarioMode(detail.conversation.mode, get().scenarios),
-        agentlensTraceId: latestTrace,
-        loaded: true,
-        isStreaming: Boolean(detail.active_run),
-        activeRequestId: detail.active_run?.request_id || null,
-      }))
+      patchSession(id, (prev) => {
+        const nextMode = resolveScenarioMode(detail.conversation.mode, get().scenarios)
+        const supportsWeb = scenarioSupportsWeb(nextMode, get().scenarios)
+        return {
+          ...prev,
+          messages: detail.messages,
+          attachedDocs: detail.attached_documents,
+          mode: nextMode,
+          includeWeb: supportsWeb ? prev.includeWeb : false,
+          agentlensTraceId: latestTrace,
+          loaded: true,
+          isStreaming: Boolean(detail.active_run),
+          activeRequestId: detail.active_run?.request_id || null,
+        }
+      })
 
       // If target conversation is still running in background, reconnect via /stream/resume
       const activeRun = detail.active_run || get().runningMap[id]
@@ -491,13 +512,18 @@ export const useChatStore = create<ChatStore>((set, get) => {
     newConversation: async (mode?: ChatMode) => {
       closeCurrentSubscription()
       const targetMode = mode || get().scenarios[0]?.id || 'general_agent'
+      const resolvedMode = resolveScenarioMode(targetMode, get().scenarios)
+      const supportsWeb = scenarioSupportsWeb(resolvedMode, get().scenarios)
       const conv = await createConversation({ mode: targetMode })
       set((s) => ({
         conversations: [conv, ...s.conversations],
         activeConversationId: conv.id,
         sessions: {
           ...s.sessions,
-          [conv.id]: { ...emptySession(resolveScenarioMode(conv.mode, get().scenarios)), loaded: true },
+          [conv.id]: {
+            ...emptySession(resolveScenarioMode(conv.mode, get().scenarios), supportsWeb),
+            loaded: true,
+          },
         },
         drawer: { open: false },
       }))
@@ -536,7 +562,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
     setDraft: (cid, text) => patchSession(cid, (s) => ({ ...s, draft: text })),
 
     setMode: async (cid, mode) => {
-      patchSession(cid, (s) => ({ ...s, mode }))
+      const supportsWeb = scenarioSupportsWeb(mode, get().scenarios)
+      patchSession(cid, (s) => ({ ...s, mode, includeWeb: supportsWeb }))
       try {
         const updated = await updateConversation(cid, { mode })
         set((s) => ({
@@ -565,7 +592,12 @@ export const useChatStore = create<ChatStore>((set, get) => {
     },
 
     toggleIncludeWeb: (cid) =>
-      patchSession(cid, (s) => ({ ...s, includeWeb: !s.includeWeb })),
+      patchSession(cid, (s) => {
+        if (!scenarioSupportsWeb(s.mode, get().scenarios)) {
+          return { ...s, includeWeb: false }
+        }
+        return { ...s, includeWeb: !s.includeWeb }
+      }),
 
     attachDocument: async (cid, doc) => {
       const prev = get().sessions[cid]?.attachedDocs || []

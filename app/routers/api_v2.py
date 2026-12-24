@@ -183,6 +183,9 @@ async def api_me(
     }
 
 
+_WEB_TOOL_NAMES = frozenset({"search_web", "search_web_papers", "fetch_web_page"})
+
+
 @router.get("/scenarios")
 async def api_list_scenarios(
     current_user: User = Depends(get_current_user),
@@ -198,6 +201,7 @@ async def api_list_scenarios(
                 "subtitle": pack.subtitle,
                 "manifest_hash": pack.manifest_hash,
                 "aliases": list(pack.aliases),
+                "supports_web": bool(set(pack.tools) & _WEB_TOOL_NAMES),
             }
             for pack in packs
         ]
