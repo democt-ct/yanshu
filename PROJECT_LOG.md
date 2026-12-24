@@ -1,5 +1,20 @@
 # 项目修改日志
 
+## 2026-12-24 feat(runtime-v2)：只读工具真并行执行 + 每日配额限流与防提示词注入护栏
+
+- **背景（Why）**：线上生产运行需要三项关键加固：① 多只读检索工具串行调用拉高首字延迟；② 缺少按用户维度的每日请求数/Token 双硬顶限流；③ 外部网页/文档返回缺少数据边界隔离与出站密钥脱敏。
+- **改动（What & How）**：
+  - `app/services/runtime/loop.py`：新增 `DEFAULT_READ_ONLY_TOOLS` 集合与 `max_parallel_tools=4` 参数；`_drain_pending_tools` 遇到头部连续 ≥2 个只读调用时，严格按序执行 `before_tool` Hook（遇到 `pause`/`stop` 立即截断批次），随后以 `asyncio.gather` + `Semaphore` 真并行执行，再严格按原始顺序执行 `after_tool`、追加 `tool` 消息并保存 Checkpoint；非只读工具保持严格串行。
+  - `app/config.py`：新增 `USER_DAILY_MAX_REQUESTS`（默认 `0` 不限制）与 `USER_DAILY_MAX_TOKENS`（默认 `0` 不限制）。
+  - `app/services/runtime/builtin_hooks.py` & `scenario.py`：
+    - 新增 `TenantQuotaHook`（`priority=5`）：默认使用 Redis（TTL 48h，Key 为 `yanshu:quota:{user_id}:{YYYY-MM-DD}:reqs/tokens`），仅在 `round_index == 1` 递增请求数、每轮校验 Token 余额，`after_llm` 增量计账；Redis 故障温和降级放行；
+    - 新增 `PromptInjectionGuardHook`（`priority=45`，位于 `ContextOffloadHook(50)` 之前）：对外部/文档工具返回包裹 `<untrusted_content source="...">...</untrusted_content>` 并正则检测常见间接注入特征（记入 `hook_state` + 附加安全 `model_notice`），`before_finish` 出站脱敏 `sk-...`、`AGENTLENS_API_KEY=`、`LLM_API_KEY=`、`DB_PASSWORD=`、`JWT_SECRET=` 等凭据形态为 `[REDACTED]`。
+  - 新增单测：`tests/test_parallel_readonly_tools.py`、`tests/test_production_guard_hooks.py`。
+- **验证结果**：
+  - `docker exec lab-app python -m ruff check app tests` → **`All checks passed!`**（已修复 `loop.py` 并行闭包 `B023` 绑定告警）；
+  - `docker exec lab-app python -m pytest tests/test_parallel_readonly_tools.py tests/test_production_guard_hooks.py tests/test_runtime_v2_streaming.py tests/test_context_compaction.py -q` → **`14 passed`**（3.70s）；
+  - 重启 `lab-app` 后 `/health/ready` 返回 `{"status":"ready","app":"研枢"}`。
+
 ## 2026-12-20 fix(runtime-v2/observability)：补齐 Tool Span 上报并根治非交互模式 `ask_user` 600s 死等
 
 - **背景（Why）**：真机抽样评测中发现两处根因：① Runtime v2 的 `adapter.py` 未用 `tool_span` 包裹工具执行，导致 AgentLens 瀑布图只显示 `llm 100%`；② `chat_agent_stream.py` 的 `ask_user_hook` 未检查 `confirm_gate=False`，导致自动评测触发 `ask_user` 时阻塞等待 600 秒人工点击（如 `C_contract_redline` 两题耗时 685s / 621s）。

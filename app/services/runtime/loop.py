@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import time
@@ -19,6 +20,20 @@ from app.services.runtime.types import (
     ToolCallItem,
     ToolExecutor,
     ToolResultItem,
+)
+
+DEFAULT_READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    {
+        "search_knowledge",
+        "read_document",
+        "list_documents",
+        "search_web",
+        "fetch_web_page",
+        "list_artifacts",
+        "read_artifact",
+        "load_skill",
+        "read_skill_file",
+    }
 )
 
 
@@ -106,9 +121,129 @@ async def _drain_pending_tools(
     store: CheckpointStore,
     on_event: EventSink | None,
     seg_start: float,
+    read_only_tools: frozenset[str] = DEFAULT_READ_ONLY_TOOLS,
+    max_parallel_tools: int = 4,
 ) -> tuple[str, float, dict[str, Any] | None, str]:
     notices: list[str] = []
+    parallel_limit = max(1, int(max_parallel_tools))
     while state.pending_tool_calls:
+        # 统计头部连续属于只读集合的工具调用数量
+        ro_count = 0
+        for pending in state.pending_tool_calls:
+            if pending.name in read_only_tools:
+                ro_count += 1
+            else:
+                break
+
+        if ro_count >= 2 and parallel_limit > 1:
+            batch_calls = list(state.pending_tool_calls[:ro_count])
+            staged: list[tuple[str, ToolCallItem, Any]] = []
+            halted: tuple[str, dict[str, Any] | None, str] | None = None
+            seg_start = _flush_elapsed(state, seg_start)
+
+            # 1) 按原始顺序依次执行 before_tool Hook（保持预算/白名单/死循环记账确定性）
+            for call in batch_calls:
+                dec = await chain.run_before_tool(state, call)
+                if dec.model_notice:
+                    notices.append(dec.model_notice)
+                if dec.action == "pause":
+                    halted = ("pause", dec.payload, dec.reason or "paused")
+                    break
+                if dec.action == "stop":
+                    halted = ("stop", None, dec.reason or "stopped")
+                    break
+                if dec.action == "reject":
+                    staged.append(("reject", call, dec))
+                else:
+                    staged.append(("run", call, dec))
+
+            # 2) 对通过 before_tool 的只读调用并发执行（Semaphore 限流）
+            run_indices = [i for i, (kind, _, _) in enumerate(staged) if kind == "run"]
+            results_by_idx: dict[int, ToolResultItem] = {}
+            if run_indices:
+                sem = asyncio.Semaphore(parallel_limit)
+
+                async def _exec_one(
+                    idx: int,
+                    c: ToolCallItem,
+                    _sem: asyncio.Semaphore = sem,
+                ) -> tuple[int, ToolResultItem]:
+                    async with _sem:
+                        await _emit(
+                            on_event,
+                            state,
+                            "tool_start",
+                            {"call_id": c.call_id, "name": c.name, "arguments": c.arguments},
+                        )
+                        return idx, await _safe_exec_tool(tool_executor, c)
+
+                pairs = await asyncio.gather(
+                    *(_exec_one(i, staged[i][1]) for i in run_indices)
+                )
+                for idx, res in pairs:
+                    results_by_idx[idx] = res
+                seg_start = _flush_elapsed(state, seg_start)
+
+            # 3) 严格按原始顺序执行 after_tool、追加消息并落盘 Checkpoint
+            for i, (kind, call, dec) in enumerate(staged):
+                if kind == "reject":
+                    reason = dec.reason or "tool call rejected"
+                    await _append_msg(
+                        state,
+                        store,
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.call_id,
+                            "name": call.name,
+                            "content": json.dumps(
+                                {"ok": False, "rejected": True, "reason": reason},
+                                ensure_ascii=False,
+                            ),
+                        },
+                    )
+                    state.pending_tool_calls.pop(0)
+                    await store.save_checkpoint(state)
+                    await _emit(
+                        on_event,
+                        state,
+                        "tool_rejected",
+                        {
+                            "call_id": call.call_id,
+                            "name": call.name,
+                            "reason": reason,
+                            "user_notice": dec.user_notice,
+                        },
+                    )
+                    continue
+
+                result = results_by_idx[i]
+                after_dec = await chain.run_after_tool(state, call, result)
+                if after_dec.model_notice:
+                    notices.append(after_dec.model_notice)
+                await _append_msg(state, store, result.to_message())
+                state.pending_tool_calls.pop(0)
+                await store.save_checkpoint(state)
+                await _emit(
+                    on_event,
+                    state,
+                    "tool_result",
+                    {
+                        "call_id": call.call_id,
+                        "name": call.name,
+                        "ok": result.ok,
+                        "user_notice": after_dec.user_notice,
+                    },
+                )
+                if after_dec.action == "pause":
+                    return "pause", seg_start, after_dec.payload, after_dec.reason or "paused"
+                if after_dec.action == "stop":
+                    return "stop", seg_start, None, after_dec.reason or "stopped"
+
+            if halted is not None:
+                return halted[0], seg_start, halted[1], halted[2]
+            continue
+
+        # 非只读或单条调用：严格串行执行
         call = state.pending_tool_calls[0]
         seg_start = _flush_elapsed(state, seg_start)
         dec = await chain.run_before_tool(state, call)
@@ -157,6 +292,8 @@ async def run_agent(
     hooks: Iterable[RuntimeHook] = (),
     on_event: EventSink | None = None,
     max_rounds: int = 20,
+    read_only_tools: Iterable[str] | None = None,
+    max_parallel_tools: int = 4,
 ) -> RunState:
     """Execute the minimal agent loop until completion, pause, or stop."""
     await store.create_run(state)
@@ -165,12 +302,20 @@ async def run_agent(
         if recs:
             state.last_msg_seq = recs[-1].seq
     state.status, state.pause_payload = RunStatus.RUNNING, None
+    ro_tools = frozenset(read_only_tools) if read_only_tools is not None else DEFAULT_READ_ONLY_TOOLS
     chain, seg_start = HookChain(hooks), time.perf_counter()
 
     while True:
         if state.pending_tool_calls:
             outcome, seg_start, payload, reason = await _drain_pending_tools(
-                state, chain=chain, tool_executor=tool_executor, store=store, on_event=on_event, seg_start=seg_start
+                state,
+                chain=chain,
+                tool_executor=tool_executor,
+                store=store,
+                on_event=on_event,
+                seg_start=seg_start,
+                read_only_tools=ro_tools,
+                max_parallel_tools=max_parallel_tools,
             )
             if outcome == "pause":
                 return await _pause_run(state, store, on_event, payload)

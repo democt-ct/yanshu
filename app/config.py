@@ -369,6 +369,9 @@ class Settings(BaseSettings):
     agent_ask_timeout_s: float = Field(default=600.0, alias="AGENT_ASK_TIMEOUT_S")
     # 每用户每日问答额度（滑动 24h 窗口）；0 = 不限制；管理员豁免
     user_daily_chat_limit: int = Field(default=200, alias="USER_DAILY_CHAT_LIMIT")
+    # Runtime v2 每日配额限流（0 = 不限制，生产建议设如 100 / 500000）
+    user_daily_max_requests: int = Field(default=0, alias="USER_DAILY_MAX_REQUESTS")
+    user_daily_max_tokens: int = Field(default=0, alias="USER_DAILY_MAX_TOKENS")
     # 登录页「一键体验（测试号）」按钮：开启后登录页出现一键登录，仅映射
     # TEST_LOGIN_EMAIL 对应账号（凭据公开在 README，供面试/体验；不想要就不开）
     test_login_enabled: bool = Field(default=False, alias="TEST_LOGIN_ENABLED")

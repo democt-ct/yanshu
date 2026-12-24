@@ -6,13 +6,16 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from app.config import get_settings
 from app.services.runtime.builtin_hooks import (
     AgentLensHook,
     ApprovalHook,
     CitationGuardHook,
     ContextCompactionHook,
     ContextOffloadHook,
+    PromptInjectionGuardHook,
     SecurityPolicyHook,
+    TenantQuotaHook,
     TurnBudgetConfig,
     TurnBudgetHook,
 )
@@ -60,14 +63,18 @@ def build_default_hooks(
     approval_tools: Iterable[str] | None = None,
     offload_dir: Path | str | None = None,
     observer: Any = None,
+    quota_store: Any = None,
 ) -> list[RuntimeHook]:
     """按底座底线 + manifest Hook 声明组装无状态 Hook 链。
 
     平台强制底线（任何场景不可关闭）：
+    - ``TenantQuotaHook``（每日请求/Token 配额限流，默认 0 关闭）
     - ``SecurityPolicyHook``（工具白名单拦截）
     - ``TurnBudgetHook``（时长/Token 预算不得突破全局硬顶）
+    - ``PromptInjectionGuardHook``（不可信文档隔离与出站密钥脱敏）
     - ``AgentLensHook``（可观测性埋点）
     """
+    settings = get_settings()
     allowed = frozenset(pack.tools) if pack.tools else None
 
     raw_budget_s = float(pack.budget_s) if pack.budget_s else MAX_BUDGET_S_HARD_CAP
@@ -100,6 +107,11 @@ def build_default_hooks(
     )
 
     hooks: list[RuntimeHook] = [
+        TenantQuotaHook(
+            max_requests=int(settings.user_daily_max_requests),
+            max_tokens=int(settings.user_daily_max_tokens),
+            store=quota_store,
+        ),
         SecurityPolicyHook(allowed_tools=allowed),
     ]
 
@@ -123,6 +135,8 @@ def build_default_hooks(
         else:
             approval_set = frozenset({"run_code", "run_shell", "ask_user"})
         hooks.append(ApprovalHook(approval_tools=approval_set))
+
+    hooks.append(PromptInjectionGuardHook())
 
     if offload_cfg.get("enabled", True):
         max_chars = int(offload_cfg.get("max_chars", 12_000))
