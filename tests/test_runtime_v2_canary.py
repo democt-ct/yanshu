@@ -1,22 +1,21 @@
-"""Runtime v2 Phase C 第一阶段灰度切流与护栏对齐测试。"""
+"""Runtime v2 单轨化接口、审批恢复与护栏对齐测试。"""
 
 from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import get_settings
 from app.dependencies import get_current_user
 from app.main import app
-from app.services.agent_loop import AgentLLMError, AgentLoopResult
 from app.services.agent_tools import ToolContext
 from app.services.runtime import InMemoryCheckpointStore, RunStatus
 from app.services.runtime.adapter import run_agent_v2
+from app.services.runtime.tool_utils import AgentLLMError
 
 
 class _DummySessionCtx:
@@ -44,36 +43,12 @@ def _tool_call(call_id: str, name: str, arguments: dict) -> dict:
     }
 
 
-def test_agent_run_switch_off_uses_v1_and_switch_on_uses_v2(monkeypatch):
+def test_agent_run_uses_runtime_v2():
     user = _make_user()
     app.dependency_overrides[get_current_user] = lambda: user
     client = TestClient(app)
 
     try:
-        # 1. 开关关闭（默认 False）：走旧 run_agent_loop
-        monkeypatch.setattr(get_settings(), "agent_runtime_v2_enabled", False)
-        v1_result = AgentLoopResult(
-            final_text="v1 answer",
-            stopped_reason="final_answer",
-            rounds_used=1,
-            steps=[{"tool": "search_knowledge", "ok": True}],
-        )
-        with (
-            patch("app.routers.agent.AsyncSessionLocal", return_value=_DummySessionCtx()),
-            patch(
-                "app.routers.agent.run_agent_loop",
-                new=AsyncMock(return_value=v1_result),
-            ) as mock_v1,
-        ):
-            resp_v1 = client.post("/agent/run", json={"message": "测试 v1"})
-        assert resp_v1.status_code == 200
-        body_v1 = resp_v1.json()
-        assert body_v1["runtime"] == "v1"
-        assert body_v1["answer"] == "v1 answer"
-        mock_v1.assert_awaited_once()
-
-        # 2. 开关开启：走 Runtime v2 适配层
-        monkeypatch.setattr(get_settings(), "agent_runtime_v2_enabled", True)
         store = InMemoryCheckpointStore()
 
         async def fake_chat_complete(messages, tools=None, **kwargs):
@@ -96,7 +71,6 @@ def test_agent_run_switch_off_uses_v1_and_switch_on_uses_v2(monkeypatch):
 
         with (
             patch("app.routers.agent.AsyncSessionLocal", return_value=_DummySessionCtx()),
-            patch("app.routers.agent.run_agent_loop", new=AsyncMock()) as mock_v1_off,
             patch("app.services.runtime.adapter.PostgresCheckpointStore", return_value=store),
             patch("app.services.runtime.adapter.chat_complete", new=fake_chat_complete),
             patch("app.services.runtime.adapter.execute_tool", new=fake_execute_tool),
@@ -110,7 +84,6 @@ def test_agent_run_switch_off_uses_v1_and_switch_on_uses_v2(monkeypatch):
         assert body_v2["run_id"]
         assert len(body_v2["steps"]) == 1
         assert body_v2["steps"][0]["tool"] == "search_knowledge"
-        mock_v1_off.assert_not_awaited()
     finally:
         app.dependency_overrides.clear()
 
@@ -149,8 +122,6 @@ def test_agent_run_v2_http_pause_and_approve_resume_flow(monkeypatch):
         return {"tool": name, "ok": True, "result": {"saved": True}}
 
     try:
-        monkeypatch.setattr(get_settings(), "agent_runtime_v2_enabled", True)
-
         with (
             patch("app.routers.agent.AsyncSessionLocal", return_value=_DummySessionCtx()),
             patch("app.services.runtime.adapter.PostgresCheckpointStore", return_value=store),
@@ -224,7 +195,6 @@ def test_agent_run_v2_llm_error_returns_502(monkeypatch):
         raise AgentLLMError("upstream down")
 
     try:
-        monkeypatch.setattr(get_settings(), "agent_runtime_v2_enabled", True)
         with (
             patch("app.routers.agent.AsyncSessionLocal", return_value=_DummySessionCtx()),
             patch("app.services.runtime.adapter.PostgresCheckpointStore", return_value=store),

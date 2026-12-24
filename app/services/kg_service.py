@@ -126,7 +126,7 @@ async def build_document_text(db: AsyncSession, document: Document) -> str:
 
 
 async def _llm_extract(text: str) -> dict[str, Any]:
-    from app.services.agent_loop import chat_complete
+    from app.services.runtime.tool_utils import chat_complete
 
     message = await chat_complete(
         [

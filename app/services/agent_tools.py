@@ -2243,7 +2243,8 @@ async def _spawn_subagent(
     "每个工具独立数据库连接"调度）。子智能体不写库、不弹确认，所以互不冲突；
     写操作与沙箱执行仍留在主智能体。
     """
-    from app.services.agent_loop import run_agent_loop  # 延迟导入：避免循环依赖
+    from app.services.runtime.adapter import run_chat_agent_v2  # 延迟导入：避免循环依赖
+    from app.services.runtime.store import InMemoryCheckpointStore
 
     task = str(task or "").strip()[:4000]
     if len(task) < 10:
@@ -2312,7 +2313,7 @@ async def _spawn_subagent(
             document_ids=ctx.document_ids,
             allowed_tools=set(SUBAGENT_TOOLS),
         )
-        result = await run_agent_loop(
+        result = await run_chat_agent_v2(
             child_ctx,
             system_prompt=SUBAGENT_SYSTEM_PROMPT,
             user_message=task,
@@ -2320,7 +2321,8 @@ async def _spawn_subagent(
             max_rounds=SUBAGENT_MAX_ROUNDS,
             total_budget_s=SUBAGENT_BUDGET_S,
             total_token_budget=SUBAGENT_TOKEN_BUDGET_EACH,
-            on_step=_on_child_step,
+            on_step=lambda steps: _on_child_step(steps),
+            store=InMemoryCheckpointStore(),
         )
     except Exception as exc:  # noqa: BLE001 —— 子任务失败不拖垮主任务
         child_row["status"] = "failed"

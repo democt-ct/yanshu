@@ -13,7 +13,7 @@ def _ctx() -> ToolContext:
 
 
 def _child_result(final_text="结论：A 方向近年集中在 X。", usage=None):
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     return AgentLoopResult(
         final_text=final_text,
@@ -28,7 +28,8 @@ def _child_result(final_text="结论：A 方向近年集中在 X。", usage=None
 
 @pytest.mark.asyncio
 async def test_spawn_subagent_returns_summary_and_child_progress():
-    from app.services import agent_loop, agent_tools
+    from app.services import agent_tools
+    from app.services.runtime import adapter
 
     result = _child_result()
     child_ctxs = []
@@ -54,7 +55,7 @@ async def test_spawn_subagent_returns_summary_and_child_progress():
         patch.object(agent_tools, "AsyncSessionLocal", return_value=MagicMock(
             close=AsyncMock()
         )),
-        patch.object(agent_loop, "run_agent_loop", new=fake_run),
+        patch.object(adapter, "run_chat_agent_v2", new=fake_run),
     ):
         out = await execute_tool(
             "spawn_subagent",
@@ -127,7 +128,8 @@ async def test_parallel_spawns_run_concurrently():
     import asyncio
     import time as _time
 
-    from app.services import agent_loop, agent_tools
+    from app.services import agent_tools
+    from app.services.runtime import adapter
 
     async def slow_run(loop_ctx, **kwargs):
         await asyncio.sleep(0.4)
@@ -138,7 +140,7 @@ async def test_parallel_spawns_run_concurrently():
         patch.object(agent_tools, "AsyncSessionLocal", return_value=MagicMock(
             close=AsyncMock()
         )),
-        patch.object(agent_loop, "run_agent_loop", new=slow_run),
+        patch.object(adapter, "run_chat_agent_v2", new=slow_run),
     ):
         started = _time.perf_counter()
         results = await asyncio.gather(
@@ -159,7 +161,8 @@ async def test_parallel_spawns_run_concurrently():
 
 @pytest.mark.asyncio
 async def test_spawn_subagent_failure_is_reported_not_raised():
-    from app.services import agent_loop, agent_tools
+    from app.services import agent_tools
+    from app.services.runtime import adapter
 
     async def boom(loop_ctx, **kwargs):
         raise RuntimeError("模型调用失败")
@@ -169,7 +172,7 @@ async def test_spawn_subagent_failure_is_reported_not_raised():
         patch.object(agent_tools, "AsyncSessionLocal", return_value=MagicMock(
             close=AsyncMock()
         )),
-        patch.object(agent_loop, "run_agent_loop", new=boom),
+        patch.object(adapter, "run_chat_agent_v2", new=boom),
     ):
         out = await execute_tool(
             "spawn_subagent", {"task": "调研 D 方向，列出代表论文与年份"}, ctx

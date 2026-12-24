@@ -9,7 +9,6 @@ from uuid import uuid4
 
 import pytest
 
-from app.config import get_settings
 from app.services import chat_agent_stream, chat_builders
 from app.services.agent_tools import ToolContext
 from app.services.mode_presets import get_mode_preset
@@ -328,46 +327,7 @@ async def test_chat_agent_stream_canary_switch_off_and_on(monkeypatch):
         AsyncMock(return_value=set()),
     )
 
-    # 1. 开关关闭：走旧 run_agent_loop
-    monkeypatch.setattr(get_settings(), "agent_runtime_v2_enabled", False)
-    v1_mock = AsyncMock(
-        return_value=SimpleNamespace(
-            final_text="v1 流式回答",
-            steps=[],
-            messages=[],
-            rounds_used=1,
-            stopped_reason="final_answer",
-            tool_results=[],
-            llm_error=None,
-            disabled_tools=[],
-            usage={"prompt_tokens": 5, "completion_tokens": 3},
-            llm_ms=10,
-            turn_state={},
-            trace_id=None,
-        )
-    )
-    v2_spy = AsyncMock()
-    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", v1_mock)
-    monkeypatch.setattr(chat_agent_stream, "run_chat_agent_v2", v2_spy)
-
-    chunks_v1 = [
-        chunk
-        async for chunk in chat_agent_stream._agent_event_stream(
-            conversation_id=cid,
-            query="看看库里有哪些论文",
-            current_user=user,
-            effective_request_id="req-v1",
-            skip_user_message=False,
-            stop_signal=SimpleNamespace(is_set=lambda: False),
-            trace_enabled=True,
-        )
-    ]
-    assert v1_mock.await_count == 1
-    assert v2_spy.await_count == 0
-    assert any("v1 流式回答" in c for c in chunks_v1)
-
-    # 2. 开关开启（工作模式 + 企业模式）：走 Runtime v2 并流式吐出 [THINK] / [PROSE] / token
-    monkeypatch.setattr(get_settings(), "agent_runtime_v2_enabled", True)
+    # 单轨化 Runtime v2（工作模式 + 企业模式）：流式吐出 [THINK] / [PROSE] / token
     store = InMemoryCheckpointStore()
     turn = 0
 
@@ -403,8 +363,6 @@ async def test_chat_agent_stream_canary_switch_off_and_on(monkeypatch):
             },
         }
 
-    v1_off_mock = AsyncMock()
-    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", v1_off_mock)
     monkeypatch.setattr(
         chat_agent_stream,
         "run_chat_agent_v2",
@@ -429,7 +387,6 @@ async def test_chat_agent_stream_canary_switch_off_and_on(monkeypatch):
             )
         ]
 
-    v1_off_mock.assert_not_awaited()
     joined = "".join(chunks_v2)
     assert "data: [THINK]" in joined
     assert "data: [PROSE]" in joined

@@ -12,7 +12,7 @@ import pytest
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
 from app.services import deep_research_service as service
-from app.services.agent_loop import AgentLLMError
+from app.services.runtime.tool_utils import AgentLLMError
 
 
 def _chunk(doc_id, content, title="论文A", index=0):
@@ -52,7 +52,7 @@ def test_parse_plan_queries_invalid_returns_empty():
 @pytest.mark.asyncio
 async def test_plan_research_falls_back_to_topic(monkeypatch):
     """规划 LLM 失败 → 回退原句检索。"""
-    from app.services.agent_loop import AgentLLMError
+    from app.services.runtime.tool_utils import AgentLLMError
 
     monkeypatch.setattr(
         service, "chat_complete", AsyncMock(side_effect=AgentLLMError("HTTP 500"))

@@ -11,16 +11,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.config import get_settings
-from app.services.agent_loop import (
-    AgentLoopResult,
-    _args_summary,
-    _clip_text,
-    _result_count,
-    _result_preview,
-    _tool_message_content,
-    chat_complete,
-    chat_stream,
-)
 from app.services.agent_tools import ToolContext, execute_tool, to_openai_tools
 from app.services.agentlens_observability import (
     build_runtime_hook_observer,
@@ -42,6 +32,16 @@ from app.services.runtime.postgres_store import PostgresCheckpointStore
 from app.services.runtime.resume import submit_approval_and_resume
 from app.services.runtime.scenario import build_scenario_pack
 from app.services.runtime.store import CheckpointStore
+from app.services.runtime.tool_utils import (
+    AgentLoopResult,
+    _args_summary,
+    _clip_text,
+    _result_count,
+    _result_preview,
+    _tool_message_content,
+    chat_complete,
+    chat_stream,
+)
 from app.services.runtime.types import (
     EventSink,
     HookDecision,

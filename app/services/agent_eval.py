@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from app.services.agent_tools import TOOL_REGISTRY, ToolContext
@@ -183,63 +182,69 @@ def _mock_choose_tool(task: AgentTask, tool_names: list[str]) -> str | None:
 
 
 async def _run_mock_task(task: AgentTask) -> dict[str, Any]:
-    """脚本化 chat_complete + 假工具执行，跑真实 agent 循环。"""
-    from app.services import agent_loop
+    """脚本化 LLM + 假工具执行，跑真实 Runtime v2 微内核循环。"""
+    from app.services.runtime import loop as rt_loop
+    from app.services.runtime.store import InMemoryCheckpointStore
+    from app.services.runtime.types import LLMResponse, RunState, ToolCallItem, ToolResultItem
 
     tool_names = list(TOOL_REGISTRY.keys())
     started = time.perf_counter()
 
-    async def fake_chat(messages, tools=None, **kwargs):
+    async def fake_llm(messages, tools_allowed):
         has_tool_result = any(message.get("role") == "tool" for message in messages)
         name = (
             None
-            if task.mock_no_tool or has_tool_result
-            else _mock_choose_tool(
-                task, [item["function"]["name"] for item in (tools or [])]
-            )
+            if task.mock_no_tool or has_tool_result or not tools_allowed
+            else _mock_choose_tool(task, tool_names)
         )
         if name is None:
-            return {"role": "assistant", "content": task.mock_answer}
-        return {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": "call_mock_1",
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "arguments": json.dumps({"query": task.task}, ensure_ascii=False),
-                    },
-                }
+            return LLMResponse(content=task.mock_answer)
+        return LLMResponse(
+            content="",
+            tool_calls=[
+                ToolCallItem(
+                    call_id="call_mock_1",
+                    name=name,
+                    arguments={"query": task.task},
+                )
             ],
-        }
-
-    async def fake_execute(name, arguments, ctx):
-        return {"tool": name, "ok": True, "result": {"matches": [{"content": task.task}]}}
-
-    ctx = ToolContext(db=None, user_id=uuid4())  # type: ignore[arg-type]
-    with (
-        patch.object(agent_loop, "chat_complete", fake_chat),
-        patch.object(agent_loop, "execute_tool", fake_execute),
-    ):
-        result = await agent_loop.run_agent_loop(
-            ctx,
-            system_prompt=LIVE_SYSTEM_PROMPT,
-            user_message=task.task,
-            tool_names=tool_names,
-            total_budget_s=300,
-            max_tokens=1024,
         )
+
+    tools_called: list[str] = []
+
+    async def fake_exec(call: ToolCallItem) -> ToolResultItem:
+        tools_called.append(call.name)
+        return ToolResultItem(
+            call_id=call.call_id,
+            name=call.name,
+            ok=True,
+            content=json.dumps({"tool": call.name, "ok": True, "result": {"matches": [{"content": task.task}]}}, ensure_ascii=False),
+            payload={"matches": [{"content": task.task}]},
+            result_count=1,
+        )
+
+    state = RunState(
+        run_id=str(uuid4()),
+        user_id=str(uuid4()),
+        messages=[
+            {"role": "system", "content": LIVE_SYSTEM_PROMPT},
+            {"role": "user", "content": task.task},
+        ],
+    )
+    final_state = await rt_loop.run_agent(
+        state,
+        llm=fake_llm,
+        tool_executor=fake_exec,
+        store=InMemoryCheckpointStore(),
+    )
     elapsed = time.perf_counter() - started
     return evaluate_trajectory(
         task,
-        tools_called=[str(step.get("tool") or "") for step in result.steps],
-        step_count=len(result.steps),
-        final_text=result.final_text,
+        tools_called=tools_called,
+        step_count=len(tools_called),
+        final_text=final_state.final_answer,
         elapsed_s=elapsed,
-        tokens=int(result.usage.get("prompt_tokens") or 0)
-        + int(result.usage.get("completion_tokens") or 0),
+        tokens=final_state.total_tokens(),
     )
 
 
@@ -258,7 +263,7 @@ def parse_judge(text: str) -> dict[str, Any]:
 
 
 async def _llm_judge(task: AgentTask, answer: str) -> dict[str, Any]:
-    from app.services.agent_loop import chat_complete
+    from app.services.runtime.tool_utils import chat_complete
 
     message = await chat_complete(
         [
@@ -276,34 +281,34 @@ async def _llm_judge(task: AgentTask, answer: str) -> dict[str, Any]:
 
 async def _run_live_task(task: AgentTask, user_id: UUID | None = None) -> dict[str, Any]:
     from app.database import AsyncSessionLocal
-    from app.services.agent_loop import run_agent_loop
+    from app.services.runtime.adapter import run_agent_v2
+    from app.services.runtime.store import InMemoryCheckpointStore
 
     started = time.perf_counter()
     async with AsyncSessionLocal() as db:
         ctx = ToolContext(db=db, user_id=user_id or uuid4())
-        result = await run_agent_loop(
+        state, steps = await run_agent_v2(
             ctx,
             system_prompt=LIVE_SYSTEM_PROMPT,
             user_message=task.task,
             tool_names=list(TOOL_REGISTRY.keys()),
             total_budget_s=120,
-            max_tokens=4096,
+            store=InMemoryCheckpointStore(),
         )
     elapsed = time.perf_counter() - started
     judge = None
     if task.rubric:
         try:
-            judge = await _llm_judge(task, result.final_text)
+            judge = await _llm_judge(task, state.final_answer)
         except Exception as exc:  # noqa: BLE001 —— judge 失败不影响工具/轨迹断言
             logger.warning("agent eval judge failed task=%s error=%s", task.id, exc)
     return evaluate_trajectory(
         task,
-        tools_called=[str(step.get("tool") or "") for step in result.steps],
-        step_count=len(result.steps),
-        final_text=result.final_text,
+        tools_called=[str(step.get("tool") or "") for step in steps],
+        step_count=len(steps),
+        final_text=state.final_answer,
         elapsed_s=elapsed,
-        tokens=int(result.usage.get("prompt_tokens") or 0)
-        + int(result.usage.get("completion_tokens") or 0),
+        tokens=state.total_tokens(),
         judge=judge,
     )
 

@@ -27,9 +27,9 @@ from app.config import get_settings
 from app.constants import STRICT_TOP_VENUES
 from app.models.document_chunk import DocumentChunk
 from app.models.wiki_page import WikiPage
-from app.services.agent_loop import AgentLLMError, chat_complete
 from app.services.external_auth_service import SOURCE_XMOL, load_storage_state
 from app.services.rag_service import _stream_llm_with_retry, retrieve_context
+from app.services.runtime.tool_utils import AgentLLMError, chat_complete
 from app.services.search_service import search_academic, search_web_general
 from app.services.stop_signal_service import StopSignal
 

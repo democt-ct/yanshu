@@ -78,7 +78,7 @@ _NAMING_PROMPT = (
 
 
 async def _name_domain(entities: list[str]) -> str:
-    from app.services.agent_loop import chat_complete
+    from app.services.runtime.tool_utils import chat_complete
 
     # 推理型模型的思考也占输出预算：max_tokens=32 时输出全被思考吃掉，
     # 只剩实体碎片——实测 768 才能拿到干净领域名。

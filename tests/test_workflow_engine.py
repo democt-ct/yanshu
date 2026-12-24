@@ -290,11 +290,13 @@ async def test_literature_compare_end_to_end_with_mocked_llm(monkeypatch, dummy_
         return {"tool": name, "ok": True, "result": [{"title": "论文A"}, {"title": "论文B"}]}
 
     async def fake_agent(*args, **kwargs):
-        return SimpleNamespace(
-            final_text="论文A：方法X；论文B：方法Y",
-            steps=[{"tool": "read_document"}],
-            usage={"prompt_tokens": 100, "completion_tokens": 50},
-            stopped_reason="final_answer",
+        return (
+            SimpleNamespace(
+                final_answer="论文A：方法X；论文B：方法Y",
+                usage_totals={"prompt_tokens": 100, "completion_tokens": 50},
+                stopped_reason="final_answer",
+            ),
+            [{"tool": "read_document"}],
         )
 
     class AllowConfirm:
@@ -303,7 +305,7 @@ async def test_literature_compare_end_to_end_with_mocked_llm(monkeypatch, dummy_
 
     monkeypatch.setattr(engine, "chat_complete", fake_chat)
     monkeypatch.setattr(engine, "execute_tool", fake_tool)
-    monkeypatch.setattr(engine, "run_agent_loop", fake_agent)
+    monkeypatch.setattr(engine, "run_agent_v2", fake_agent)
     monkeypatch.setattr(engine, "get_confirm_signal_service", lambda: AllowConfirm())
 
     await execute_run(store.run.id, definition, uuid4(), store=store)

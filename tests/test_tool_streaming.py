@@ -1,4 +1,4 @@
-"""命令输出流式可见测试：流式解析、降级补推、结果摘要与循环内输出累积。"""
+"""命令输出流式可见测试：流式解析、降级补推与结果摘要。"""
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -6,10 +6,8 @@ from uuid import uuid4
 
 import pytest
 
-from app.services.agent_loop import run_agent_loop
 from app.services.agent_tools import (
     ToolContext,
-    ToolSpec,
     _exec_result,
     _sandbox_call,
     _sandbox_stream,
@@ -225,75 +223,6 @@ async def test_exec_result_marks_timeout_and_nonzero(tmp_path, monkeypatch):
     )
     assert "error" not in ok
     assert ok["stdout"] == "done"
-
-
-# ---------------------------------------------------------------------------
-# Agent 循环：工具输出累积到 step 并随快照推送
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_agent_loop_collects_stream_output():
-    ctx = _ctx()
-    emitted: list[list[dict]] = []
-    streamed: list[tuple[str, str]] = []
-
-    fake_spec = ToolSpec(
-        name="fake_stream_tool",
-        description="测试用流式工具",
-        parameters={"type": "object", "properties": {}},
-        timeout=10.0,
-        handler=AsyncMock(),
-    )
-
-    async def fake_execute(name, arguments, tool_ctx):
-        # 连续两次推流：节流下可能只 emit 一次，但最终完成帧必须带全
-        await tool_ctx.output("stdout", "a")
-        await tool_ctx.output("stdout", "b")
-        streamed.append(("stdout", "a"))
-        streamed.append(("stdout", "b"))
-        return {"ok": True, "result": {"stdout": "ab"}}
-
-    async def on_step(snapshot):
-        emitted.append(snapshot)
-
-    turns = [
-        _llm_message(calls=[_tool_call("c1", "fake_stream_tool", {})]),
-        _llm_message("完成。"),
-    ]
-    with (
-        patch("app.services.agent_loop.chat_complete", new=AsyncMock(side_effect=turns)),
-        patch("app.services.agent_loop.execute_tool", new=fake_execute),
-        patch.dict(
-            "app.services.agent_loop.TOOL_REGISTRY",
-            {"fake_stream_tool": fake_spec},
-        ),
-    ):
-        result = await run_agent_loop(
-            ctx,
-            system_prompt="sys",
-            user_message="q",
-            tool_names=["fake_stream_tool"],
-            total_budget_s=30,
-            on_step=on_step,
-        )
-
-    step = result.steps[0]
-    assert step["tool"] == "fake_stream_tool"
-    assert step["output_tail"] == "ab"
-    assert step["output_seq"] >= 1
-    assert isinstance(step["started_at"], int) and step["started_at"] > 0
-    assert streamed == [("stdout", "a"), ("stdout", "b")]
-    # 完成帧（以及可能的首帧）快照里带输出；不断言中间帧数量
-    snapshots_with_tail = [
-        s
-        for snapshot in emitted
-        for s in snapshot
-        if s.get("tool") == "fake_stream_tool" and s.get("output_tail") == "ab"
-    ]
-    assert snapshots_with_tail
-    assert result.stopped_reason == "final_answer"
-    assert result.final_text == "完成。"
 
 
 # ---------------------------------------------------------------------------

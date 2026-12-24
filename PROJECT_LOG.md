@@ -1,5 +1,21 @@
 # 项目修改日志
 
+## 2026-12-24 refactor(slim/scenarios/runtime)：架构瘦身与 Runtime v2 单轨化
+
+- **背景（Why）**：仓库长期并存旧版 HTMX 聊天前端、重复硬编码场景表、以及 v1/v2 双轨 Agent 执行引擎，增加维护与排查成本。本次在 `pre-slim-v2` 基线标签之上分三阶段完成瘦身收口。
+- **三阶段改动**：
+  - **阶段 A（`dbafc87`）**：删除 5 个未入库 `.bak*` 历史备份文件；退役 `app/static/js/chat.js`、`app/static/css/chat.css` 与 `app/templates/chat/*`；精简 `app/routers/chat.py`（`GET /chat` 统一 `302 -> /studio`，移除 `?legacy=1` 与废弃 HTMX HTML 片段路由，保留 `/studio` 全部 API）；清理对应旧 HTML 用例。
+  - **阶段 B（`b8c1e2c`）**：确立 `app/scenarios/*/manifest.yaml + agent.md` 为全部用户可见场景的唯一真相源；精简 `app/services/mode_presets.py`，移除重复硬编码系统提示词与工具清单，仅保留内部兼容壳与别名映射。
+  - **阶段 C（本次提交）**：
+    - 抽离通用 LLM HTTP/SSE 调用器、`AgentLLMError`、`AgentLoopResult` 与工具消息格式化/截断函数到 `app/services/runtime/tool_utils.py`；
+    - `app/routers/agent.py`、`app/services/chat_agent_stream.py`、`app/services/workflow_engine.py`、`app/services/agent_tools.py`（`_spawn_subagent`）、`app/services/agent_eval.py`、`app/services/deep_research_service.py`、`app/services/domain_service.py`、`app/services/kg_service.py` 全部统一迁至 Runtime v2 / `tool_utils.py`；在 `chat_agent_stream.py` 为 `ToolContext` 补齐 `allowed_tools=set(preset_tools)`，确保 `no_retrieval_directive` 白名单在执行层持续生效；
+    - `app/config.py` 中 `agent_runtime_v2_enabled` 默认值改为 `True`（保留字段兼容已有 `.env`）；
+    - 删除旧引擎 `app/services/agent_loop.py`、`app/services/agent_turn_state.py` 及纯 v1 测试 `tests/test_agent_loop.py`、`tests/test_agent_loop_guards.py`、`tests/test_agent_turn_state.py`；新增 `tests/test_tool_utils.py` 保留 `chat_complete` 重试矩阵与工具消息截断单测，并同步更新其余 8 个测试文件与 `tests/test_runtime_v2_core.py` 默认 Hook 链预期。
+- **验证结果**：
+  - `docker exec lab-app python -m ruff check app tests` → **`All checks passed!`**；
+  - `docker exec lab-app python -m pytest -q --no-header --show-capture=no --tb=short` → **`1450 passed, 1 skipped, 44 warnings in 69.51s`**；
+  - 重启 `lab-app` 后 `/health/ready` 返回 `200`，`/studio` 返回 `302 -> /auth/login`，`/documents`、`/eval`、`/chat` 均正常返回鉴权保护 `401`。
+
 ## 2026-12-24 feat(runtime-v2)：只读工具真并行执行 + 每日配额限流与防提示词注入护栏
 
 - **背景（Why）**：线上生产运行需要三项关键加固：① 多只读检索工具串行调用拉高首字延迟；② 缺少按用户维度的每日请求数/Token 双硬顶限流；③ 外部网页/文档返回缺少数据边界隔离与出站密钥脱敏。

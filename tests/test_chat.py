@@ -1198,11 +1198,12 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
     from types import SimpleNamespace
 
     from app.routers import chat as chat_router
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     calls: dict = {"persist_kwargs": None, "run_kwargs": None, "mode": None}
 
     def default_run(ctx, **kwargs):
+        calls["ctx"] = ctx
         calls["run_kwargs"] = kwargs
 
         async def _run():
@@ -1292,12 +1293,8 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
 
     # 拆分批 3：agent 流迁至 chat_agent_stream——共享名同时镜像到两个命名空间
     # （chat_router 供 QA/路由路径，chat_agent_stream 供 agent 流自身；
-    #   run_agent_loop/set_conversation_mode 已从 chat.py 移除，只在新模块打）
-    from app.config import get_settings
+    #   run_chat_agent_v2/set_conversation_mode 已从 chat.py 移除，只在新模块打）
     from app.services import chat_agent_stream, chat_builders
-
-    # _agent_test_env 桩测旧版 run_agent_loop 接线契约，显式隔离 .env 中的 Runtime v2 灰度开关
-    monkeypatch.setattr(get_settings(), "agent_runtime_v2_enabled", False)
 
     get_conversation_mock = AsyncMock(return_value=SimpleNamespace(id=uuid4(), document_ids=[]))
     add_message_mock = AsyncMock()
@@ -1314,7 +1311,7 @@ def _agent_test_env(monkeypatch, *, result=None, run_impl=None):
         monkeypatch.setattr(chat_router, name, mock)
         monkeypatch.setattr(chat_agent_stream, name, mock)
     monkeypatch.setattr(chat_builders, "_persist_agent_message", persist_mock)
-    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_impl or default_run)
+    monkeypatch.setattr(chat_agent_stream, "run_chat_agent_v2", run_impl or default_run)
     monkeypatch.setattr(chat_agent_stream, "set_conversation_mode", set_mode_mock)
     finalize_calls: dict = {}
 
@@ -1357,7 +1354,8 @@ def _collect_agent_stream(**kwargs) -> list[str]:
 
 
 def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
-    from app.services.agent_tools import CHAT_AGENT_SYSTEM_PROMPT, CHAT_AGENT_TOOLS
+    from app.services.agent_tools import CHAT_AGENT_TOOLS
+    from app.services.mode_presets import get_mode_preset
 
     calls = _agent_test_env(monkeypatch)
     chunks = _collect_agent_stream()
@@ -1407,7 +1405,7 @@ def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
         n.startswith(("custom_", "mcp_")) for n in set(run_tools) - set(CHAT_AGENT_TOOLS)
     )
     assert "run_code" in calls["run_kwargs"]["tool_names"]
-    assert calls["run_kwargs"]["system_prompt"] == CHAT_AGENT_SYSTEM_PROMPT
+    assert calls["run_kwargs"]["system_prompt"] == get_mode_preset("agent").system_prompt
 
     # 引用卡：论文→web、chunk→local、wiki→wiki，跨调用去重（VisDrone 只一条）
     cit_lines = [
@@ -1466,8 +1464,8 @@ def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
 
 
 def test_enterprise_stream_rejects_unmapped_numeric_citation(monkeypatch):
-    from app.services.agent_loop import AgentLoopResult
     from app.services.mode_presets import get_mode_preset
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     result = AgentLoopResult(
         final_text="设备电压上限为 220V [1]。",
@@ -1510,7 +1508,7 @@ def test_enterprise_stream_rejects_unmapped_numeric_citation(monkeypatch):
 
 
 def test_agent_stream_stop_signal_interrupts(monkeypatch):
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     async def never_ending(ctx, **kwargs):
         async def _run():
@@ -1554,7 +1552,7 @@ def test_agent_stream_stop_signal_interrupts(monkeypatch):
 
 def test_agent_stop_keeps_partial_steps_and_citations(monkeypatch):
     """停止时已完成的工具步骤/引用要保住，不能再写成"共执行 0 步"。"""
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     async def partial_then_hang(ctx, **kwargs):
         # 模拟循环在取消前已完成一步工具调用（原地更新外部结果容器）
@@ -1637,7 +1635,7 @@ def test_agent_stop_keeps_partial_steps_and_citations(monkeypatch):
 
 def test_agent_stream_forwards_document_ids_to_tool_context(monkeypatch):
     """本轮附件 id 要传进工具上下文，list_documents/精读才看得到临时上传的文档。"""
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     seen = {}
 
@@ -2010,7 +2008,7 @@ def test_agent_artifacts_from_tool_results_dedup():
 def test_agent_stream_emits_confirm_frames_and_pause(monkeypatch):
     """批次2：run_code 前发确认帧；before_tool 拒绝后循环继续、流正常收尾。"""
     from app.config import get_settings
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     monkeypatch.setattr(get_settings(), "agent_confirm_timeout_s", 0.2)
     _agent_test_env(monkeypatch)
@@ -2024,7 +2022,6 @@ def test_agent_stream_emits_confirm_frames_and_pause(monkeypatch):
             await kwargs["on_step"]([steps_running])
         # 模拟循环内确认流程：拒绝 → 工具失败步
         assert await kwargs["before_tool"]("run_code", {"code": "x"}, steps_running) is False
-        assert kwargs.get("pause_tracker") is not None
         # 变更前确认档（默认）：代码/命令/入库/归类都在确认清单里
         assert kwargs.get("confirm_tools") == {
             "run_code", "run_shell", "save_to_library", "move_documents",
@@ -2038,12 +2035,13 @@ def test_agent_stream_emits_confirm_frames_and_pause(monkeypatch):
         )
 
     from app.services import chat_agent_stream
+    from app.services.mode_presets import get_mode_preset
 
-    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_with_confirm)
+    monkeypatch.setattr(chat_agent_stream, "run_chat_agent_v2", run_with_confirm)
 
     # before_tool 内部走真实 ConfirmSignalService（直接拒绝路径：无 resolve 即超时？
     # 不——桩里 before_tool 是 fake，不走服务。服务等待逻辑已有独立单测。）
-    chunks = _collect_agent_stream()
+    chunks = _collect_agent_stream(preset=get_mode_preset("general_agent"))
     trace_frames = [
         json.loads(line[len("data: [TRACE] "):])
         for chunk in chunks for line in chunk.splitlines()
@@ -2062,7 +2060,7 @@ def test_agent_stream_emits_confirm_frames_and_pause(monkeypatch):
 
 def test_agent_usage_recorded_in_meta(monkeypatch):
     """批次3：result.usage → run_info.tokens + meta.tokens。"""
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     calls = _agent_test_env(monkeypatch)
 
@@ -2080,7 +2078,7 @@ def test_agent_usage_recorded_in_meta(monkeypatch):
 
     from app.services import chat_agent_stream
 
-    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_with_usage)
+    monkeypatch.setattr(chat_agent_stream, "run_chat_agent_v2", run_with_usage)
     _collect_agent_stream()
     assert calls["finalize"]["run_info"]["tokens"] == {
         "prompt_tokens": 500, "completion_tokens": 120
@@ -2093,7 +2091,7 @@ def test_agent_usage_recorded_in_meta(monkeypatch):
 def test_agent_stream_ask_frames_timeout_degraded(monkeypatch):
     """批次4：ask_user 帧（问题+选项）→ 超时未响应 → degraded 帧回喂自行继续。"""
     from app.config import get_settings
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     monkeypatch.setattr(get_settings(), "agent_ask_timeout_s", 0.2)
     _agent_test_env(monkeypatch)
@@ -2118,7 +2116,7 @@ def test_agent_stream_ask_frames_timeout_degraded(monkeypatch):
 
     from app.services import chat_agent_stream
 
-    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_with_ask)
+    monkeypatch.setattr(chat_agent_stream, "run_chat_agent_v2", run_with_ask)
     chunks = _collect_agent_stream()
     trace_frames = [
         json.loads(line[len("data: [TRACE] "):])
@@ -2154,7 +2152,7 @@ def test_agent_stream_uses_skill_hint_for_model_keeps_raw_for_storage(monkeypatc
     """skill 参数：模型拿到带提示的任务文本；落库用户消息仍是原文（历史一致）。"""
     _agent_test_env(monkeypatch)
     from app.routers import chat as chat_router
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     seen = {}
     import asyncio as _a
@@ -2165,7 +2163,7 @@ def test_agent_stream_uses_skill_hint_for_model_keeps_raw_for_storage(monkeypatc
 
     from app.services import chat_agent_stream
 
-    monkeypatch.setattr(chat_agent_stream, "run_agent_loop", run_capture)
+    monkeypatch.setattr(chat_agent_stream, "run_chat_agent_v2", run_capture)
 
     async def _collect():
         from types import SimpleNamespace
@@ -2308,8 +2306,8 @@ def test_agent_stream_blocks_retrieval_on_explicit_directive(monkeypatch):
     # 生成类工具保留：仍能写脚本、读技能、列产物
     for keep in ("run_code", "run_shell", "load_skill", "list_artifacts"):
         assert keep in tool_names
-    # 白名单边界同步收走（load_tools 不能再展开检索工具）
-    assert calls["run_kwargs"]["allowed_tools"] == set(tool_names)
+    # 白名单边界同步收走（load_tools 与执行层均不能再展开检索工具）
+    assert calls["ctx"].allowed_tools == set(tool_names)
 
     trace_frames = [
         json.loads(line[len("data: [TRACE] "):])
@@ -2654,7 +2652,7 @@ def test_agent_citations_no_answer_keeps_legacy_semantics():
 
 def test_agent_stream_all_permissions_disables_confirm(monkeypatch):
     """全部权限档（confirm_gate=False）：confirm_tools 为 None，动作直接执行。"""
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     captured = {}
 
@@ -2676,7 +2674,7 @@ def test_agent_stream_forced_summary_not_swallowed(monkeypatch):
     正文不连续的全新 final_text，两个分支都不覆盖——结论已落库却不下发，
     前端表现为「跑满轮数后卡住没结论」。
     """
-    from app.services.agent_loop import AgentLoopResult
+    from app.services.runtime.tool_utils import AgentLoopResult
 
     streamed = "已流式下发的过程正文：正在逐项验算报价……"
     summary = "## 结论\n报价表第 5 行合价少计 4,000 元，总价未超最高限价。"
@@ -2696,8 +2694,10 @@ def test_agent_stream_forced_summary_not_swallowed(monkeypatch):
             tool_results=[],
         )
 
+    from app.services.mode_presets import get_mode_preset
+
     _agent_test_env(monkeypatch, run_impl=run_with_forced_summary)
-    chunks = _collect_agent_stream()
+    chunks = _collect_agent_stream(preset=get_mode_preset("general_agent"))
 
     tokens = [
         json.loads(line[len("data: "):])

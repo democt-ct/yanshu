@@ -13,7 +13,6 @@ from app.database import AsyncSessionLocal, get_db
 from app.dependencies import get_current_user
 from app.models.user import User
 from app.schemas.agent import AgentApprovalRequest, AgentRunRequest, AgentRunResponse
-from app.services.agent_loop import run_agent_loop
 from app.services.agent_tools import (
     AGENT_SYSTEM_PROMPT,
     RUN_ID_RE,
@@ -59,10 +58,9 @@ async def run_agent(
     payload: AgentRunRequest,
     current_user: User = Depends(get_current_user),
 ) -> AgentRunResponse:
-    """执行一次 agent 循环（支持通过 AGENT_RUNTIME_V2_ENABLED 灰度切换至 Runtime v2）。"""
+    """执行一次 agent 循环（单轨运行 Runtime v2 微内核）。"""
     # AgentLens 缝合协议：评测器带来的 X-AgentLens-Trace-Id 优先作为本次轨迹 id（无则自动生成）
     start_trace_from_headers(request.headers)
-    settings = get_settings()
     # 独立会话：工具读写不与任何请求级事务耦合；循环结束即释放。
     async with AsyncSessionLocal() as session:
         ctx = ToolContext(
@@ -70,57 +68,37 @@ async def run_agent(
             user_id=current_user.id,
             research_direction=current_user.research_direction,
         )
-        if settings.agent_runtime_v2_enabled:
-            state, steps = await run_agent_v2(
-                ctx,
-                system_prompt=AGENT_SYSTEM_PROMPT,
-                user_message=payload.message,
-                tool_names=ALL_TOOLS,
-                max_rounds=payload.max_rounds,
-                total_budget_s=payload.total_budget_s,
-                approval_tools=payload.approval_tools,
-            )
-            if state.status == RunStatus.FAILED and not steps:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"模型服务暂不可用：{state.stopped_reason}",
-                )
-            return AgentRunResponse(
-                answer=state.final_answer,
-                stopped_reason=(
-                    "awaiting_approval"
-                    if state.status == RunStatus.PAUSED
-                    else (state.stopped_reason or "final_answer")
-                ),
-                rounds_used=state.round_index,
-                steps=steps,
-                llm_error=(
-                    state.stopped_reason if state.status == RunStatus.FAILED else None
-                ),
-                run_id=state.run_id,
-                status=str(state.status),
-                pause_payload=state.pause_payload,
-                runtime="v2",
-            )
-
-        result = await run_agent_loop(
+        state, steps = await run_agent_v2(
             ctx,
             system_prompt=AGENT_SYSTEM_PROMPT,
             user_message=payload.message,
             tool_names=ALL_TOOLS,
             max_rounds=payload.max_rounds,
             total_budget_s=payload.total_budget_s,
+            approval_tools=payload.approval_tools,
         )
-    if result.stopped_reason == "llm_error" and not result.steps:
-        raise HTTPException(status_code=502, detail=f"模型服务暂不可用：{result.llm_error}")
-    return AgentRunResponse(
-        answer=result.final_text,
-        stopped_reason=result.stopped_reason,
-        rounds_used=result.rounds_used,
-        steps=result.steps,
-        llm_error=result.llm_error,
-        runtime="v1",
-    )
+        if state.status == RunStatus.FAILED and not steps:
+            raise HTTPException(
+                status_code=502,
+                detail=f"模型服务暂不可用：{state.stopped_reason}",
+            )
+        return AgentRunResponse(
+            answer=state.final_answer,
+            stopped_reason=(
+                "awaiting_approval"
+                if state.status == RunStatus.PAUSED
+                else (state.stopped_reason or "final_answer")
+            ),
+            rounds_used=state.round_index,
+            steps=steps,
+            llm_error=(
+                state.stopped_reason if state.status == RunStatus.FAILED else None
+            ),
+            run_id=state.run_id,
+            status=str(state.status),
+            pause_payload=state.pause_payload,
+            runtime="v2",
+        )
 
 
 @router.post("/runs/{run_id}/approve", response_model=AgentRunResponse)

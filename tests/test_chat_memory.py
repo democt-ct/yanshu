@@ -1,4 +1,4 @@
-"""P1 记忆重构测试：记忆卡装配（落库/增量/预算）+ agent loop 工具结果剪枝。"""
+"""P1 记忆重构测试：记忆卡装配（落库/增量/预算）。"""
 
 import uuid
 from unittest.mock import AsyncMock, patch
@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.services import chat_memory_service as mem
-from app.services.agent_loop import _prune_old_tool_results
 
 CID = uuid.uuid4()
 
@@ -117,39 +116,3 @@ class TestAssemblePreviousMessages:
         assert out[0]["role"] == "system"
         assert "主题：已整理" in out[0]["content"]
         assert len(out) == 1 + 6  # 卡 + 未覆盖的 6 条
-
-
-class TestToolResultPruning:
-    def test_below_threshold_untouched(self):
-        msgs = [
-            {"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 2000}
-            for i in range(10)
-        ]  # 20000 字 < 60000
-        assert _prune_old_tool_results(msgs) == 0
-        assert all(len(m["content"]) == 2000 for m in msgs)
-
-    def test_above_threshold_prunes_old_keeps_recent(self):
-        msgs = [
-            {"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 10000}
-            for i in range(10)
-        ]  # 100000 字 > 60000
-        pruned = _prune_old_tool_results(msgs)
-        assert pruned == 2  # 10 - 保留的 8
-        assert "[早期工具结果已裁剪" in msgs[0]["content"]
-        # 头 4000 + 尾 1000 + 标记：远小于原文 10000
-        assert 4000 < len(msgs[0]["content"]) < 6000
-        assert msgs[0]["tool_call_id"] == "c0"  # 配对字段保留
-        assert len(msgs[-1]["content"]) == 10000  # 最近 8 条不动
-        # 幂等：再剪一次无变化
-        assert _prune_old_tool_results(msgs) == 0
-
-    def test_pruned_result_keeps_tail(self):
-        """尾部（结论/数字/链接）必须保留：旧实现只留开头 400 字。"""
-        content = "HEAD" + "x" * 20000 + "TAIL_LINK"
-        msgs = [
-            {"role": "tool", "tool_call_id": f"c{i}", "content": content}
-            for i in range(10)
-        ]
-        _prune_old_tool_results(msgs)
-        assert msgs[0]["content"].startswith("HEAD")
-        assert msgs[0]["content"].endswith("TAIL_LINK")

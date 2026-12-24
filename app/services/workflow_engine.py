@@ -29,9 +29,11 @@ from uuid import UUID
 import yaml
 
 from app.database import AsyncSessionLocal
-from app.services.agent_loop import chat_complete, run_agent_loop
 from app.services.agent_tools import ToolContext, execute_tool
 from app.services.confirm_signal_service import get_confirm_signal_service
+from app.services.runtime.adapter import run_agent_v2
+from app.services.runtime.store import InMemoryCheckpointStore
+from app.services.runtime.tool_utils import chat_complete
 from app.services.workflow_store import WorkflowStore
 
 logger = logging.getLogger(__name__)
@@ -385,26 +387,25 @@ async def _run_agent_node(
 ) -> dict[str, Any]:
     async with AsyncSessionLocal() as db:
         ctx = ToolContext(db=db, user_id=user_id)
-        result = await run_agent_loop(
+        state, steps = await run_agent_v2(
             ctx,
             system_prompt=node.system_prompt or AGENT_SYSTEM_PROMPT,
             user_message=prompt,
             tool_names=list(node.tools),
             total_budget_s=budget_s,
-            total_token_budget=token_budget,
-            max_tokens=node.max_tokens,
+            store=InMemoryCheckpointStore(),
         )
-    text = result.final_text.strip()
+    text = (state.final_answer or "").strip()
     if not text:
         raise RuntimeError(
-            f"子 agent 未产出结果：{result.stopped_reason}"
-            f"（{result.llm_error or '模型无输出'}）"
+            f"子 agent 未产出结果：{state.stopped_reason or 'empty'}"
+            "（模型无输出）"
         )
     return {
         "text": text,
-        "stopped_reason": result.stopped_reason,
-        "steps": len(result.steps),
-        "usage": result.usage,
+        "stopped_reason": state.stopped_reason or "final_answer",
+        "steps": len(steps),
+        "usage": dict(state.usage_totals),
     }
 
 
