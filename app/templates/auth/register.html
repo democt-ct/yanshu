@@ -5,15 +5,18 @@
 {% block extra_head %}
 <style>
 body.rail-none {
-    background: #ffffff !important;
+    background: #f2f3f5 !important;
     color: #111214;
     overflow-x: hidden;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
 }
 body.rail-none .main-wrapper {
-    min-height: 100vh;
+    min-height: 100dvh;
     padding: 0;
     margin: 0;
-    background: #ffffff;
+    background: transparent;
 }
 body.rail-none .main-wrapper > main {
     width: 100%;
@@ -25,147 +28,125 @@ body.rail-none .main-wrapper > main {
     transform: none !important;
 }
 
-.auth-split {
-    display: grid;
-    grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
-    min-height: 100vh;
-    width: 100%;
-}
-.auth-stage {
+.auth-canvas {
     position: relative;
-    background: #111214;
-    color: #ffffff;
-    padding: 48px 56px;
+    min-height: 100dvh;
+    width: 100%;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
     overflow: hidden;
+    background:
+        radial-gradient(ellipse 80% 65% at 12% 18%, #ffffff 0%, rgba(255, 255, 255, 0) 68%),
+        linear-gradient(155deg, #f7f8fa 0%, #eceef2 54%, #e5e7ec 100%);
 }
-.auth-stage::before {
-    content: "";
+.auth-art {
     position: absolute;
     inset: 0;
-    background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
-    background-size: 24px 24px;
+    width: 100%;
+    height: 100%;
     pointer-events: none;
+    z-index: 0;
 }
-.auth-stage > * {
+.auth-nav {
     position: relative;
-    z-index: 1;
+    z-index: 2;
+    width: 100%;
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 28px 40px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
 }
-.auth-wordmark {
+.auth-brand {
     display: inline-flex;
     align-items: center;
-    gap: 12px;
+    gap: 11px;
     text-decoration: none;
-    color: #ffffff;
+    color: #111214;
 }
-.auth-wordmark-icon {
+.auth-brand-mark {
     width: 34px;
     height: 34px;
     border-radius: 9px;
-    background: #ffffff;
-    color: #111214;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 18px;
-}
-.auth-wordmark-text {
-    font-size: 17px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-}
-.auth-hero {
-    max-width: 480px;
-    margin: auto 0;
-    padding: 40px 0;
-}
-.auth-hero h1 {
-    font-size: clamp(2rem, 3.1vw, 2.75rem);
-    font-weight: 600;
-    line-height: 1.16;
-    letter-spacing: -0.035em;
-    color: #ffffff;
-    margin: 0 0 18px;
-}
-.auth-hero-sub {
-    font-size: 15px;
-    line-height: 1.68;
-    color: #9ca3af;
-    margin: 0 0 40px;
-}
-.auth-pillars {
-    border-top: 1px solid rgba(255, 255, 255, 0.12);
-    list-style: none;
-    margin: 0;
-    padding: 0;
-}
-.auth-pillars li {
-    display: grid;
-    grid-template-columns: 128px 1fr;
-    gap: 16px;
-    padding: 15px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    font-size: 13px;
-    line-height: 1.6;
-}
-.auth-pillars strong {
-    color: #f4f4f5;
-    font-weight: 500;
-}
-.auth-pillars span {
-    color: #9ca3af;
-}
-.auth-stage-foot {
-    font-size: 13px;
-    color: #6b7280;
-}
-
-.auth-pane {
-    background: #ffffff;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 40px 32px;
-}
-.auth-form-wrap {
-    width: 100%;
-    max-width: 368px;
-}
-.auth-mobile-brand {
-    display: none;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 28px;
-}
-.auth-mobile-logo {
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
     background: #111214;
     color: #ffffff;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 16px;
+    font-size: 17px;
 }
-.auth-mobile-name {
-    font-size: 16px;
+.auth-brand-name {
+    font-size: 19px;
     font-weight: 600;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.03em;
     color: #111214;
 }
-.auth-heading {
-    margin: 0 0 8px;
-    font-size: 24px;
+.auth-nav-link {
+    font-size: 14px;
+    font-weight: 500;
+    color: #111214;
+    text-decoration: none;
+    padding: 6px 2px;
+    border-bottom: 1px solid rgba(17, 18, 20, 0.25);
+    transition: border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.auth-nav-link:hover {
+    color: #111214;
+    border-bottom-color: #111214;
+}
+.auth-stage {
+    position: relative;
+    z-index: 2;
+    flex: 1;
+    width: 100%;
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 32px 40px 52px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) 416px;
+    align-items: end;
+    gap: 64px;
+}
+.auth-display {
+    padding-bottom: 16px;
+    max-width: 620px;
+}
+.auth-display h1 {
+    margin: 0;
+    font-size: clamp(2.75rem, 5.1vw, 4.5rem);
+    font-weight: 600;
+    line-height: 1.06;
+    letter-spacing: -0.045em;
+    color: #111214;
+}
+.auth-display p {
+    margin: 22px 0 0;
+    font-size: 15px;
+    line-height: 1.65;
+    color: #4b5563;
+    max-width: 34ch;
+}
+.auth-sheet {
+    align-self: center;
+    width: 100%;
+    background: #ffffff;
+    border: 1px solid rgba(17, 18, 20, 0.08);
+    border-radius: 20px;
+    padding: 34px 34px 30px;
+    box-shadow:
+        0 24px 60px -18px rgba(17, 18, 20, 0.14),
+        0 4px 14px -4px rgba(17, 18, 20, 0.06);
+}
+.auth-sheet-title {
+    margin: 0 0 6px;
+    font-size: 22px;
     font-weight: 600;
     letter-spacing: -0.025em;
     color: #111214;
 }
-.auth-lead {
-    margin: 0 0 26px;
+.auth-sheet-sub {
+    margin: 0 0 24px;
     font-size: 14px;
     color: #6b7280;
 }
@@ -184,7 +165,7 @@ body.rail-none .main-wrapper > main {
     border-radius: 10px;
     background: #ffffff;
     overflow: hidden;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .auth-field:focus-within {
     border-color: #111214;
@@ -214,15 +195,15 @@ body.rail-none .main-wrapper > main {
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: color 0.15s ease, background-color 0.15s ease;
+    transition: color 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .auth-icon-btn:hover {
     color: #111214;
-    background: #f4f5f6;
+    background: #f3f4f6;
 }
 .auth-captcha-row {
     display: grid;
-    grid-template-columns: 124px 1fr;
+    grid-template-columns: 122px 1fr;
     gap: 10px;
     align-items: stretch;
 }
@@ -230,7 +211,7 @@ body.rail-none .main-wrapper > main {
     height: 44px;
     border: 1px solid #e5e7eb;
     border-radius: 10px;
-    background: #f4f5f6;
+    background: #f8f9fa;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -240,13 +221,13 @@ body.rail-none .main-wrapper > main {
 }
 .auth-captcha-box svg {
     display: block;
-    height: 42px;
+    height: 40px;
     width: auto;
 }
 .auth-captcha-input {
     text-transform: uppercase;
     letter-spacing: 0.1em;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
 }
 .auth-btn-primary {
     width: 100%;
@@ -262,96 +243,123 @@ body.rail-none .main-wrapper > main {
     justify-content: center;
     gap: 8px;
     cursor: pointer;
-    transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    transition: background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .auth-btn-primary:hover:not(:disabled) {
-    background: #262930;
-    border-color: #262930;
+    background: #23262c;
+    border-color: #23262c;
+}
+.auth-btn-primary:active:not(:disabled) {
+    transform: translateY(1px);
 }
 .auth-btn-primary:disabled {
     opacity: 0.65;
     cursor: not-allowed;
 }
-.auth-footer {
-    margin-top: 24px;
+.auth-foot-note {
+    margin-top: 22px;
+    text-align: center;
     font-size: 13px;
     color: #6b7280;
 }
-.auth-footer a {
+.auth-foot-note a {
     color: #111214;
     font-weight: 500;
     text-decoration: none;
     border-bottom: 1px solid #d1d5db;
     padding-bottom: 1px;
-    transition: border-color 0.15s ease;
+    transition: border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.auth-footer a:hover {
+.auth-foot-note a:hover {
     border-color: #111214;
 }
 #register-error:not(:empty) {
     margin-bottom: 16px;
 }
 
-@media (max-width: 900px) {
-    .auth-split {
-        grid-template-columns: 1fr;
+@media (max-width: 960px) {
+    .auth-nav {
+        padding: 20px 20px 0;
     }
     .auth-stage {
-        display: none;
+        grid-template-columns: 1fr;
+        align-items: start;
+        gap: 24px;
+        padding: 28px 20px 36px;
     }
-    .auth-pane {
-        padding: 36px 24px;
-        justify-content: flex-start;
-        padding-top: 56px;
+    .auth-display {
+        padding-bottom: 0;
     }
-    .auth-mobile-brand {
-        display: inline-flex;
+    .auth-display h1 {
+        font-size: 2rem;
+    }
+    .auth-display p {
+        margin-top: 10px;
+    }
+    .auth-sheet {
+        padding: 28px 22px 26px;
+        border-radius: 16px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    * {
+        transition-duration: 0.01ms !important;
     }
 }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="auth-split">
-    <section class="auth-stage" aria-label="产品介绍">
-        <a href="/auth/login" class="auth-wordmark">
-            <span class="auth-wordmark-icon" aria-hidden="true"><i class="bi bi-cpu"></i></span>
-            <span class="auth-wordmark-text">{{ app_name }}</span>
+<div class="auth-canvas">
+    <svg class="auth-art" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+            <linearGradient id="monolithA" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#111214" stop-opacity="0.11" />
+                <stop offset="100%" stop-color="#111214" stop-opacity="0.015" />
+            </linearGradient>
+            <linearGradient id="monolithB" x1="0" y1="0" x2="0.8" y2="1">
+                <stop offset="0%" stop-color="#111214" stop-opacity="0.075" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            </linearGradient>
+            <linearGradient id="beamLight" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            </linearGradient>
+        </defs>
+        <polygon points="0,0 620,0 260,900 0,900" fill="url(#beamLight)" />
+        <polygon points="480,-40 1060,-40 780,540 240,540" fill="url(#monolithA)" />
+        <polygon points="620,160 1440,160 1440,900 360,900" fill="url(#monolithB)" />
+        <g stroke="#111214" stroke-opacity="0.07" fill="none" stroke-width="1">
+            <line x1="0" y1="220" x2="1440" y2="220" />
+            <line x1="0" y1="620" x2="1440" y2="620" />
+            <line x1="420" y1="0" x2="420" y2="900" />
+            <line x1="920" y1="0" x2="920" y2="900" />
+            <line x1="240" y1="900" x2="780" y2="0" />
+            <circle cx="520" cy="340" r="240" />
+            <circle cx="520" cy="340" r="148" stroke-opacity="0.09" />
+        </g>
+        <rect x="420" y="220" width="12" height="12" fill="#111214" fill-opacity="0.85" />
+        <rect x="420" y="614" width="6" height="6" fill="#111214" fill-opacity="0.35" />
+    </svg>
+
+    <header class="auth-nav">
+        <a href="/auth/login" class="auth-brand">
+            <span class="auth-brand-mark" aria-hidden="true"><i class="bi bi-cpu"></i></span>
+            <span class="auth-brand-name">{{ app_name }}</span>
         </a>
+        <a href="/auth/login" class="auth-nav-link">返回登录</a>
+    </header>
 
-        <div class="auth-hero">
-            <h1>建立你的私有知识与核查工作台</h1>
-            <p class="auth-hero-sub">
-                上传论文、合同与报价表格，在一个简洁可追溯的界面里完成检索、精读、验算与归档。
-            </p>
-            <ul class="auth-pillars">
-                <li>
-                    <strong>多场景切换</strong>
-                    <span>通用助手、科研工作、企业核查与架构教学按需切换</span>
-                </li>
-                <li>
-                    <strong>文档隔离存储</strong>
-                    <span>用户级知识库隔离，上传文档即刻切片入库</span>
-                </li>
-                <li>
-                    <strong>后台并发续流</strong>
-                    <span>多会话后台独立运行，切换页面不断流不丢进度</span>
-                </li>
-            </ul>
-        </div>
+    <div class="auth-stage">
+        <section class="auth-display" aria-label="产品定位">
+            <h1>建立你的研究工作台</h1>
+            <p>上传论文、合同与数据表格，随时切换科研工作、企业核查与架构教学场景。</p>
+        </section>
 
-        <div class="auth-stage-foot">{{ app_name }} Workspace</div>
-    </section>
-
-    <section class="auth-pane">
-        <div class="auth-form-wrap">
-            <div class="auth-mobile-brand">
-                <span class="auth-mobile-logo" aria-hidden="true"><i class="bi bi-cpu"></i></span>
-                <span class="auth-mobile-name">{{ app_name }}</span>
-            </div>
-
-            <h2 class="auth-heading">创建账号</h2>
-            <p class="auth-lead">注册后即可进入 {{ app_name }} 工作台</p>
+        <section class="auth-sheet" aria-label="注册表单">
+            <h2 class="auth-sheet-title">创建账号</h2>
+            <p class="auth-sheet-sub">开始使用 {{ app_name }} 工作台</p>
 
             <div id="register-error"></div>
 
@@ -405,11 +413,11 @@ body.rail-none .main-wrapper > main {
                 </button>
             </form>
 
-            <div class="auth-footer">
+            <div class="auth-foot-note">
                 已有账号？<a href="/auth/login">立即登录</a>
             </div>
-        </div>
-    </section>
+        </section>
+    </div>
 </div>
 {% endblock %}
 
