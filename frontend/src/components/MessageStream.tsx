@@ -385,7 +385,7 @@ export function MessageStream() {
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto"
       >
-        <div className="max-w-[760px] mx-auto px-6 py-4">
+        <div className="max-w-[740px] mx-auto px-6 sm:px-10 py-6">
           {messages.map((msg) => {
             if (msg.role === 'user') {
               return (

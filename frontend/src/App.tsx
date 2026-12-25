@@ -73,7 +73,7 @@ export function App() {
       {/* Plane 1: Obsidian Black Rail */}
       <AppRail />
 
-      {/* Plane 2: Cool Ash Sidebar */}
+      {/* Plane 2: Cool Ash Structured Sidebar */}
       <Sidebar />
 
       {/* Plane 3: Pure White Elevated Workspace Sheet */}
@@ -81,33 +81,33 @@ export function App() {
         <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-white sm:rounded-[14px] sm:border sm:border-[var(--border-subtle)] sm:shadow-[0_1px_2px_rgba(17,18,20,0.03)]">
           <TopBar />
           {isWelcome ? (
-            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center px-5 sm:px-6 pb-14">
-              <div className="max-w-[700px] w-full flex flex-col items-center">
-                <div className="text-center mb-8">
-                  <h1 className="text-[28px] font-semibold tracking-[-0.03em] text-[#111214] leading-tight">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center px-6 sm:px-10 py-10">
+              {/* Left-aligned editorial stage sharing the exact 740px axis of MessageStream */}
+              <div className="max-w-[740px] w-full mx-auto">
+                <div className="mb-7">
+                  <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.035em] text-[#111214] leading-[1.18]">
                     {currentScenario?.label || '通用助手'}
                   </h1>
-                  <p className="mt-2.5 text-[15px] text-[var(--text-muted)] leading-relaxed max-w-lg mx-auto">
+                  <p className="mt-2.5 text-[15px] text-[var(--text-muted)] leading-relaxed">
                     {currentScenario?.subtitle || '通用问答、文档检索与代码辅助'}
                   </p>
                 </div>
 
                 <Composer variant="welcome" />
 
-                <div className="mt-4 w-full grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {/* Clean 1px-divided editorial starter list (zero boxed card grid) */}
+                <div className="mt-7 border-t border-[var(--border-subtle)]">
                   {prompts.map((prompt) => (
                     <button
                       key={prompt}
                       type="button"
                       onClick={() => void sendMessage(prompt)}
-                      className="group text-left rounded-[12px] border border-[var(--border-subtle)] bg-[#fafafa] hover:bg-white hover:border-[#a1a1aa] px-4 py-3.5 transition-[background-color,border-color,transform] duration-150 hover:-translate-y-0.5 flex flex-col justify-between gap-3 cursor-pointer"
+                      className="group w-full py-3.5 px-2 border-b border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)]/70 transition-colors duration-150 flex items-center justify-between gap-4 text-left cursor-pointer"
                     >
-                      <span className="text-[13px] leading-[1.55] text-[var(--text-secondary)] group-hover:text-[#111214] transition-colors duration-150">
+                      <span className="text-[14px] leading-snug text-[var(--text-secondary)] group-hover:text-[#111214] transition-colors duration-150">
                         {prompt}
                       </span>
-                      <span className="self-end text-[#9ca3af] group-hover:text-[#111214] transition-colors duration-150">
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                      </span>
+                      <ArrowUpRight className="w-4 h-4 shrink-0 text-[#9ca3af] group-hover:text-[#111214] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-[color,transform] duration-150" />
                     </button>
                   ))}
                 </div>

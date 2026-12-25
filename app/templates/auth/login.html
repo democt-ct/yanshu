@@ -5,84 +5,193 @@
 {% block extra_head %}
 <style>
 body.rail-none {
-    background: #f4f5f6 !important;
+    background: #ffffff !important;
     color: #111214;
+    overflow-x: hidden;
 }
 body.rail-none .main-wrapper {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px 16px;
+    min-height: 100vh;
+    padding: 0;
+    margin: 0;
+    background: #ffffff;
 }
 body.rail-none .main-wrapper > main {
     width: 100%;
-    max-width: 400px;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
 }
-.auth-card {
+
+.auth-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+    min-height: 100vh;
+    width: 100%;
+}
+
+/* Left architectural dark panel */
+.auth-stage {
+    position: relative;
+    background: #111214;
+    color: #ffffff;
+    padding: 48px 56px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+}
+.auth-stage::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+    background-size: 24px 24px;
+    pointer-events: none;
+}
+.auth-stage > * {
+    position: relative;
+    z-index: 1;
+}
+.auth-wordmark {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    text-decoration: none;
+    color: #ffffff;
+}
+.auth-wordmark-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
     background: #ffffff;
-    border: 1px solid #e5e7eb;
-    border-radius: 16px;
-    padding: 36px 32px 32px;
-    box-shadow: 0 8px 30px rgba(28, 25, 23, 0.05), 0 1px 2px rgba(28, 25, 23, 0.03);
+    color: #111214;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
 }
-.auth-brand {
-    text-align: center;
+.auth-wordmark-text {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
+.auth-hero {
+    max-width: 480px;
+    margin: auto 0;
+    padding: 40px 0;
+}
+.auth-hero h1 {
+    font-size: clamp(2rem, 3.1vw, 2.75rem);
+    font-weight: 600;
+    line-height: 1.16;
+    letter-spacing: -0.035em;
+    color: #ffffff;
+    margin: 0 0 18px;
+}
+.auth-hero-sub {
+    font-size: 15px;
+    line-height: 1.68;
+    color: #9ca3af;
+    margin: 0 0 40px;
+}
+.auth-pillars {
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+.auth-pillars li {
+    display: grid;
+    grid-template-columns: 128px 1fr;
+    gap: 16px;
+    padding: 15px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 13px;
+    line-height: 1.6;
+}
+.auth-pillars strong {
+    color: #f4f4f5;
+    font-weight: 500;
+}
+.auth-pillars span {
+    color: #9ca3af;
+}
+.auth-stage-foot {
+    font-size: 13px;
+    color: #6b7280;
+}
+
+/* Right pure white form surface */
+.auth-pane {
+    background: #ffffff;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 40px 32px;
+}
+.auth-form-wrap {
+    width: 100%;
+    max-width: 368px;
+}
+.auth-mobile-brand {
+    display: none;
+    align-items: center;
+    gap: 10px;
     margin-bottom: 28px;
 }
-.auth-logo {
-    width: 44px;
-    height: 44px;
-    margin: 0 auto 14px;
-    border-radius: 12px;
+.auth-mobile-logo {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
     background: #111214;
     color: #ffffff;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 20px;
-    box-shadow: 0 2px 8px rgba(28, 25, 23, 0.14);
+    font-size: 16px;
 }
-.auth-title {
-    font-size: 22px;
+.auth-mobile-name {
+    font-size: 16px;
     font-weight: 600;
     letter-spacing: -0.02em;
     color: #111214;
-    margin: 0 0 6px;
 }
-.auth-subtitle {
-    font-size: 13.5px;
-    color: #78716c;
-    margin: 0;
+.auth-heading {
+    margin: 0 0 8px;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    color: #111214;
+}
+.auth-lead {
+    margin: 0 0 28px;
+    font-size: 14px;
+    color: #6b7280;
 }
 .auth-label {
-    font-size: 12.5px;
-    font-weight: 500;
-    color: #57534e;
-    margin-bottom: 6px;
     display: block;
+    font-size: 13px;
+    font-weight: 500;
+    color: #374151;
+    margin-bottom: 6px;
 }
 .auth-field {
     display: flex;
     align-items: stretch;
-    border: 1px solid #e5e7eb;
+    height: 44px;
+    border: 1px solid #d1d5db;
     border-radius: 10px;
-    background: #f4f5f6;
+    background: #ffffff;
     overflow: hidden;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .auth-field:focus-within {
-    border-color: #a8a29e;
-    background: #ffffff;
-    box-shadow: 0 0 0 3px rgba(28, 25, 23, 0.06);
-}
-.auth-field-icon {
-    width: 38px;
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: #78716c;
-    font-size: 14px;
+    border-color: #111214;
+    box-shadow: 0 0 0 3px rgba(17, 18, 20, 0.08);
 }
 .auth-input {
     flex: 1;
@@ -90,19 +199,19 @@ body.rail-none .main-wrapper > main {
     border: 0 !important;
     background: transparent !important;
     box-shadow: none !important;
-    padding: 10px 12px 10px 0;
+    padding: 0 14px;
     font-size: 14px;
     color: #111214;
     outline: none;
 }
 .auth-input::placeholder {
-    color: #a8a29e;
+    color: #9ca3af;
 }
 .auth-icon-btn {
     border: 0;
     background: transparent;
-    color: #78716c;
-    width: 38px;
+    color: #6b7280;
+    width: 40px;
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
@@ -112,12 +221,19 @@ body.rail-none .main-wrapper > main {
 }
 .auth-icon-btn:hover {
     color: #111214;
-    background: #f3f2ef;
+    background: #f4f5f6;
+}
+.auth-captcha-row {
+    display: grid;
+    grid-template-columns: 124px 1fr;
+    gap: 10px;
+    align-items: stretch;
 }
 .auth-captcha-box {
-    min-width: 112px;
-    background: #f5f5f4;
-    border-right: 1px solid #e5e7eb;
+    height: 44px;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    background: #f4f5f6;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -127,18 +243,17 @@ body.rail-none .main-wrapper > main {
 }
 .auth-captcha-box svg {
     display: block;
-    height: 40px;
+    height: 42px;
     width: auto;
 }
 .auth-captcha-input {
-    padding-left: 12px;
     text-transform: uppercase;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 .auth-btn-primary {
     width: 100%;
-    height: 42px;
+    height: 44px;
     border: 1px solid #111214;
     border-radius: 10px;
     background: #111214;
@@ -153,8 +268,8 @@ body.rail-none .main-wrapper > main {
     transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
 }
 .auth-btn-primary:hover:not(:disabled) {
-    background: #111214;
-    border-color: #111214;
+    background: #262930;
+    border-color: #262930;
 }
 .auth-btn-primary:disabled {
     opacity: 0.65;
@@ -162,31 +277,31 @@ body.rail-none .main-wrapper > main {
 }
 .auth-btn-secondary {
     width: 100%;
-    height: 40px;
-    border: 1px solid #e5e7eb;
+    height: 42px;
+    border: 1px solid #d1d5db;
     border-radius: 10px;
     background: #ffffff;
     color: #111214;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 500;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
+    gap: 8px;
     cursor: pointer;
     transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 .auth-btn-secondary:hover:not(:disabled) {
-    background: #f5f5f4;
-    border-color: #d6d3d1;
+    background: #f4f5f6;
+    border-color: #9ca3af;
 }
 .auth-divider {
     display: flex;
     align-items: center;
     gap: 12px;
-    margin: 18px 0;
-    font-size: 12px;
-    color: #a8a29e;
+    margin: 20px 0;
+    font-size: 13px;
+    color: #9ca3af;
 }
 .auth-divider::before,
 .auth-divider::after {
@@ -196,16 +311,15 @@ body.rail-none .main-wrapper > main {
     background: #e5e7eb;
 }
 .auth-footer {
-    margin-top: 22px;
-    text-align: center;
+    margin-top: 24px;
     font-size: 13px;
-    color: #78716c;
+    color: #6b7280;
 }
 .auth-footer a {
     color: #111214;
     font-weight: 500;
     text-decoration: none;
-    border-bottom: 1px solid #d6d3d1;
+    border-bottom: 1px solid #d1d5db;
     padding-bottom: 1px;
     transition: border-color 0.15s ease;
 }
@@ -213,76 +327,127 @@ body.rail-none .main-wrapper > main {
     border-color: #111214;
 }
 #login-error:not(:empty) {
-    margin-bottom: 14px;
+    margin-bottom: 16px;
+}
+
+@media (max-width: 900px) {
+    .auth-split {
+        grid-template-columns: 1fr;
+    }
+    .auth-stage {
+        display: none;
+    }
+    .auth-pane {
+        padding: 36px 24px;
+        justify-content: flex-start;
+        padding-top: 56px;
+    }
+    .auth-mobile-brand {
+        display: inline-flex;
+    }
 }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="auth-card">
-    <div class="auth-brand">
-        <div class="auth-logo" aria-hidden="true">
-            <i class="bi bi-cpu"></i>
+<div class="auth-split">
+    <section class="auth-stage" aria-label="产品介绍">
+        <a href="/auth/login" class="auth-wordmark">
+            <span class="auth-wordmark-icon" aria-hidden="true"><i class="bi bi-cpu"></i></span>
+            <span class="auth-wordmark-text">{{ app_name }}</span>
+        </a>
+
+        <div class="auth-hero">
+            <h1>把复杂文档变成可验证的结论</h1>
+            <p class="auth-hero-sub">
+                面向科研精读与企业合规核查的文档智能体工作台。检索、验算、引用溯源与执行轨迹在同一视图中闭环。
+            </p>
+            <ul class="auth-pillars">
+                <li>
+                    <strong>原文页码溯源</strong>
+                    <span>核心结论直链文档页码与分块原文，点开即核对</span>
+                </li>
+                <li>
+                    <strong>沙箱验算核查</strong>
+                    <span>独立代码沙箱核对报价明细、公式与合同红线条款</span>
+                </li>
+                <li>
+                    <strong>全链路可观测</strong>
+                    <span>工具调用参数、返回真值与执行耗时实时透明</span>
+                </li>
+            </ul>
         </div>
-        <h1 class="auth-title">{{ app_name }}</h1>
-        <p class="auth-subtitle">文档与智能体研究工作台</p>
-    </div>
 
-    <div id="login-error"></div>
+        <div class="auth-stage-foot">{{ app_name }} Workspace</div>
+    </section>
 
-    <form hx-post="/auth/login" hx-target="#login-error" hx-swap="innerHTML" id="login-form">
-        <div class="mb-3">
-            <label for="email" class="auth-label">邮箱</label>
-            <div class="auth-field">
-                <span class="auth-field-icon"><i class="bi bi-envelope"></i></span>
-                <input type="email" class="auth-input" id="email" name="email" required autofocus placeholder="your@email.com">
+    <section class="auth-pane">
+        <div class="auth-form-wrap">
+            <div class="auth-mobile-brand">
+                <span class="auth-mobile-logo" aria-hidden="true"><i class="bi bi-cpu"></i></span>
+                <span class="auth-mobile-name">{{ app_name }}</span>
             </div>
-        </div>
 
-        <div class="mb-3">
-            <label for="password" class="auth-label">密码</label>
-            <div class="auth-field">
-                <span class="auth-field-icon"><i class="bi bi-lock"></i></span>
-                <input type="password" class="auth-input" id="password" name="password" required placeholder="输入密码">
-                <button class="auth-icon-btn" type="button" id="toggle-password" tabindex="-1" aria-label="切换密码可见性">
-                    <i class="bi bi-eye"></i>
+            <h2 class="auth-heading">登录账号</h2>
+            <p class="auth-lead">输入邮箱与密码进入 {{ app_name }} 工作台</p>
+
+            <div id="login-error"></div>
+
+            <form hx-post="/auth/login" hx-target="#login-error" hx-swap="innerHTML" id="login-form">
+                <div class="mb-3">
+                    <label for="email" class="auth-label">邮箱</label>
+                    <div class="auth-field">
+                        <input type="email" class="auth-input" id="email" name="email" required autofocus placeholder="your@email.com">
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <label for="password" class="auth-label">密码</label>
+                    <div class="auth-field">
+                        <input type="password" class="auth-input" id="password" name="password" required placeholder="输入密码">
+                        <button class="auth-icon-btn" type="button" id="toggle-password" tabindex="-1" aria-label="切换密码可见性">
+                            <i class="bi bi-eye"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="mb-4">
+                    <label for="captcha_text" class="auth-label">验证码</label>
+                    <div class="auth-captcha-row">
+                        <span class="auth-captcha-box" id="captcha-img" title="点击刷新验证码"></span>
+                        <div class="auth-field">
+                            <input type="hidden" id="captcha_id" name="captcha_id">
+                            <input type="text" class="auth-input auth-captcha-input" id="captcha_text"
+                                   name="captcha_text" required maxlength="4" autocomplete="off"
+                                   placeholder="图中字符">
+                            <button class="auth-icon-btn" type="button" id="captcha-refresh" tabindex="-1" title="刷新验证码" aria-label="刷新验证码">
+                                <i class="bi bi-arrow-clockwise"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <button type="submit" class="auth-btn-primary" id="login-btn">
+                    <span>登录</span>
+                    <i class="bi bi-arrow-right"></i>
                 </button>
-            </div>
-        </div>
+            </form>
 
-        <div class="mb-4">
-            <label for="captcha_text" class="auth-label">验证码</label>
-            <div class="auth-field">
-                <span class="auth-captcha-box" id="captcha-img" title="点击刷新验证码"></span>
-                <input type="hidden" id="captcha_id" name="captcha_id">
-                <input type="text" class="auth-input auth-captcha-input" id="captcha_text"
-                       name="captcha_text" required maxlength="4" autocomplete="off"
-                       placeholder="图中字符">
-                <button class="auth-icon-btn" type="button" id="captcha-refresh" tabindex="-1" title="刷新验证码" aria-label="刷新验证码">
-                    <i class="bi bi-arrow-clockwise"></i>
+            {% if test_login_enabled %}
+            <div class="auth-divider">或</div>
+            <form hx-post="/auth/test-login" hx-target="#login-error" hx-swap="innerHTML">
+                <button type="submit" class="auth-btn-secondary" id="test-login-btn" hx-disabled-elt="this">
+                    <i class="bi bi-person-check"></i>
+                    <span>一键体验（测试号）</span>
                 </button>
+            </form>
+            {% endif %}
+
+            <div class="auth-footer">
+                还没有账号？<a href="/auth/register">立即注册</a>
             </div>
         </div>
-
-        <button type="submit" class="auth-btn-primary" id="login-btn">
-            <span>登录</span>
-            <i class="bi bi-arrow-right"></i>
-        </button>
-    </form>
-
-    {% if test_login_enabled %}
-    <div class="auth-divider">或</div>
-    <form hx-post="/auth/test-login" hx-target="#login-error" hx-swap="innerHTML">
-        <button type="submit" class="auth-btn-secondary" id="test-login-btn" hx-disabled-elt="this">
-            <i class="bi bi-person-check"></i>
-            <span>一键体验（测试号）</span>
-        </button>
-    </form>
-    {% endif %}
-
-    <div class="auth-footer">
-        还没有账号？<a href="/auth/register">立即注册</a>
-    </div>
+    </section>
 </div>
 {% endblock %}
 
@@ -319,14 +484,12 @@ document.addEventListener("DOMContentLoaded", function () {
     const toggleBtn = document.getElementById('toggle-password');
     const btn = document.getElementById('login-btn');
 
-    // 密码可见性切换
     toggleBtn.addEventListener('click', function() {
         const type = passwordInput.getAttribute('type') === 'password' ? 'text' : 'password';
         passwordInput.setAttribute('type', type);
         toggleBtn.innerHTML = type === 'password' ? '<i class="bi bi-eye"></i>' : '<i class="bi bi-eye-slash"></i>';
     });
 
-    // HTMX 请求中禁用按钮（demo 登录按钮由 hx-disabled-elt 自管，跳过）
     document.body.addEventListener('htmx:beforeRequest', function(e) {
         if (e.detail.target.id !== 'login-error') return;
         if (e.detail.elt && e.detail.elt.id === 'test-login-btn') return;
@@ -334,7 +497,6 @@ document.addEventListener("DOMContentLoaded", function () {
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span><span>登录中…</span>';
     });
 
-    // HTMX 请求完成后恢复按钮
     document.body.addEventListener('htmx:afterRequest', function(e) {
         if (e.detail.target.id !== 'login-error') return;
         if (e.detail.elt && e.detail.elt.id === 'test-login-btn') return;

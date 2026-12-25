@@ -164,7 +164,7 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
     >
       <div
         ref={toolbarRef}
-        className={`${isWelcome ? 'max-w-[700px]' : 'max-w-[760px]'} w-full mx-auto relative`}
+        className="max-w-[740px] w-full mx-auto relative"
       >
         {/* Floating attached file tags (ONLY shown when >=1 file attached) */}
         {attachedDocs.length > 0 && (
