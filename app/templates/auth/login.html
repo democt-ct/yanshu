@@ -5,7 +5,7 @@
 {% block extra_head %}
 <style>
 body.rail-none {
-    background: #f2f3f5 !important;
+    background: #f4f5f6 !important;
     color: #111214;
     overflow-x: hidden;
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
@@ -28,7 +28,6 @@ body.rail-none .main-wrapper > main {
     transform: none !important;
 }
 
-/* Full-bleed monochrome architectural stage */
 .auth-canvas {
     position: relative;
     min-height: 100dvh;
@@ -37,11 +36,10 @@ body.rail-none .main-wrapper > main {
     flex-direction: column;
     overflow: hidden;
     background:
-        radial-gradient(ellipse 80% 65% at 12% 18%, #ffffff 0%, rgba(255, 255, 255, 0) 68%),
-        linear-gradient(155deg, #f7f8fa 0%, #eceef2 54%, #e5e7ec 100%);
+        radial-gradient(ellipse 75% 60% at 18% 22%, #ffffff 0%, rgba(255, 255, 255, 0) 72%),
+        linear-gradient(155deg, #f8f9fa 0%, #f1f2f4 55%, #ebedf0 100%);
 }
 
-/* Bespoke inline SVG architectural sculpture backdrop */
 .auth-art {
     position: absolute;
     inset: 0;
@@ -51,12 +49,12 @@ body.rail-none .main-wrapper > main {
     z-index: 0;
 }
 
-/* Borderless top bar bleeding at y = 0 */
+/* Single-line borderless top header */
 .auth-nav {
     position: relative;
     z-index: 2;
     width: 100%;
-    max-width: 1320px;
+    max-width: 1180px;
     margin: 0 auto;
     padding: 28px 40px 0;
     display: flex;
@@ -94,60 +92,83 @@ body.rail-none .main-wrapper > main {
     text-decoration: none;
     padding: 6px 2px;
     border-bottom: 1px solid rgba(17, 18, 20, 0.25);
-    transition: border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .auth-nav-link:hover {
     color: #111214;
     border-bottom-color: #111214;
 }
 
-/* Asymmetric gallery composition */
+/* Horizontally and vertically balanced main stage */
 .auth-stage {
     position: relative;
     z-index: 2;
     flex: 1;
     width: 100%;
-    max-width: 1320px;
+    max-width: 1180px;
     margin: 0 auto;
-    padding: 32px 40px 52px;
+    padding: 36px 40px 56px;
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) 416px;
-    align-items: end;
-    gap: 64px;
+    grid-template-columns: minmax(0, 1.18fr) 416px;
+    align-items: center;
+    gap: 72px;
 }
 
-/* Monumental display typography anchored in open architectural clearing */
+/* Left editorial showcase */
 .auth-display {
-    padding-bottom: 16px;
-    max-width: 620px;
+    max-width: 600px;
 }
 .auth-display h1 {
     margin: 0;
-    font-size: clamp(2.75rem, 5.1vw, 4.5rem);
+    font-size: clamp(2.4rem, 3.7vw, 3.45rem);
     font-weight: 600;
-    line-height: 1.06;
-    letter-spacing: -0.045em;
+    line-height: 1.12;
+    letter-spacing: -0.04em;
     color: #111214;
 }
-.auth-display p {
-    margin: 22px 0 0;
+.auth-display-lead {
+    margin: 20px 0 0;
     font-size: 15px;
-    line-height: 1.65;
+    line-height: 1.75;
     color: #4b5563;
-    max-width: 34ch;
+    max-width: 50ch;
 }
 
-/* Sculpted floating pure-white sign-in sheet */
+/* 2x2 hairline-ruled architectural capability grid (zero boxed cards) */
+.auth-capabilities {
+    margin-top: 40px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 28px 32px;
+}
+.auth-cap-item {
+    padding-top: 14px;
+    border-top: 1px solid #d1d5db;
+}
+.auth-cap-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #111214;
+    margin: 0 0 6px;
+    letter-spacing: -0.01em;
+}
+.auth-cap-desc {
+    font-size: 13px;
+    line-height: 1.65;
+    color: #6b7280;
+    margin: 0;
+}
+
+/* Right pure-white elevated sign-in sheet */
 .auth-sheet {
-    align-self: center;
     width: 100%;
     background: #ffffff;
-    border: 1px solid rgba(17, 18, 20, 0.08);
-    border-radius: 20px;
+    border: 1px solid #e5e7eb;
+    border-radius: 18px;
     padding: 36px 34px 32px;
     box-shadow:
-        0 24px 60px -18px rgba(17, 18, 20, 0.14),
-        0 4px 14px -4px rgba(17, 18, 20, 0.06);
+        0 20px 50px -16px rgba(17, 18, 20, 0.1),
+        0 2px 8px -2px rgba(17, 18, 20, 0.04);
 }
 .auth-sheet-title {
     margin: 0 0 6px;
@@ -323,24 +344,24 @@ body.rail-none .main-wrapper > main {
     margin-bottom: 16px;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 980px) {
     .auth-nav {
         padding: 20px 20px 0;
     }
     .auth-stage {
         grid-template-columns: 1fr;
         align-items: start;
-        gap: 24px;
-        padding: 28px 20px 36px;
-    }
-    .auth-display {
-        padding-bottom: 0;
+        gap: 28px;
+        padding: 28px 20px 40px;
     }
     .auth-display h1 {
         font-size: 2rem;
     }
-    .auth-display p {
-        margin-top: 10px;
+    .auth-display-lead {
+        margin-top: 12px;
+    }
+    .auth-capabilities {
+        display: none;
     }
     .auth-sheet {
         padding: 28px 22px 26px;
@@ -358,44 +379,20 @@ body.rail-none .main-wrapper > main {
 
 {% block content %}
 <div class="auth-canvas">
-    <!-- Bespoke architectural monochrome geometric sculpture -->
+    <!-- Subtle architectural monochrome hairline backdrop -->
     <svg class="auth-art" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
         <defs>
-            <linearGradient id="monolithA" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#111214" stop-opacity="0.11" />
-                <stop offset="100%" stop-color="#111214" stop-opacity="0.015" />
-            </linearGradient>
-            <linearGradient id="monolithB" x1="0" y1="0" x2="0.8" y2="1">
-                <stop offset="0%" stop-color="#111214" stop-opacity="0.075" />
-                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-            </linearGradient>
-            <linearGradient id="beamLight" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92" />
-                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            <linearGradient id="softPlane" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#111214" stop-opacity="0.035" />
+                <stop offset="100%" stop-color="#111214" stop-opacity="0" />
             </linearGradient>
         </defs>
-
-        <!-- Architectural daylight beam cutting diagonally across the upper-left gallery -->
-        <polygon points="0,0 620,0 260,900 0,900" fill="url(#beamLight)" />
-
-        <!-- Sculptural geometric planes (Tadao Ando / Swiss monochrome shadow geometry) -->
-        <polygon points="480,-40 1060,-40 780,540 240,540" fill="url(#monolithA)" />
-        <polygon points="620,160 1440,160 1440,900 360,900" fill="url(#monolithB)" />
-
-        <!-- Crisp architectural hairline grid lines & precision circles -->
-        <g stroke="#111214" stroke-opacity="0.07" fill="none" stroke-width="1">
-            <line x1="0" y1="220" x2="1440" y2="220" />
-            <line x1="0" y1="620" x2="1440" y2="620" />
-            <line x1="420" y1="0" x2="420" y2="900" />
-            <line x1="920" y1="0" x2="920" y2="900" />
-            <line x1="240" y1="900" x2="780" y2="0" />
-            <circle cx="520" cy="340" r="240" />
-            <circle cx="520" cy="340" r="148" stroke-opacity="0.09" />
+        <polygon points="740,0 1440,0 1440,900 460,900" fill="url(#softPlane)" />
+        <g stroke="#111214" stroke-opacity="0.045" fill="none" stroke-width="1">
+            <line x1="0" y1="180" x2="1440" y2="180" />
+            <line x1="0" y1="720" x2="1440" y2="720" />
+            <line x1="720" y1="0" x2="720" y2="900" />
         </g>
-
-        <!-- Architectural solid obsidian geometric anchor accents -->
-        <rect x="420" y="220" width="12" height="12" fill="#111214" fill-opacity="0.85" />
-        <rect x="420" y="614" width="6" height="6" fill="#111214" fill-opacity="0.35" />
     </svg>
 
     <header class="auth-nav">
@@ -407,9 +404,30 @@ body.rail-none .main-wrapper > main {
     </header>
 
     <div class="auth-stage">
-        <section class="auth-display" aria-label="产品定位">
+        <section class="auth-display" aria-label="产品介绍">
             <h1>让每条结论有据可查</h1>
-            <p>面向科研文献精读与企业合同核查的文档智能体工作台，沙箱验算、原文页码溯源与执行轨迹一屏闭环。</p>
+            <p class="auth-display-lead">
+                {{ app_name }}是面向科研精读与企业文档核查的智能体工作台。将论文、标书、合同与报价清单沉淀在私有知识库中，让检索、沙箱验算与原文页码溯源在同一视图内完成闭环。
+            </p>
+
+            <div class="auth-capabilities">
+                <div class="auth-cap-item">
+                    <h3 class="auth-cap-title">原文页码直链</h3>
+                    <p class="auth-cap-desc">核心结论自动标注文档页码与分块锚点，点击即在右侧抽屉高亮对照原文。</p>
+                </div>
+                <div class="auth-cap-item">
+                    <h3 class="auth-cap-title">沙箱代码验算</h3>
+                    <p class="auth-cap-desc">复杂报价明细、合价公式与统计图表交由独立沙箱自动计算，避免心算偏差。</p>
+                </div>
+                <div class="auth-cap-item">
+                    <h3 class="auth-cap-title">四场景按需切换</h3>
+                    <p class="auth-cap-desc">通用助手、科研工作、企业核查与架构教学，各自匹配工具权限与核查标准。</p>
+                </div>
+                <div class="auth-cap-item">
+                    <h3 class="auth-cap-title">全链路透明可观测</h3>
+                    <p class="auth-cap-desc">工具调用原始入参、返回真值与执行耗时实时可见，支持多会话后台续流。</p>
+                </div>
+            </div>
         </section>
 
         <section class="auth-sheet" aria-label="登录表单">

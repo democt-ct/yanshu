@@ -5,7 +5,7 @@
 {% block extra_head %}
 <style>
 body.rail-none {
-    background: #f2f3f5 !important;
+    background: #f4f5f6 !important;
     color: #111214;
     overflow-x: hidden;
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
@@ -36,8 +36,8 @@ body.rail-none .main-wrapper > main {
     flex-direction: column;
     overflow: hidden;
     background:
-        radial-gradient(ellipse 80% 65% at 12% 18%, #ffffff 0%, rgba(255, 255, 255, 0) 68%),
-        linear-gradient(155deg, #f7f8fa 0%, #eceef2 54%, #e5e7ec 100%);
+        radial-gradient(ellipse 75% 60% at 18% 22%, #ffffff 0%, rgba(255, 255, 255, 0) 72%),
+        linear-gradient(155deg, #f8f9fa 0%, #f1f2f4 55%, #ebedf0 100%);
 }
 .auth-art {
     position: absolute;
@@ -51,7 +51,7 @@ body.rail-none .main-wrapper > main {
     position: relative;
     z-index: 2;
     width: 100%;
-    max-width: 1320px;
+    max-width: 1180px;
     margin: 0 auto;
     padding: 28px 40px 0;
     display: flex;
@@ -100,43 +100,64 @@ body.rail-none .main-wrapper > main {
     z-index: 2;
     flex: 1;
     width: 100%;
-    max-width: 1320px;
+    max-width: 1180px;
     margin: 0 auto;
-    padding: 32px 40px 52px;
+    padding: 36px 40px 56px;
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) 416px;
-    align-items: end;
-    gap: 64px;
+    grid-template-columns: minmax(0, 1.18fr) 416px;
+    align-items: center;
+    gap: 72px;
 }
 .auth-display {
-    padding-bottom: 16px;
-    max-width: 620px;
+    max-width: 600px;
 }
 .auth-display h1 {
     margin: 0;
-    font-size: clamp(2.75rem, 5.1vw, 4.5rem);
+    font-size: clamp(2.4rem, 3.7vw, 3.45rem);
     font-weight: 600;
-    line-height: 1.06;
-    letter-spacing: -0.045em;
+    line-height: 1.12;
+    letter-spacing: -0.04em;
     color: #111214;
 }
-.auth-display p {
-    margin: 22px 0 0;
+.auth-display-lead {
+    margin: 20px 0 0;
     font-size: 15px;
-    line-height: 1.65;
+    line-height: 1.75;
     color: #4b5563;
-    max-width: 34ch;
+    max-width: 50ch;
+}
+.auth-capabilities {
+    margin-top: 40px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 28px 32px;
+}
+.auth-cap-item {
+    padding-top: 14px;
+    border-top: 1px solid #d1d5db;
+}
+.auth-cap-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #111214;
+    margin: 0 0 6px;
+    letter-spacing: -0.01em;
+}
+.auth-cap-desc {
+    font-size: 13px;
+    line-height: 1.65;
+    color: #6b7280;
+    margin: 0;
 }
 .auth-sheet {
-    align-self: center;
     width: 100%;
     background: #ffffff;
-    border: 1px solid rgba(17, 18, 20, 0.08);
-    border-radius: 20px;
+    border: 1px solid #e5e7eb;
+    border-radius: 18px;
     padding: 34px 34px 30px;
     box-shadow:
-        0 24px 60px -18px rgba(17, 18, 20, 0.14),
-        0 4px 14px -4px rgba(17, 18, 20, 0.06);
+        0 20px 50px -16px rgba(17, 18, 20, 0.1),
+        0 2px 8px -2px rgba(17, 18, 20, 0.04);
 }
 .auth-sheet-title {
     margin: 0 0 6px;
@@ -277,24 +298,24 @@ body.rail-none .main-wrapper > main {
     margin-bottom: 16px;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 980px) {
     .auth-nav {
         padding: 20px 20px 0;
     }
     .auth-stage {
         grid-template-columns: 1fr;
         align-items: start;
-        gap: 24px;
-        padding: 28px 20px 36px;
-    }
-    .auth-display {
-        padding-bottom: 0;
+        gap: 28px;
+        padding: 28px 20px 40px;
     }
     .auth-display h1 {
         font-size: 2rem;
     }
-    .auth-display p {
-        margin-top: 10px;
+    .auth-display-lead {
+        margin-top: 12px;
+    }
+    .auth-capabilities {
+        display: none;
     }
     .auth-sheet {
         padding: 28px 22px 26px;
@@ -314,33 +335,17 @@ body.rail-none .main-wrapper > main {
 <div class="auth-canvas">
     <svg class="auth-art" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
         <defs>
-            <linearGradient id="monolithA" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#111214" stop-opacity="0.11" />
-                <stop offset="100%" stop-color="#111214" stop-opacity="0.015" />
-            </linearGradient>
-            <linearGradient id="monolithB" x1="0" y1="0" x2="0.8" y2="1">
-                <stop offset="0%" stop-color="#111214" stop-opacity="0.075" />
-                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-            </linearGradient>
-            <linearGradient id="beamLight" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92" />
-                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            <linearGradient id="softPlane" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#111214" stop-opacity="0.035" />
+                <stop offset="100%" stop-color="#111214" stop-opacity="0" />
             </linearGradient>
         </defs>
-        <polygon points="0,0 620,0 260,900 0,900" fill="url(#beamLight)" />
-        <polygon points="480,-40 1060,-40 780,540 240,540" fill="url(#monolithA)" />
-        <polygon points="620,160 1440,160 1440,900 360,900" fill="url(#monolithB)" />
-        <g stroke="#111214" stroke-opacity="0.07" fill="none" stroke-width="1">
-            <line x1="0" y1="220" x2="1440" y2="220" />
-            <line x1="0" y1="620" x2="1440" y2="620" />
-            <line x1="420" y1="0" x2="420" y2="900" />
-            <line x1="920" y1="0" x2="920" y2="900" />
-            <line x1="240" y1="900" x2="780" y2="0" />
-            <circle cx="520" cy="340" r="240" />
-            <circle cx="520" cy="340" r="148" stroke-opacity="0.09" />
+        <polygon points="740,0 1440,0 1440,900 460,900" fill="url(#softPlane)" />
+        <g stroke="#111214" stroke-opacity="0.045" fill="none" stroke-width="1">
+            <line x1="0" y1="180" x2="1440" y2="180" />
+            <line x1="0" y1="720" x2="1440" y2="720" />
+            <line x1="720" y1="0" x2="720" y2="900" />
         </g>
-        <rect x="420" y="220" width="12" height="12" fill="#111214" fill-opacity="0.85" />
-        <rect x="420" y="614" width="6" height="6" fill="#111214" fill-opacity="0.35" />
     </svg>
 
     <header class="auth-nav">
@@ -352,9 +357,30 @@ body.rail-none .main-wrapper > main {
     </header>
 
     <div class="auth-stage">
-        <section class="auth-display" aria-label="产品定位">
+        <section class="auth-display" aria-label="产品介绍">
             <h1>建立你的研究工作台</h1>
-            <p>上传论文、合同与数据表格，随时切换科研工作、企业核查与架构教学场景。</p>
+            <p class="auth-display-lead">
+                上传 PDF 论文、Word 合同与 Excel 报价表，立即拥有专属的语义检索知识库与多场景智能体分析环境。
+            </p>
+
+            <div class="auth-capabilities">
+                <div class="auth-cap-item">
+                    <h3 class="auth-cap-title">私有知识库隔离</h3>
+                    <p class="auth-cap-desc">用户级文档空间隔离，自动切片与向量化，随时挂载进任意对话。</p>
+                </div>
+                <div class="auth-cap-item">
+                    <h3 class="auth-cap-title">混合检索与重排</h3>
+                    <p class="auth-cap-desc">结合全文关键词与语义向量召回，精准定位长文档中的关键条款与数据。</p>
+                </div>
+                <div class="auth-cap-item">
+                    <h3 class="auth-cap-title">多会话后台并发</h3>
+                    <p class="auth-cap-desc">复杂核查任务在后台持续运行，切换会话或刷新页面自动无缝续流。</p>
+                </div>
+                <div class="auth-cap-item">
+                    <h3 class="auth-cap-title">内置评测与归档</h3>
+                    <p class="auth-cap-desc">支持一键导出 Markdown 结论、可视化知识图谱与检索效果回归评测。</p>
+                </div>
+            </div>
         </section>
 
         <section class="auth-sheet" aria-label="注册表单">

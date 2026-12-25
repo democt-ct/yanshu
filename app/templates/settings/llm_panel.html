@@ -1,88 +1,97 @@
 <div id="llm-panel">
     {% if error %}
-    <div class="alert alert-warning py-2 small mb-3"><i class="bi bi-exclamation-triangle me-1"></i>{{ error }}</div>
+    <div class="set-notice set-notice-err">
+        <i class="bi bi-exclamation-triangle mt-1"></i>
+        <span>{{ error }}</span>
+    </div>
     {% endif %}
 
     {% if active %}
-    <div class="llm-current d-flex align-items-center gap-3 mb-3">
-        <i class="bi bi-check-circle-fill text-success fs-4"></i>
-        <div class="flex-grow-1 min-w-0">
-            <div class="small text-success-emphasis">当前生效</div>
-            <div class="fw-semibold">
-                {{ active.label }} <span class="text-secondary fw-normal">· {{ active.model }}</span>
+    <div class="llm-current">
+        <div class="llm-current-left">
+            <span class="llm-live-dot" aria-hidden="true"></span>
+            <div class="min-w-0">
+                <div class="llm-current-label">
+                    {{ active.label }}<span class="llm-current-model">{{ active.model }}</span>
+                </div>
+                <div style="font-size: 13px; color: #9ca3af; margin-top: 2px;">当前生效模型档案</div>
             </div>
         </div>
-        <div class="text-end llm-meta d-none d-xl-block text-truncate" style="max-width: 45%;">
-            <div class="text-truncate" title="{{ active.base_url }}">{{ active.base_url }}</div>
-            <div class="text-success-emphasis"><i class="bi bi-check-circle me-1"></i>密钥已配置</div>
+        <div class="llm-current-meta">
+            <div class="llm-current-url" title="{{ active.base_url }}">{{ active.base_url }}</div>
+            <div style="margin-top: 2px; color: #86efac;">密钥已就绪</div>
         </div>
     </div>
     {% else %}
-    <div class="alert alert-secondary py-2 small mb-3">
-        <i class="bi bi-info-circle me-1"></i>还没有可用模型档案：请在 .env 配置 LLM_API_KEY 或 LLM_PROFILE_*，然后重建容器。
+    <div class="set-notice set-notice-muted">
+        <i class="bi bi-info-circle mt-1"></i>
+        <span>还没有可用模型档案：请在 .env 配置 LLM_API_KEY 或 LLM_PROFILE_*，然后重启容器。</span>
     </div>
     {% endif %}
 
     {% if not (user and user.role == "admin") %}
-    <p class="llm-hint mb-3"><i class="bi bi-info-circle me-1"></i>模型由管理员统一配置，如需切换请联系管理员。</p>
+    <div class="set-notice set-notice-muted">
+        <i class="bi bi-lock mt-1"></i>
+        <span>模型由管理员统一配置，如需切换请联系管理员。</span>
+    </div>
     {% endif %}
 
     {% if profiles %}
-    <div class="row row-cols-1 row-cols-lg-2 g-3">
+    <div class="llm-grid">
         {% for p in profiles %}
-        <div class="col">
-            <div class="llm-card h-100 p-3 d-flex flex-column{% if active and p.name == active.name %} is-active{% endif %}">
-                <div class="d-flex justify-content-between align-items-start gap-2">
-                    <div class="min-w-0">
-                        <div class="fw-semibold text-truncate">{{ p.label }}</div>
-                        <div class="llm-name">{{ p.name }}</div>
-                    </div>
-                    {% if active and p.name == active.name %}
-                    <span class="badge rounded-pill text-bg-success flex-shrink-0">生效中</span>
-                    {% endif %}
+        <div class="llm-card{% if active and p.name == active.name %} is-active{% endif %}">
+            <div class="llm-card-top">
+                <div class="min-w-0">
+                    <div class="llm-card-title text-truncate">{{ p.label }}</div>
+                    <div class="llm-card-key text-truncate">{{ p.name }}</div>
                 </div>
-
-                <dl class="llm-meta w-100 mt-2 mb-3">
-                    <dt>模型</dt>
-                    <dd class="text-truncate" title="{{ p.model }}">{{ p.model }}</dd>
-                    <dt>接口</dt>
-                    <dd class="text-truncate" title="{{ p.base_url }}">{{ p.base_url }}</dd>
-                    <dt>密钥</dt>
-                    <dd>
-                        {% if p.has_key %}
-                        <span class="text-success-emphasis"><i class="bi bi-check-circle me-1"></i>已配置</span>
-                        {% else %}
-                        <span class="text-danger"><i class="bi bi-dash-circle me-1"></i>未配置</span>
-                        {% endif %}
-                    </dd>
-                </dl>
-
-                {% if user and user.role == "admin" %}
-                <div class="mt-auto d-flex gap-2">
-                    <button class="btn btn-sm {% if active and p.name == active.name %}btn-outline-success{% else %}btn-primary{% endif %}"
-                            {% if active and p.name == active.name %}disabled{% endif %}
-                            hx-post="/settings/llm/active"
-                            hx-vals='{"profile": "{{ p.name }}"}'
-                            hx-target="#llm-panel" hx-swap="outerHTML"
-                            hx-disabled-elt="this">
-                        <span class="htmx-indicator spinner-border spinner-border-sm me-1"></span>{% if active and p.name == active.name %}已生效{% else %}设为生效{% endif %}
-                    </button>
-                    <button class="btn btn-sm btn-outline-secondary"
-                            hx-post="/settings/llm/test"
-                            hx-vals='{"profile": "{{ p.name }}"}'
-                            hx-target="#llm-test-result" hx-swap="innerHTML"
-                            hx-disabled-elt="this">
-                        <span class="htmx-indicator spinner-border spinner-border-sm me-1"></span>测试连接
-                    </button>
-                </div>
+                {% if active and p.name == active.name %}
+                <span class="set-pill set-pill-dark">生效中</span>
                 {% endif %}
             </div>
+
+            <dl class="llm-meta">
+                <dt>模型</dt>
+                <dd title="{{ p.model }}">{{ p.model }}</dd>
+                <dt>接口</dt>
+                <dd title="{{ p.base_url }}">{{ p.base_url }}</dd>
+                <dt>密钥</dt>
+                <dd>
+                    {% if p.has_key %}
+                    <span class="llm-meta-ok">已配置</span>
+                    {% else %}
+                    <span class="llm-meta-err">未配置</span>
+                    {% endif %}
+                </dd>
+            </dl>
+
+            {% if user and user.role == "admin" %}
+            <div class="llm-actions">
+                <button class="set-btn set-btn-primary"
+                        {% if active and p.name == active.name %}disabled{% endif %}
+                        hx-post="/settings/llm/active"
+                        hx-vals='{"profile": "{{ p.name }}"}'
+                        hx-target="#llm-panel" hx-swap="outerHTML"
+                        hx-disabled-elt="this">
+                    <span class="htmx-indicator spinner-border spinner-border-sm"></span>
+                    <span>{% if active and p.name == active.name %}当前生效{% else %}设为生效{% endif %}</span>
+                </button>
+                <button class="set-btn set-btn-ghost"
+                        hx-post="/settings/llm/test"
+                        hx-vals='{"profile": "{{ p.name }}"}'
+                        hx-target="#llm-test-result" hx-swap="innerHTML"
+                        hx-disabled-elt="this">
+                    <span class="htmx-indicator spinner-border spinner-border-sm"></span>
+                    <span>测试连接</span>
+                </button>
+            </div>
+            {% endif %}
         </div>
         {% endfor %}
     </div>
     {% else %}
-    <p class="text-muted small mb-0">没有解析到任何模型档案。</p>
+    <div class="tool-empty">没有解析到任何模型档案。</div>
     {% endif %}
 
-    <div id="llm-test-result" class="small mt-3"></div>
+    <div id="llm-test-result" class="mt-3"></div>
 </div>

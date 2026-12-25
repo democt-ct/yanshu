@@ -1,13 +1,21 @@
 {# 工具/MCP 测试连接结果片段（不含鉴权头原文） #}
 {% if result.ok %}
-<div class="alert alert-success py-2 small mb-0">
-  <i class="bi bi-check-circle me-1"></i>连接成功
-  {% if result.latency_ms is defined %}· {{ result.latency_ms }}ms{% endif %}
-  {% if result.tools is defined %}· 发现 {{ result.tools }} 个工具{% endif %}
-  {% if result.tool_names %}<div class="font-monospace mt-1" style="font-size:.7rem">{{ result.tool_names | join(', ') }}</div>{% endif %}
+<div class="set-notice set-notice-ok mb-0">
+    <i class="bi bi-check-circle mt-1"></i>
+    <div>
+        <div>
+            连接成功
+            {% if result.latency_ms is defined %}· {{ result.latency_ms }} ms{% endif %}
+            {% if result.tools is defined %}· 发现 {{ result.tools }} 个工具{% endif %}
+        </div>
+        {% if result.tool_names %}
+        <div class="font-monospace mt-1" style="font-size: 13px; color: #166534;">{{ result.tool_names | join(', ') }}</div>
+        {% endif %}
+    </div>
 </div>
 {% else %}
-<div class="alert alert-danger py-2 small mb-0">
-  <i class="bi bi-x-circle me-1"></i>连接失败：{{ result.error }}
+<div class="set-notice set-notice-err mb-0">
+    <i class="bi bi-x-circle mt-1"></i>
+    <span>连接失败：{{ result.error }}</span>
 </div>
 {% endif %}
