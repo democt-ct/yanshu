@@ -389,7 +389,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     activeConversationId: null,
     sessions: {},
     runningMap: {},
-    sidebarOpen: true,
+    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
     searchQuery: '',
     drawer: { open: false },
     loadingList: false,

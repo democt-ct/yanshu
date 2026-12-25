@@ -14,7 +14,7 @@
     <!-- Alpine.js -->
     <script defer src="/static/vendor/alpinejs/cdn.min.js"></script>
 
-    <link rel="stylesheet" href="/static/css/style.css?v=23">
+    <link rel="stylesheet" href="/static/css/style.css?v=24">
     {% block extra_head %}{% endblock %}
 </head>
 {% set _p = request.url.path %}
@@ -30,32 +30,28 @@
     {% if _has_rail %}
     {% set _in_more = _p.startswith('/search') or _p.startswith('/wiki') or _p.startswith('/library') or _p.startswith('/knowledge-graph') or _p.startswith('/notes') or _p.startswith('/bookmarks') or _p.startswith('/dashboard') or _p.startswith('/teacher') %}
     {% set _avatar = ((user.username or user.email or 'U') | trim)[:1] | upper %}
-    <!-- 全站统一 56px 左侧主导航轨（与 /studio AppRail 像素级一致） -->
+    <!-- 全站统一 56px 深黑左侧主导航轨（与 /studio AppRail.tsx 像素级一致） -->
     <nav class="app-rail" aria-label="主导航">
         <div class="app-rail-group">
             <a href="/studio" class="app-rail-logo" title="研枢工作台" aria-label="研枢工作台">
                 <i class="bi bi-cpu"></i>
             </a>
 
-            <a href="/studio" title="工作台" class="app-rail-item {% if _p.startswith('/studio') %}active{% endif %}">
+            <a href="/studio" title="工作台" aria-label="工作台" class="app-rail-item {% if _p.startswith('/studio') %}active{% endif %}">
                 <i class="bi bi-chat-square-text"></i>
-                <span>工作台</span>
             </a>
 
-            <a href="/documents" title="知识库" class="app-rail-item {% if _p.startswith('/documents') or _p.startswith('/libraries') %}active{% endif %}">
+            <a href="/documents" title="知识库" aria-label="知识库" class="app-rail-item {% if _p.startswith('/documents') or _p.startswith('/libraries') %}active{% endif %}">
                 <i class="bi bi-journal-text"></i>
-                <span>知识库</span>
             </a>
 
-            <a href="/eval" title="评测中心" class="app-rail-item {% if _p.startswith('/eval') %}active{% endif %}">
+            <a href="/eval" title="评测中心" aria-label="评测中心" class="app-rail-item {% if _p.startswith('/eval') %}active{% endif %}">
                 <i class="bi bi-clipboard-data"></i>
-                <span>评测</span>
             </a>
 
             <div class="dropend">
-                <button type="button" title="更多功能" class="app-rail-item {% if _in_more %}active{% endif %}" data-bs-toggle="dropdown" data-bs-offset="0,8" aria-expanded="false">
+                <button type="button" title="更多功能" aria-label="更多功能" class="app-rail-item {% if _in_more %}active{% endif %}" data-bs-toggle="dropdown" data-bs-offset="0,10" aria-expanded="false">
                     <i class="bi bi-grid"></i>
-                    <span>更多</span>
                 </button>
                 <ul class="dropdown-menu app-rail-popover">
                     <li><a class="dropdown-item {% if _p.startswith('/search') %}active{% endif %}" href="/search">外部检索</a></li>
@@ -75,13 +71,12 @@
         </div>
 
         <div class="app-rail-group">
-            <a href="/settings" title="设置" class="app-rail-item {% if _p.startswith('/settings') %}active{% endif %}">
+            <a href="/settings" title="设置" aria-label="设置" class="app-rail-item {% if _p.startswith('/settings') %}active{% endif %}">
                 <i class="bi bi-sliders"></i>
-                <span>设置</span>
             </a>
 
             <div class="dropend">
-                <button type="button" class="app-rail-avatar" title="{{ user.username or user.email or '账户' }}" aria-label="账户菜单" data-bs-toggle="dropdown" data-bs-offset="0,8" aria-expanded="false">
+                <button type="button" class="app-rail-avatar" title="{{ user.username or user.email or '账户' }}" aria-label="账户菜单" data-bs-toggle="dropdown" data-bs-offset="0,10" aria-expanded="false">
                     {{ _avatar }}
                 </button>
                 <ul class="dropdown-menu app-rail-popover app-rail-user-popover">

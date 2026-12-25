@@ -136,21 +136,21 @@ export function RightDrawer() {
 
   return (
     <aside
-      style={{ width }}
-      className="relative shrink-0 h-full border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col"
+      style={{ '--drawer-w': `${width}px` } as React.CSSProperties}
+      className="fixed inset-0 z-50 w-full md:static md:z-auto md:w-[var(--drawer-w)] md:shrink-0 h-full md:ml-2 md:rounded-[14px] border-0 md:border md:border-[var(--border-subtle)] bg-white md:shadow-[0_1px_2px_rgba(17,18,20,0.03)] flex flex-col overflow-hidden"
     >
-      {/* Draggable left resize handle */}
+      {/* Draggable left resize handle (desktop only) */}
       <div
         onMouseDown={() => {
           draggingRef.current = true
         }}
         title="拖拽调整宽度"
-        className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[var(--border-strong)]/60 transition-colors"
+        className="hidden md:block absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[var(--border-strong)]/60 transition-colors duration-150"
       />
 
       {/* Drawer header */}
-      <div className="h-[44px] shrink-0 px-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
-        <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
+      <div className="h-[48px] shrink-0 px-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+        <span className="text-[13px] font-semibold text-[#111214] truncate">
           {headerTitle}
         </span>
         <button
@@ -204,7 +204,7 @@ export function RightDrawer() {
                   </div>
                 ))}
 
-                <div className="p-3.5 rounded-lg bg-amber-50/80 border border-amber-200 text-[13.5px] leading-[1.72] text-[var(--text-primary)] whitespace-pre-wrap">
+                <div className="p-3.5 rounded-[10px] bg-[var(--bg-subtle)] border-l-[3px] border-[#111214] text-[13px] leading-[1.72] text-[#111214] whitespace-pre-wrap">
                   {excerptData.target.content}
                 </div>
 

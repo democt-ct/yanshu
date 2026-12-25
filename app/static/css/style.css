@@ -2351,36 +2351,36 @@ select.form-select::picker-icon {
 }
 
 /* ==========================================================================
-   Studio Unified Design System (v20) — 对齐 /studio 暖灰极简视觉语言
+   Studio Unified Design System (v24) — 纯黑白色素灰三层建筑风格
    ========================================================================== */
 :root {
-    --bg-canvas: #fafaf9;
+    --bg-canvas: #f4f5f6;
     --bg-surface: #ffffff;
-    --bg-sidebar: #f5f5f4;
-    --bg-subtle: #f3f2ef;
-    --bg-hover: #eceae5;
-    --border-subtle: #e7e5e4;
-    --border-strong: #d6d3d1;
-    --text-primary: #1c1917;
-    --text-secondary: #57534e;
-    --text-muted: #78716c;
-    --accent: #292524;
-    --accent-hover: #1c1917;
+    --bg-sidebar: #f4f5f6;
+    --bg-subtle: #f1f2f4;
+    --bg-hover: #e8eaed;
+    --border-subtle: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text-primary: #111214;
+    --text-secondary: #4b5563;
+    --text-muted: #6b7280;
+    --accent: #111214;
+    --accent-hover: #262930;
     --ok-text: #15803d;
     --err-text: #b91c1c;
 
     /* 同步旧令牌，确保全站组件自然过渡 */
-    --primary-color: #292524;
-    --primary-dark: #1c1917;
-    --secondary-color: #57534e;
-    --accent-color: #292524;
+    --primary-color: #111214;
+    --primary-dark: #262930;
+    --secondary-color: #4b5563;
+    --accent-color: #111214;
     --success-color: #15803d;
     --danger-color: #b91c1c;
-    --bg-light: #fafaf9;
-    --bg-dark: #1c1917;
-    --card-shadow: 0 1px 2px rgba(28, 25, 23, 0.04);
-    --card-shadow-hover: 0 4px 12px rgba(28, 25, 23, 0.07);
-    --border-radius: 11px;
+    --bg-light: #f4f5f6;
+    --bg-dark: #111214;
+    --card-shadow: 0 1px 2px rgba(17, 18, 20, 0.04);
+    --card-shadow-hover: 0 4px 12px rgba(17, 18, 20, 0.07);
+    --border-radius: 12px;
     --border-radius-sm: 8px;
 }
 
@@ -3014,7 +3014,7 @@ body.no-sidebar.nav-collapsed .main-wrapper {
 }
 
 /* ============================================================================
-   方案 A：全站统一 56px 左侧主导航轨（与 /studio AppRail.tsx 像素级一致）
+   全站统一 56px 深黑左侧主导航轨（与 /studio AppRail.tsx 像素级一致）
    ============================================================================ */
 .app-rail {
     position: fixed;
@@ -3023,9 +3023,9 @@ body.no-sidebar.nav-collapsed .main-wrapper {
     bottom: 0;
     width: 56px;
     height: 100vh;
-    background: #f5f5f4;
-    border-right: 1px solid #e7e5e4;
-    padding: 10px 0;
+    background: #111214;
+    border-right: 1px solid #1e2024;
+    padding: 14px 0;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -3038,16 +3038,16 @@ body.no-sidebar.nav-collapsed .main-wrapper {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
 }
 
 .app-rail-logo {
-    width: 36px;
-    height: 36px;
-    margin-bottom: 6px;
-    border-radius: 10px;
-    background: #1c1917;
-    color: #ffffff !important;
+    width: 34px;
+    height: 34px;
+    margin-bottom: 12px;
+    border-radius: 9px;
+    background: #ffffff;
+    color: #111214 !important;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -3062,64 +3062,46 @@ body.no-sidebar.nav-collapsed .main-wrapper {
 
 .app-rail-item {
     position: relative;
-    width: 44px;
-    height: 44px;
+    width: 40px;
+    height: 40px;
     padding: 0;
-    border-radius: 9px;
+    border-radius: 10px;
     border: 1px solid transparent;
     background: transparent;
-    color: #57534e;
+    color: #8b8e96;
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    font-size: 10px;
-    font-weight: 500;
-    line-height: 1.15;
     text-decoration: none;
     cursor: pointer;
     transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .app-rail-item i {
-    font-size: 17px;
+    font-size: 18px;
     line-height: 1;
 }
 
 .app-rail-item:hover {
-    background: #eceae5;
-    color: #1c1917;
+    background: #1e2025;
+    color: #ffffff;
 }
 
 .app-rail-item.active,
 .app-rail-item[aria-expanded="true"] {
-    background: #ffffff;
-    border-color: #e7e5e4;
-    color: #1c1917;
-    font-weight: 600;
-    box-shadow: 0 1px 2px rgba(28, 25, 23, 0.05);
-}
-
-.app-rail-item.active::before {
-    content: "";
-    position: absolute;
-    left: -6px;
-    top: 10px;
-    bottom: 10px;
-    width: 3px;
-    border-radius: 0 3px 3px 0;
-    background: #1c1917;
+    background: #272930;
+    border-color: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
 }
 
 .app-rail-avatar {
     width: 34px;
     height: 34px;
-    margin-top: 2px;
+    margin-top: 4px;
     border-radius: 999px;
-    border: 0;
-    background: #e7e5e4;
-    color: #1c1917;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: #272930;
+    color: #ffffff;
     font-size: 13px;
     font-weight: 600;
     display: flex;
@@ -3130,29 +3112,29 @@ body.no-sidebar.nav-collapsed .main-wrapper {
 }
 
 .app-rail-avatar:hover {
-    background: #d6d3d1;
+    background: #343741;
 }
 
 .app-rail-popover {
-    min-width: 160px;
-    border: 1px solid #e7e5e4 !important;
-    border-radius: 10px !important;
+    min-width: 168px;
+    border: 1px solid #e5e7eb !important;
+    border-radius: 11px !important;
     background: #ffffff !important;
-    box-shadow: 0 10px 28px rgba(28, 25, 23, 0.1) !important;
+    box-shadow: 0 12px 32px rgba(17, 18, 20, 0.12) !important;
     padding: 6px !important;
 }
 
 .app-rail-popover .dropdown-item {
     font-size: 13px;
-    color: #1c1917;
+    color: #111214;
     padding: 6px 10px;
-    border-radius: 6px;
+    border-radius: 7px;
 }
 
 .app-rail-popover .dropdown-item:hover,
 .app-rail-popover .dropdown-item.active {
-    background: #f3f2ef;
-    color: #1c1917;
+    background: #f1f2f4;
+    color: #111214;
 }
 
 .app-rail-popover .dropdown-item.active {

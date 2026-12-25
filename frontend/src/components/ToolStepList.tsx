@@ -53,7 +53,7 @@ export function ToolStepList({ steps, streaming }: ToolStepListProps) {
         <button
           type="button"
           onClick={() => setGroupExpanded((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] rounded-full px-3 py-1 shadow-[0_1px_2px_rgba(28,25,23,0.03)] transition-all cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[#111214] border border-[var(--border-subtle)] bg-white hover:bg-[var(--bg-subtle)] rounded-full px-3 py-1 transition-colors duration-150 cursor-pointer"
         >
           {groupExpanded ? (
             <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -85,43 +85,41 @@ export function ToolStepList({ steps, streaming }: ToolStepListProps) {
             return (
               <div
                 key={key}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(28,25,23,0.02)] overflow-hidden"
+                className="rounded-[10px] border border-[var(--border-subtle)] bg-white overflow-hidden"
               >
                 <button
                   type="button"
                   onClick={() => toggleStep(key)}
-                  className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
+                  className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-subtle)] transition-colors duration-150 cursor-pointer"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     {step.status === 'running' ? (
-                      <Loader2 className="w-3.5 h-3.5 text-[var(--run-dot)] animate-spin shrink-0" />
+                      <Loader2 className="w-3.5 h-3.5 text-[#111214] animate-spin shrink-0" />
                     ) : step.status === 'failed' ? (
                       <XCircle className="w-3.5 h-3.5 text-[var(--err-text)] shrink-0" />
                     ) : (
                       <CheckCircle2 className="w-3.5 h-3.5 text-[var(--ok-text)] shrink-0" />
                     )}
-                    <code className="font-mono text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                    <code className="font-mono text-[13px] font-medium text-[#111214] truncate">
                       {step.tool}
                     </code>
                     <span
-                      className={`text-[11px] px-1.5 py-0.5 rounded ${
-                        step.status === 'running'
-                          ? 'bg-blue-50 text-blue-700'
-                          : step.status === 'failed'
-                            ? 'bg-red-50 text-[var(--err-text)]'
-                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                      className={`text-[13px] ${
+                        step.status === 'failed'
+                          ? 'text-[var(--err-text)]'
+                          : 'text-[var(--text-muted)]'
                       }`}
                     >
                       {statusLabel}
                     </span>
                     {typeof step.result_count === 'number' && (
-                      <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
-                        {step.result_count} 条
+                      <span className="text-[13px] text-[var(--text-muted)] tabular-nums">
+                        · {step.result_count} 条
                       </span>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 text-[11.5px] text-[var(--text-muted)] tabular-nums">
+                  <div className="flex items-center gap-2 shrink-0 text-[13px] text-[var(--text-muted)] tabular-nums">
                     {typeof step.ms === 'number' && <span>{step.ms}ms</span>}
                     {isOpen ? (
                       <ChevronDown className="w-3.5 h-3.5" />
@@ -132,7 +130,7 @@ export function ToolStepList({ steps, streaming }: ToolStepListProps) {
                 </button>
 
                 {isOpen && (
-                  <div className="border-t border-[var(--border-subtle)] bg-[#fafaf9] p-3 space-y-2.5 text-[12px]">
+                  <div className="border-t border-[var(--border-subtle)] bg-[#fafafa] p-3 space-y-2.5 text-[13px]">
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">

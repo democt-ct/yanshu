@@ -159,12 +159,12 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
       className={
         isWelcome
           ? 'w-full'
-          : 'shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3'
+          : 'shrink-0 border-t border-[var(--border-subtle)] bg-white px-4 py-3.5'
       }
     >
       <div
         ref={toolbarRef}
-        className={`${isWelcome ? 'max-w-[720px]' : 'max-w-[780px]'} w-full mx-auto relative`}
+        className={`${isWelcome ? 'max-w-[700px]' : 'max-w-[760px]'} w-full mx-auto relative`}
       >
         {/* Floating attached file tags (ONLY shown when >=1 file attached) */}
         {attachedDocs.length > 0 && (
@@ -327,14 +327,14 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
             setDragActive(false)
             void handleFiles(e.dataTransfer.files)
           }}
-          className={`rounded-2xl border bg-[var(--bg-surface)] transition-all ${
+          className={`rounded-[16px] border bg-white transition-[border-color,box-shadow] duration-150 ${
             isWelcome
-              ? 'shadow-[0_1px_2px_rgba(28,25,23,0.03),0_8px_28px_-6px_rgba(28,25,23,0.07)]'
-              : 'shadow-[0_1px_2px_rgba(28,25,23,0.03),0_4px_14px_-4px_rgba(28,25,23,0.05)]'
+              ? 'shadow-[0_2px_16px_rgba(17,18,20,0.05)]'
+              : 'shadow-[0_1px_4px_rgba(17,18,20,0.03)]'
           } ${
             dragActive
-              ? 'border-[var(--run-dot)] ring-2 ring-blue-100'
-              : 'border-[#e7e5e4] focus-within:border-[#a8a29e] focus-within:ring-2 focus-within:ring-[#1c1917]/5'
+              ? 'border-[#111214] ring-2 ring-[#111214]/15'
+              : 'border-[var(--border-strong)] focus-within:border-[#111214] focus-within:ring-2 focus-within:ring-[#111214]/8'
           }`}
         >
           {/* Upper layer: auto-resizing textarea */}
@@ -356,12 +356,12 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
                 handleSend()
               }
             }}
-            placeholder="输入问题或任务，Enter 发送，Shift + Enter 换行（支持拖拽文件）"
-            className="w-full px-4 pt-3.5 pb-2 bg-transparent resize-none text-[14.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[180px]"
+            placeholder="输入问题或任务，Enter 发送，Shift + Enter 换行"
+            className="w-full px-4 pt-3.5 pb-2 bg-transparent resize-none text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[180px]"
           />
 
           {/* Lower layer: compact toolbar */}
-          <div className="px-2.5 pb-2.5 pt-1 flex items-center justify-between gap-2">
+          <div className="px-3 pb-3 pt-1 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 flex-wrap min-w-0">
               {/* 1. + 资料 */}
               <button
@@ -371,7 +371,7 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
                   setFileMenuOpen((v) => !v)
                 }}
                 disabled={uploading}
-                className="h-7 px-2.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 transition-colors cursor-pointer"
+                className="h-8 px-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-white hover:bg-[var(--bg-subtle)] text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors duration-150 cursor-pointer"
               >
                 {uploading ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -389,14 +389,14 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
                   setScenarioMenuOpen((v) => !v)
                 }}
                 title={currentScenario?.subtitle || '切换场景模式'}
-                className={`h-7 px-2.5 rounded-lg border text-[12px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                className={`h-8 px-2.5 rounded-[8px] border text-[13px] inline-flex items-center gap-1.5 transition-colors duration-150 cursor-pointer ${
                   scenarioMenuOpen
-                    ? 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)]'
-                    : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'border-[#111214] bg-[var(--bg-subtle)] text-[#111214]'
+                    : 'border-[var(--border-subtle)] bg-white hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[#111214]'
                 }`}
               >
                 <Layers className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                <span className="font-medium text-[var(--text-primary)]">
+                <span className="font-medium text-[#111214]">
                   {currentScenario?.label || '通用助手'}
                 </span>
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -408,10 +408,10 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
                 onClick={() => void handleToggleWeb()}
                 title={includeWeb ? '联网搜索已开启（点击关闭）' : '联网搜索已关闭（点击开启）'}
                 aria-pressed={includeWeb}
-                className={`h-7 px-2.5 rounded-full border text-[12px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                className={`h-8 px-2.5 rounded-[8px] border text-[13px] inline-flex items-center gap-1.5 transition-colors duration-150 cursor-pointer ${
                   includeWeb
-                    ? 'border-[#292524]/40 bg-[#292524] text-white font-medium'
-                    : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]'
+                    ? 'border-[#111214] bg-[#111214] text-white font-medium'
+                    : 'border-[var(--border-subtle)] bg-white text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[#111214]'
                 }`}
               >
                 <Globe className="w-3.5 h-3.5" />
@@ -419,7 +419,7 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
               </button>
 
               {errorMsg && (
-                <span className="text-[12px] text-[var(--err-text)] truncate">{errorMsg}</span>
+                <span className="text-[13px] text-[var(--err-text)] truncate">{errorMsg}</span>
               )}
             </div>
 
@@ -428,7 +428,7 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
                 type="button"
                 onClick={() => void stopCurrent()}
                 title="停止生成"
-                className="h-8 px-3 rounded-lg bg-[var(--accent)] text-white text-[12.5px] inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer shrink-0"
+                className="h-8 px-3 rounded-[8px] bg-[#111214] text-white text-[13px] inline-flex items-center gap-1.5 hover:bg-[#262930] transition-colors duration-150 cursor-pointer shrink-0"
               >
                 <Square className="w-3 h-3 fill-current" />
                 <span>停止</span>
@@ -439,10 +439,10 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
                 disabled={!draft.trim()}
                 onClick={handleSend}
                 title="发送"
-                className={`h-8 w-8 rounded-lg inline-flex items-center justify-center transition-all shrink-0 ${
+                className={`h-8 w-8 rounded-[8px] inline-flex items-center justify-center transition-[background-color,color] duration-150 shrink-0 ${
                   draft.trim()
-                    ? 'bg-[#292524] text-white hover:bg-[#1c1917] shadow-xs cursor-pointer'
-                    : 'bg-[#f3f2ef] text-[#a8a29e] cursor-not-allowed'
+                    ? 'bg-[#111214] text-white hover:bg-[#262930] cursor-pointer'
+                    : 'bg-[var(--bg-subtle)] text-[#9ca3af] cursor-not-allowed'
                 }`}
               >
                 <ArrowUp className="w-4 h-4" />

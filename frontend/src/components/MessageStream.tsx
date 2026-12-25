@@ -55,19 +55,19 @@ function CodeBlock({
   }
 
   return (
-    <div className="my-3 rounded-lg border border-[var(--border-subtle)] bg-[#1f1d1b] text-[#f5f5f4] overflow-hidden">
-      <div className="px-3 py-1.5 bg-[#292524] border-b border-white/10 flex items-center justify-between text-[11.5px] text-stone-300">
+    <div className="my-3 rounded-[10px] border border-[#262930] bg-[#111214] text-[#f4f4f5] overflow-hidden">
+      <div className="px-3.5 py-2 bg-[#1a1c20] border-b border-white/10 flex items-center justify-between text-[13px] text-[#a1a1aa]">
         <span className="font-mono">{lang}</span>
         <button
           type="button"
           onClick={() => void copy()}
-          className="inline-flex items-center gap-1 hover:text-white transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1 hover:text-white transition-colors duration-150 cursor-pointer"
         >
           {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
-      <pre className="p-3 overflow-x-auto text-[13px] leading-relaxed font-mono m-0">
+      <pre className="p-3.5 overflow-x-auto text-[13px] leading-relaxed font-mono m-0">
         <code>{codeText}</code>
       </pre>
     </div>
@@ -140,7 +140,7 @@ function AssistantMessageCard({
               type="button"
               onClick={() => onOpenCitation(docRef, page, chunk, key, fallback)}
               title={fallback?.doc_title ? `${fallback.doc_title} (${key})` : key}
-              className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded text-[11.5px] font-mono bg-[var(--cite-bg)] text-[var(--cite-text)] border border-[var(--cite-border)] hover:brightness-95 transition-all align-baseline cursor-pointer"
+              className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded text-[12px] font-mono bg-[var(--cite-bg)] text-[var(--cite-text)] border border-[var(--cite-border)] hover:bg-[#111214] hover:text-white hover:border-[#111214] transition-[background-color,color,border-color] duration-150 align-baseline cursor-pointer"
             >
               {children}
             </button>
@@ -221,11 +221,11 @@ function AssistantMessageCard({
           </ReactMarkdown>
         </div>
       ) : msg.streaming ? (
-        <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[#f5f5f4] border border-[#e7e5e4] text-[12.5px] text-[var(--text-secondary)]">
+        <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[13px] text-[var(--text-secondary)]">
           <span className="inline-flex items-center gap-1" aria-hidden="true">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#78716c] studio-dot-1" />
-            <span className="w-1.5 h-1.5 rounded-full bg-[#78716c] studio-dot-2" />
-            <span className="w-1.5 h-1.5 rounded-full bg-[#78716c] studio-dot-3" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#111214] studio-dot-1" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#111214] studio-dot-2" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#111214] studio-dot-3" />
           </span>
           <span>{msg.statusText || '正在整理与生成回答…'}</span>
         </div>
@@ -268,11 +268,11 @@ function AssistantMessageCard({
 
       {/* Subtle hover action bar */}
       {!msg.streaming && msg.content && (
-        <div className="mt-2.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity text-[12px] text-[var(--text-muted)]">
+        <div className="mt-2.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150 text-[13px] text-[var(--text-muted)]">
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-[#f3f2ef] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] hover:bg-[var(--bg-subtle)] hover:text-[#111214] transition-colors duration-150 cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
             <span>{copied ? '已复制' : '复制'}</span>
@@ -280,7 +280,7 @@ function AssistantMessageCard({
           {msg.id && !msg.id.startsWith('stream-') && (
             <a
               href={`/chat/conversations/${conversationId}/messages/${msg.id}/export?format=md`}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-[#f3f2ef] hover:text-[var(--text-primary)] transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] hover:bg-[var(--bg-subtle)] hover:text-[#111214] transition-colors duration-150"
             >
               <Download className="w-3.5 h-3.5" />
               <span>导出 Markdown</span>
@@ -385,12 +385,12 @@ export function MessageStream() {
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto"
       >
-        <div className="max-w-[780px] mx-auto px-6 py-4">
+        <div className="max-w-[760px] mx-auto px-6 py-4">
           {messages.map((msg) => {
             if (msg.role === 'user') {
               return (
                 <div key={msg.id} className="py-4 flex justify-end studio-fade-up">
-                  <div className="max-w-[82%] ml-auto rounded-2xl bg-[#f3f2ef] px-4 py-2.5 text-[14.5px] leading-[1.68] text-[#1c1917] whitespace-pre-wrap">
+                  <div className="max-w-[80%] ml-auto rounded-[16px] bg-[var(--bg-subtle)] px-4 py-2.5 text-[15px] leading-[1.68] text-[#111214] whitespace-pre-wrap">
                     {msg.content}
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
