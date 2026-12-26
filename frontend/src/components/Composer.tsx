@@ -159,12 +159,12 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
       className={
         isWelcome
           ? 'w-full'
-          : 'shrink-0 border-t border-[var(--border-subtle)] bg-white px-4 py-3.5'
+          : 'shrink-0 border-t border-[var(--border-subtle)] bg-white px-5 sm:px-8 lg:px-10 py-3.5'
       }
     >
       <div
         ref={toolbarRef}
-        className="max-w-[740px] w-full mx-auto relative"
+        className="max-w-[1040px] w-full mx-auto relative"
       >
         {/* Floating attached file tags (ONLY shown when >=1 file attached) */}
         {attachedDocs.length > 0 && (
@@ -356,7 +356,7 @@ export function Composer({ variant = 'dock' }: ComposerProps) {
                 handleSend()
               }
             }}
-            placeholder="输入问题或任务，Enter 发送，Shift + Enter 换行"
+            placeholder="输入问题或拖入文件…"
             className="w-full px-4 pt-3.5 pb-2 bg-transparent resize-none text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[180px]"
           />
 

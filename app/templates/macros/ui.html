@@ -46,7 +46,7 @@
 {% macro breadcrumb(items) %}
 <nav aria-label="breadcrumb" class="mb-3">
     <ol class="breadcrumb">
-        <li class="breadcrumb-item"><a href="/" class="text-decoration-none">{{ icon('house-door', size=6) }}</a></li>
+        <li class="breadcrumb-item"><a href="/studio" class="text-decoration-none">{{ icon('house-door', size=6) }}</a></li>
         {% for label, url in items %}
             {% if loop.last or not url %}
             <li class="breadcrumb-item active" aria-current="page">{{ label }}</li>

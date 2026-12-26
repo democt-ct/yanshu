@@ -22,8 +22,8 @@
 
 /* 全局动画 */
 @keyframes fadeIn {
-    from { opacity: 0; transform: translateY(12px); }
-    to { opacity: 1; transform: translateY(0); }
+    from { opacity: 0; }
+    to { opacity: 1; }
 }
 
 @keyframes fadeInUp {
@@ -1414,17 +1414,17 @@ html, body { background: #f7f6f3; color: #292522; }
 .content-context a { color: var(--primary-dark); font-weight: 600; text-decoration: none; border-bottom: 1px solid currentColor; }
 .direction-badge { color: #513427; background: #eee8e2; border: 1px solid #ded3ca; font-weight: 600; }
 
-.wiki-query { max-width: 920px; }
-.wiki-query .form-label { font-size: .8rem; color: #6f665f; margin-bottom: .35rem; }
-.wiki-directory { border-top: 1px solid #dcd8d2; }
-.wiki-directory > a { display: grid; grid-template-columns: 32px 1fr 24px; align-items: center; gap: 1rem; min-height: 82px; color: #292522; text-decoration: none; border-bottom: 1px solid #dcd8d2; padding: 1rem .25rem; transition: background .15s ease, padding .15s ease; }
-.wiki-directory > a:hover { background: #f1eeea; padding-left: .75rem; padding-right: .75rem; }
-.wiki-directory > a > i:first-child { font-size: 1.05rem; color: var(--primary-color); }
-.wiki-directory strong, .workspace-list strong { display: block; font-size: 1rem; font-weight: 650; }
-.wiki-directory small, .workspace-list small { display: block; color: #766d66; margin-top: .15rem; }
-.wiki-directory > a > i:last-child { color: #978d84; font-size: .9rem; }
-.knowledge-note { display: flex; gap: .75rem; max-width: 920px; color: #675e57; font-size: .9rem; line-height: 1.7; padding: 1rem 0; border-top: 1px solid #dcd8d2; border-bottom: 1px solid #dcd8d2; }
-.knowledge-note i { color: var(--primary-color); padding-top: .25rem; }.knowledge-note p { margin: 0; }
+.wiki-query { width: 100%; max-width: none; }
+.wiki-query .form-label { font-size: .8rem; color: #6b7280; margin-bottom: .35rem; }
+.wiki-directory { border-top: 1px solid #e5e7eb; }
+.wiki-directory > a { display: grid; grid-template-columns: 32px 1fr 24px; align-items: center; gap: 1rem; min-height: 78px; color: #111214; text-decoration: none; border-bottom: 1px solid #e5e7eb; padding: 1rem .25rem; transition: background .15s ease, padding .15s ease; }
+.wiki-directory > a:hover { background: #f4f5f6; padding-left: .75rem; padding-right: .75rem; }
+.wiki-directory > a > i:first-child { font-size: 1.05rem; color: #111214; }
+.wiki-directory strong, .workspace-list strong { display: block; font-size: 1rem; font-weight: 600; color: #111214; }
+.wiki-directory small, .workspace-list small { display: block; color: #6b7280; margin-top: .15rem; }
+.wiki-directory > a > i:last-child { color: #9ca3af; font-size: .9rem; }
+.knowledge-note { display: flex; gap: .75rem; width: 100%; max-width: none; color: #4b5563; font-size: .9rem; line-height: 1.7; padding: 1rem 0; border-top: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb; }
+.knowledge-note i { color: #111214; padding-top: .25rem; }.knowledge-note p { margin: 0; }
 
 .metric-strip { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid #dcd8d2; border-bottom: 1px solid #dcd8d2; }
 .metric-strip > div { display: flex; flex-direction: column; gap: .2rem; padding: 1.1rem 1.25rem; border-right: 1px solid #dcd8d2; }
@@ -1483,11 +1483,11 @@ button.chip { cursor: pointer; }
 
 /* 空状态：去营销式浮动大图标，改信息页口吻（全站统一） */
 .progress-bar { background-color: var(--primary-color); }
-.empty-state { text-align: left; padding: 1.75rem 0; animation: none; border-top: 1px solid #dcd8d2; border-bottom: 1px solid #dcd8d2; max-width: 920px; }
-.empty-state .empty-icon { font-size: 1.4rem; margin-bottom: .6rem; color: #80604e; opacity: 1; animation: none; }
+.empty-state { text-align: center; padding: 2.5rem 1.5rem; animation: none; border: 1px dashed #d1d5db; border-radius: 12px; background: #fafafa; max-width: 680px; margin: 1.5rem auto; }
+.empty-state .empty-icon { font-size: 1.4rem; margin-bottom: .6rem; color: #4b5563; opacity: 1; animation: none; }
 .empty-state .empty-icon i { font-size: 1.4rem; }
-.empty-state .empty-title { font-size: 1rem; font-weight: 650; color: #292522; margin-bottom: .35rem; }
-.empty-state .empty-desc { color: #766d66; font-size: .88rem; margin-bottom: 1.1rem; }
+.empty-state .empty-title { font-size: 1rem; font-weight: 600; color: #111214; margin-bottom: .35rem; }
+.empty-state .empty-desc { color: #6b7280; font-size: .88rem; margin-bottom: 1.1rem; }
 
 @media (max-width: 767.98px) {
     .info-row { flex-direction: column; }
@@ -3190,7 +3190,7 @@ body.rail-none.nav-collapsed .main-wrapper {
 
 .app-page-container {
     width: 100%;
-    max-width: 1120px;
+    max-width: 1320px;
     margin: 0 auto;
     padding: 28px 32px;
 }
@@ -3263,4 +3263,39 @@ body.rail-none.nav-collapsed .main-wrapper {
 
 .shrink-0 {
     flex-shrink: 0;
+}
+
+/* ============================================================================
+   全站统一上下文返回条（所有二级 / 三级页面左上角一致返回入口）
+   ============================================================================ */
+.app-back-bar {
+    display: flex;
+    align-items: center;
+    margin: -6px 0 18px;
+}
+
+.app-back-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px 6px 9px;
+    border-radius: 8px;
+    border: 1px solid #e5e7eb;
+    background: #ffffff;
+    color: #4b5563;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.25;
+    text-decoration: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.app-back-btn:hover {
+    background: #f4f5f6;
+    border-color: #d1d5db;
+    color: #111214;
+}
+
+.app-back-btn i {
+    font-size: 14px;
 }

@@ -1,65 +1,168 @@
-{% extends "base.html" %}
+{% extends "settings/_layout.html" %}
 
-{% block title %}个人资料 - {{ app_name }}{% endblock %}
+{% block title %}个人资料与绑定 - 系统设置 - {{ app_name }}{% endblock %}
 
-{% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', path='css/profile.css') }}?v=3">
+{% block settings_extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', path='css/profile.css') }}?v=4">
+<style>
+.acct-section {
+    padding: 0 0 24px;
+    margin-bottom: 24px;
+    border-bottom: 1px solid #e5e7eb;
+}
+.acct-section:last-of-type {
+    border-bottom: 0;
+    margin-bottom: 0;
+    padding-bottom: 0;
+}
+.acct-identity {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+.acct-avatar {
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    background: #111214;
+    color: #ffffff;
+    font-size: 18px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.acct-name {
+    font-size: 16px;
+    font-weight: 600;
+    color: #111214;
+    margin: 0 0 2px;
+}
+.acct-email {
+    font-size: 13px;
+    color: #6b7280;
+    margin: 0 0 6px;
+}
+.acct-sec-title {
+    margin: 0 0 4px;
+    font-size: 15px;
+    font-weight: 600;
+    color: #111214;
+}
+.acct-sec-desc {
+    margin: 0 0 16px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: #6b7280;
+}
+.acct-link {
+    color: #111214;
+    font-weight: 500;
+    text-decoration: none;
+    border-bottom: 1px solid #d1d5db;
+    padding-bottom: 1px;
+    transition: border-color 0.15s ease;
+}
+.acct-link:hover {
+    color: #111214;
+    border-bottom-color: #111214;
+}
+</style>
 {% endblock %}
 
-{% block content %}
-{% from "macros/badges.html" import direction_badge, role_badge %}
+{% block settings_content %}
+{% from "macros/badges.html" import role_badge %}
 
-<section class="content-intro profile-intro">
+<header class="set-page-head">
     <div>
-        <p class="content-kicker">ACCOUNT SETTINGS</p>
-        <h1>个人资料</h1>
-        <p>这里管理你的账号与外部来源绑定；文献、笔记和知识卡片都只属于你个人。</p>
+        <h1>个人资料与绑定</h1>
+    </div>
+</header>
+
+{% if setup %}
+<div class="set-notice set-notice-muted">
+    <i class="bi bi-info-circle mt-1"></i>
+    <span><strong>提示：</strong>研究方向已改为根据你的文献知识图谱自动聚合，上传文献后即会自动生成画像。</span>
+</div>
+{% endif %}
+
+{# 1. 账号基本信息 #}
+<section class="acct-section">
+    <div class="acct-identity">
+        <div class="acct-avatar">{{ ((user.username or user.email or 'U') | trim)[:1] | upper }}</div>
+        <div>
+            <h2 class="acct-name">{{ user.username }}</h2>
+            <p class="acct-email">{{ user.email }}</p>
+            <div class="d-flex gap-2 flex-wrap">{{ role_badge(user.role) }}</div>
+        </div>
     </div>
 </section>
 
-{% if setup %}
-<div class="knowledge-note mb-4"><i class="bi bi-info-circle"></i><p><strong>还差一步：</strong>请选择研究方向，系统才能为你建立更贴近研究场景的内容入口。</p></div>
-{% endif %}
+{# 2. 修改登录密码 #}
+<section class="acct-section">
+    <h2 class="acct-sec-title mb-3">修改登录密码</h2>
 
-<div class="settings-sheet">
-    <section class="account-identity">
-        <div class="profile-avatar"><i class="bi bi-person"></i></div>
-        <div><h2>{{ user.username }}</h2><p>{{ user.email }}</p><div class="d-flex gap-2 flex-wrap">{{ role_badge(user.role) }}</div></div>
-    </section>
-    <section class="settings-form external-auth-section" id="xmol-binding">
-        <div class="settings-heading"><div><p class="section-label">外部来源</p><h2>X-MOL 账号绑定</h2><p>绑定你自己的 X-MOL 账号后，文献检索会复用该登录态，结果更完整。账号密码不会保存在本系统。</p></div></div>
-        <div class="external-auth-row">
-            <div class="external-auth-info">
-                <div class="external-auth-title">
-                    <span class="external-auth-logo">X</span><strong>X-MOL</strong>
-                    <span id="xmol-status-badge" class="badge {% if external_auth.bound and external_auth.status == 'active' %}text-bg-success{% elif external_auth.bound %}text-bg-warning{% else %}text-bg-secondary{% endif %}">{% if external_auth.bound and external_auth.status == 'active' %}已绑定{% elif external_auth.bound %}登录态已失效{% else %}未绑定{% endif %}</span>
-                </div>
-                <p id="xmol-status-meta" class="external-auth-meta"{% if external_auth.bound_at %} data-bound-at="{{ external_auth.bound_at }}"{% endif %}>{% if external_auth.bound_at %}绑定时间：{{ external_auth.bound_at[:16].replace('T', ' ') }} UTC{% else %}绑定后可提升 X-MOL 检索成功率。{% endif %}</p>
+    <div id="change-password-result" class="mb-2"></div>
+
+    <form hx-post="/auth/change-password" hx-target="#change-password-result" hx-swap="innerHTML" class="set-form">
+        <div class="row g-3">
+            <div class="col-md-4">
+                <label for="current_password" class="form-label">当前密码</label>
+                <input type="password" id="current_password" name="current_password" class="form-control" required placeholder="输入当前密码">
             </div>
-            <div class="external-auth-actions">
-                <button type="button" id="xmol-bind-btn" class="btn btn-primary" data-bound="{{ '1' if external_auth.bound else '0' }}">{% if external_auth.bound %}重新绑定{% else %}绑定 X-MOL{% endif %}</button>
-                <button type="button" id="xmol-unbind-btn" class="btn btn-outline-danger"{% if not external_auth.bound %} hidden{% endif %}>解除绑定</button>
+            <div class="col-md-4">
+                <label for="new_password" class="form-label">新密码</label>
+                <input type="password" id="new_password" name="new_password" class="form-control" required minlength="6" placeholder="至少 6 位">
+            </div>
+            <div class="col-md-4">
+                <label for="confirm_password" class="form-label">确认新密码</label>
+                <input type="password" id="confirm_password" name="confirm_password" class="form-control" required minlength="6" placeholder="再次输入新密码">
             </div>
         </div>
-        <p class="external-auth-note"><i class="bi bi-info-circle"></i> 仅用于你本人的科研检索，频率受来源限制；可随时解除绑定。</p>
-    </section>
-    <section class="settings-form">
-        <div class="settings-heading"><div><p class="section-label">研究画像</p><h2>自动聚合的研究方向</h2><p>由文献知识图谱聚合而来，用于检索加权与问答提示，不再需要手动选择方向。</p></div></div>
-        {% if research_profile and research_profile.summary %}
-        <p class="mb-2">{{ research_profile.summary }}</p>
-        <div class="d-flex flex-wrap gap-2 mb-2">
-            {% for item in (research_profile.methods or [])[:8] %}<span class="badge text-bg-light border">{{ item.name }}</span>{% endfor %}
-            {% for item in (research_profile.datasets or [])[:6] %}<span class="badge text-bg-light border">{{ item.name }}</span>{% endfor %}
+        <button type="submit" class="set-btn set-btn-primary mt-3">更新密码</button>
+    </form>
+</section>
+
+{# 3. 外部来源绑定（X-MOL） #}
+<section class="acct-section external-auth-section" id="xmol-binding">
+    <h2 class="acct-sec-title">X-MOL 账号绑定</h2>
+    <p class="acct-sec-desc">绑定你自己的 X-MOL 账号后，文献检索会复用该登录态，结果更完整。账号密码不会保存在本系统。</p>
+
+    <div class="external-auth-row">
+        <div class="external-auth-info">
+            <div class="external-auth-title">
+                <span class="external-auth-logo">X</span><strong>X-MOL</strong>
+                <span id="xmol-status-badge" class="badge {% if external_auth.bound and external_auth.status == 'active' %}text-bg-success{% elif external_auth.bound %}text-bg-warning{% else %}text-bg-secondary{% endif %}">{% if external_auth.bound and external_auth.status == 'active' %}已绑定{% elif external_auth.bound %}登录态已失效{% else %}未绑定{% endif %}</span>
+            </div>
+            <p id="xmol-status-meta" class="external-auth-meta"{% if external_auth.bound_at %} data-bound-at="{{ external_auth.bound_at }}"{% endif %}>{% if external_auth.bound_at %}绑定时间：{{ external_auth.bound_at[:16].replace('T', ' ') }} UTC{% else %}绑定后可提升 X-MOL 检索成功率。{% endif %}</p>
         </div>
-        <p class="small text-muted mb-0">覆盖文献 {{ research_profile.doc_count }} 篇 · <a href="/knowledge-graph">查看知识图谱</a></p>
-        {% else %}
-        <p class="text-muted small mb-0">还没有画像数据。上传并解析文献后会自动生成，也可以到 <a href="/knowledge-graph">知识图谱</a> 页手动重建。</p>
-        {% endif %}
-    </section>
-    <section class="settings-links">
-        <span>设置完成后可继续：</span><a href="/chat">智能问答</a><a href="/wiki">知识卡片</a><a href="/documents">文献资料</a>
-    </section>
-</div>
+        <div class="external-auth-actions">
+            <button type="button" id="xmol-bind-btn" class="set-btn set-btn-primary" data-bound="{{ '1' if external_auth.bound else '0' }}">{% if external_auth.bound %}重新绑定{% else %}绑定 X-MOL{% endif %}</button>
+            <button type="button" id="xmol-unbind-btn" class="set-btn set-btn-danger"{% if not external_auth.bound %} hidden{% endif %}>解除绑定</button>
+        </div>
+    </div>
+    <p class="external-auth-note mb-0 mt-2"><i class="bi bi-info-circle"></i> 仅用于你本人的科研检索，频率受来源限制；可随时解除绑定。</p>
+</section>
+
+{# 4. 研究画像 #}
+<section class="acct-section">
+    <h2 class="acct-sec-title">自动聚合的研究方向</h2>
+    <p class="acct-sec-desc">由文献知识图谱聚合而来，用于检索加权与问答提示，不再需要手动选择方向。</p>
+    {% if research_profile and (research_profile.methods or research_profile.datasets or research_profile.summary) %}
+    {% if research_profile.methods or research_profile.datasets %}
+    <div class="d-flex flex-wrap gap-2 mb-2">
+        {% for item in (research_profile.methods or [])[:8] %}<span class="set-pill set-pill-muted">{{ item.name }}</span>{% endfor %}
+        {% for item in (research_profile.datasets or [])[:6] %}<span class="set-pill set-pill-muted">{{ item.name }}</span>{% endfor %}
+    </div>
+    {% elif research_profile.summary %}
+    <p class="mb-2" style="font-size: 14px; color: #111214;">{{ research_profile.summary }}</p>
+    {% endif %}
+    <p class="small text-muted mb-0">覆盖文献 {{ research_profile.doc_count }} 篇 · <a href="/knowledge-graph" class="acct-link">查看知识图谱</a></p>
+    {% else %}
+    <p class="text-muted small mb-0">还没有画像数据。上传并解析文献后会自动生成，也可以到 <a href="/knowledge-graph" class="acct-link">知识图谱</a> 页手动重建。</p>
+    {% endif %}
+</section>
 
 <div class="modal fade" id="webauth-modal" tabindex="-1" aria-labelledby="webauth-title" aria-hidden="true">
     <div class="modal-dialog modal-xl modal-dialog-centered">

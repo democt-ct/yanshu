@@ -14,7 +14,7 @@
     <!-- Alpine.js -->
     <script defer src="/static/vendor/alpinejs/cdn.min.js"></script>
 
-    <link rel="stylesheet" href="/static/css/style.css?v=24">
+    <link rel="stylesheet" href="/static/css/style.css?v=27">
     {% block extra_head %}{% endblock %}
 </head>
 {% set _p = request.url.path %}
@@ -71,7 +71,7 @@
         </div>
 
         <div class="app-rail-group">
-            <a href="/settings" title="设置" aria-label="设置" class="app-rail-item {% if _p.startswith('/settings') %}active{% endif %}">
+            <a href="/settings" title="设置" aria-label="设置" class="app-rail-item {% if _p.startswith('/settings') or _p.startswith('/auth/profile') %}active{% endif %}">
                 <i class="bi bi-sliders"></i>
             </a>
 
@@ -99,9 +99,50 @@
     </nav>
     {% endif %}
 
-    <!-- 主内容区域：无顶部双横条，右侧舒展滚动 -->
+    <!-- 主内容区域：统一返回条 + 舒展滚动 -->
     <div class="main-wrapper" id="main-wrapper">
         <main class="fade-in {% if _has_rail %}app-page-container{% endif %}">
+            {% block back_bar %}
+            {% if _has_rail %}
+                {% if (_p.startswith('/documents/') and _p != '/documents') or _p.startswith('/libraries') or _p.startswith('/shares') %}
+                    {% set _back_url = '/documents' %}
+                    {% set _back_label = '返回知识库' %}
+                {% elif _p.startswith('/eval/') and _p != '/eval' %}
+                    {% set _back_url = '/eval' %}
+                    {% set _back_label = '返回评测中心' %}
+                {% elif _p.startswith('/wiki/') and _p != '/wiki' %}
+                    {% set _back_url = '/wiki' %}
+                    {% set _back_label = '返回知识卡片' %}
+                {% elif _p.startswith('/notes/') and _p != '/notes' %}
+                    {% set _back_url = '/notes' %}
+                    {% set _back_label = '返回我的笔记' %}
+                {% elif _p.startswith('/library/') and _p != '/library' %}
+                    {% set _back_url = '/library' %}
+                    {% set _back_label = '返回知识库洞察' %}
+                {% elif _p.startswith('/qa-runs/') and _p != '/qa-runs' %}
+                    {% set _back_url = '/qa-runs' %}
+                    {% set _back_label = '返回问答记录' %}
+                {% elif _p.startswith('/workflows/') and _p != '/workflows' %}
+                    {% set _back_url = '/workflows' %}
+                    {% set _back_label = '返回工作流' %}
+                {% elif _p.startswith('/agents/') and _p != '/agents' %}
+                    {% set _back_url = '/agents' %}
+                    {% set _back_label = '返回智能体' %}
+                {% elif _p.startswith('/resources/') and _p != '/resources' %}
+                    {% set _back_url = '/resources' %}
+                    {% set _back_label = '返回资料列表' %}
+                {% else %}
+                    {% set _back_url = '/studio' %}
+                    {% set _back_label = '返回工作台' %}
+                {% endif %}
+                <div class="app-back-bar">
+                    <a href="{{ _back_url }}" class="app-back-btn">
+                        <i class="bi bi-arrow-left"></i>
+                        <span>{{ _back_label }}</span>
+                    </a>
+                </div>
+            {% endif %}
+            {% endblock %}
             {% block page_header %}{% endblock %}
             {% block content %}{% endblock %}
         </main>

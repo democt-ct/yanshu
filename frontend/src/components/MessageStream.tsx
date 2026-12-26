@@ -6,8 +6,6 @@ import {
   AlertCircle,
   ArrowDown,
   Check,
-  ChevronDown,
-  ChevronRight,
   Copy,
   Download,
   FileText,
@@ -16,20 +14,31 @@ import {
 import type { AnchorInfo, ChatMessage } from '../api/types'
 import { useChatStore } from '../store/chatStore'
 import { InlineCards } from './InlineCards'
-import { ToolStepList } from './ToolStepList'
+import { ThinkingTimeline } from './ThinkingTimeline'
 
-const ANCHOR_RE = /\[([A-Za-z0-9_-]{2,64})(?:#p(\d+))?#c(\d+)\]/g
+const ANCHOR_RE = /`?\[([A-Za-z0-9_-]{2,64})(?:#p(\d+))?#c(\d+)\]`?/g
+const FENCED_CODE_SPLIT_RE = /(```[\s\S]*?```)/g
 
 function preprocessCitations(markdown: string): string {
   if (!markdown) return ''
-  return markdown.replace(ANCHOR_RE, (full, docRef: string, page?: string, chunk?: string) => {
-    const key = full.slice(1, -1)
-    const label = page ? `p${page}·c${chunk}` : `c${chunk}`
-    const params = new URLSearchParams({ doc: docRef, key })
-    if (page) params.set('page', page)
-    if (chunk !== undefined) params.set('chunk', chunk)
-    return `[${label}](cite://anchor?${params.toString()})`
-  })
+  return markdown
+    .split(FENCED_CODE_SPLIT_RE)
+    .map((segment, idx) => {
+      // Preserve fenced code blocks untouched
+      if (idx % 2 === 1) return segment
+      return segment.replace(
+        ANCHOR_RE,
+        (_full, docRef: string, page?: string, chunk?: string) => {
+          const key = page ? `${docRef}#p${page}#c${chunk}` : `${docRef}#c${chunk}`
+          const label = page ? `p${page}·c${chunk}` : `c${chunk}`
+          const params = new URLSearchParams({ doc: docRef, key })
+          if (page) params.set('page', page)
+          if (chunk !== undefined) params.set('chunk', chunk)
+          return `[${label}](cite://anchor?${params.toString()})`
+        }
+      )
+    })
+    .join('')
 }
 
 function CodeBlock({
@@ -89,7 +98,6 @@ function AssistantMessageCard({
   onConfirm: (idx: number, allow: boolean, runId?: string, callId?: string) => void
   onAsk: (idx: number, choice: string) => void
 }) {
-  const [thinkOpen, setThinkOpen] = useState(false)
   const [copied, setCopied] = useState(false)
 
   const handleCopy = async () => {
@@ -115,9 +123,32 @@ function AssistantMessageCard({
         )
       },
       code({ className, children, ...props }) {
-        const isBlock = Boolean(className) || String(children || '').includes('\n')
+        const rawText = String(children || '')
+        const isBlock = Boolean(className) || rawText.includes('\n')
         if (isBlock) {
           return <CodeBlock className={className}>{children}</CodeBlock>
+        }
+        const rawCiteMatch = /^\[([^\]]+)\]\(cite:\/\/anchor\?([^)]+)\)$/.exec(rawText.trim())
+        if (rawCiteMatch) {
+          const label = rawCiteMatch[1]
+          const qs = new URLSearchParams(rawCiteMatch[2])
+          const docRef = qs.get('doc') || ''
+          const pageStr = qs.get('page')
+          const chunkStr = qs.get('chunk')
+          const key = qs.get('key') || ''
+          const page = pageStr ? Number(pageStr) : undefined
+          const chunk = chunkStr !== null ? Number(chunkStr) : undefined
+          const fallback = msg.anchor_map?.[key]
+          return (
+            <button
+              type="button"
+              onClick={() => onOpenCitation(docRef, page, chunk, key, fallback)}
+              title={fallback?.doc_title ? `${fallback.doc_title} (${key})` : key}
+              className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded text-[12px] font-mono bg-[var(--cite-bg)] text-[var(--cite-text)] border border-[var(--cite-border)] hover:bg-[#111214] hover:text-white hover:border-[#111214] transition-[background-color,color,border-color] duration-150 align-baseline cursor-pointer"
+            >
+              {label}
+            </button>
+          )
         }
         return (
           <code className={className} {...props}>
@@ -162,54 +193,25 @@ function AssistantMessageCard({
   )
 
   const processed = preprocessCitations(msg.content || '')
+  const hasProcessItems = Boolean(
+    (msg.timeline && msg.timeline.length > 0) ||
+      (msg.thinking_segments && msg.thinking_segments.length > 0) ||
+      msg.thinking ||
+      (msg.tool_trace && msg.tool_trace.length > 0) ||
+      (msg.prose && msg.prose.length > 0)
+  )
 
   return (
     <div className="group py-5 border-b border-[var(--border-subtle)]/60 last:border-b-0 studio-fade-up">
-      {/* Thinking disclosure */}
-      {msg.thinking && (
-        <div className="mb-2.5">
-          <button
-            type="button"
-            onClick={() => setThinkOpen((v) => !v)}
-            className="inline-flex items-center gap-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-          >
-            {thinkOpen ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
-            )}
-            <span>思考过程（{msg.thinking.length} 字）</span>
-          </button>
-          {thinkOpen && (
-            <div className="mt-1.5 pl-3 border-l-2 border-[var(--border-subtle)] text-[12.5px] leading-relaxed text-[var(--text-muted)] whitespace-pre-wrap">
-              {msg.thinking}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Real-time tool calls (auto-collapses after completion) */}
-      <ToolStepList steps={msg.tool_trace} streaming={msg.streaming} />
-
-      {/* Brief prose notes emitted before tool rounds (rendered with full Markdown) */}
-      {msg.prose && msg.prose.length > 0 && (
-        <div className="mb-3 space-y-2 studio-prose text-[13.5px] text-[var(--text-secondary)]">
-          {msg.prose.map((block, i) => (
-            <ReactMarkdown
-              key={i}
-              remarkPlugins={[remarkGfm]}
-              rehypePlugins={[rehypeKatex]}
-              urlTransform={(url) => (url.startsWith('cite://') ? url : url)}
-              components={markdownComponents}
-            >
-              {preprocessCitations(block)}
-            </ReactMarkdown>
-          ))}
-        </div>
-      )}
+      {/* Unified chronological reasoning & tool timeline (live peek while thinking, auto-collapses when done) */}
+      <ThinkingTimeline
+        msg={msg}
+        markdownComponents={markdownComponents}
+        preprocessCitations={preprocessCitations}
+      />
 
       {/* Main Markdown body */}
-      {msg.content ? (
+      {msg.content && (
         <div className="studio-prose">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
@@ -220,16 +222,23 @@ function AssistantMessageCard({
             {processed}
           </ReactMarkdown>
         </div>
-      ) : msg.streaming ? (
-        <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[13px] text-[var(--text-secondary)]">
+      )}
+
+      {/* Live heartbeat / generation status indicator (always visible while still streaming & waiting) */}
+      {msg.streaming && (Boolean(msg.statusText) || Boolean(msg.content) || !hasProcessItems) && (
+        <div
+          className={`${msg.content ? 'mt-3' : ''} inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[13px] text-[var(--text-secondary)]`}
+        >
           <span className="inline-flex items-center gap-1" aria-hidden="true">
             <span className="w-1.5 h-1.5 rounded-full bg-[#111214] studio-dot-1" />
             <span className="w-1.5 h-1.5 rounded-full bg-[#111214] studio-dot-2" />
             <span className="w-1.5 h-1.5 rounded-full bg-[#111214] studio-dot-3" />
           </span>
-          <span>{msg.statusText || '正在整理与生成回答…'}</span>
+          <span>
+            {msg.statusText || (msg.content ? '正在执行后续步骤…' : '正在整理与生成回答…')}
+          </span>
         </div>
-      ) : null}
+      )}
 
       {/* Error notice */}
       {msg.errorText && (
@@ -371,7 +380,7 @@ export function MessageStream() {
             研枢文档与研究工作台
           </h1>
           <p className="text-[14px] leading-relaxed text-[var(--text-secondary)]">
-            直接输入问题，或通过下方「+ 资料」挂载本地文件与知识库文档，开始检索、精读、核查与计算分析。
+            输入问题，或挂载文档开始分析。
           </p>
         </div>
       </div>
@@ -385,12 +394,12 @@ export function MessageStream() {
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto"
       >
-        <div className="max-w-[740px] mx-auto px-6 sm:px-10 py-6">
+        <div className="max-w-[1040px] mx-auto px-5 sm:px-8 lg:px-10 pt-6 pb-16">
           {messages.map((msg) => {
             if (msg.role === 'user') {
               return (
                 <div key={msg.id} className="py-4 flex justify-end studio-fade-up">
-                  <div className="max-w-[80%] ml-auto rounded-[16px] bg-[var(--bg-subtle)] px-4 py-2.5 text-[15px] leading-[1.68] text-[#111214] whitespace-pre-wrap">
+                  <div className="max-w-[76%] ml-auto rounded-[16px] bg-[var(--bg-subtle)] px-4 py-2.5 text-[15px] leading-[1.68] text-[#111214] whitespace-pre-wrap">
                     {msg.content}
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
@@ -441,16 +450,16 @@ export function MessageStream() {
               />
             )
           })}
-          <div ref={bottomRef} className="h-4" />
+          <div ref={bottomRef} className="h-6" />
         </div>
       </div>
 
-      {/* Floating scroll-to-bottom button when user scrolls away */}
+      {/* Floating scroll-to-bottom button positioned cleanly above composer without overlapping text */}
       {showScrollBottom && (
         <button
           type="button"
           onClick={() => scrollToBottom(true)}
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 h-8 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 backdrop-blur-sm shadow-md text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 h-8 px-3.5 rounded-full border border-[var(--border-strong)] bg-white/95 backdrop-blur-sm shadow-[0_4px_14px_rgba(17,18,20,0.12)] text-[12px] font-medium text-[#111214] hover:bg-[var(--bg-subtle)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
         >
           <ArrowDown className="w-3.5 h-3.5" />
           <span>回到底部</span>

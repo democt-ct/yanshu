@@ -1,11 +1,11 @@
 {% if result.ok %}
 <div class="set-notice set-notice-ok mb-0">
     <i class="bi bi-check-circle mt-1"></i>
-    <span>连通正常{% if result.latency_ms %}（{{ result.latency_ms }} ms）{% endif %} · {{ result.model }}</span>
+    <span>{% if profile_label %}{{ profile_label }} · {% endif %}连通正常{% if result.latency_ms %}（{{ result.latency_ms }} ms）{% endif %} · {{ result.model }}</span>
 </div>
 {% else %}
 <div class="set-notice set-notice-err mb-0">
     <i class="bi bi-x-circle mt-1"></i>
-    <span>连接失败：{{ result.error }}</span>
+    <span>{% if profile_label %}{{ profile_label }} · {% endif %}连接失败：{{ result.error }}</span>
 </div>
 {% endif %}

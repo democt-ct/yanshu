@@ -376,6 +376,11 @@ class Settings(BaseSettings):
     # TEST_LOGIN_EMAIL 对应账号（凭据公开在 README，供面试/体验；不想要就不开）
     test_login_enabled: bool = Field(default=False, alias="TEST_LOGIN_ENABLED")
     test_login_email: str = Field(default="", alias="TEST_LOGIN_EMAIL")
+    # 注册准入策略默认值（可在管理员设置页免重启覆盖）：
+    # open = 开放自助注册；invite = 需邀请码注册（默认）；closed = 关闭公开注册（仅管理员开户）
+    registration_mode: str = Field(default="invite", alias="REGISTRATION_MODE")
+    # 可选静态邀请码列表（逗号分隔），便于首启/自动化环境无需进后台即可发码
+    registration_invite_codes: str = Field(default="", alias="REGISTRATION_INVITE_CODES")
     # 模型档案轮询间隔（秒）：Web 进程每隔这么久把生效档案同步进配置单例；0 = 关闭轮询
     # （Celery 任务入口仍会显式同步；测试环境在 conftest 里设为 0）
     llm_profile_sync_interval_s: int = Field(

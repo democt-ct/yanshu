@@ -81,9 +81,9 @@ export function App() {
         <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-white sm:rounded-[14px] sm:border sm:border-[var(--border-subtle)] sm:shadow-[0_1px_2px_rgba(17,18,20,0.03)]">
           <TopBar />
           {isWelcome ? (
-            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center px-6 sm:px-10 py-10">
-              {/* Left-aligned editorial stage sharing the exact 740px axis of MessageStream */}
-              <div className="max-w-[740px] w-full mx-auto">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center px-5 sm:px-8 lg:px-10 py-10">
+              {/* Balanced wide editorial stage sharing the exact 1040px axis of MessageStream */}
+              <div className="max-w-[1040px] w-full mx-auto">
                 <div className="mb-7">
                   <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.035em] text-[#111214] leading-[1.18]">
                     {currentScenario?.label || '通用助手'}
@@ -111,10 +111,6 @@ export function App() {
                     </button>
                   ))}
                 </div>
-
-                <p className="mt-5 text-[13px] text-[var(--text-muted)] select-none">
-                  Enter 发送 · Shift + Enter 换行 · 支持拖拽上传 PDF / Word / 表格
-                </p>
               </div>
             </div>
           ) : (

@@ -1,33 +1,15 @@
 import { useMemo, useState } from 'react'
 import {
-  BookOpen,
   Check,
-  FlaskConical,
   MessageSquare,
   Pencil,
   Plus,
   Search,
-  ShieldCheck,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
-import type { ConversationItem, ScenarioInfo } from '../api/types'
+import type { ConversationItem } from '../api/types'
 import { useChatStore } from '../store/chatStore'
-
-const FALLBACK_SCENARIOS: ScenarioInfo[] = [
-  { id: 'general_agent', label: '通用助手', subtitle: '通用问答、文档检索与代码辅助', manifest_hash: '' },
-  { id: 'research', label: '科研工作', subtitle: '论文检索、文献精读、科研绘图与综述分析', manifest_hash: '' },
-  { id: 'enterprise', label: '企业核查', subtitle: '招投标与合同合规核查、原表沙箱验算与引用溯源', manifest_hash: '' },
-  { id: 'learning_tutor', label: '架构教学', subtitle: '第一性原理拆解、直觉类比与费曼反问式精讲', manifest_hash: '' },
-]
-
-const SCENARIO_ICON = {
-  general_agent: Sparkles,
-  research: FlaskConical,
-  enterprise: ShieldCheck,
-  learning_tutor: BookOpen,
-} as const
 
 function formatRelativeTime(iso?: string | null): string {
   if (!iso) return ''
@@ -79,17 +61,15 @@ function groupConversationsByTime(
 
 export function Sidebar() {
   const {
-    scenarios,
     conversations,
     activeConversationId,
-    sessions,
     runningMap,
     sidebarOpen,
     searchQuery,
+    loadingList,
     setSearchQuery,
     selectConversation,
     newConversation,
-    switchScenario,
     renameConversation,
     removeConversation,
     toggleSidebar,
@@ -104,10 +84,6 @@ export function Sidebar() {
   )
 
   if (!sidebarOpen) return null
-
-  const scenarioOptions = scenarios.length > 0 ? scenarios : FALLBACK_SCENARIOS
-  const activeSession = activeConversationId ? sessions[activeConversationId] : undefined
-  const activeMode = activeSession?.mode || scenarioOptions[0]?.id || 'general_agent'
 
   const closeOnMobile = () => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -174,56 +150,11 @@ export function Sidebar() {
           </div>
         </div>
 
-        {/* Scrollable body: Structured Scenarios + Time-Grouped History */}
+        {/* Scrollable body: Time-Grouped Conversation History */}
         <div className="flex-1 overflow-y-auto px-2 pb-4">
-          {/* Section 1: Scenario modes (direct 1-click switching, Quire / Status-list style) */}
-          <div className="px-2 pt-1 pb-1.5 text-[13px] font-medium text-[var(--text-muted)]">
-            场景模式
-          </div>
-          <div className="space-y-0.5 mb-4">
-            {scenarioOptions.map((opt) => {
-              const Icon =
-                SCENARIO_ICON[opt.id as keyof typeof SCENARIO_ICON] || Sparkles
-              const isSelected =
-                activeMode === opt.id || (opt.aliases || []).includes(activeMode)
-
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  title={opt.subtitle}
-                  onClick={() => {
-                    void switchScenario(opt.id)
-                    closeOnMobile()
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-[13px] transition-colors duration-150 cursor-pointer text-left ${
-                    isSelected
-                      ? 'bg-[#e5e7eb] text-[#111214] font-medium'
-                      : 'text-[var(--text-secondary)] hover:bg-[#eaecf0] hover:text-[#111214]'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2 min-w-0">
-                    <Icon
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isSelected ? 'text-[#111214]' : 'text-[var(--text-muted)]'
-                      }`}
-                    />
-                    <span className="truncate">{opt.label}</span>
-                  </span>
-                  {isSelected && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#111214] shrink-0" />
-                  )}
-                </button>
-              )
-            })}
-          </div>
-
-          <div className="mx-2 mb-3 border-t border-[var(--border-subtle)]" />
-
-          {/* Section 2: Time-grouped Conversations */}
           {groupedConversations.length === 0 ? (
             <div className="px-3 py-6 text-center text-[13px] text-[var(--text-muted)]">
-              暂无历史对话
+              {loadingList ? '加载会话中…' : '暂无历史对话'}
             </div>
           ) : (
             <div className="space-y-3.5">

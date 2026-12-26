@@ -64,7 +64,9 @@ export function AppRail() {
   }, [])
 
   const isStaff = user?.role === 'teacher' || user?.role === 'admin'
-  const avatarChar = (user?.username || user?.email || 'U').trim().charAt(0).toUpperCase() || 'U'
+  const avatarChar = user
+    ? (user.username || user.email || 'U').trim().charAt(0).toUpperCase() || 'U'
+    : ''
 
   const itemBase =
     'relative w-[40px] h-[40px] rounded-[10px] flex items-center justify-center transition-[background-color,color] duration-150 no-underline cursor-pointer select-none'
@@ -117,7 +119,7 @@ export function AppRail() {
           </button>
 
           {moreOpen && (
-            <div className="absolute left-[calc(100%+10px)] top-0 w-[168px] rounded-[11px] border border-[var(--border-subtle)] bg-white shadow-[0_12px_32px_rgba(17,18,20,0.12)] p-1.5 z-50">
+            <div className="absolute left-[calc(100%+10px)] top-0 w-[168px] max-h-[calc(100vh-140px)] overflow-y-auto rounded-[11px] border border-[var(--border-subtle)] bg-white shadow-[0_12px_32px_rgba(17,18,20,0.12)] p-1.5 z-50">
               {MORE_LINKS.map((item) => (
                 <a
                   key={item.href}
@@ -167,7 +169,7 @@ export function AppRail() {
             }}
             className="w-[34px] h-[34px] mt-1 rounded-full bg-[#272930] hover:bg-[#343741] text-white text-[13px] font-semibold flex items-center justify-center ring-1 ring-white/15 transition-colors duration-150 cursor-pointer select-none"
           >
-            {avatarChar}
+            {avatarChar || <User className="w-4 h-4 text-white/80" />}
           </button>
 
           {userOpen && (

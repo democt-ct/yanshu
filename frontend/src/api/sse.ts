@@ -5,7 +5,7 @@ export type ParsedSSEEvent =
   | { type: 'done' }
   | { type: 'error'; message: string }
   | { type: 'status'; text: string }
-  | { type: 'think'; delta: string; chars: number }
+  | { type: 'think'; delta: string; chars: number; round?: number }
   | { type: 'prose'; text: string }
   | { type: 'token'; delta: string }
   | { type: 'tool'; step: ToolTraceStep }
@@ -110,6 +110,7 @@ export function parseSSEData(raw: string): ParsedSSEEvent | null {
           type: 'think',
           delta: String(payload.delta),
           chars: Number(payload.chars || 0),
+          round: typeof payload.round === 'number' ? payload.round : undefined,
         }
       }
     } catch {

@@ -68,10 +68,22 @@ async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
     return result.scalar_one_or_none()
 
 
+async def get_user_by_username(db: AsyncSession, username: str) -> User | None:
+    """通过用户名查询用户。"""
+    result = await db.execute(select(User).where(User.username == username))
+    return result.scalar_one_or_none()
+
+
 async def get_user_by_id(db: AsyncSession, user_id: UUID) -> User | None:
     """通过 ID 查询用户。"""
     result = await db.execute(select(User).where(User.id == user_id))
     return result.scalar_one_or_none()
+
+
+async def list_users(db: AsyncSession) -> list[User]:
+    """按创建时间倒序列出全部用户（管理员账号管理页使用）。"""
+    result = await db.execute(select(User).order_by(User.created_at.desc()))
+    return list(result.scalars().all())
 
 
 async def create_user(db: AsyncSession, data: UserRegister) -> User:
@@ -97,6 +109,22 @@ async def create_user(db: AsyncSession, data: UserRegister) -> User:
     return user
 
 
+async def update_user_password(db: AsyncSession, user: User, new_password: str) -> User:
+    """更新用户密码哈希。"""
+    user.hashed_password = get_password_hash(new_password)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+async def set_user_active(db: AsyncSession, user: User, active: bool) -> User:
+    """启用或停用指定用户。"""
+    user.is_active = active
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
 async def authenticate_user(
     db: AsyncSession, email: str, password: str
 ) -> tuple[User | None, str | None]:
@@ -114,6 +142,8 @@ async def authenticate_user(
     user = await get_user_by_email(db, email)
     if not user:
         return None, "该邮箱尚未注册"
+    if not user.is_active:
+        return None, "该账号已被停用，请联系管理员"
     if not verify_password(password, user.hashed_password):
         return None, "密码错误"
     return user, None

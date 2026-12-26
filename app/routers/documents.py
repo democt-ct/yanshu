@@ -143,6 +143,7 @@ async def list_documents_page(
     library: str | None = None,
     library_id: str | None = None,  # 兼容 ?library_id= 参数
     category: str | None = None,
+    q: str | None = None,
 ) -> HTMLResponse:
     """文献列表页：支持按文档类别（学术论文/规范与手册/数据表格/资料与图像）与知识库分组双维筛选。"""
     active_lib = (library or library_id or "").strip()
@@ -184,23 +185,43 @@ async def list_documents_page(
         else all_docs
     )
 
+    search_q = (q or "").strip()
+    if search_q:
+        q_low = search_q.lower()
+        documents = [
+            doc
+            for doc in documents
+            if q_low in (doc.title or "").lower()
+            or q_low in (doc.file_name or "").lower()
+            or q_low in (doc.description or "").lower()
+        ]
+
     libraries = await library_service.list_visible_libraries(db, current_user.id)
-    lib_counts = await library_service.count_documents_by_library(db, current_user.id)
-    unclassified_count = lib_counts.get(None, 0)
+    lib_counts_raw = await library_service.count_visible_documents_by_library(
+        db, current_user.id
+    )
+    unclassified_count = lib_counts_raw.get(None, 0)
+    lib_counts = {
+        str(k): v for k, v in lib_counts_raw.items() if k is not None
+    }
+    total_all_docs = sum(lib_counts_raw.values())
     return templates.TemplateResponse(
         request,
         "documents/list.html",
         {
             "documents": documents,
             "total_in_scope": len(all_docs),
+            "total_all_docs": total_all_docs,
             "category_buckets": document_service.DOC_CATEGORY_BUCKETS,
             "category_counts": category_counts,
             "active_category": active_category,
             "doc_categories": doc_categories,
             "doc_buckets": doc_buckets,
             "libraries": libraries,
+            "lib_counts": lib_counts,
             "active_library": active_lib,
             "unclassified_count": unclassified_count,
+            "search_q": search_q,
             "user": current_user,
             "imported": imported,
             "skipped": skipped,

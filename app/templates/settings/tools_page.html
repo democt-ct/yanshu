@@ -1,0 +1,16 @@
+{% extends "settings/_layout.html" %}
+
+{% block title %}自定义工具 - 系统设置 - {{ app_name }}{% endblock %}
+
+{% block settings_content %}
+<header class="set-page-head">
+    <div>
+        <h1>自定义 HTTP 工具</h1>
+        <p>管理供智能体调用的自定义 HTTP 接口。</p>
+    </div>
+</header>
+
+<div id="tools-panel">
+    {% include "settings/custom_tools_panel.html" %}
+</div>
+{% endblock %}

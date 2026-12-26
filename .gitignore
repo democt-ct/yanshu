@@ -119,6 +119,7 @@ docker-compose.yml.bak*
 .reasonix/
 .zcode/
 
-# 前端依赖目录（不入库）
+# 前端依赖与构建缓存（不入库）
 node_modules/
 frontend/node_modules/
+*.tsbuildinfo

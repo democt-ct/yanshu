@@ -1,19 +1,31 @@
-"""系统设置路由。
+"""系统设置路由：按功能拆分为独立子页面（模型档案 / 自定义工具 / MCP 服务 / 注册与账号 / 个人资料）。
 
-可见性（2026-11-18 决定）：页面所有登录用户可见（只读），切换/测试仅管理员。
-档案本身来自 `.env`（`LLM_PROFILE_*`），key 不经过界面、不进数据库；
-切换只写生效指针（`app_settings`），并立即写回配置单例，Web 进程免重启生效。
-服务端权限以接口为准：POST 端点恒为 `require_admin`，非管理员页面不渲染操作按钮。
+可见性：模型档案、自定义工具、MCP 服务所有登录用户可见（非管理员只读），写操作恒为 `require_admin`；
+注册与账号管理仅管理员可写。
 """
 
+from __future__ import annotations
+
+import json
 import logging
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from sqlalchemy import select
 
+from app.database import AsyncSessionLocal
 from app.dependencies import get_current_user, require_admin
+from app.models.custom_tool import CustomTool, McpServer
 from app.models.user import User
-from app.services import llm_profile_service
+from app.schemas.auth import UserRegister
+from app.services import (
+    auth_service,
+    custom_tool_service,
+    llm_profile_service,
+    mcp_client_service,
+    registration_service,
+)
 from app.templating import templates
 
 logger = logging.getLogger(__name__)
@@ -22,6 +34,11 @@ router = APIRouter(prefix="/settings", tags=["settings"])
 
 def _is_htmx(request: Request) -> bool:
     return request.headers.get("HX-Request") == "true"
+
+
+# ---------------------------------------------------------------------------
+# 1. 模型档案（/settings 与 /settings/models）
+# ---------------------------------------------------------------------------
 
 
 async def _panel_response(
@@ -43,11 +60,12 @@ async def _panel_response(
 
 
 @router.get("", response_class=HTMLResponse)
+@router.get("/models", response_class=HTMLResponse)
 async def settings_page(
     request: Request,
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """设置页：所有登录用户可见（只读），操作按钮仅对管理员渲染。"""
+    """模型档案设置页（默认设置入口）。"""
     profiles = [p.public_dict() for p in llm_profile_service.available_profiles()]
     active = await llm_profile_service.resolve_active(force=True)
     return templates.TemplateResponse(
@@ -55,6 +73,7 @@ async def settings_page(
         "settings/settings.html",
         {
             "user": current_user,
+            "active_tab": "models",
             "profiles": profiles,
             "active": active.public_dict() if active else None,
         },
@@ -97,51 +116,60 @@ async def test_llm_profile(
     else:
         result = await llm_profile_service.test_profile(target)
     return templates.TemplateResponse(
-        request, "settings/llm_test_result.html", {"result": result}
+        request,
+        "settings/llm_test_result.html",
+        {"result": result, "profile_label": target.label if target else profile.strip()},
     )
 
 
 # ---------------------------------------------------------------------------
-# 工具集成面板（2026-11-20）：自定义 HTTP 工具 + MCP server 管理（仅管理员）。
-# 配置即时生效：智能体每次请求实时注册启用的工具，无需重启。
+# 2. 自定义 HTTP 工具（/settings/tools） & 3. MCP 服务（/settings/mcp）
 # ---------------------------------------------------------------------------
 
-import json  # noqa: E402
-from uuid import UUID  # noqa: E402
 
-from sqlalchemy import select  # noqa: E402
-
-from app.database import AsyncSessionLocal  # noqa: E402
-from app.models.custom_tool import CustomTool, McpServer  # noqa: E402
-from app.services import custom_tool_service, mcp_client_service  # noqa: E402
-
-
-async def _load_tools_panel_data() -> dict:
+async def _load_custom_tools() -> list[dict]:
     async with AsyncSessionLocal() as db:
         tools = (
             (await db.execute(select(CustomTool).order_by(CustomTool.created_at))).scalars().all()
         )
+    return [custom_tool_service.public_dict(t) for t in tools]
+
+
+async def _load_mcp_servers() -> list[dict]:
+    async with AsyncSessionLocal() as db:
         servers = (
             (await db.execute(select(McpServer).order_by(McpServer.created_at))).scalars().all()
         )
-    return {
-        "tools": [custom_tool_service.public_dict(t) for t in tools],
-        "servers": [mcp_client_service.public_dict(s) for s in servers],
-    }
+    return [mcp_client_service.public_dict(s) for s in servers]
 
 
-async def _tools_panel_response(
+async def _custom_tools_panel_response(
     request: Request,
     current_user: User,
     *,
     error: str | None = None,
     notice: str | None = None,
 ) -> HTMLResponse:
-    data = await _load_tools_panel_data()
+    tools = await _load_custom_tools()
     return templates.TemplateResponse(
         request,
-        "settings/tools_panel.html",
-        {"user": current_user, "error": error, "notice": notice, **data},
+        "settings/custom_tools_panel.html",
+        {"user": current_user, "tools": tools, "error": error, "notice": notice},
+    )
+
+
+async def _mcp_panel_response(
+    request: Request,
+    current_user: User,
+    *,
+    error: str | None = None,
+    notice: str | None = None,
+) -> HTMLResponse:
+    servers = await _load_mcp_servers()
+    return templates.TemplateResponse(
+        request,
+        "settings/mcp_panel.html",
+        {"user": current_user, "servers": servers, "error": error, "notice": notice},
     )
 
 
@@ -157,13 +185,50 @@ def _parse_json_form(raw: str | None, field_label: str) -> dict:
     return parsed
 
 
+@router.get("/tools", response_class=HTMLResponse)
+async def settings_tools_page(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> HTMLResponse:
+    """独立子页：自定义 HTTP 工具管理。"""
+    tools = await _load_custom_tools()
+    return templates.TemplateResponse(
+        request,
+        "settings/tools_page.html",
+        {"user": current_user, "active_tab": "tools", "tools": tools},
+    )
+
+
+@router.get("/mcp", response_class=HTMLResponse)
+async def settings_mcp_page(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> HTMLResponse:
+    """独立子页：MCP Server 管理。"""
+    servers = await _load_mcp_servers()
+    return templates.TemplateResponse(
+        request,
+        "settings/mcp_page.html",
+        {"user": current_user, "active_tab": "mcp", "servers": servers},
+    )
+
+
 @router.get("/tools-panel")
 async def tools_panel(
     request: Request,
     current_user: User = Depends(get_current_user),
 ) -> HTMLResponse:
-    """工具集成面板片段（HTMX 局部刷新）。"""
-    return await _tools_panel_response(request, current_user)
+    """自定义 HTTP 工具面板片段（HTMX 局部刷新）。"""
+    return await _custom_tools_panel_response(request, current_user)
+
+
+@router.get("/mcp-panel")
+async def mcp_panel(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> HTMLResponse:
+    """MCP 服务面板片段（HTMX 局部刷新）。"""
+    return await _mcp_panel_response(request, current_user)
 
 
 @router.post("/custom-tools")
@@ -181,6 +246,7 @@ async def create_custom_tool(
 ) -> Response:
     """新增自定义 HTTP 工具（仅管理员）。"""
     error: str | None = None
+    notice: str | None = None
     try:
         name = custom_tool_service.slugify_name(name_raw)
         headers = _parse_json_form(headers_json, "请求头")
@@ -195,9 +261,7 @@ async def create_custom_tool(
         )
         if not error:
             async with AsyncSessionLocal() as db:
-                exists = await db.scalar(
-                    select(CustomTool).where(CustomTool.name == name)
-                )
+                exists = await db.scalar(select(CustomTool).where(CustomTool.name == name))
                 if exists:
                     error = f"工具名已存在：{name}"
                 else:
@@ -215,14 +279,17 @@ async def create_custom_tool(
                         )
                     )
                     await db.commit()
+                    notice = f"已添加自定义工具：{name}"
             logger.info("管理员 %s 新增自定义工具 %s", current_user.email, name)
     except ValueError as exc:
         error = str(exc)
     if _is_htmx(request):
-        return await _tools_panel_response(request, current_user, error=error)
+        return await _custom_tools_panel_response(
+            request, current_user, error=error, notice=notice
+        )
     if error:
         raise HTTPException(status_code=400, detail=error)
-    return RedirectResponse("/settings", status_code=303)
+    return RedirectResponse("/settings/tools", status_code=303)
 
 
 @router.post("/custom-tools/{tool_id}/toggle")
@@ -238,11 +305,11 @@ async def toggle_custom_tool(
             raise HTTPException(status_code=404, detail="工具不存在")
         row.enabled = not row.enabled
         await db.commit()
-        enabled = row.enabled
-    logger.info("管理员 %s %s 自定义工具 %s", current_user.email, "启用" if enabled else "停用", row.name)
+        enabled, name = row.enabled, row.name
+    logger.info("管理员 %s %s 自定义工具 %s", current_user.email, "启用" if enabled else "停用", name)
     if _is_htmx(request):
-        return await _tools_panel_response(request, current_user)
-    return RedirectResponse("/settings", status_code=303)
+        return await _custom_tools_panel_response(request, current_user)
+    return RedirectResponse("/settings/tools", status_code=303)
 
 
 @router.post("/custom-tools/{tool_id}/delete")
@@ -256,13 +323,13 @@ async def delete_custom_tool(
         row = await db.get(CustomTool, tool_id)
         if row is None:
             raise HTTPException(status_code=404, detail="工具不存在")
+        name = row.name
         await db.delete(row)
         await db.commit()
-        name = row.name
     logger.info("管理员 %s 删除自定义工具 %s", current_user.email, name)
     if _is_htmx(request):
-        return await _tools_panel_response(request, current_user)
-    return RedirectResponse("/settings", status_code=303)
+        return await _custom_tools_panel_response(request, current_user, notice=f"已删除工具：{name}")
+    return RedirectResponse("/settings/tools", status_code=303)
 
 
 @router.post("/custom-tools/{tool_id}/test")
@@ -294,9 +361,8 @@ async def create_mcp_server(
     current_user: User = Depends(require_admin),
 ) -> Response:
     """新增 MCP server（仅管理员）。"""
-    from app.services import mcp_client_service
-
     error: str | None = None
+    notice: str | None = None
     try:
         name = mcp_client_service.slugify_server_name(name_raw)
         headers = _parse_json_form(headers_json, "请求头")
@@ -320,14 +386,15 @@ async def create_mcp_server(
                         )
                     )
                     await db.commit()
+                    notice = f"已添加 MCP Server：{name}"
             logger.info("管理员 %s 新增 MCP server %s", current_user.email, name)
     except ValueError as exc:
         error = str(exc)
     if _is_htmx(request):
-        return await _tools_panel_response(request, current_user, error=error)
+        return await _mcp_panel_response(request, current_user, error=error, notice=notice)
     if error:
         raise HTTPException(status_code=400, detail=error)
-    return RedirectResponse("/settings", status_code=303)
+    return RedirectResponse("/settings/mcp", status_code=303)
 
 
 @router.post("/mcp-servers/{server_id}/toggle")
@@ -336,8 +403,6 @@ async def toggle_mcp_server(
     server_id: UUID,
     current_user: User = Depends(require_admin),
 ) -> Response:
-    from app.services import mcp_client_service
-
     async with AsyncSessionLocal() as db:
         row = await db.get(McpServer, server_id)
         if row is None:
@@ -348,8 +413,8 @@ async def toggle_mcp_server(
     mcp_client_service._invalidate_cache(server_id)
     logger.info("管理员 %s %s MCP server %s", current_user.email, "启用" if enabled else "停用", name)
     if _is_htmx(request):
-        return await _tools_panel_response(request, current_user)
-    return RedirectResponse("/settings", status_code=303)
+        return await _mcp_panel_response(request, current_user)
+    return RedirectResponse("/settings/mcp", status_code=303)
 
 
 @router.post("/mcp-servers/{server_id}/delete")
@@ -358,20 +423,18 @@ async def delete_mcp_server(
     server_id: UUID,
     current_user: User = Depends(require_admin),
 ) -> Response:
-    from app.services import mcp_client_service
-
     async with AsyncSessionLocal() as db:
         row = await db.get(McpServer, server_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Server 不存在")
+        name = row.name
         await db.delete(row)
         await db.commit()
-        name = row.name
     mcp_client_service._invalidate_cache(server_id)
     logger.info("管理员 %s 删除 MCP server %s", current_user.email, name)
     if _is_htmx(request):
-        return await _tools_panel_response(request, current_user)
-    return RedirectResponse("/settings", status_code=303)
+        return await _mcp_panel_response(request, current_user, notice=f"已删除 Server：{name}")
+    return RedirectResponse("/settings/mcp", status_code=303)
 
 
 @router.post("/mcp-servers/{server_id}/test")
@@ -381,8 +444,6 @@ async def test_mcp_server(
     current_user: User = Depends(require_admin),
 ) -> HTMLResponse:
     """测试连接（仅管理员）：连接 + 工具发现。"""
-    from app.services import mcp_client_service
-
     async with AsyncSessionLocal() as db:
         row = await db.get(McpServer, server_id)
     if row is None:
@@ -392,3 +453,252 @@ async def test_mcp_server(
     return templates.TemplateResponse(
         request, "settings/tool_test_result.html", {"result": result}
     )
+
+
+# ---------------------------------------------------------------------------
+# 4. 注册准入与账号管理（/settings/access，仅管理员可操作）
+# ---------------------------------------------------------------------------
+
+
+async def _load_access_data() -> dict:
+    async with AsyncSessionLocal() as db:
+        reg_mode = await registration_service.get_registration_mode(db)
+        invites = await registration_service.list_invite_codes(db)
+        users = await auth_service.list_users(db)
+    return {
+        "registration_mode": reg_mode,
+        "invites": invites,
+        "env_invites": registration_service.static_env_invite_codes(),
+        "users": users,
+    }
+
+
+async def _access_panel_response(
+    request: Request,
+    current_user: User,
+    *,
+    error: str | None = None,
+    notice: str | None = None,
+) -> HTMLResponse:
+    data = await _load_access_data()
+    return templates.TemplateResponse(
+        request,
+        "settings/access_panel.html",
+        {"user": current_user, "error": error, "notice": notice, **data},
+    )
+
+
+@router.get("/access", response_class=HTMLResponse)
+async def settings_access_page(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> HTMLResponse:
+    """独立子页：注册准入模式、邀请码与成员账号管理。"""
+    if current_user.role != "admin":
+        return templates.TemplateResponse(
+            request,
+            "settings/access_page.html",
+            {"user": current_user, "active_tab": "access"},
+        )
+    data = await _load_access_data()
+    return templates.TemplateResponse(
+        request,
+        "settings/access_page.html",
+        {"user": current_user, "active_tab": "access", **data},
+    )
+
+
+@router.post("/access/mode")
+async def update_registration_mode(
+    request: Request,
+    mode: str = Form(...),
+    current_user: User = Depends(require_admin),
+) -> Response:
+    """切换系统注册准入模式（open / invite / closed）。"""
+    error: str | None = None
+    notice: str | None = None
+    mode_labels = {"open": "开放自助注册", "invite": "仅凭邀请码注册", "closed": "关闭公开注册"}
+    try:
+        async with AsyncSessionLocal() as db:
+            applied = await registration_service.set_registration_mode(
+                db, mode, updated_by=current_user.id
+            )
+        notice = f"注册策略已切换为：{mode_labels.get(applied, applied)}"
+        logger.info("管理员 %s 切换注册模式 → %s", current_user.email, applied)
+    except ValueError as exc:
+        error = str(exc)
+    if _is_htmx(request):
+        return await _access_panel_response(request, current_user, error=error, notice=notice)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    return RedirectResponse("/settings/access", status_code=303)
+
+
+@router.post("/access/invites")
+async def create_invite(
+    request: Request,
+    note: str = Form(""),
+    max_uses: int = Form(1),
+    custom_code: str = Form(""),
+    current_user: User = Depends(require_admin),
+) -> Response:
+    """创建新邀请码。"""
+    error: str | None = None
+    notice: str | None = None
+    try:
+        async with AsyncSessionLocal() as db:
+            rec = await registration_service.create_invite_code(
+                db,
+                note=note,
+                max_uses=max_uses,
+                custom_code=custom_code,
+                created_by=current_user.id,
+            )
+        notice = f"已生成邀请码：{rec['code']}"
+        logger.info("管理员 %s 生成邀请码 %s", current_user.email, rec["code"])
+    except ValueError as exc:
+        error = str(exc)
+    if _is_htmx(request):
+        return await _access_panel_response(request, current_user, error=error, notice=notice)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    return RedirectResponse("/settings/access", status_code=303)
+
+
+@router.post("/access/invites/{code}/toggle")
+async def toggle_invite(
+    request: Request,
+    code: str,
+    current_user: User = Depends(require_admin),
+) -> Response:
+    """启用或停用邀请码。"""
+    error: str | None = None
+    notice: str | None = None
+    try:
+        async with AsyncSessionLocal() as db:
+            enabled = await registration_service.toggle_invite_code(
+                db, code, updated_by=current_user.id
+            )
+        notice = f"邀请码 {code.upper()} 已{'启用' if enabled else '停用'}"
+    except ValueError as exc:
+        error = str(exc)
+    if _is_htmx(request):
+        return await _access_panel_response(request, current_user, error=error, notice=notice)
+    return RedirectResponse("/settings/access", status_code=303)
+
+
+@router.post("/access/invites/{code}/delete")
+async def delete_invite(
+    request: Request,
+    code: str,
+    current_user: User = Depends(require_admin),
+) -> Response:
+    """删除邀请码。"""
+    error: str | None = None
+    notice: str | None = None
+    try:
+        async with AsyncSessionLocal() as db:
+            await registration_service.delete_invite_code(db, code, updated_by=current_user.id)
+        notice = f"已删除邀请码：{code.upper()}"
+    except ValueError as exc:
+        error = str(exc)
+    if _is_htmx(request):
+        return await _access_panel_response(request, current_user, error=error, notice=notice)
+    return RedirectResponse("/settings/access", status_code=303)
+
+
+@router.post("/access/users")
+async def admin_create_account(
+    request: Request,
+    email: str = Form(...),
+    username: str = Form(...),
+    password: str = Form(...),
+    role: str = Form("user"),
+    current_user: User = Depends(require_admin),
+) -> Response:
+    """管理员直接开通成员账号。"""
+    clean_email = email.strip().lower()
+    clean_username = username.strip()
+    clean_role = role if role in {"user", "admin"} else "user"
+    error: str | None = None
+    notice: str | None = None
+
+    if len(clean_username) < 2 or len(clean_username) > 50:
+        error = "用户名长度需在 2~50 位之间"
+    elif len(password) < 6:
+        error = "初始密码长度不能少于 6 位"
+    else:
+        async with AsyncSessionLocal() as db:
+            if await auth_service.get_user_by_email(db, clean_email):
+                error = f"邮箱 {clean_email} 已被注册"
+            elif await auth_service.get_user_by_username(db, clean_username):
+                error = f"用户名 {clean_username} 已被使用"
+            else:
+                await auth_service.create_user(
+                    db,
+                    UserRegister(
+                        email=clean_email,
+                        username=clean_username,
+                        password=password,
+                        role=clean_role,
+                    ),
+                )
+                notice = f"已创建账号：{clean_username}（{clean_email}）"
+                logger.info(
+                    "管理员 %s 创建账号 %s (%s)", current_user.email, clean_email, clean_role
+                )
+
+    if _is_htmx(request):
+        return await _access_panel_response(request, current_user, error=error, notice=notice)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    return RedirectResponse("/settings/access", status_code=303)
+
+
+@router.post("/access/users/{user_id}/toggle")
+async def admin_toggle_user(
+    request: Request,
+    user_id: UUID,
+    current_user: User = Depends(require_admin),
+) -> Response:
+    """管理员启用/停用指定用户（禁止停用当前登录管理员自身）。"""
+    error: str | None = None
+    notice: str | None = None
+    if user_id == current_user.id:
+        error = "不能停用当前登录的管理员账号"
+    else:
+        async with AsyncSessionLocal() as db:
+            target = await auth_service.get_user_by_id(db, user_id)
+            if target is None:
+                error = "账号不存在"
+            else:
+                updated = await auth_service.set_user_active(db, target, not target.is_active)
+                notice = f"账号 {updated.username} 已{'启用' if updated.is_active else '停用'}"
+    if _is_htmx(request):
+        return await _access_panel_response(request, current_user, error=error, notice=notice)
+    return RedirectResponse("/settings/access", status_code=303)
+
+
+@router.post("/access/users/{user_id}/reset-password")
+async def admin_reset_password(
+    request: Request,
+    user_id: UUID,
+    new_password: str = Form(...),
+    current_user: User = Depends(require_admin),
+) -> Response:
+    """管理员重置指定用户密码。"""
+    error: str | None = None
+    notice: str | None = None
+    if len(new_password) < 6:
+        error = "新密码长度不能少于 6 位"
+    else:
+        async with AsyncSessionLocal() as db:
+            target = await auth_service.get_user_by_id(db, user_id)
+            if target is None:
+                error = "账号不存在"
+            else:
+                await auth_service.update_user_password(db, target, new_password)
+                notice = f"已重置 {target.username} 的登录密码"
+    if _is_htmx(request):
+        return await _access_panel_response(request, current_user, error=error, notice=notice)
+    return RedirectResponse("/settings/access", status_code=303)

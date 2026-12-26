@@ -1,0 +1,103 @@
+{% set is_admin = user and user.role == "admin" %}
+{% if error %}
+<div class="set-notice set-notice-err">
+    <i class="bi bi-exclamation-triangle mt-1"></i>
+    <span>{{ error }}</span>
+</div>
+{% endif %}
+{% if notice %}
+<div class="set-notice set-notice-ok">
+    <i class="bi bi-check-circle mt-1"></i>
+    <span>{{ notice }}</span>
+</div>
+{% endif %}
+
+{% if servers %}
+<div class="tool-list">
+    {% for s in servers %}
+    <div class="tool-row {% if not s.enabled %}is-disabled{% endif %}">
+        <div class="tool-row-main">
+            <div class="tool-row-head">
+                <span class="tool-name">{{ s.label or s.name }}</span>
+                <code class="tool-code">{{ s.name }}</code>
+                <span class="set-pill {% if s.enabled %}set-pill-dark{% else %}set-pill-muted{% endif %}">
+                    {{ '启用' if s.enabled else '停用' }}
+                </span>
+            </div>
+            <div class="tool-meta">{{ s.endpoint_url }} · 超时 {{ s.timeout_s }}s</div>
+        </div>
+        {% if is_admin %}
+        <div class="d-flex align-items-center gap-2 flex-shrink-0">
+            <button class="set-btn set-btn-ghost"
+                    hx-post="/settings/mcp-servers/{{ s.id }}/test"
+                    hx-target="#mcp-test-result" hx-swap="innerHTML">测试</button>
+            <form hx-post="/settings/mcp-servers/{{ s.id }}/toggle" hx-target="#mcp-panel" hx-swap="innerHTML" class="m-0">
+                <button class="set-btn set-btn-ghost">{{ '停用' if s.enabled else '启用' }}</button>
+            </form>
+            <form hx-post="/settings/mcp-servers/{{ s.id }}/delete" hx-target="#mcp-panel" hx-swap="innerHTML"
+                  hx-confirm="确认删除 MCP server {{ s.name }}？" class="m-0">
+                <button class="set-btn set-btn-danger">删除</button>
+            </form>
+        </div>
+        {% endif %}
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="tool-empty">还没有接入 MCP Server。配置远程标准 MCP 端点后，其工具会自动同步到可用列表。</div>
+{% endif %}
+
+<div id="mcp-test-result" class="mt-3"></div>
+
+{% if is_admin %}
+<div class="set-disclosure-stack">
+    <div class="set-disclosure-item">
+        <button class="set-disclosure-btn" type="button" data-bs-toggle="collapse" data-bs-target="#addMcpServer" aria-expanded="false">
+            <span class="d-inline-flex align-items-center gap-2">
+                <i class="bi bi-plus-lg"></i>
+                <span>添加 MCP Server</span>
+            </span>
+            <i class="bi bi-chevron-down" style="color: #6b7280;"></i>
+        </button>
+        <div id="addMcpServer" class="collapse">
+            <div class="set-disclosure-body">
+                <form hx-post="/settings/mcp-servers" hx-target="#mcp-panel" hx-swap="innerHTML" class="set-form">
+                    <div class="row g-3">
+                        <div class="col-md-5">
+                            <label class="form-label">名称（自动加 mcp- 前缀）</label>
+                            <input name="name_raw" class="form-control" placeholder="例如 github" required>
+                        </div>
+                        <div class="col-md-7">
+                            <label class="form-label">展示名</label>
+                            <input name="label" class="form-control" placeholder="例如 GitHub 工具集">
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label">端点 URL（Streamable HTTP 或 SSE）</label>
+                            <input name="endpoint_url" class="form-control font-monospace"
+                                placeholder="https://mcp.example.com/mcp" required>
+                        </div>
+                        <div class="col-md-8">
+                            <label class="form-label">请求头 JSON（鉴权等）</label>
+                            <textarea name="headers_json" class="form-control font-monospace" rows="2"
+                                placeholder='{"Authorization": "Bearer xxx"}'>{}</textarea>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label">超时（秒）</label>
+                            <input name="timeout_s" type="number" min="1" max="300" value="60" class="form-control">
+                        </div>
+                    </div>
+                    <button type="submit" class="set-btn set-btn-primary mt-3">
+                        <i class="bi bi-check-lg"></i>
+                        <span>添加 Server</span>
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="set-notice set-notice-muted mt-3 mb-0">
+    <i class="bi bi-lock mt-1"></i>
+    <span>MCP 服务配置仅管理员可操作。</span>
+</div>
+{% endif %}

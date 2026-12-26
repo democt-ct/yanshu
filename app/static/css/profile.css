@@ -6,10 +6,10 @@
     justify-content: space-between;
     gap: 1rem;
     flex-wrap: wrap;
-    padding: 1rem 1.15rem;
-    border: 1px solid #dcd8d2;
-    border-radius: var(--border-radius-sm, .5rem);
-    background: #fff;
+    padding: 0.95rem 1.1rem;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    background: #fafafa;
 }
 
 .external-auth-info { min-width: 220px; }
@@ -18,7 +18,8 @@
     display: flex;
     align-items: center;
     gap: .55rem;
-    font-size: 1rem;
+    font-size: 0.95rem;
+    color: #111214;
 }
 
 .external-auth-logo {
@@ -28,27 +29,27 @@
     width: 30px;
     height: 30px;
     border-radius: 8px;
-    background: #292522;
-    color: #f4b183;
+    background: #111214;
+    color: #ffffff;
     font-weight: 700;
-    font-size: .95rem;
+    font-size: .9rem;
 }
 
 .external-auth-meta {
-    margin: .45rem 0 0;
-    color: #756b64;
-    font-size: .84rem;
+    margin: .4rem 0 0;
+    color: #6b7280;
+    font-size: .82rem;
 }
 
 .external-auth-actions {
     display: flex;
-    gap: .55rem;
+    gap: .5rem;
     flex-wrap: wrap;
 }
 
 .external-auth-note {
-    margin: .8rem 0 0;
-    color: #857970;
+    margin: .75rem 0 0;
+    color: #6b7280;
     font-size: .8rem;
 }
 

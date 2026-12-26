@@ -78,10 +78,31 @@ async def delete_library(db: AsyncSession, library_id: UUID, user_id: UUID) -> b
 async def count_documents_by_library(
     db: AsyncSession, user_id: UUID
 ) -> dict[UUID | None, int]:
-    """各库文献数（key=None 表示未分类），用于库管理页展示。"""
+    """各库文献数（key=None 表示未分类），用于库管理页展示（仅本人文档）。"""
     result = await db.execute(
         select(Document.library_id, func.count(Document.id))
         .where(Document.user_id == user_id, Document.is_temporary.is_(False))
+        .group_by(Document.library_id)
+    )
+    return {row[0]: row[1] for row in result.all()}
+
+
+async def count_visible_documents_by_library(
+    db: AsyncSession, viewer_user_id: UUID
+) -> dict[UUID | None, int]:
+    """知识库列表页左侧计数：本人文档 + 共享给我的可见文档，与 list_documents 口径完全一致。"""
+    shared_doc_ids = select(DocumentShare.document_id).where(
+        DocumentShare.grantee_user_id == viewer_user_id
+    )
+    result = await db.execute(
+        select(Document.library_id, func.count(Document.id))
+        .where(
+            Document.is_temporary.is_(False),
+            or_(
+                Document.user_id == viewer_user_id,
+                Document.id.in_(shared_doc_ids),
+            ),
+        )
         .group_by(Document.library_id)
     )
     return {row[0]: row[1] for row in result.all()}

@@ -1,0 +1,245 @@
+{% if error %}
+<div class="set-notice set-notice-err">
+    <i class="bi bi-exclamation-triangle mt-1"></i>
+    <span>{{ error }}</span>
+</div>
+{% endif %}
+{% if notice %}
+<div class="set-notice set-notice-ok">
+    <i class="bi bi-check-circle mt-1"></i>
+    <span>{{ notice }}</span>
+</div>
+{% endif %}
+
+{# ---------- 1. 注册准入策略 ---------- #}
+<div class="set-block">
+    <div class="set-block-head">
+        <h2 class="set-block-title">注册准入策略</h2>
+    </div>
+
+    <div class="mode-grid">
+        <form hx-post="/settings/access/mode" hx-target="#access-panel" hx-swap="innerHTML" class="m-0">
+            <input type="hidden" name="mode" value="invite">
+            <button type="submit" class="mode-option w-100 h-100 {% if registration_mode == 'invite' %}is-active{% endif %}">
+                <span class="mode-option-title">
+                    <span>邀请码注册</span>
+                    {% if registration_mode == 'invite' %}<span class="set-pill set-pill-dark">生效中</span>{% endif %}
+                </span>
+                <span class="mode-option-desc">新用户必须输入有效邀请码才能完成注册，适合课题组与受控内测。</span>
+            </button>
+        </form>
+
+        <form hx-post="/settings/access/mode" hx-target="#access-panel" hx-swap="innerHTML" class="m-0">
+            <input type="hidden" name="mode" value="closed">
+            <button type="submit" class="mode-option w-100 h-100 {% if registration_mode == 'closed' %}is-active{% endif %}">
+                <span class="mode-option-title">
+                    <span>关闭公开注册</span>
+                    {% if registration_mode == 'closed' %}<span class="set-pill set-pill-dark">生效中</span>{% endif %}
+                </span>
+                <span class="mode-option-desc">登录页隐藏注册入口，所有新成员均由管理员在下方直接创建账号。</span>
+            </button>
+        </form>
+
+        <form hx-post="/settings/access/mode" hx-target="#access-panel" hx-swap="innerHTML" class="m-0">
+            <input type="hidden" name="mode" value="open">
+            <button type="submit" class="mode-option w-100 h-100 {% if registration_mode == 'open' %}is-active{% endif %}">
+                <span class="mode-option-title">
+                    <span>开放自助注册</span>
+                    {% if registration_mode == 'open' %}<span class="set-pill set-pill-dark">生效中</span>{% endif %}
+                </span>
+                <span class="mode-option-desc">允许访客通过图形验证码自由注册，适合局域网开放试用环境。</span>
+            </button>
+        </form>
+    </div>
+</div>
+
+{# ---------- 2. 邀请码管理 ---------- #}
+<div class="set-block">
+    <div class="set-block-head">
+        <h2 class="set-block-title">邀请码管理</h2>
+    </div>
+
+    {% if env_invites %}
+    <div class="set-notice set-notice-muted">
+        <i class="bi bi-key mt-1"></i>
+        <span>环境变量静态邀请码（不限次数）：{% for c in env_invites %}<code class="tool-code ms-1">{{ c }}</code>{% endfor %}</span>
+    </div>
+    {% endif %}
+
+    {% if invites %}
+    <div class="tool-list">
+        {% for inv in invites %}
+        {% set _exhausted = (inv.max_uses | int) > 0 and (inv.used_count | int) >= (inv.max_uses | int) %}
+        <div class="tool-row {% if not inv.enabled or _exhausted %}is-disabled{% endif %}">
+            <div class="tool-row-main">
+                <div class="tool-row-head">
+                    <code class="tool-code">{{ inv.code }}</code>
+                    {% if not inv.enabled %}
+                    <span class="set-pill set-pill-muted">已停用</span>
+                    {% elif _exhausted %}
+                    <span class="set-pill set-pill-muted">已用完</span>
+                    {% else %}
+                    <span class="set-pill set-pill-ok">可用</span>
+                    {% endif %}
+                    {% if inv.note %}
+                    <span class="tool-name" style="font-weight: 500; font-size: 13px;">{{ inv.note }}</span>
+                    {% endif %}
+                </div>
+                <div class="tool-meta">
+                    已用 {{ inv.used_count | default(0) }} / {{ '不限' if (inv.max_uses | int) == 0 else inv.max_uses }} 次
+                    {% if inv.created_at %} · 创建于 {{ inv.created_at[:16].replace('T', ' ') }} UTC{% endif %}
+                </div>
+            </div>
+            <div class="d-flex align-items-center gap-2 flex-shrink-0">
+                <button type="button" class="set-btn set-btn-ghost"
+                        onclick="navigator.clipboard && navigator.clipboard.writeText('{{ inv.code }}'); this.textContent='已复制'; setTimeout(() => this.textContent='复制', 1500);">
+                    复制
+                </button>
+                <form hx-post="/settings/access/invites/{{ inv.code }}/toggle" hx-target="#access-panel" hx-swap="innerHTML" class="m-0">
+                    <button type="submit" class="set-btn set-btn-ghost">{{ '停用' if inv.enabled else '启用' }}</button>
+                </form>
+                <form hx-post="/settings/access/invites/{{ inv.code }}/delete" hx-target="#access-panel" hx-swap="innerHTML"
+                      hx-confirm="确认删除邀请码 {{ inv.code }}？" class="m-0">
+                    <button type="submit" class="set-btn set-btn-danger">删除</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="tool-empty">暂无数据库邀请码。点击下方「生成邀请码」即可创建并分发给受邀成员。</div>
+    {% endif %}
+
+    <div class="set-disclosure-stack">
+        <div class="set-disclosure-item">
+            <button class="set-disclosure-btn" type="button" data-bs-toggle="collapse" data-bs-target="#createInviteForm" aria-expanded="false">
+                <span class="d-inline-flex align-items-center gap-2">
+                    <i class="bi bi-plus-lg"></i>
+                    <span>生成新邀请码</span>
+                </span>
+                <i class="bi bi-chevron-down" style="color: #6b7280;"></i>
+            </button>
+            <div id="createInviteForm" class="collapse">
+                <div class="set-disclosure-body">
+                    <form hx-post="/settings/access/invites" hx-target="#access-panel" hx-swap="innerHTML" class="set-form">
+                        <div class="row g-3">
+                            <div class="col-md-5">
+                                <label class="form-label">备注说明（可选）</label>
+                                <input name="note" class="form-control" maxlength="120" placeholder="例如：2026 级研究生新生">
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label">可用次数（0 = 不限）</label>
+                                <input name="max_uses" type="number" min="0" max="10000" value="5" class="form-control">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">自定义码（留空自动生成）</label>
+                                <input name="custom_code" class="form-control font-monospace" maxlength="32" placeholder="如 LAB-2026">
+                            </div>
+                        </div>
+                        <button type="submit" class="set-btn set-btn-primary mt-3">
+                            <i class="bi bi-check-lg"></i>
+                            <span>生成邀请码</span>
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{# ---------- 3. 成员账号列表 ---------- #}
+<div class="set-block mb-0">
+    <div class="set-block-head">
+        <h2 class="set-block-title">成员账号（{{ users | length }}）</h2>
+    </div>
+
+    {% if users %}
+    <div class="tool-list">
+        {% for u in users %}
+        <div class="tool-row {% if not u.is_active %}is-disabled{% endif %}">
+            <div class="tool-row-main">
+                <div class="tool-row-head">
+                    <span class="tool-name">{{ u.username }}</span>
+                    <span class="set-pill {% if u.role == 'admin' %}set-pill-dark{% else %}set-pill-muted{% endif %}">
+                        {{ '管理员' if u.role == 'admin' else '成员' }}
+                    </span>
+                    {% if not u.is_active %}
+                    <span class="set-pill set-pill-muted">已停用</span>
+                    {% endif %}
+                    {% if u.id == user.id %}
+                    <span class="set-pill set-pill-ok">当前账号</span>
+                    {% endif %}
+                </div>
+                <div class="tool-meta">
+                    {{ u.email }}{% if u.created_at %} · 创建于 {{ u.created_at.strftime("%Y-%m-%d %H:%M") }}{% endif %}
+                </div>
+            </div>
+            <div class="d-flex align-items-center gap-2 flex-wrap flex-shrink-0">
+                <button type="button" class="set-btn set-btn-ghost"
+                        data-bs-toggle="collapse" data-bs-target="#reset-pw-{{ u.id }}">
+                    重置密码
+                </button>
+                {% if u.id != user.id %}
+                <form hx-post="/settings/access/users/{{ u.id }}/toggle" hx-target="#access-panel" hx-swap="innerHTML" class="m-0">
+                    <button type="submit" class="set-btn {% if u.is_active %}set-btn-danger{% else %}set-btn-ghost{% endif %}">
+                        {{ '停用' if u.is_active else '恢复启用' }}
+                    </button>
+                </form>
+                {% endif %}
+            </div>
+            <div id="reset-pw-{{ u.id }}" class="collapse w-100 mt-2">
+                <form hx-post="/settings/access/users/{{ u.id }}/reset-password" hx-target="#access-panel" hx-swap="innerHTML"
+                      class="d-flex align-items-center gap-2 flex-wrap set-form pt-2" style="border-top: 1px dashed #e5e7eb;">
+                    <input type="password" name="new_password" class="form-control" style="max-width: 240px;"
+                           minlength="6" required placeholder="输入新密码（至少 6 位）">
+                    <button type="submit" class="set-btn set-btn-primary">确认重置</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="set-disclosure-stack">
+        <div class="set-disclosure-item">
+            <button class="set-disclosure-btn" type="button" data-bs-toggle="collapse" data-bs-target="#createAccountForm" aria-expanded="false">
+                <span class="d-inline-flex align-items-center gap-2">
+                    <i class="bi bi-person-plus"></i>
+                    <span>直接创建成员账号</span>
+                </span>
+                <i class="bi bi-chevron-down" style="color: #6b7280;"></i>
+            </button>
+            <div id="createAccountForm" class="collapse">
+                <div class="set-disclosure-body">
+                    <form hx-post="/settings/access/users" hx-target="#access-panel" hx-swap="innerHTML" class="set-form">
+                        <div class="row g-3">
+                            <div class="col-md-4">
+                                <label class="form-label">邮箱</label>
+                                <input type="email" name="email" class="form-control" required placeholder="member@lab.edu.cn">
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label">用户名</label>
+                                <input type="text" name="username" class="form-control" required minlength="2" maxlength="50" placeholder="成员姓名">
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label">初始密码</label>
+                                <input type="password" name="password" class="form-control" required minlength="6" placeholder="至少 6 位">
+                            </div>
+                            <div class="col-md-2">
+                                <label class="form-label">角色</label>
+                                <select name="role" class="form-select">
+                                    <option value="user">成员</option>
+                                    <option value="admin">管理员</option>
+                                </select>
+                            </div>
+                        </div>
+                        <button type="submit" class="set-btn set-btn-primary mt-3">
+                            <i class="bi bi-check-lg"></i>
+                            <span>创建账号</span>
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

@@ -5,9 +5,10 @@
 {% block extra_head %}
 <style>
 .ys-search-wrap {
-    max-width: 920px;
+    width: 100%;
+    max-width: none;
     margin: 0 auto;
-    padding: 0.75rem 0 2.5rem;
+    padding: 0.25rem 0 2.5rem;
 }
 
 /* 顶部极简标题行 */
@@ -52,9 +53,9 @@
 }
 
 .ys-xmol-pill:hover {
-    border-color: #c65d2a;
-    color: #161514;
-    box-shadow: 0 3px 10px rgba(198, 93, 42, 0.1);
+    border-color: #111214;
+    color: #111214;
+    box-shadow: 0 3px 10px rgba(17, 18, 20, 0.08);
     transform: translateY(-1px);
 }
 
@@ -70,10 +71,10 @@
 .ys-xmol-dot.idle { background: #a8a29e; }
 
 .ys-xmol-action {
-    color: #c65d2a;
+    color: #111214;
     font-weight: 500;
     padding-left: 0.35rem;
-    border-left: 1px solid #ebe7e0;
+    border-left: 1px solid #e5e7eb;
 }
 
 /* 双通道切换（全网与技术资料 / 学术论文） */
@@ -123,8 +124,8 @@
 }
 
 .ys-search-bar:focus-within {
-    border-color: #c65d2a;
-    box-shadow: 0 4px 18px rgba(198, 93, 42, 0.1);
+    border-color: #111214;
+    box-shadow: 0 0 0 3px rgba(17, 18, 20, 0.08);
 }
 
 .ys-search-bar-icon {

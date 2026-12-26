@@ -1,0 +1,16 @@
+{% extends "settings/_layout.html" %}
+
+{% block title %}MCP 服务 - 系统设置 - {{ app_name }}{% endblock %}
+
+{% block settings_content %}
+<header class="set-page-head">
+    <div>
+        <h1>MCP 服务</h1>
+        <p>管理远程 Streamable HTTP / SSE MCP 端点。</p>
+    </div>
+</header>
+
+<div id="mcp-panel">
+    {% include "settings/mcp_panel.html" %}
+</div>
+{% endblock %}

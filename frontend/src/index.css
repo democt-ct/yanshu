@@ -75,10 +75,10 @@ body,
 /* Strict 3-size body discipline: 15px body / 13px UI / 18px section heading */
 .studio-prose {
   font-size: 15px;
-  line-height: 1.72;
+  line-height: 1.74;
   color: var(--text-primary);
   word-break: break-word;
-  max-width: 68ch;
+  width: 100%;
 }
 
 .studio-prose p {
@@ -241,6 +241,12 @@ body,
 
 .pulse-run-dot {
   animation: pulse-dot 1.4s ease-in-out infinite;
+}
+
+/* Soft top-edge fade for live thinking peek window */
+.studio-think-peek {
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%);
 }
 
 @media (prefers-reduced-motion: reduce) {

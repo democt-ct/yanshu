@@ -5,7 +5,7 @@
 {% block extra_head %}
 <style>
 body.rail-none {
-    background: #f4f5f6 !important;
+    background: #ffffff !important;
     color: #111214;
     overflow-x: hidden;
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
@@ -14,9 +14,10 @@ body.rail-none {
 }
 body.rail-none .main-wrapper {
     min-height: 100dvh;
-    padding: 0;
-    margin: 0;
-    background: transparent;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    background: #ffffff;
 }
 body.rail-none .main-wrapper > main {
     width: 100%;
@@ -28,19 +29,28 @@ body.rail-none .main-wrapper > main {
     transform: none !important;
 }
 
-.auth-canvas {
-    position: relative;
+/* Full-bleed edge-to-edge split layout (58% obsidian showcase / 42% crisp white form) */
+.auth-split {
     min-height: 100dvh;
     width: 100%;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    background:
-        radial-gradient(ellipse 75% 60% at 18% 22%, #ffffff 0%, rgba(255, 255, 255, 0) 72%),
-        linear-gradient(155deg, #f8f9fa 0%, #f1f2f4 55%, #ebedf0 100%);
+    display: grid;
+    grid-template-columns: minmax(0, 1.38fr) minmax(440px, 1fr);
 }
 
-.auth-art {
+/* Left obsidian editorial panel */
+.auth-showcase {
+    position: relative;
+    background:
+        radial-gradient(ellipse 70% 55% at 15% 12%, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0) 70%),
+        linear-gradient(160deg, #15171b 0%, #111214 55%, #0c0d0f 100%);
+    color: #ffffff;
+    padding: clamp(32px, 4.2vw, 56px) clamp(36px, 5vw, 72px);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+}
+.auth-showcase-art {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -48,32 +58,25 @@ body.rail-none .main-wrapper > main {
     pointer-events: none;
     z-index: 0;
 }
-
-/* Single-line borderless top header */
-.auth-nav {
+.auth-showcase-top,
+.auth-showcase-body,
+.auth-showcase-foot {
     position: relative;
-    z-index: 2;
-    width: 100%;
-    max-width: 1180px;
-    margin: 0 auto;
-    padding: 28px 40px 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    z-index: 1;
 }
 .auth-brand {
     display: inline-flex;
     align-items: center;
     gap: 11px;
     text-decoration: none;
-    color: #111214;
+    color: #ffffff;
 }
 .auth-brand-mark {
     width: 34px;
     height: 34px;
     border-radius: 9px;
-    background: #111214;
-    color: #ffffff;
+    background: #ffffff;
+    color: #111214;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -83,14 +86,153 @@ body.rail-none .main-wrapper > main {
     font-size: 19px;
     font-weight: 600;
     letter-spacing: -0.03em;
-    color: #111214;
+    color: #ffffff;
+}
+.auth-showcase-body {
+    max-width: 640px;
+    margin: 40px 0;
+}
+.auth-showcase h1 {
+    margin: 0;
+    font-size: clamp(2.35rem, 3.6vw, 3.5rem);
+    font-weight: 600;
+    line-height: 1.12;
+    letter-spacing: -0.04em;
+    color: #ffffff;
+}
+.auth-showcase-lead {
+    margin: 18px 0 0;
+    font-size: 15px;
+    line-height: 1.75;
+    color: #a1a6b0;
+    max-width: 52ch;
+}
+
+/* Miniature monochrome workbench evidence preview */
+.auth-preview {
+    margin-top: 34px;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.03);
+    overflow: hidden;
+}
+.auth-preview-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 13px;
+    color: #9ca3af;
+}
+.auth-preview-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.auth-preview-dots span {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+}
+.auth-preview-grid {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+}
+.auth-preview-col {
+    padding: 16px 18px;
+}
+.auth-preview-col + .auth-preview-col {
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.018);
+}
+.auth-preview-label {
+    font-size: 13px;
+    font-weight: 600;
+    color: #f3f4f6;
+    margin-bottom: 8px;
+}
+.auth-preview-line {
+    font-size: 13px;
+    line-height: 1.65;
+    color: #9ca3af;
+    margin: 0;
+}
+.auth-preview-metric {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    color: #d1d5db;
+    font-variant-numeric: tabular-nums;
+}
+.auth-preview-ok {
+    color: #86efac;
+    font-weight: 500;
+}
+
+/* Hairline capability strip */
+.auth-caps {
+    margin-top: 32px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+}
+.auth-cap {
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+.auth-cap-title {
+    margin: 0 0 4px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #f9fafb;
+}
+.auth-cap-desc {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.55;
+    color: #8b909a;
+}
+.auth-showcase-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    font-size: 13px;
+    color: #6b7280;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding-top: 18px;
+}
+
+/* Right crisp white authentication column */
+.auth-pane {
+    background: #ffffff;
+    border-left: 1px solid #e5e7eb;
+    padding: clamp(28px, 3.6vw, 48px) clamp(28px, 4.5vw, 64px);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+.auth-pane-top {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-height: 34px;
+}
+.auth-pane-mobile-brand {
+    display: none;
 }
 .auth-nav-link {
     font-size: 14px;
     font-weight: 500;
     color: #111214;
     text-decoration: none;
-    padding: 6px 2px;
+    padding: 5px 2px;
     border-bottom: 1px solid rgba(17, 18, 20, 0.25);
     transition: border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -98,87 +240,20 @@ body.rail-none .main-wrapper > main {
     color: #111214;
     border-bottom-color: #111214;
 }
-
-/* Horizontally and vertically balanced main stage */
-.auth-stage {
-    position: relative;
-    z-index: 2;
-    flex: 1;
+.auth-form-wrap {
     width: 100%;
-    max-width: 1180px;
-    margin: 0 auto;
-    padding: 36px 40px 56px;
-    display: grid;
-    grid-template-columns: minmax(0, 1.18fr) 416px;
-    align-items: center;
-    gap: 72px;
-}
-
-/* Left editorial showcase */
-.auth-display {
-    max-width: 600px;
-}
-.auth-display h1 {
-    margin: 0;
-    font-size: clamp(2.4rem, 3.7vw, 3.45rem);
-    font-weight: 600;
-    line-height: 1.12;
-    letter-spacing: -0.04em;
-    color: #111214;
-}
-.auth-display-lead {
-    margin: 20px 0 0;
-    font-size: 15px;
-    line-height: 1.75;
-    color: #4b5563;
-    max-width: 50ch;
-}
-
-/* 2x2 hairline-ruled architectural capability grid (zero boxed cards) */
-.auth-capabilities {
-    margin-top: 40px;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 28px 32px;
-}
-.auth-cap-item {
-    padding-top: 14px;
-    border-top: 1px solid #d1d5db;
-}
-.auth-cap-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: #111214;
-    margin: 0 0 6px;
-    letter-spacing: -0.01em;
-}
-.auth-cap-desc {
-    font-size: 13px;
-    line-height: 1.65;
-    color: #6b7280;
-    margin: 0;
-}
-
-/* Right pure-white elevated sign-in sheet */
-.auth-sheet {
-    width: 100%;
-    background: #ffffff;
-    border: 1px solid #e5e7eb;
-    border-radius: 18px;
-    padding: 36px 34px 32px;
-    box-shadow:
-        0 20px 50px -16px rgba(17, 18, 20, 0.1),
-        0 2px 8px -2px rgba(17, 18, 20, 0.04);
+    max-width: 392px;
+    margin: 24px auto;
 }
 .auth-sheet-title {
     margin: 0 0 6px;
-    font-size: 22px;
+    font-size: 26px;
     font-weight: 600;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.03em;
     color: #111214;
 }
 .auth-sheet-sub {
-    margin: 0 0 26px;
+    margin: 0 0 28px;
     font-size: 14px;
     color: #6b7280;
 }
@@ -328,6 +403,7 @@ body.rail-none .main-wrapper > main {
     text-align: center;
     font-size: 13px;
     color: #6b7280;
+    line-height: 1.6;
 }
 .auth-foot-note a {
     color: #111214;
@@ -340,32 +416,42 @@ body.rail-none .main-wrapper > main {
 .auth-foot-note a:hover {
     border-color: #111214;
 }
+.auth-pane-foot {
+    text-align: center;
+    font-size: 13px;
+    color: #9ca3af;
+}
 #login-error:not(:empty) {
     margin-bottom: 16px;
 }
 
-@media (max-width: 980px) {
-    .auth-nav {
-        padding: 20px 20px 0;
-    }
-    .auth-stage {
+@media (max-width: 1024px) {
+    .auth-split {
         grid-template-columns: 1fr;
-        align-items: start;
-        gap: 28px;
-        padding: 28px 20px 40px;
     }
-    .auth-display h1 {
-        font-size: 2rem;
-    }
-    .auth-display-lead {
-        margin-top: 12px;
-    }
-    .auth-capabilities {
+    .auth-showcase {
         display: none;
     }
-    .auth-sheet {
-        padding: 28px 22px 26px;
-        border-radius: 16px;
+    .auth-pane {
+        border-left: 0;
+        min-height: 100dvh;
+        padding: 24px 20px;
+    }
+    .auth-pane-top {
+        justify-content: space-between;
+    }
+    .auth-pane-mobile-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        text-decoration: none;
+        color: #111214;
+        font-size: 17px;
+        font-weight: 600;
+    }
+    .auth-pane-mobile-brand .auth-brand-mark {
+        background: #111214;
+        color: #ffffff;
     }
 }
 
@@ -378,65 +464,109 @@ body.rail-none .main-wrapper > main {
 {% endblock %}
 
 {% block content %}
-<div class="auth-canvas">
-    <!-- Subtle architectural monochrome hairline backdrop -->
-    <svg class="auth-art" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <defs>
-            <linearGradient id="softPlane" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#111214" stop-opacity="0.035" />
-                <stop offset="100%" stop-color="#111214" stop-opacity="0" />
-            </linearGradient>
-        </defs>
-        <polygon points="740,0 1440,0 1440,900 460,900" fill="url(#softPlane)" />
-        <g stroke="#111214" stroke-opacity="0.045" fill="none" stroke-width="1">
-            <line x1="0" y1="180" x2="1440" y2="180" />
-            <line x1="0" y1="720" x2="1440" y2="720" />
-            <line x1="720" y1="0" x2="720" y2="900" />
-        </g>
-    </svg>
+{% set _reg_mode = registration_mode | default('invite') %}
+{% set _next = next_url | default('/studio') %}
 
-    <header class="auth-nav">
-        <a href="/auth/login" class="auth-brand">
-            <span class="auth-brand-mark" aria-hidden="true"><i class="bi bi-cpu"></i></span>
-            <span class="auth-brand-name">{{ app_name }}</span>
-        </a>
-        <a href="/auth/register" class="auth-nav-link">创建账号</a>
-    </header>
+<div class="auth-split">
+    <!-- Left full-bleed obsidian showcase -->
+    <aside class="auth-showcase" aria-label="产品介绍">
+        <svg class="auth-showcase-art" viewBox="0 0 900 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <g stroke="#ffffff" stroke-opacity="0.045" fill="none" stroke-width="1">
+                <line x1="0" y1="180" x2="900" y2="180" />
+                <line x1="0" y1="720" x2="900" y2="720" />
+                <line x1="220" y1="0" x2="220" y2="900" />
+                <line x1="680" y1="0" x2="680" y2="900" />
+                <line x1="0" y1="900" x2="900" y2="0" stroke-opacity="0.03" />
+            </g>
+        </svg>
 
-    <div class="auth-stage">
-        <section class="auth-display" aria-label="产品介绍">
+        <div class="auth-showcase-top">
+            <a href="/auth/login" class="auth-brand">
+                <span class="auth-brand-mark" aria-hidden="true"><i class="bi bi-cpu"></i></span>
+                <span class="auth-brand-name">{{ app_name }}</span>
+            </a>
+        </div>
+
+        <div class="auth-showcase-body">
             <h1>让每条结论有据可查</h1>
-            <p class="auth-display-lead">
+            <p class="auth-showcase-lead">
                 {{ app_name }}是面向科研精读与企业文档核查的智能体工作台。将论文、标书、合同与报价清单沉淀在私有知识库中，让检索、沙箱验算与原文页码溯源在同一视图内完成闭环。
             </p>
 
-            <div class="auth-capabilities">
-                <div class="auth-cap-item">
-                    <h3 class="auth-cap-title">原文页码直链</h3>
-                    <p class="auth-cap-desc">核心结论自动标注文档页码与分块锚点，点击即在右侧抽屉高亮对照原文。</p>
+            <div class="auth-preview" aria-hidden="true">
+                <div class="auth-preview-bar">
+                    <span class="auth-preview-dots"><span></span><span></span><span></span></span>
+                    <span>核查链路 · 实时溯源视图</span>
                 </div>
-                <div class="auth-cap-item">
-                    <h3 class="auth-cap-title">沙箱代码验算</h3>
-                    <p class="auth-cap-desc">复杂报价明细、合价公式与统计图表交由独立沙箱自动计算，避免心算偏差。</p>
-                </div>
-                <div class="auth-cap-item">
-                    <h3 class="auth-cap-title">四场景按需切换</h3>
-                    <p class="auth-cap-desc">通用助手、科研工作、企业核查与架构教学，各自匹配工具权限与核查标准。</p>
-                </div>
-                <div class="auth-cap-item">
-                    <h3 class="auth-cap-title">全链路透明可观测</h3>
-                    <p class="auth-cap-desc">工具调用原始入参、返回真值与执行耗时实时可见，支持多会话后台续流。</p>
+                <div class="auth-preview-grid">
+                    <div class="auth-preview-col">
+                        <div class="auth-preview-label">原文页码直链</div>
+                        <p class="auth-preview-line">
+                            核心结论自动关联文档页码与分块锚点，点击引用即在右侧抽屉高亮对照原文条款。
+                        </p>
+                        <div class="auth-preview-metric">
+                            <span>第 14 页 · 第 3 分块</span>
+                            <span class="auth-preview-ok">原文已核验</span>
+                        </div>
+                    </div>
+                    <div class="auth-preview-col">
+                        <div class="auth-preview-label">沙箱代码验算</div>
+                        <p class="auth-preview-line">
+                            复杂合价公式、明细表与统计图交由独立沙箱执行计算，杜绝心算偏差。
+                        </p>
+                        <div class="auth-preview-metric">
+                            <span>Python 沙箱</span>
+                            <span class="auth-preview-ok">数值一致</span>
+                        </div>
+                    </div>
                 </div>
             </div>
-        </section>
 
-        <section class="auth-sheet" aria-label="登录表单">
+            <div class="auth-caps">
+                <div class="auth-cap">
+                    <h3 class="auth-cap-title">私有知识库隔离</h3>
+                    <p class="auth-cap-desc">按领域分库管理，混合检索与重排直达关键段落。</p>
+                </div>
+                <div class="auth-cap">
+                    <h3 class="auth-cap-title">四场景按需切换</h3>
+                    <p class="auth-cap-desc">通用、科研、企业核查与教学，各自匹配工具策略。</p>
+                </div>
+                <div class="auth-cap">
+                    <h3 class="auth-cap-title">全链路可观测</h3>
+                    <p class="auth-cap-desc">工具入参、返回真值与耗时透明呈现，支持后台续流。</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="auth-showcase-foot">
+            <span>{{ app_name }} · 智能体工作台</span>
+            <span>受控准入 · 私有文档空间</span>
+        </div>
+    </aside>
+
+    <!-- Right full-height crisp white sign-in surface -->
+    <section class="auth-pane" aria-label="登录表单">
+        <div class="auth-pane-top">
+            <a href="/auth/login" class="auth-pane-mobile-brand">
+                <span class="auth-brand-mark" aria-hidden="true"><i class="bi bi-cpu"></i></span>
+                <span>{{ app_name }}</span>
+            </a>
+            {% if _reg_mode == 'open' %}
+            <a href="/auth/register" class="auth-nav-link">创建账号</a>
+            {% elif _reg_mode == 'invite' %}
+            <a href="/auth/register" class="auth-nav-link">邀请码注册</a>
+            {% endif %}
+        </div>
+
+        <div class="auth-form-wrap">
             <h2 class="auth-sheet-title">登录</h2>
-            <p class="auth-sheet-sub">进入你的 {{ app_name }} 工作台</p>
+            <p class="auth-sheet-sub">进入 {{ app_name }} 工作台</p>
 
             <div id="login-error"></div>
 
             <form hx-post="/auth/login" hx-target="#login-error" hx-swap="innerHTML" id="login-form">
+                <input type="hidden" name="next_url" value="{{ _next }}">
+
                 <div class="mb-3">
                     <label for="email" class="auth-label">邮箱</label>
                     <div class="auth-field">
@@ -487,16 +617,23 @@ body.rail-none .main-wrapper > main {
             {% endif %}
 
             <div class="auth-foot-note">
+                {% if _reg_mode == 'open' %}
                 还没有账号？<a href="/auth/register">立即注册</a>
+                {% elif _reg_mode == 'invite' %}
+                持有管理员发放的邀请码？<a href="/auth/register">凭邀请码注册</a>
+                {% else %}
+                当前仅限管理员开通账号，忘记密码或申请接入请联系管理员。
+                {% endif %}
             </div>
-        </section>
-    </div>
+        </div>
+
+        <div class="auth-pane-foot"></div>
+    </section>
 </div>
 {% endblock %}
 
 {% block extra_js %}
 <script>
-// 图形验证码：加载/刷新（一次性 token，提交后无论成败均需刷新）
 var captchaId = "";
 function refreshCaptcha() {
     fetch("/auth/captcha").then(function (r) { return r.json(); }).then(function (d) {
@@ -513,7 +650,7 @@ document.addEventListener("DOMContentLoaded", function () {
     if (btn) btn.addEventListener("click", refreshCaptcha);
     var box = document.getElementById("captcha-img");
     if (box) box.addEventListener("click", refreshCaptcha);
-    var form = document.getElementById("login-form") || document.getElementById("register-form");
+    var form = document.getElementById("login-form");
     if (form) {
         form.addEventListener("htmx:afterRequest", function () {
             refreshCaptcha();
@@ -527,11 +664,13 @@ document.addEventListener("DOMContentLoaded", function () {
     const toggleBtn = document.getElementById('toggle-password');
     const btn = document.getElementById('login-btn');
 
-    toggleBtn.addEventListener('click', function() {
-        const type = passwordInput.getAttribute('type') === 'password' ? 'text' : 'password';
-        passwordInput.setAttribute('type', type);
-        toggleBtn.innerHTML = type === 'password' ? '<i class="bi bi-eye"></i>' : '<i class="bi bi-eye-slash"></i>';
-    });
+    if (toggleBtn && passwordInput) {
+        toggleBtn.addEventListener('click', function() {
+            const type = passwordInput.getAttribute('type') === 'password' ? 'text' : 'password';
+            passwordInput.setAttribute('type', type);
+            toggleBtn.innerHTML = type === 'password' ? '<i class="bi bi-eye"></i>' : '<i class="bi bi-eye-slash"></i>';
+        });
+    }
 
     document.body.addEventListener('htmx:beforeRequest', function(e) {
         if (e.detail.target.id !== 'login-error') return;

@@ -1,0 +1,23 @@
+{% extends "settings/_layout.html" %}
+
+{% block title %}注册与账号管理 - 系统设置 - {{ app_name }}{% endblock %}
+
+{% block settings_content %}
+<header class="set-page-head">
+    <div>
+        <h1>注册与账号管理</h1>
+        <p>管理站点注册策略、邀请码与成员账号。</p>
+    </div>
+</header>
+
+{% if user and user.role == "admin" %}
+<div id="access-panel">
+    {% include "settings/access_panel.html" %}
+</div>
+{% else %}
+<div class="set-notice set-notice-muted">
+    <i class="bi bi-lock mt-1"></i>
+    <span>注册策略、邀请码发放与成员账号管理仅系统管理员可访问。如需修改本人密码或外部绑定，请前往「个人资料与绑定」。</span>
+</div>
+{% endif %}
+{% endblock %}

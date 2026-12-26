@@ -96,12 +96,44 @@ export interface AnchorInfo {
   content?: string
 }
 
+export interface ThinkingSegment {
+  round: number
+  text: string
+  ms?: number | null
+}
+
+export type ProcessTimelineItem =
+  | {
+      kind: 'think'
+      id: string
+      round: number
+      text: string
+      startedAt?: number
+      ms?: number | null
+      done?: boolean
+    }
+  | {
+      kind: 'tool'
+      id: string
+      stepKey: string
+      callId?: string
+      round?: number | null
+    }
+  | {
+      kind: 'prose'
+      id: string
+      text: string
+    }
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
   thinking?: string
+  thinking_ms?: number | null
+  thinking_segments?: ThinkingSegment[]
   prose?: string[]
+  timeline?: ProcessTimelineItem[]
   tool_trace: ToolTraceStep[]
   sources: SourceItem[]
   attachments?: Array<{ document_id?: string; file_name?: string; file_type?: string }>

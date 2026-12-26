@@ -21,6 +21,7 @@ import type {
   ChatMode,
   ConversationItem,
   DrawerState,
+  ProcessTimelineItem,
   ScenarioInfo,
   ToolTraceStep,
 } from '../api/types'
@@ -89,6 +90,23 @@ function genRequestId(): string {
   return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
+function sealActiveThinking(
+  timeline: ProcessTimelineItem[] | undefined,
+  now: number
+): ProcessTimelineItem[] {
+  if (!timeline || timeline.length === 0) return []
+  let changed = false
+  const next = timeline.map((item) => {
+    if (item.kind === 'think' && !item.done) {
+      changed = true
+      const elapsed = item.startedAt ? Math.max(1, now - item.startedAt) : item.ms ?? null
+      return { ...item, done: true, ms: elapsed }
+    }
+    return item
+  })
+  return changed ? next : timeline
+}
+
 interface ChatStore {
   scenarios: ScenarioInfo[]
   conversations: ConversationItem[]
@@ -152,13 +170,34 @@ export const useChatStore = create<ChatStore>((set, get) => {
       const last = msgs[msgs.length - 1]
       if (last && last.role === 'assistant' && last.streaming) {
         msgs[msgs.length - 1] = updater({ ...last })
+      } else if (last && last.role === 'assistant' && last.request_id === requestId) {
+        // 续流重放时原地复用后端写入的「执行中」占位消息，避免产生两条重复气泡
+        const isPlaceholder = (last.content || '').trim().startsWith('（执行中')
+        const base: ChatMessage = isPlaceholder
+          ? {
+              ...last,
+              content: '',
+              thinking: '',
+              thinking_ms: null,
+              thinking_segments: [],
+              prose: [],
+              timeline: [],
+              tool_trace: [],
+              streaming: true,
+              inlinePrompts: [],
+            }
+          : { ...last, streaming: true }
+        msgs[msgs.length - 1] = updater(base)
       } else {
         const fresh: ChatMessage = {
           id: `stream-${requestId}`,
           role: 'assistant',
           content: '',
           thinking: '',
+          thinking_ms: null,
+          thinking_segments: [],
           prose: [],
+          timeline: [],
           tool_trace: [],
           sources: [],
           request_id: requestId,
@@ -184,23 +223,71 @@ export const useChatStore = create<ChatStore>((set, get) => {
         upsertStreamingAssistant(cid, requestId, (m) => ({ ...m, statusText: ev.text }))
         break
       case 'think':
-        upsertStreamingAssistant(cid, requestId, (m) => ({
-          ...m,
-          thinking: (m.thinking || '') + ev.delta,
-        }))
+        upsertStreamingAssistant(cid, requestId, (m) => {
+          const now = Date.now()
+          const round = ev.round || 1
+          const timeline = [...(m.timeline || [])]
+          const last = timeline[timeline.length - 1]
+          let joinedThinking = m.thinking || ''
+
+          if (last && last.kind === 'think' && !last.done && last.round === round) {
+            const startedAt = last.startedAt || now
+            timeline[timeline.length - 1] = {
+              ...last,
+              text: last.text + ev.delta,
+              ms: Math.max(1, now - startedAt),
+            }
+            joinedThinking += ev.delta
+          } else {
+            const sealed = sealActiveThinking(timeline, now)
+            sealed.push({
+              kind: 'think',
+              id: `think-${sealed.length}-${round}`,
+              round,
+              text: ev.delta,
+              startedAt: now,
+              ms: 0,
+              done: false,
+            })
+            timeline.length = 0
+            timeline.push(...sealed)
+            joinedThinking = joinedThinking ? `${joinedThinking}\n\n${ev.delta}` : ev.delta
+          }
+
+          return {
+            ...m,
+            thinking: joinedThinking,
+            timeline,
+          }
+        })
         break
       case 'prose':
-        upsertStreamingAssistant(cid, requestId, (m) => ({
-          ...m,
-          prose: [...(m.prose || []), ev.text],
-        }))
+        upsertStreamingAssistant(cid, requestId, (m) => {
+          const now = Date.now()
+          const timeline = [...sealActiveThinking(m.timeline, now)]
+          timeline.push({
+            kind: 'prose',
+            id: `prose-${timeline.length}`,
+            text: ev.text,
+          })
+          return {
+            ...m,
+            prose: [...(m.prose || []), ev.text],
+            timeline,
+          }
+        })
         break
       case 'token':
-        upsertStreamingAssistant(cid, requestId, (m) => ({
-          ...m,
-          statusText: undefined,
-          content: m.content + ev.delta,
-        }))
+        upsertStreamingAssistant(cid, requestId, (m) => {
+          const now = Date.now()
+          const timeline = sealActiveThinking(m.timeline, now)
+          return {
+            ...m,
+            statusText: undefined,
+            timeline,
+            content: m.content + ev.delta,
+          }
+        })
         break
       case 'clarify':
         upsertStreamingAssistant(cid, requestId, (m) => ({
@@ -210,6 +297,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         break
       case 'tool':
         upsertStreamingAssistant(cid, requestId, (m) => {
+          const now = Date.now()
           const list: ToolTraceStep[] = [...m.tool_trace]
           const existingIdx = list.findIndex((t) =>
             Boolean(t.call_id && ev.step.call_id && t.call_id === ev.step.call_id)
@@ -229,7 +317,25 @@ export const useChatStore = create<ChatStore>((set, get) => {
           } else {
             list.push(ev.step)
           }
-          return { ...m, tool_trace: list }
+
+          const timeline = [...sealActiveThinking(m.timeline, now)]
+          const hasToolEntry = timeline.some(
+            (item) =>
+              item.kind === 'tool' &&
+              ((ev.step.call_id && item.callId === ev.step.call_id) ||
+                (!ev.step.call_id && item.stepKey === ev.step.step))
+          )
+          if (!hasToolEntry) {
+            timeline.push({
+              kind: 'tool',
+              id: `tool-${ev.step.call_id || ev.step.step}-${timeline.length}`,
+              stepKey: ev.step.step,
+              callId: ev.step.call_id,
+              round: ev.step.round ?? null,
+            })
+          }
+
+          return { ...m, tool_trace: list, timeline }
         })
         break
       case 'confirm':
@@ -314,6 +420,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           errorText: ev.message,
           streaming: false,
           statusText: undefined,
+          timeline: sealActiveThinking(m.timeline, Date.now()),
         }))
         break
       case 'done': {
@@ -321,6 +428,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           ...m,
           streaming: false,
           statusText: undefined,
+          timeline: sealActiveThinking(m.timeline, Date.now()),
           tool_trace: m.tool_trace.map((t) =>
             t.status === 'running'
               ? { ...t, status: t.ok === false ? 'failed' : 'ok' }
@@ -446,7 +554,15 @@ export const useChatStore = create<ChatStore>((set, get) => {
     },
 
     toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
-    setDrawer: (drawer) => set({ drawer }),
+    setDrawer: (drawer) =>
+      set((s) => ({
+        drawer,
+        // 在常规笔记本宽屏（<1480px）打开右侧抽屉时自动收起左会话栏，避免挤压主对话区
+        sidebarOpen:
+          drawer.open && typeof window !== 'undefined' && window.innerWidth < 1480
+            ? false
+            : s.sidebarOpen,
+      })),
     closeDrawer: () => set({ drawer: { open: false } }),
 
     selectConversation: async (id: string) => {

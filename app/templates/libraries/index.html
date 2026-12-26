@@ -5,18 +5,12 @@
 {% block content %}
 {% from "macros/ui.html" import icon %}
 
-<div class="d-flex align-items-center justify-content-between mb-4">
-    <div>
-        <h2 class="fw-bold mb-1">知识库分组</h2>
-        <p class="text-muted small mb-0">
-            按领域把文献分到不同的库（例如「目标检测」「Agent 工程」），
-            上传时选择库、列表可按库筛选。删库只会让文献回到「未分类」，不会删文献。
-        </p>
-    </div>
-    <a href="/documents" class="btn btn-outline-secondary btn-sm">
-        {{ icon('arrow-left', size=6) }}
-        返回文献列表
-    </a>
+<div class="mb-4">
+    <h2 class="fw-bold mb-1">知识库分组</h2>
+    <p class="text-muted small mb-0">
+        按领域把文献分到不同的库（例如「目标检测」「Agent 工程」），
+        上传时选择库、列表可按库筛选。删库只会让文献回到「未分类」，不会删文献。
+    </p>
 </div>
 
 {% if error %}

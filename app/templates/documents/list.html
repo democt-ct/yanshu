@@ -2,148 +2,686 @@
 
 {% block title %}知识库 - {{ app_name }}{% endblock %}
 
-{% block page_header %}
-<section class="content-intro">
-    <div>
-        <p class="content-kicker">KNOWLEDGE BASE</p>
-        <h1>知识库</h1>
-        <p>按文档类别与领域分组管理论文、技术规范与数据表格；未指定分组的新文档入库时会自动按内容语义归入已有分组或新建领域分组。</p>
-    </div>
-    <div class="content-context">
-        <a href="/libraries">管理分组</a>
-        <a href="/shares">共享</a>
-        <a href="/documents/import">导入知识包</a>
-        <a href="/documents/export">导出</a>
-        <a href="/documents/upload" class="btn btn-primary btn-sm"><i class="bi bi-cloud-upload me-1"></i>上传文档</a>
-    </div>
-</section>
+{% block back_bar %}{% endblock %}
+
+{% block extra_head %}
+<style>
+body.with-app-rail {
+    overflow: hidden;
+    height: 100vh;
+}
+body.with-app-rail .main-wrapper {
+    height: 100vh;
+    min-height: 100vh;
+    overflow: hidden;
+}
+.app-page-container {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    animation: none !important;
+    transform: none !important;
+    height: 100%;
+}
+
+.kb-shell {
+    display: flex;
+    height: 100vh;
+    width: 100%;
+    overflow: hidden;
+    background: #ffffff;
+}
+
+/* Left 252px vertical navigation column (Studio-aligned, single-scroll friendly) */
+.kb-sidebar {
+    width: 252px;
+    flex-shrink: 0;
+    background: #f4f5f6;
+    border-right: 1px solid #e5e7eb;
+    padding: 14px 12px 14px;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow-y: auto;
+}
+.kb-back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    margin: 0 0 8px -4px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #4b5563;
+    text-decoration: none;
+    width: fit-content;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+.kb-back-link:hover {
+    background: #e8eaed;
+    color: #111214;
+}
+.kb-side-title {
+    margin: 0 6px 10px;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    color: #111214;
+}
+.kb-upload-cta {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    width: 100%;
+    height: 36px;
+    margin-bottom: 14px;
+    border-radius: 9px;
+    background: #111214;
+    border: 1px solid #111214;
+    color: #ffffff !important;
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    flex-shrink: 0;
+    transition: background-color 0.15s ease;
+}
+.kb-upload-cta:hover {
+    background: #262930;
+    border-color: #262930;
+    color: #ffffff !important;
+}
+.kb-side-section {
+    margin-bottom: 14px;
+}
+.kb-side-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px 4px;
+}
+.kb-side-sec-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #8b8e96;
+}
+.kb-side-sec-action {
+    font-size: 12px;
+    font-weight: 500;
+    color: #4b5563;
+    text-decoration: none;
+    padding: 1px 6px;
+    border-radius: 5px;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+.kb-side-sec-action:hover {
+    background: #e5e7eb;
+    color: #111214;
+}
+.kb-side-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+.kb-side-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    font-size: 13px;
+    font-weight: 500;
+    color: #4b5563;
+    text-decoration: none;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.kb-side-item-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+.kb-side-item-left span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.kb-side-item:hover {
+    background: #e9ebee;
+    color: #111214;
+}
+.kb-side-item.is-active {
+    background: #ffffff;
+    border-color: #e5e7eb;
+    color: #111214;
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(17, 18, 20, 0.04);
+}
+/* Secondary category filter: subtle dot + dark text so it never clashes with primary group active card */
+.kb-cat-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 400;
+    color: #4b5563;
+    text-decoration: none;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+.kb-cat-item:hover {
+    background: #e9ebee;
+    color: #111214;
+}
+.kb-cat-item.is-selected {
+    color: #111214;
+    font-weight: 600;
+    background: #e9ebee;
+}
+.kb-cat-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #cbd5e1;
+    flex-shrink: 0;
+}
+.kb-cat-item.is-selected .kb-cat-dot {
+    background: #111214;
+}
+.kb-side-count {
+    font-size: 12px;
+    color: #8b8e96;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+}
+.kb-side-item.is-active .kb-side-count,
+.kb-cat-item.is-selected .kb-side-count {
+    color: #111214;
+}
+.kb-auto-classify-btn {
+    width: 100%;
+    margin-top: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px dashed #d1d5db;
+    background: #ffffff;
+    color: #374151;
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.kb-auto-classify-btn:hover {
+    border-color: #111214;
+    color: #111214;
+    background: #fafafa;
+}
+/* Compact 2-column bottom utilities so every entry fits inside 800px height without clipping */
+.kb-side-tools {
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid #e5e7eb;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+}
+.kb-tool-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #4b5563;
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+.kb-tool-link:hover {
+    background: #e9ebee;
+    color: #111214;
+}
+
+/* Right main document area: sole vertical scroll container */
+.kb-main {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    overflow-y: auto;
+    background: #ffffff;
+    padding: 24px clamp(22px, 3.5vw, 44px) 52px;
+}
+.kb-main-inner {
+    max-width: 1200px;
+}
+.kb-file-name {
+    display: inline-block;
+    max-width: 340px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+}
+.kb-empty-box {
+    border: 1px dashed #d1d5db;
+    border-radius: 14px;
+    background: #fafafa;
+    padding: 52px 24px;
+    text-align: center;
+    max-width: 680px;
+    margin: 24px auto;
+}
+.kb-empty-icon {
+    width: 44px;
+    height: 44px;
+    margin: 0 auto 14px;
+    border-radius: 12px;
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    color: #4b5563;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+}
+.kb-empty-title {
+    margin: 0 0 6px;
+    font-size: 16px;
+    font-weight: 600;
+    color: #111214;
+}
+.kb-empty-desc {
+    margin: 0 auto 20px;
+    max-width: 42ch;
+    font-size: 13px;
+    line-height: 1.65;
+    color: #6b7280;
+}
+.kb-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding-bottom: 18px;
+    margin-bottom: 20px;
+    border-bottom: 1px solid #e5e7eb;
+}
+.kb-header h1 {
+    margin: 0 0 4px;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    color: #111214;
+}
+.kb-header-sub {
+    margin: 0;
+    font-size: 13px;
+    color: #6b7280;
+}
+.kb-search-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 240px;
+    max-width: 340px;
+    flex: 1;
+}
+.kb-search-box {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    height: 36px;
+    padding: 0 11px;
+    border-radius: 9px;
+    border: 1px solid #d1d5db;
+    background: #ffffff;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.kb-search-box:focus-within {
+    border-color: #111214;
+    box-shadow: 0 0 0 3px rgba(17, 18, 20, 0.07);
+}
+.kb-search-box i {
+    color: #9ca3af;
+    font-size: 14px;
+}
+.kb-search-input {
+    border: 0;
+    outline: none;
+    background: transparent;
+    width: 100%;
+    font-size: 13px;
+    color: #111214;
+}
+.kb-search-input::placeholder {
+    color: #9ca3af;
+}
+.kb-active-filters {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+    font-size: 13px;
+    color: #6b7280;
+}
+.kb-filter-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #f4f5f6;
+    border: 1px solid #e5e7eb;
+    color: #111214;
+    font-size: 12px;
+    font-weight: 500;
+}
+.kb-clear-link {
+    font-size: 12px;
+    color: #4b5563;
+    text-decoration: none;
+    border-bottom: 1px solid #d1d5db;
+}
+.kb-clear-link:hover {
+    color: #111214;
+    border-bottom-color: #111214;
+}
+
+@media (max-width: 960px) {
+    body.with-app-rail,
+    body.with-app-rail .main-wrapper {
+        overflow: auto;
+        height: auto;
+    }
+    .kb-shell {
+        flex-direction: column;
+        height: auto;
+        overflow: visible;
+    }
+    .kb-sidebar {
+        width: 100%;
+        height: auto;
+        border-right: 0;
+        border-bottom: 1px solid #e5e7eb;
+        padding: 14px 16px;
+    }
+    .kb-side-list {
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .kb-side-tools {
+        display: flex;
+        flex-wrap: wrap;
+        margin-top: 8px;
+    }
+    .kb-main {
+        height: auto;
+        overflow: visible;
+        padding: 20px 16px 36px;
+    }
+}
+</style>
 {% endblock %}
 
 {% block content %}
 {% from "macros/badges.html" import doc_status_badge %}
 {% from "macros/ui.html" import empty_state %}
 
-{% if imported or skipped %}
-<div class="alert alert-success py-2 small">
-    <i class="bi bi-check-circle me-2"></i>
-    知识包导入完成：新增 {{ imported }} 篇，跳过重复 {{ skipped }} 篇。文档会继续在后台解析并建立索引。
-</div>
-{% endif %}
-
-{% if classified is not none %}
-<div class="alert alert-light border py-2 small">
-    <i class="bi bi-stars me-1 text-secondary"></i>
-    {% if classified > 0 %}
-    智能归类完成：已自动归档 <strong>{{ classified }}</strong> 篇文档{% if new_libs > 0 %}（新建 <strong>{{ new_libs }}</strong> 个领域分组）{% endif %}。
-    {% else %}
-    暂无可自动归类的未分组已完成文档（或当前未配置模型密钥 / 内容不足以判断）。
-    {% endif %}
-</div>
-{% endif %}
-
 {% set _lib_q = ('&library=' ~ active_library) if active_library else '' %}
 {% set _cat_q = ('&category=' ~ active_category) if active_category else '' %}
+{% set _search_q = ('&q=' ~ (search_q | urlencode)) if search_q else '' %}
 
-<div class="kb-filter-stack">
-    <!-- 第一层：按文档类别筛选 -->
-    <nav class="kb-cat-tabs" aria-label="按文档类别筛选">
-        <a href="/documents{% if active_library %}?library={{ active_library }}{% endif %}"
-           class="kb-cat-tab {% if not active_category %}active{% endif %}">
-            <span>全部类别</span>
-            <span class="kb-cat-count">{{ total_in_scope | default(documents | length) }}</span>
-        </a>
-        {% for key, label in category_buckets | default([]) %}
-        <a href="/documents?category={{ key }}{{ _lib_q }}"
-           class="kb-cat-tab {% if active_category == key %}active{% endif %}">
-            <span>{{ label }}</span>
-            <span class="kb-cat-count">{{ (category_counts or {}).get(key, 0) }}</span>
-        </a>
-        {% endfor %}
-    </nav>
+{% set _scope_ns = namespace(title='全部文档') %}
+{% if active_library == 'none' %}
+    {% set _scope_ns.title = '未分组文档' %}
+{% elif active_library %}
+    {% for lib in libraries %}
+        {% if (lib.id | string) == active_library %}
+            {% set _scope_ns.title = lib.name %}
+        {% endif %}
+    {% endfor %}
+{% endif %}
 
-    <!-- 第二层：按自定义知识库分组筛选 -->
-    <div class="kb-lib-row">
-        <span class="kb-lib-label">分组：</span>
-        <a href="/documents{% if active_category %}?category={{ active_category }}{% endif %}"
-           class="chip {% if not active_library %}active{% endif %}">全部分组</a>
-        {% for library in libraries %}
-        <a href="/documents?library={{ library.id }}{{ _cat_q }}"
-           class="chip {% if active_library == (library.id | string) %}active{% endif %}">{{ library.name }}</a>
-        {% endfor %}
-        <a href="/documents?library=none{{ _cat_q }}"
-           class="chip {% if active_library == 'none' %}active{% endif %}">未分组{% if unclassified_count %} ({{ unclassified_count }}){% endif %}</a>
-        <div class="ms-auto d-inline-flex align-items-center gap-2">
+{% set _cat_ns = namespace(label='') %}
+{% if active_category %}
+    {% for k, lbl in category_buckets | default([]) %}
+        {% if k == active_category %}
+            {% set _cat_ns.label = lbl %}
+        {% endif %}
+    {% endfor %}
+{% endif %}
+
+<div class="kb-shell">
+    <!-- Left vertical knowledge base sidebar -->
+    <aside class="kb-sidebar" aria-label="知识库目录">
+        <a href="/studio" class="kb-back-link">
+            <i class="bi bi-arrow-left"></i>
+            <span>返回工作台</span>
+        </a>
+
+        <div class="kb-side-title">知识库</div>
+
+        <a href="/documents/upload" class="kb-upload-cta">
+            <i class="bi bi-cloud-upload"></i>
+            <span>上传文档</span>
+        </a>
+
+        <!-- 分组目录 -->
+        <div class="kb-side-section">
+            <div class="kb-side-sec-head">
+                <span class="kb-side-sec-label">领域分组</span>
+                <a href="/libraries" class="kb-side-sec-action">管理</a>
+            </div>
+            <nav class="kb-side-list" aria-label="按分组筛选">
+                <a href="/documents{% if active_category %}?category={{ active_category }}{% endif %}"
+                   class="kb-side-item {% if not active_library %}is-active{% endif %}">
+                    <span class="kb-side-item-left"><i class="bi bi-collection"></i><span>全部文档</span></span>
+                    <span class="kb-side-count">{{ total_all_docs | default(total_in_scope | default(documents | length)) }}</span>
+                </a>
+                {% for library in libraries %}
+                {% set _lid = library.id | string %}
+                <a href="/documents?library={{ _lid }}{{ _cat_q }}"
+                   class="kb-side-item {% if active_library == _lid %}is-active{% endif %}">
+                    <span class="kb-side-item-left"><i class="bi bi-folder2"></i><span>{{ library.name }}</span></span>
+                    <span class="kb-side-count">{{ (lib_counts or {}).get(_lid, 0) }}</span>
+                </a>
+                {% endfor %}
+                <a href="/documents?library=none{{ _cat_q }}"
+                   class="kb-side-item {% if active_library == 'none' %}is-active{% endif %}">
+                    <span class="kb-side-item-left"><i class="bi bi-inbox"></i><span>未分组</span></span>
+                    <span class="kb-side-count">{{ unclassified_count | default(0) }}</span>
+                </a>
+            </nav>
+
             {% if unclassified_count and unclassified_count > 0 %}
-            <form action="/documents/auto-classify" method="post" class="d-inline"
-                  onsubmit="var b=this.querySelector('button'); b.disabled=true; b.textContent='正在归类…';">
-                <button type="submit" class="chip"
+            <form action="/documents/auto-classify" method="post" class="m-0"
+                  onsubmit="var b=this.querySelector('button'); b.disabled=true; b.textContent='正在智能归类…';">
+                <button type="submit" class="kb-auto-classify-btn"
                         title="读取未分组文档标题与摘要，优先归入已有分组，新领域自动创建分组">
-                    <i class="bi bi-stars me-1"></i>智能归类未分组
+                    <i class="bi bi-stars"></i>
+                    <span>智能归类未分组（{{ unclassified_count }}）</span>
                 </button>
             </form>
             {% endif %}
-            <a href="/libraries" class="chip">+ 管理分组</a>
         </div>
-    </div>
-</div>
 
-{% set bucket_tone = {'paper': 'accent', 'spec': 'teal', 'sheet': 'ok', 'other': ''} %}
-
-{% if documents %}
-<div class="ys-panel p-0 overflow-hidden" id="documents-grid">
-    <div class="info-list">
-        {% for doc in documents %}
-        {% set _id_str = doc.id | string %}
-        {% set _eff_cat = (doc_categories or {}).get(_id_str) or doc.doc_category or '通用文档' %}
-        {% set _bucket = (doc_buckets or {}).get(_id_str, 'other') %}
-        <div class="info-row document-card-wrapper px-3">
-            <div class="row-main">
-                <h3 class="row-title"><a href="/documents/{{ doc.id }}">{{ doc.title }}</a></h3>
-                <div class="row-meta">
-                    <span><i class="bi bi-file-earmark"></i>{{ doc.file_name }} · <span class="ys-num">{{ (doc.file_size / 1024) | round(1) }} KB</span></span>
-                    <span><i class="bi bi-person"></i>{% if doc.user_id == user.id %}个人文档{% else %}{{ doc.user.username if doc.user else '未知' }}（共享 · 只读）{% endif %}</span>
-                    <span class="ys-num"><i class="bi bi-clock"></i>{{ doc.created_at.strftime("%Y-%m-%d %H:%M") }}</span>
-                </div>
-                <div class="row-badges"
-                     {% if doc.status == 'processing' %}
-                     hx-get="/documents/{{ doc.id }}/status"
-                     hx-target="this"
-                     hx-trigger="every 2s"
-                     hx-swap="outerHTML"
-                     {% endif %}>
-                    <span class="ys-pill {{ bucket_tone.get(_bucket, '') }}">{{ _eff_cat }}</span>
-                    {{ doc_status_badge(doc.status) }}
-                    <span class="ys-pill">{{ doc.chunk_count }} 分块</span>
-                    {% if doc.doc_version %}
-                    <span class="ys-pill accent">版本 {{ doc.doc_version }}</span>
-                    {% endif %}
-                    {% if doc.library %}
-                    <span class="ys-pill"><i class="bi bi-folder2"></i>{{ doc.library.name }}</span>
-                    {% endif %}
-                </div>
-            </div>
-            <div class="row-actions">
-                <a href="/documents/{{ doc.id }}" class="btn btn-outline-secondary btn-sm">详情</a>
-                {% if doc.user_id == user.id %}
-                <a href="/documents/export/{{ doc.id }}" class="btn btn-outline-secondary btn-sm" title="打包导出">
-                    <i class="bi bi-box-arrow-up"></i>
-                </a>
-                <button class="btn btn-outline-danger btn-sm" title="删除"
-                        hx-delete="/documents/{{ doc.id }}"
-                        hx-target="closest .document-card-wrapper"
-                        hx-swap="outerHTML"
-                        hx-confirm="确定要删除该文档吗？">
-                    <i class="bi bi-trash"></i>
-                </button>
+        <!-- 文档类别筛选（次级维度，不与上方主分组视觉冲突） -->
+        <div class="kb-side-section">
+            <div class="kb-side-sec-head">
+                <span class="kb-side-sec-label">按类别筛选</span>
+                {% if active_category %}
+                <a href="/documents{% if active_library %}?library={{ active_library }}{% endif %}" class="kb-side-sec-action">重置</a>
                 {% endif %}
             </div>
+            <nav class="kb-side-list" aria-label="按文档类别筛选">
+                {% for key, label in category_buckets | default([]) %}
+                <a href="/documents?category={{ key }}{{ _lib_q }}"
+                   class="kb-cat-item {% if active_category == key %}is-selected{% endif %}">
+                    <span class="kb-side-item-left"><span class="kb-cat-dot" aria-hidden="true"></span><span>{{ label }}</span></span>
+                    <span class="kb-side-count">{{ (category_counts or {}).get(key, 0) }}</span>
+                </a>
+                {% endfor %}
+            </nav>
         </div>
-        {% endfor %}
-    </div>
+
+        <!-- 底部快捷入口（紧凑两列，800px 视口下全部可见无裁切） -->
+        <div class="kb-side-tools">
+            <a href="/shares" class="kb-tool-link">
+                <i class="bi bi-people"></i><span>共享管理</span>
+            </a>
+            <a href="/documents/import" class="kb-tool-link">
+                <i class="bi bi-box-arrow-in-down"></i><span>导入知识包</span>
+            </a>
+            <a href="/documents/export" class="kb-tool-link">
+                <i class="bi bi-box-arrow-up"></i><span>导出知识库</span>
+            </a>
+            <a href="/library" class="kb-tool-link">
+                <i class="bi bi-bar-chart-line"></i><span>知识库洞察</span>
+            </a>
+            <a href="/knowledge-graph" class="kb-tool-link">
+                <i class="bi bi-diagram-3"></i><span>知识图谱</span>
+            </a>
+        </div>
+    </aside>
+
+    <!-- Right main document list -->
+    <section class="kb-main">
+        <div class="kb-main-inner">
+            <header class="kb-header">
+                <div>
+                    <h1>{{ _scope_ns.title }}{% if _cat_ns.label %} · {{ _cat_ns.label }}{% endif %}</h1>
+                    <p class="kb-header-sub">
+                        共 <strong class="text-dark ys-num">{{ documents | length }}</strong> 篇文档
+                    </p>
+                </div>
+
+                <form action="/documents" method="get" class="kb-search-form">
+                    {% if active_library %}<input type="hidden" name="library" value="{{ active_library }}">{% endif %}
+                    {% if active_category %}<input type="hidden" name="category" value="{{ active_category }}">{% endif %}
+                    <div class="kb-search-box">
+                        <i class="bi bi-search"></i>
+                        <input type="search" name="q" value="{{ search_q | default('') }}"
+                               class="kb-search-input" placeholder="筛选文档标题或文件名…" aria-label="搜索文档">
+                    </div>
+                </form>
+            </header>
+
+            {% if imported or skipped %}
+            <div class="alert alert-success py-2 small">
+                <i class="bi bi-check-circle me-2"></i>
+                知识包导入完成：新增 {{ imported }} 篇，跳过重复 {{ skipped }} 篇。文档会继续在后台解析并建立索引。
+            </div>
+            {% endif %}
+
+            {% if classified is not none %}
+            <div class="alert alert-light border py-2 small">
+                <i class="bi bi-stars me-1 text-secondary"></i>
+                {% if classified > 0 %}
+                智能归类完成：已自动归档 <strong>{{ classified }}</strong> 篇文档{% if new_libs > 0 %}（新建 <strong>{{ new_libs }}</strong> 个领域分组）{% endif %}。
+                {% else %}
+                暂无可自动归类的未分组已完成文档（或当前未配置模型密钥 / 内容不足以判断）。
+                {% endif %}
+            </div>
+            {% endif %}
+
+            {% if (active_library or active_category or search_q) and documents %}
+            <div class="kb-active-filters">
+                <span>当前筛选：</span>
+                {% if active_library %}<span class="kb-filter-tag">分组：{{ _scope_ns.title }}</span>{% endif %}
+                {% if _cat_ns.label %}<span class="kb-filter-tag">类别：{{ _cat_ns.label }}</span>{% endif %}
+                {% if search_q %}<span class="kb-filter-tag">关键词：{{ search_q }}</span>{% endif %}
+                <a href="/documents" class="kb-clear-link">清除筛选</a>
+            </div>
+            {% endif %}
+
+            {% set bucket_tone = {'paper': 'accent', 'spec': 'teal', 'sheet': 'ok', 'other': ''} %}
+
+            {% if documents %}
+            <div class="ys-panel p-0 overflow-hidden" id="documents-grid">
+                <div class="info-list">
+                    {% for doc in documents %}
+                    {% set _id_str = doc.id | string %}
+                    {% set _eff_cat = (doc_categories or {}).get(_id_str) or doc.doc_category or '通用文档' %}
+                    {% set _bucket = (doc_buckets or {}).get(_id_str, 'other') %}
+                    <div class="info-row document-card-wrapper px-3">
+                        <div class="row-main">
+                            <h3 class="row-title"><a href="/documents/{{ doc.id }}">{{ doc.title }}</a></h3>
+                            <div class="row-meta">
+                                <span><i class="bi bi-file-earmark"></i><span class="kb-file-name" title="{{ doc.file_name }}">{{ doc.file_name }}</span> · <span class="ys-num">{{ (doc.file_size / 1024) | round(1) }} KB</span></span>
+                                <span><i class="bi bi-person"></i>{% if doc.user_id == user.id %}个人文档{% else %}{{ doc.user.username if doc.user else '未知' }}（共享 · 只读）{% endif %}</span>
+                                <span class="ys-num"><i class="bi bi-clock"></i>{{ doc.created_at.strftime("%Y-%m-%d %H:%M") }}</span>
+                            </div>
+                            <div class="row-badges"
+                                 {% if doc.status == 'processing' %}
+                                 hx-get="/documents/{{ doc.id }}/status"
+                                 hx-target="this"
+                                 hx-trigger="every 2s"
+                                 hx-swap="outerHTML"
+                                 {% endif %}>
+                                <span class="ys-pill {{ bucket_tone.get(_bucket, '') }}">{{ _eff_cat }}</span>
+                                {{ doc_status_badge(doc.status) }}
+                                <span class="ys-pill">{{ doc.chunk_count }} 分块</span>
+                                {% if doc.doc_version %}
+                                <span class="ys-pill accent">版本 {{ doc.doc_version }}</span>
+                                {% endif %}
+                                {% if doc.library %}
+                                <span class="ys-pill"><i class="bi bi-folder2"></i>{{ doc.library.name }}</span>
+                                {% endif %}
+                            </div>
+                        </div>
+                        <div class="row-actions">
+                            <a href="/documents/{{ doc.id }}" class="btn btn-outline-secondary btn-sm">详情</a>
+                            {% if doc.user_id == user.id %}
+                            <a href="/documents/export/{{ doc.id }}" class="btn btn-outline-secondary btn-sm" title="打包导出">
+                                <i class="bi bi-box-arrow-up"></i>
+                            </a>
+                            <button class="btn btn-outline-danger btn-sm" title="删除"
+                                    hx-delete="/documents/{{ doc.id }}"
+                                    hx-target="closest .document-card-wrapper"
+                                    hx-swap="outerHTML"
+                                    hx-confirm="确定要删除该文档吗？">
+                                <i class="bi bi-trash"></i>
+                            </button>
+                            {% endif %}
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+            {% elif active_category or active_library or search_q %}
+            <div class="kb-empty-box">
+                <div class="kb-empty-icon"><i class="bi bi-funnel"></i></div>
+                <h2 class="kb-empty-title">当前筛选下没有文档</h2>
+                <p class="kb-empty-desc">
+                    {% if _cat_ns.label %}类别「{{ _cat_ns.label }}」{% endif %}{% if active_library %} · 分组「{{ _scope_ns.title }}」{% endif %}{% if search_q %} · 关键词「{{ search_q }}」{% endif %}下暂无匹配文档，可重置筛选或上传新文档。
+                </p>
+                <a href="/documents" class="btn btn-primary btn-sm px-3">清除筛选</a>
+            </div>
+            {% else %}
+            <div class="kb-empty-box">
+                <div class="kb-empty-icon"><i class="bi bi-file-earmark-plus"></i></div>
+                <h2 class="kb-empty-title">知识库还是空的</h2>
+                <p class="kb-empty-desc">上传 PDF、DOCX、TXT、CSV 或 XLSX 文档，系统将自动识别类别并建立索引。</p>
+                <a href="/documents/upload" class="btn btn-primary btn-sm px-3">上传第一份文档</a>
+            </div>
+            {% endif %}
+        </div>
+    </section>
 </div>
-{% elif active_category or active_library %}
-{{ empty_state('funnel', '当前筛选下没有文档', '试试切换其他文档类别或知识库分组，或直接上传新文档', '/documents', '清除筛选') }}
-{% else %}
-{{ empty_state('file-earmark-x', '知识库还是空的', '上传 PDF、DOCX、TXT、CSV 或 XLSX 文档，系统将自动识别类别并建立索引', '/documents/upload', '上传第一份文档') }}
-{% endif %}
 {% endblock %}
