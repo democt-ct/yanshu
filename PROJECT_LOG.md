@@ -1,5 +1,16 @@
 # 项目修改日志
 
+## 2026-12-26 feat(skills/settings/studio) + docs：双域技能与设置子页重构验收收官、刷新双仓 README
+
+- **背景（Why）**：继 Runtime v2 单轨化之后，本轮集中沉淀了基础通用产物技能域、注册准入策略与系统设置独立子页拆分、全站黑白灰三层单色视觉体系、前端分段思考时间线 `ThinkingTimeline` 及模型档案显示重构，并对研枢与 AgentLens 双仓完成全量验收提交与门面文档对齐。
+- **核心改动**：
+  - **技能域与场景动态注入（`ea5254d`）**：新增 `ppt-craft` / `docx-craft` / `data-chart-craft` / `structured-brief` 4 个基础通用技能（`general` 域，供四大场景按需共享继承）；`mode_presets.py` 动态渲染场景技能目录提示词；`chat_agent_stream.py` 与 `api_v2.py` 补齐按轮次分段思考内容持久化；同步修复 `tests/test_chat.py` 技能目录拼接断言。
+  - **注册准入、设置拆分与单色极简视觉（`06340c9`）**：新增 `registration_service.py`（支持开放 / 邀请码 / 关闭注册策略与管理员账号管控）；系统设置拆分为模型档案、自定义工具、MCP 服务、注册与账号独立子页，并将模型档案重构为全宽 1px 分隔列表、行内就近测试反馈与紧凑移动端横滑导航；`/studio` 新增 `ThinkingTimeline.tsx` 分段思考时间线；`.gitignore` 忽略 `*.tsbuildinfo` 并取消跟踪构建缓存。
+  - **门面文档对齐**：刷新 `yanshu/README.md` 与 `agent-lens/README.md`，更新 5 层 Mermaid 架构图、单轨 9-Hook 管线、只读并行、真实治理/回归评测数据及 `docker-compose.agentlens.yml` 一体化部署说明。
+- **验证结果**：
+  - `yanshu`：`docker exec lab-app python -m ruff check app tests` → **`All checks passed!`**；`docker exec lab-app python -m pytest` → **`1462 passed, 1 skipped`**；`cd frontend && npm run build` → 0 报错；重启 `lab-app` 后 `/health/ready` 返回 `{"status":"ready","app":"研枢"}`。
+  - `agent-lens`：后端 `pytest -q` → **`75 passed`**；前端 `npm test` → **`8 passed`（3 suites）**；`npm run build` → 0 报错。
+
 ## 2026-12-24 refactor(slim/scenarios/runtime)：架构瘦身与 Runtime v2 单轨化
 
 - **背景（Why）**：仓库长期并存旧版 HTMX 聊天前端、重复硬编码场景表、以及 v1/v2 双轨 Agent 执行引擎，增加维护与排查成本。本次在 `pre-slim-v2` 基线标签之上分三阶段完成瘦身收口。
