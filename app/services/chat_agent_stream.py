@@ -693,6 +693,10 @@ async def _agent_event_stream(
             conversation_id, current_user.id, query
         )
         local_system_prompt = mode_preset.system_prompt
+        if mode_preset.skill_catalog_prompt:
+            local_system_prompt = (
+                f"{local_system_prompt}\n\n{mode_preset.skill_catalog_prompt}"
+            )
         # F3：把自动聚合的研究画像注入系统提示（≤200 字），失败不影响问答
         try:
             async with AsyncSessionLocal() as kg_db:
@@ -864,15 +868,26 @@ async def _agent_event_stream(
                 if seen_steps.get(step_key) == step_sig:
                     continue
                 seen_steps[step_key] = step_sig
+                thinking_state["sealed"] = True
                 frame = _trace_event(
                     trace, _agent_tool_trace_payload(step), trace_enabled
                 )
                 if frame:
                     queue.put_nowait(frame)
 
+        # 按轮次记录思考分段与耗时（持久化到 message_meta，刷新/切会话不丢失）
+        thinking_state: dict[str, Any] = {
+            "round": 1,
+            "segments": [],
+            "sealed": True,
+            "total_chars": 0,
+        }
+
         # 轮次开始帧：填补"工具结束 → 下一轮模型开口"之间的空档，
         # 前端据此显示「第 N 步：思考中」的呼吸行（2026-11-17 用户反馈像卡死）
         async def on_round(round_no: int) -> None:
+            thinking_state["round"] = int(round_no or 1)
+            thinking_state["sealed"] = True
             frame = _trace_event(
                 trace,
                 {
@@ -894,6 +909,7 @@ async def _agent_event_stream(
 
         async def on_prose(text: str) -> None:
             """过程叙述（2026-11-20）：实时进度 + trace 帧（历史穿插）。"""
+            thinking_state["sealed"] = True
             prose_count["n"] += 1
             queue.put_nowait(
                 "data: [PROSE] " + json.dumps(text, ensure_ascii=False) + "\n\n"
@@ -1135,6 +1151,13 @@ async def _agent_event_stream(
                 user_role=current_user.role,
                 # 白名单边界（2026-12-24 单轨化 v2 补齐）：确保 load_tools 与执行层均受本轮约束
                 allowed_tools=set(preset_tools),
+                # 技能域白名单（2026-12-25）：通用底层 + 本场景专属域，禁止跨域串味
+                allowed_skills=(
+                    set(mode_preset.allowed_skills)
+                    if mode_preset.allowed_skills
+                    else None
+                ),
+                local_skill_paths=dict(mode_preset.skill_paths),
             )
             # 最终回答实时流式下发（2026-11-15 修复"不是流式 SSE"）：
             # agent_loop 的流式 LLM 每收到一个 token 就推进队列，前端边收边渲染；
@@ -1143,9 +1166,22 @@ async def _agent_event_stream(
             streamed_parts.clear()
 
             async def _on_reasoning(delta: str, chars: int) -> None:
-                # 思考内容按增量流式下发（前端逐字追加），不再只给字数
+                # 思考内容按轮次分段累计（落库不丢）并附带 round 增量流式下发
+                now = time.perf_counter()
+                cur_round = int(thinking_state.get("round") or 1)
+                segs: list[dict[str, Any]] = thinking_state["segments"]
+                if not segs or thinking_state["sealed"] or segs[-1]["round"] != cur_round:
+                    segs.append({"round": cur_round, "text": "", "t0": now, "ms": 0})
+                    thinking_state["sealed"] = False
+                if thinking_state["total_chars"] < 60000:
+                    room = 60000 - thinking_state["total_chars"]
+                    piece = delta[:room]
+                    segs[-1]["text"] += piece
+                    thinking_state["total_chars"] += len(piece)
+                segs[-1]["ms"] = max(1, int((now - segs[-1]["t0"]) * 1000))
                 payload = json.dumps(
-                    {"delta": delta, "chars": chars}, ensure_ascii=False
+                    {"delta": delta, "chars": chars, "round": cur_round},
+                    ensure_ascii=False,
                 )
                 queue.put_nowait(f"data: [THINK] {payload}\n\n")
 
@@ -1670,6 +1706,19 @@ async def _agent_event_stream(
             meta["artifacts"] = artifacts
         if delivery_card:
             meta["delivery_card"] = delivery_card
+        persisted_thinking_segments = [
+            {
+                "round": int(seg["round"]),
+                "text": str(seg["text"]).strip(),
+                "ms": int(seg.get("ms") or 0),
+            }
+            for seg in thinking_state["segments"]
+            if str(seg.get("text") or "").strip()
+        ]
+        if persisted_thinking_segments:
+            meta["thinking_segments"] = persisted_thinking_segments
+            meta["thinking"] = "\n\n".join(s["text"] for s in persisted_thinking_segments)
+            meta["thinking_ms"] = sum(s["ms"] for s in persisted_thinking_segments)
         message = await _persist_agent_message(
             conversation_id=conversation_id,
             text=final_text,

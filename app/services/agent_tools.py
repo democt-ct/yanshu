@@ -446,6 +446,9 @@ class ToolContext:
     # load_tools 加入 dynamic_tools，下一轮即可调用（运行内常驻）。
     allowed_tools: set[str] | None = None
     dynamic_tools: set[str] = field(default_factory=set)
+    # 技能域白名单（2026-12-25）：每个场景仅允许加载「通用底层 + 本场景专属域」技能，严禁跨域串味
+    allowed_skills: set[str] | None = None
+    local_skill_paths: dict[str, str] = field(default_factory=dict)
 
 
 async def _report(ctx: ToolContext, text: str) -> None:
@@ -2153,21 +2156,65 @@ async def _load_tools(ctx: ToolContext, names: list[str]) -> dict[str, Any]:
 
 
 async def _load_skill(ctx: ToolContext, name: str) -> dict[str, Any]:
-    """加载技能路由器 + manifest.always_load 核心层（一次到位，减少多轮读）。
+    """加载技能路由器 + manifest.always_load 核心层（受当前场景域白名单约束）。
 
     所有技能通用：manifest 里 always_load 声明的核心文件随本次调用一起返回；
     片段/参考材料仍按需用 read_skill_file（支持 paths 批量）读取。
     """
-    from app.services.skill_registry import get_skill_registry
+    from pathlib import Path
 
-    loaded = get_skill_registry().load_with_core(name)
+    from app.services.skill_registry import SKILL_MD_MAX_CHARS, get_skill_registry
+
+    registry = get_skill_registry()
+    requested = (name or "").strip()
+    resolved_name = registry.resolve_alias(requested) or requested
+
+    allowed_skills = getattr(ctx, "allowed_skills", None)
+    local_skill_paths = getattr(ctx, "local_skill_paths", None) or {}
+
+    # 域隔离边界：当场景声明了 allowed_skills，禁止跨域加载其他场景的专属技能
+    if allowed_skills is not None and resolved_name not in allowed_skills:
+        if requested not in allowed_skills:
+            return {
+                "found": False,
+                "skill": requested,
+                "installed_skills": sorted(allowed_skills),
+                "error": f"技能 {requested} 不在当前场景的允许域内",
+                "hint": (
+                    "当前场景仅可加载本场景专属域与通用底层技能（见 installed_skills），"
+                    "请勿跨场景调用其他领域的专用技能。"
+                ),
+            }
+        resolved_name = requested
+
+    # 场景本地技能（如 learning_tutor/skills/*.md）
+    local_path_str = local_skill_paths.get(resolved_name)
+    if local_path_str:
+        local_path = Path(local_path_str)
+        if local_path.is_file():
+            content = local_path.read_text(encoding="utf-8", errors="ignore")
+            if len(content) > SKILL_MD_MAX_CHARS:
+                content = content[:SKILL_MD_MAX_CHARS] + "\n...[截断]"
+            return {
+                "found": True,
+                "skill": resolved_name,
+                "content": content,
+                "core_files": [],
+                "files": [],
+            }
+
+    loaded = registry.load_with_core(resolved_name)
     if not loaded.get("found"):
         # 未找到引导（2026-11-22）：点名未安装技能时别静默换内置——
         # 给模型已装清单与正确路径（上网搜方法论 / 明说未装让用户选）
-        catalog = get_skill_registry().catalog()
-        loaded["installed_skills"] = [c["name"] for c in catalog]
+        allowed_list = (
+            sorted(allowed_skills)
+            if allowed_skills is not None
+            else [c["name"] for c in registry.catalog()]
+        )
+        loaded["installed_skills"] = allowed_list
         loaded["hint"] = (
-            f"技能 {name} 未安装。可选路径：① 若它可能公开存在（社区技能/开源方法论），"
+            f"技能 {requested} 未安装。可选路径：① 若它可能公开存在（社区技能/开源方法论），"
             "先用 search_web 搜『技能名 + 方法论/使用说明』，找到就按其执行并在开头声明来源；"
             "② 确实找不到时明确告知用户未安装，并给选择（用内置相似技能须声明 / 换方式），"
             "不要静默替换。已安装技能：见 installed_skills。"
@@ -2188,7 +2235,7 @@ async def _load_skill(ctx: ToolContext, name: str) -> dict[str, Any]:
 
     return {
         "found": True,
-        "skill": name,
+        "skill": resolved_name,
         "content": "\n\n".join(part for part in parts if part),
         "core_files": [item["path"] for item in core],
         "files": loaded.get("files", []),
@@ -2201,25 +2248,29 @@ async def _read_skill_file(
     path: str = "",
     paths: list[str] | None = None,
 ) -> dict[str, Any]:
-    """读技能目录内的分片文件（渐进加载，单文件 ≤8k 字符）。
-
-    支持 paths 一次读多个文件，减少"逐个读"的多轮往返；单文件失败不影响
-    其余文件（逐项返回 error）。
-    """
+    """读技能目录内的分片文件（渐进加载，受当前场景域白名单约束）。"""
     from app.services.skill_registry import get_skill_registry
 
     registry = get_skill_registry()
+    requested = (name or "").strip()
+    resolved_name = registry.resolve_alias(requested) or requested
+    allowed_skills = getattr(ctx, "allowed_skills", None)
+    if allowed_skills is not None and resolved_name not in allowed_skills:
+        return {
+            "found": False,
+            "error": f"技能 {requested} 不在当前场景的允许域内",
+        }
     targets = [item for item in (paths or []) if item]
     if path:
         targets.insert(0, path)
     if not targets:
         return {"found": False, "error": "path 或 paths 不能为空"}
     if len(targets) == 1:
-        return registry.read_file(name, targets[0])
+        return registry.read_file(resolved_name, targets[0])
 
     merged: list[dict[str, Any]] = []
     for item in targets:
-        result = registry.read_file(name, item)
+        result = registry.read_file(resolved_name, item)
         if result.get("found"):
             merged.append(
                 {
@@ -2230,7 +2281,7 @@ async def _read_skill_file(
             )
         else:
             merged.append({"path": item, "error": result.get("error", "读取失败")})
-    return {"found": True, "skill": name, "files": merged, "count": len(merged)}
+    return {"found": True, "skill": resolved_name, "files": merged, "count": len(merged)}
 
 
 

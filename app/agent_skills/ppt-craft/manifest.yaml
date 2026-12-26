@@ -1,0 +1,4 @@
+name: ppt-craft
+domain: general
+always_load:
+  - references/layout-cookbook.md

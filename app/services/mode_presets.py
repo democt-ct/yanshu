@@ -30,6 +30,9 @@ class ModePreset:
     tools: tuple[str, ...] = ()
     core_tools: tuple[str, ...] = ()
     post_guards: tuple[str, ...] = ()
+    allowed_skills: tuple[str, ...] = ()
+    skill_paths: tuple[tuple[str, str], ...] = ()
+    skill_catalog_prompt: str = ""
     placeholder: str = "输入你的问题或任务..."
     max_rounds: int | None = None
     budget_s: float | None = None
@@ -107,7 +110,50 @@ _LEGACY_SCENARIO_ALIASES: dict[str, str] = {
 }
 
 
+def _build_skill_catalog_prompt(pack: object) -> str:
+    """将场景包解析出的「本场景专属域技能 + 底层通用技能」动态渲染为提示词目录。"""
+    tools = set(getattr(pack, "tools", ()) or ())
+    skills = list(getattr(pack, "skills", ()) or ())
+    if "load_skill" not in tools or not skills:
+        return ""
+
+    domain_items: list[str] = []
+    general_items: list[str] = []
+    for entry in skills:
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        label = str(entry.get("label") or entry.get("description") or "").strip()
+        line = f"- `{name}`：{label}" if label else f"- `{name}`"
+        if str(entry.get("domain") or "") == "general":
+            general_items.append(line)
+        else:
+            domain_items.append(line)
+
+    sections: list[str] = [
+        "## 本场景可用技能（调用 `load_skill` 按需加载，仅允许加载下方清单内的技能）"
+    ]
+    if domain_items:
+        sections.append("### 场景专属技能\n" + "\n".join(domain_items))
+    if general_items:
+        sections.append("### 底层通用技能\n" + "\n".join(general_items))
+    return "\n\n".join(sections)
+
+
 def _adapt_scenario_to_preset(pack: object) -> ModePreset:
+    base_prompt = str(getattr(pack, "system_prompt", "") or "")
+    skill_block = _build_skill_catalog_prompt(pack)
+
+    skills = list(getattr(pack, "skills", ()) or ())
+    allowed_skills = tuple(
+        str(s["name"]).strip() for s in skills if s.get("name")
+    )
+    skill_paths = tuple(
+        (str(s["name"]).strip(), str(s["path"]))
+        for s in skills
+        if s.get("source") == "scenario" and s.get("name") and s.get("path")
+    )
+
     return ModePreset(
         key=pack.key,  # type: ignore[attr-defined]
         label=pack.label,  # type: ignore[attr-defined]
@@ -117,10 +163,13 @@ def _adapt_scenario_to_preset(pack: object) -> ModePreset:
         kind=KIND_AGENT,
         visible=pack.visible,  # type: ignore[attr-defined]
         legacy_aliases=pack.aliases,  # type: ignore[attr-defined]
-        system_prompt=pack.system_prompt,  # type: ignore[attr-defined]
+        system_prompt=base_prompt,
         tools=pack.tools,  # type: ignore[attr-defined]
         core_tools=pack.core_tools,  # type: ignore[attr-defined]
         post_guards=pack.post_guards,  # type: ignore[attr-defined]
+        allowed_skills=allowed_skills,
+        skill_paths=skill_paths,
+        skill_catalog_prompt=skill_block,
         max_rounds=pack.max_rounds,  # type: ignore[attr-defined]
         budget_s=pack.budget_s,  # type: ignore[attr-defined]
         token_budget=pack.token_budget,  # type: ignore[attr-defined]

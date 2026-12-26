@@ -5,6 +5,7 @@ visible: true
 aliases:
   - chat
   - deep
+skill_domain: general
 tools:
   - search_knowledge
   - search_web
@@ -17,6 +18,8 @@ tools:
   - ask_user
   - read_artifact
   - list_artifacts
+  - load_skill
+  - read_skill_file
 hooks:
   context_compaction:
     enabled: true

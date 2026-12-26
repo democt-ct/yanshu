@@ -1405,7 +1405,13 @@ def test_agent_stream_emits_tool_events_and_persists(monkeypatch):
         n.startswith(("custom_", "mcp_")) for n in set(run_tools) - set(CHAT_AGENT_TOOLS)
     )
     assert "run_code" in calls["run_kwargs"]["tool_names"]
-    assert calls["run_kwargs"]["system_prompt"] == get_mode_preset("agent").system_prompt
+    agent_preset = get_mode_preset("agent")
+    expected_prompt = (
+        f"{agent_preset.system_prompt}\n\n{agent_preset.skill_catalog_prompt}"
+        if agent_preset.skill_catalog_prompt
+        else agent_preset.system_prompt
+    )
+    assert calls["run_kwargs"]["system_prompt"] == expected_prompt
 
     # 引用卡：论文→web、chunk→local、wiki→wiki，跨调用去重（VisDrone 只一条）
     cit_lines = [

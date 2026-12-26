@@ -123,6 +123,48 @@ def _extract_tool_trace(meta: dict[str, Any]) -> list[dict[str, Any]]:
     return steps
 
 
+def _extract_thinking_segments(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_segments = meta.get("thinking_segments")
+    segments: list[dict[str, Any]] = []
+    if isinstance(raw_segments, list):
+        for idx, item in enumerate(raw_segments, start=1):
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            segments.append(
+                {
+                    "round": int(item.get("round") or idx),
+                    "text": text,
+                    "ms": int(item.get("ms") or 0) or None,
+                }
+            )
+    if segments:
+        return segments
+    fallback_text = str(meta.get("thinking") or "").strip()
+    if fallback_text:
+        ms = int(meta.get("thinking_ms") or 0) or None
+        return [{"round": 1, "text": fallback_text, "ms": ms}]
+    return []
+
+
+def _extract_prose(meta: dict[str, Any]) -> list[str]:
+    raw_trace = meta.get("trace")
+    if not isinstance(raw_trace, list):
+        return []
+    items: list[str] = []
+    for item in raw_trace:
+        if not isinstance(item, dict):
+            continue
+        m = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+        if m.get("kind") == "prose":
+            text = str(item.get("detail") or "").strip()
+            if text:
+                items.append(text)
+    return items
+
+
 def _serialize_message(msg: Message) -> dict[str, Any]:
     meta = msg.meta if isinstance(msg.meta, dict) else {}
     delivery_card = (
@@ -133,11 +175,19 @@ def _serialize_message(msg: Message) -> dict[str, Any]:
         if delivery_card and isinstance(delivery_card.get("anchor_map"), dict)
         else (meta.get("anchor_map") if isinstance(meta.get("anchor_map"), dict) else {})
     )
+    thinking_segments = _extract_thinking_segments(meta)
+    thinking_text = str(meta.get("thinking") or "") or "\n\n".join(
+        s["text"] for s in thinking_segments
+    )
+    thinking_ms = int(meta.get("thinking_ms") or 0) or None
     return {
         "id": str(msg.id),
         "role": msg.role,
         "content": msg.content,
-        "thinking": str(meta.get("thinking") or ""),
+        "thinking": thinking_text,
+        "thinking_ms": thinking_ms,
+        "thinking_segments": thinking_segments,
+        "prose": _extract_prose(meta),
         "tool_trace": _extract_tool_trace(meta),
         "sources": list(msg.citations or []),
         "attachments": list(msg.attachments or []),

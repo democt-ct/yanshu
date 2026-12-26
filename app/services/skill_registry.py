@@ -58,11 +58,24 @@ SKILL_LABELS = {
     "bid-param-diff": "技术参数偏离比对",
     "bid-quote-verify": "报价与工期沙箱验算",
     "contract-redline-audit": "合同红线风控",
+    # 基础通用技能域（2026-12-25）：通用助手主域，并被科研/企业场景共同继承
+    "ppt-craft": "高质感演示文稿（PPTX）制作",
+    "docx-craft": "专业 Word 报告/方案文档制作",
+    "data-chart-craft": "Excel 数据分析与出版级图表",
+    "structured-brief": "深度调研与对比决策简报",
 }
 
 # 短别名（斜杠命令高频场景）：/ppt → nature-paper2ppt 等
 SKILL_ALIASES = {
     "ppt": "nature-paper2ppt",
+    "通用ppt": "ppt-craft",
+    "演示文稿": "ppt-craft",
+    "word": "docx-craft",
+    "docx": "docx-craft",
+    "excel": "data-chart-craft",
+    "数据分析": "data-chart-craft",
+    "调研报告": "structured-brief",
+    "简报": "structured-brief",
     "综述": "nature-literature-pipeline",
     "引用": "nature-citation",
     "精读": "nature-reader",
@@ -86,6 +99,7 @@ ALIAS_TO_SKILL = {**SKILL_ALIASES}
 # 缺省 research——存量 nature-* 技能无需改动。
 DOMAIN_RESEARCH = "research"
 DOMAIN_ENTERPRISE = "enterprise"
+DOMAIN_GENERAL = "general"
 DEFAULT_DOMAIN = DOMAIN_RESEARCH
 
 
@@ -156,7 +170,9 @@ class SkillRegistry:
                     "domain": skill_domain,
                     "label": SKILL_LABELS.get(
                         skill_name,
-                        "企业核查技能" if skill_domain == DOMAIN_ENTERPRISE else "科研技能",
+                        "企业核查技能"
+                        if skill_domain == DOMAIN_ENTERPRISE
+                        else ("通用技能" if skill_domain == DOMAIN_GENERAL else "科研技能"),
                     ),
                     "description": (desc_m.group(1).strip() if desc_m else "")[:160],
                 }

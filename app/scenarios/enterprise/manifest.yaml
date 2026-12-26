@@ -8,6 +8,8 @@ aliases:
   - enterprise_audit
   - analysis
 skill_domain: enterprise
+extra_skill_domains:
+  - general
 core_tools:
   - search_knowledge
   - read_document

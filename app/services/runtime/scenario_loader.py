@@ -110,6 +110,7 @@ class ScenarioManifest(BaseModel):
     visible: bool = True
     aliases: list[str] = Field(default_factory=list)
     skill_domain: str | None = None
+    extra_skill_domains: list[str] = Field(default_factory=list)
     tools: list[str] = Field(default_factory=list)
     core_tools: list[str] = Field(default_factory=list)
     hooks: ScenarioHooksConfig = Field(default_factory=ScenarioHooksConfig)
@@ -334,12 +335,19 @@ class ScenarioRegistry:
     ) -> ScenarioPack:
         manifest = loaded.manifest
         skills_by_name: dict[str, dict[str, object]] = {}
+        domains_to_load: list[str] = []
         if manifest.skill_domain:
+            domains_to_load.append(manifest.skill_domain)
+        for extra_domain in manifest.extra_skill_domains:
+            if extra_domain and extra_domain not in domains_to_load:
+                domains_to_load.append(extra_domain)
+        if domains_to_load:
             registry = skill_registry or SkillRegistry()
-            for entry in registry.catalog(domain=manifest.skill_domain):
-                name = str(entry.get("name") or "")
-                if name:
-                    skills_by_name[name] = dict(entry)
+            for domain_name in domains_to_load:
+                for entry in registry.catalog(domain=domain_name):
+                    name = str(entry.get("name") or "")
+                    if name and name not in skills_by_name:
+                        skills_by_name[name] = dict(entry)
         for local_entry in loaded.local_skills:
             name = str(local_entry.get("name") or "")
             if name:

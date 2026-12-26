@@ -13,6 +13,7 @@ import pytest
 
 from app.services.skill_registry import (
     DOMAIN_ENTERPRISE,
+    DOMAIN_GENERAL,
     DOMAIN_RESEARCH,
     SKILL_ALIASES,
     SkillRegistry,
@@ -48,7 +49,7 @@ class TestCatalogDomainFilter:
 
     def test_every_item_has_domain_field(self, registry: SkillRegistry):
         for item in registry.catalog():
-            assert item["domain"] in {DOMAIN_RESEARCH, DOMAIN_ENTERPRISE}
+            assert item["domain"] in {DOMAIN_RESEARCH, DOMAIN_ENTERPRISE, DOMAIN_GENERAL}
 
 
 class TestEnterpriseSkillLoad:

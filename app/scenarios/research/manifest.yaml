@@ -5,6 +5,8 @@ visible: true
 aliases:
   - agent
 skill_domain: research
+extra_skill_domains:
+  - general
 tools:
   - search_knowledge
   - search_web
